@@ -24,6 +24,8 @@ class El extends Node {
   children: El[] = [];
   parent: El | null = null;
   get parentNode(): El | null { return this.parent; }
+  get childNodes(): El[] { return this.children; }
+  get nodeType(): number { return this.tagName === '#text' ? 3 : 1; }
   #top = 0;
   height = 200;
   append(...kids: unknown[]): void {
@@ -114,11 +116,13 @@ interface Page {
   run: (code: string) => unknown;
   sent: { cmd: string; args: string[] }[];
   /** The page's selection; tests set it. */
-  selection: { isCollapsed: boolean; anchorNode: unknown; focusNode: unknown };
+  selection: { isCollapsed: boolean; anchorNode: unknown; focusNode: unknown; anchorOffset?: number; focusOffset?: number };
   /** document's own listeners, by event type. */
   doc: El;
   panes: () => El[];
   byId: (id: string) => El;
+  /** How often the page reloaded itself, or its Reload button did. */
+  reloads: () => number;
   /** URLs the page fetched. */
   fetched: string[];
 }
@@ -141,6 +145,8 @@ class FakeEvents {
 
 interface LoadOpts {
   storage?: Store | 'throws';
+  /** The tab's sessionStorage, which a reload keeps: none by default. */
+  tab?: Store;
   reply?: { ok: boolean; output?: string; error?: string };
   visible?: boolean;
   /** The page's query string: with a token, the page connects. */
@@ -163,7 +169,11 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () 
   const byId: Record<string, El> = {};
   const fetched: string[] = [];
   const doc = new El();
-  const selection: Page['selection'] = { isCollapsed: true, anchorNode: null, focusNode: null };
+  const selection = {
+    isCollapsed: true, anchorNode: null as unknown, focusNode: null as unknown, anchorOffset: 0, focusOffset: 0,
+    setBaseAndExtent(a: unknown, ao: number, f: unknown, fo: number): void { Object.assign(selection, { isCollapsed: a === f && ao === fo, anchorNode: a, anchorOffset: ao, focusNode: f, focusOffset: fo }); },
+  };
+  let reloads = 0;
   // The script runs in the head, as in a browser: until the document is parsed, <html> is all there is.
   const document = {
     readyState: 'loading', documentElement: new El(),
@@ -177,7 +187,7 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () 
   const ctx = vm.createContext({
     // The style of <html>, as far as the page reads it: the theme's variables.
     getComputedStyle: () => ({ getPropertyValue: (k: string) => themes().blocks[document.documentElement.dataset['theme'] ?? 'dark']![k.slice(2)] ?? '' }),
-    document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: o.search ?? '' },
+    document, Node, URLSearchParams, CSS: { escape: (s: string) => s }, navigator: {}, location: { search: o.search ?? '', reload: () => { reloads++; } },
     setInterval: () => 0, setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, EventSource: FakeEvents, console, AbortController,
     fetch: (url: string, init?: { method?: string; body?: string; signal?: AbortSignal }) => { fetched.push(String(url)); return o.fetch ? o.fetch(String(url), init) : Promise.reject(new Error('no network in tests')); },
   });
@@ -185,6 +195,7 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () 
   if (o.storage === 'throws') {
     Object.defineProperty(ctx, 'localStorage', { get: () => { throw new Error('SecurityError: storage is blocked'); } });
   } else if (o.storage) ctx['localStorage'] = o.storage;
+  if (o.tab) ctx['sessionStorage'] = o.tab;
   vm.runInContext(script, ctx);
   const ready = () => { document.readyState = 'interactive'; doc.fire('DOMContentLoaded'); };
   if (!o.beforeReady) ready();
@@ -195,7 +206,7 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () 
     return Promise.resolve(o.reply ?? { ok: true, output: 'done' });
   };
   if (!o.realActions) vm.runInContext('runAction = (cmd, args) => capture(cmd, args);', ctx);
-  return { run: (code) => vm.runInContext(code, ctx), ready, sent, fetched, selection, doc, timers, panes: () => byId['panes']!.children.filter((e) => e.className !== 'section-head'), byId: (id) => (byId[id] ??= new El()) };
+  return { run: (code) => vm.runInContext(code, ctx), ready, sent, fetched, selection, reloads: () => reloads, doc, timers, panes: () => byId['panes']!.children.filter((e) => e.className !== 'section-head'), byId: (id) => (byId[id] ??= new El()) };
 }
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
@@ -1975,10 +1986,10 @@ const NEW_BOARD = {
 };
 
 /** A page on the repositories view; /api/branch answers from `taken` (branch → where it exists), /api/repos from `hits`. */
-function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?: unknown; storage?: Store } = {}) {
+function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?: unknown; storage?: Store; tab?: Store; reload?: boolean } = {}) {
   const asked: string[] = [];
   const p = loadPage({
-    storage: o.storage,
+    storage: o.storage, tab: o.tab,
     fetch: (url) => {
       asked.push(url);
       const u = new URL(url, 'http://x');
@@ -1994,13 +2005,15 @@ function withRepos(o: { taken?: Record<string, string>; hits?: unknown[]; board?
       return Promise.resolve({ json: () => Promise.resolve(body) });
     },
   });
-  p.run(`B = ${JSON.stringify(o.board ?? NEW_BOARD)}; S.mode = 'repos';`);
+  if (!o.reload) p.run(`B = ${JSON.stringify(o.board ?? NEW_BOARD)}; S.mode = 'repos';`);
   // task add prints the ID it made and what the task is shown as, as the CLI does; plan prints the plan.
   p.run(`const flag = (args, k) => (args.find((a) => a.startsWith('--' + k + '=')) || '').slice(k.length + 3);
   runAction = (cmd, args) => { capture(cmd, args); return Promise.resolve(
     cmd === 'task' && args[0] === 'add' ? { ok: true, output: 'task demo.3 added in /w/app (branch ' + flag(args, 'branch') + '; review bridge v3)\\ndemo.3 shows as "' + (flag(args, 'name') || flag(args, 'title') || flag(args, 'branch')) + '" beside its ID' }
     : cmd === 'plan' ? { ok: true, output: 'Launch plan for demo.3\\nAUTHOR  demo.3.author  [planned]\\n  workspace profile   /p/claude' }
     : { ok: true, output: 'done' }); };`);
+  // A page loaded again: its place comes back with the first board.
+  if (o.reload && o.board !== null) apply(p, o.board ?? NEW_BOARD);
   return Object.assign(p, { asked });
 }
 
@@ -2711,16 +2724,18 @@ const IDEAS = [
 ];
 
 /** A page on the ideas view; /api/idea answers with the brief, /api/branch as for the new-task form. */
-function withIdeas(o: { storage?: Store } = {}) {
-  const p = withRepos({ storage: o.storage, board: { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } } });
+function withIdeas(o: { storage?: Store; tab?: Store; reload?: boolean } = {}) {
+  const board = { ...NEW_BOARD, ideas: IDEAS, counts: { ...NEW_BOARD.counts, proposed: 1 } };
+  const p = withRepos({ ...o, board: o.reload ? null : board });
   const briefs: Record<string, string> = { I4: '# Ideas tab\n\n- a table\n- filters', I5: 'Page it.' };
   // The page's realm has no URL: the query is read with URLSearchParams.
   p.run(`fetch = (url) => { asked.push(url); const [path, query] = url.split('?'); const u = new URLSearchParams(query || ''); const id = u.get('id');
-    const body = path === '/api/idea' ? { ok: true, idea: { ...B.ideas.find((x) => x.id === id), brief: ${JSON.stringify(briefs)}[id] || null } }
+    const body = path === '/api/idea' ? { ok: true, idea: { ...(B.ideas || []).find((x) => x.id === id), brief: ${JSON.stringify(briefs)}[id] || null } }
       : path === '/api/branch' ? { ok: true, name: u.get('name') || 'shows-ideas-in', suggested: true, valid: true, where: null, remoteChecked: true }
       : { ok: false, error: 'no' };
     return Promise.resolve({ json: () => Promise.resolve(body) }); }; var asked = [];`);
-  p.run("runCommand(':ideas'); render();");
+  if (o.reload) p.run(`B = null; applyBoard(${JSON.stringify(board)});`);
+  else p.run("runCommand(':ideas'); render();");
   return p;
 }
 
@@ -3133,7 +3148,7 @@ const soloTask = (reports: ReturnType<typeof reportView>[]) => ({
   ...taskView('solo.1'), title: 'Rotate the keys', name: 'key rotation', template: 'solo', state: 'finished', who: 'finished', sessions: [session('solo.1.worker', 'worker')],
   thread: reports.map((r) => ({ label: `R${r.id}`, text: 'report from the worker', tone: 'go', at: null, report: r })),
 });
-function withReport(o: Parameters<typeof loadPage>[0] = {}, reports = [reportView(2)]): Page {
+function withReport(o: Parameters<typeof loadPage>[0] = {}, reports = [reportView(2)]) {
   const p = loadPage(o);
   const finished = { ...item('finished', 'finished:solo.1:R2', 'solo.1', 'ack solo.1'), text: 'Task solo.1 finished', action: 'read it in the console…', report: reports.at(-1) };
   p.run(`B = ${JSON.stringify({ ...BOARD, streams: [{ ...BOARD.streams[0]!, tasks: ['solo.1'] }], tasks: [soloTask(reports)], attention: [finished] })}; runCommand(':attention'); S.focus = 0; render();`);
@@ -4286,7 +4301,7 @@ test('a console restarted with another Callboard: the notice says to reload this
   // The console restarts with another, and the stream reconnects.
   es.fire('hello', { data: JSON.stringify({ version: V2, startedAt: 2, pid: 11 }) });
   assert.equal(notice(p).short, '⚠ page outdated');
-  assert.match(notice(p).full, /^This page is older than the console\. The console was restarted with Callboard bbbbbbbbbbbb with changes not committed, page 222222222222; this page came from Callboard aaaaaaaaaaaa, page 111111111111\. Reload it to use the console's page: until then, what you do here may not work as it shows\.$/);
+  assert.match(notice(p).full, /^This page is older than the console\. The console was restarted with Callboard bbbbbbbbbbbb with changes not committed, page 222222222222; this page came from Callboard aaaaaaaaaaaa, page 111111111111\. Reload it to use the console's page: until then, what you do here may not work as it shows\. You come back to where you are, with what you typed\.$/);
   assert.equal(notice(p).reload, true, 'Reload is beside it, one press away');
   // With an old board too, the short text says the more serious, and the full text both.
   p.run("applyState({ building: null, age: 40, error: null, restarted: null });");
@@ -5336,7 +5351,7 @@ const digestView = (o: Record<string, unknown> = {}) => ({
   markdown: '## Merged or closed\n\n- demo.2 "Lanes docs" merged and closed: PR #7\n\n## Did the docs help?\n\nNothing waits on it.',
   docs: [{ task: 'demo.2', title: 'Lanes docs', read: null }, { task: 'demo.3', title: 'More docs', read: 'yes' }], ...o,
 });
-function withDigest(o: Parameters<typeof loadPage>[0] = {}): Page {
+function withDigest(o: Parameters<typeof loadPage>[0] = {}) {
   const p = loadPage(o);
   const dig = { ...item('digest', 'digest:D4', '-', null), initiative: 'Digest for acme', text: 'Your digest for workspace acme for 2026-12-15: 2 tasks merged or closed.', action: 'callboard digest show D4; or skip it: callboard digest skip D4', digest: digestView() };
   p.run(`B = ${JSON.stringify({ ...BOARD, attention: [dig] })}; runCommand(':attention'); S.focus = 0; render();`);
@@ -5703,4 +5718,382 @@ test('where an all-workspaces view names a workspace, it is in that workspace\'s
   one.run("S.mode = 'streams'; S.level = 0; render();");
   assert.equal(one.panes()[0]!.querySelector('.ws'), null);
   assert.match(one.panes()[0]!.text, /acme · delivery ON/);
+});
+
+// ---------------------------------------------------------------- what a redraw, a reconnect, and a reload keep
+
+/** Attention with these items, each a [converged] one of its own task. */
+const listOf = (...ids: string[]) => ({ ...BOARD, attention: ids.map((id) => item('converged', `converged:${id}:1`, id, `ack ${id}`)) });
+const focused = (p: Page) => p.run('(focusedPane() || {}).key');
+/** The browser tab a page runs in: a reload loads the page again with the same storage. */
+const tabOf = () => ({ storage: memoryStore(), tab: memoryStore() });
+
+test('new state keeps the item you selected selected, wherever it now stands, and the keys act on it', () => {
+  const p = loadPage();
+  apply(p, listOf('demo.1', 'demo.2', 'demo.3'));
+  p.run("runCommand(':attention'); S.focus = 1; render();");
+  apply(p, listOf('demo.9', 'demo.8', 'demo.1', 'demo.2', 'demo.3'));
+  assert.equal(focused(p), 'att:converged:demo.2:1');
+  p.run("key('a');");
+  assert.equal(p.run('S.cmd'), 'ack demo.2');
+  p.run('S.cmd = null;');
+  // Gone: the next one, and with none after it the one before.
+  apply(p, listOf('demo.9', 'demo.1', 'demo.3'));
+  assert.equal(focused(p), 'att:converged:demo.3:1');
+  apply(p, listOf('demo.9', 'demo.1'));
+  assert.equal(focused(p), 'att:converged:demo.1:1');
+});
+
+test('a redraw that waits for marked text still moves the selection with its item', () => {
+  const p = loadPage();
+  apply(p, listOf('demo.1', 'demo.2'));
+  p.run("runCommand(':attention'); S.focus = 1; render();");
+  const body = p.panes()[1]!.querySelector('.pane-body');
+  Object.assign(p.selection, { isCollapsed: false, anchorNode: body, focusNode: body });
+  apply(p, listOf('demo.9', 'demo.1', 'demo.2'));
+  assert.equal(p.panes().length, 2, 'not drawn yet');
+  assert.equal(focused(p), 'att:converged:demo.2:1');
+});
+
+test('a console that restarts keeps the selection, in sight, also when its first board could not be built', (t) => {
+  const p = loadPage({ search: '?token=t' });
+  const send = (b: unknown) => FakeEvents.all.at(-1)!.fire('board', { data: JSON.stringify(b) });
+  send(listOf('demo.1', 'demo.2', 'demo.3'));
+  p.run("runCommand(':attention'); S.focus = 2; render();");
+  FakeEvents.all.at(-1)!.fire('error');
+  FakeEvents.all.at(-1)!.fire('open');
+  send({ error: 'the database is locked' });
+  p.run('render();');
+  p.run(LAPTOP);
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  send(listOf('demo.9', 'demo.8', 'demo.7', 'demo.6', 'demo.5', 'demo.4', 'demo.1', 'demo.2', 'demo.3'));
+  assert.equal(focused(p), 'att:converged:demo.3:1');
+  assert.deepEqual(El.scrolled, ['att:converged:demo.3:1']);
+});
+
+test('the idea you picked stays picked through a board that could not be built; once it is gone, the nearest one is', () => {
+  const p = loadPage();
+  const board = (...ns: number[]) => ({ ...NEW_BOARD, ideas: ns.map((n) => ideaView(n)) });
+  apply(p, board(5, 4, 3, 2));
+  p.run("runCommand(':ideas'); render(); key('j'); key('j');");
+  assert.equal(p.run('S.ideas.pick'), 'I3');
+  apply(p, { error: 'the database is locked' });
+  p.run('render();');
+  apply(p, board(6, 5, 4, 3, 2));
+  assert.equal(p.run('S.ideas.pick'), 'I3');
+  apply(p, board(6, 5, 4, 2));
+  assert.equal(p.run('S.ideas.pick'), 'I2');
+});
+
+test('the session you picked in agents, and the row in usage, stay picked when their order changes', async () => {
+  const p = loadPage();
+  const rows = [agentRow('demo.1.author'), agentRow('demo.2.author'), agentRow('demo.3.author')];
+  const board = (xs: unknown[]) => ({ ...BOARD, agents: { ...AGENTS, sessions: xs } });
+  apply(p, board(rows));
+  p.run("runCommand(':agents'); render(); key('j');");
+  const was = p.run('pickedAgentRow().id');
+  apply(p, board([agentRow('demo.0.author'), ...rows]));
+  assert.equal(p.run('pickedAgentRow().id'), was);
+  await settle();
+  // Usage, zoomed: the cursor's row by what it names.
+  const usage = (...names: string[]) => JSON.stringify({ ok: true, usage: { ...USAGE, rows: names.map((n) => usageRow([n], 1, 0.5)) } });
+  p.run(`var next = ${usage('demo.1', 'demo.2')}; getJson = () => Promise.resolve(next);`);
+  p.run("USE = null; S.level = 1; S.focus = 0; render();");
+  await settle();
+  p.run("S.use.cur.r = 2; render();");
+  p.run(`next = ${usage('demo.7', 'demo.1', 'demo.2')}; loadUsage(false);`);
+  await settle();
+  assert.equal(p.run('useLines(USE.report)[S.use.cur.r].row.keys[0]'), 'demo.2');
+});
+
+test('a browser reload comes back to the same view with the same item selected and in sight', (t) => {
+  const tab = tabOf();
+  const p = loadPage(tab);
+  apply(p, listOf('demo.1', 'demo.2', 'demo.3'));
+  p.run("runCommand(':attention'); S.focus = 1; render();");
+  const q = loadPage(tab);
+  q.run(LAPTOP);
+  El.scrolled = [];
+  t.after(() => { El.scrolled = null; });
+  apply(q, listOf('demo.9', ...Array.from({ length: 12 }, (_, i) => `demo.${i + 20}`), 'demo.1', 'demo.2'));
+  assert.equal(q.run('S.mode'), 'attention');
+  assert.equal(focused(q), 'att:converged:demo.2:1');
+  assert.deepEqual(El.scrolled, ['att:converged:demo.2:1']);
+  // Gone since: the nearest.
+  const r = loadPage(tab);
+  apply(r, listOf('demo.1', 'demo.3'));
+  assert.equal(focused(r), 'att:converged:demo.1:1');
+  // Another tab starts afresh.
+  const other = loadPage({ storage: tab.storage, tab: memoryStore() });
+  apply(other, listOf('demo.1'));
+  assert.equal(other.run('S.mode'), 'streams');
+});
+
+test('a reload inside a task comes back to its sessions; when it closed meanwhile, to the task nearest it', () => {
+  const tab = tabOf();
+  const p = loadPage(tab);
+  apply(p, BOARD);
+  p.run("runCommand(':e demo.1'); S.focus = 1; render();");
+  const q = loadPage(tab);
+  apply(q, BOARD);
+  assert.deepEqual([q.run('S.level'), q.run('S.task'), focused(q)], [2, 'demo.1', 'session:demo.1.reviewer']);
+  const three = { ...BOARD, streams: [{ ...BOARD.streams[0]!, tasks: ['demo.0', 'demo.1', 'demo.2'] }], tasks: [taskView('demo.0'), taskView('demo.1'), taskView('demo.2')] };
+  apply(q, three);
+  apply(q, { ...three, streams: [{ ...three.streams[0]!, tasks: ['demo.0', 'demo.2'] }], tasks: [taskView('demo.0'), taskView('demo.2')] });
+  assert.deepEqual([q.run('S.level'), focused(q)], [1, 'task:demo.2']);
+});
+
+test('a page without storage, or with a place it cannot read, opens as it does the first time', () => {
+  const tab = memoryStore();
+  tab.setItem('callboard.place', '{"S":{"mode":"nope"},"here":7}');
+  const p = loadPage({ tab });
+  apply(p, BOARD);
+  assert.equal(p.run('S.mode'), 'streams');
+  assert.equal(p.panes().length, 1);
+});
+
+/** Marks text in an element, from the first to the last character of what it names. */
+function mark(p: Page, el: El, text: string): void {
+  const node = el.all().find((e) => e.tagName === '#text' && e.textContent.includes(text))!;
+  const at = node.textContent.indexOf(text);
+  Object.assign(p.selection, { isCollapsed: false, anchorNode: node, anchorOffset: at, focusNode: node, focusOffset: at + text.length });
+}
+const marked = (p: Page) => (p.selection.isCollapsed || !(p.selection.anchorNode instanceof El) ? null
+  : p.selection.anchorNode.textContent.slice(p.selection.anchorOffset, p.selection.focusOffset));
+
+test('text you marked stays marked when a pane, the message line, or a dialog is drawn again, unless that line changed', () => {
+  const p = withBriefing();
+  p.run("runCommand(':e demo.1'); render();");
+  mark(p, p.panes()[0]!, 'fake-author');
+  const node = p.selection.anchorNode;
+  p.run("key('l');");
+  assert.notEqual(p.selection.anchorNode, node, 'the pane was drawn again');
+  assert.ok(p.byId('panes').contains(p.selection.anchorNode));
+  assert.equal(marked(p), 'fake-author');
+  // The message line.
+  p.run("say('callboard park demo.1 --now', 'go'); renderCmd();");
+  mark(p, p.byId('cmd'), 'park demo.1');
+  p.run('renderCmd();');
+  assert.ok(p.byId('cmd').contains(p.selection.anchorNode));
+  assert.equal(marked(p), 'park demo.1');
+  p.run("say('something else', 'go'); renderCmd();");
+  assert.equal(p.byId('cmd').contains(p.selection.anchorNode), false, 'that line changed');
+});
+
+test('what you typed to a session is there after a reload, and gone once it is sent', async () => {
+  const tab = tabOf();
+  const box = (p: Page) => p.byId('panes').all().find((e) => e.dataset['say'] === 'demo.1.author')!;
+  const p = loadPage(tab);
+  apply(p, BOARD);
+  p.run("runCommand(':e demo.1'); render();");
+  box(p).fire('input', { target: { value: 'try the other lock' } });
+  const q = loadPage({ ...tab, fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, detail: 'sent' }) }) });
+  apply(q, BOARD);
+  assert.equal(box(q).value, 'try the other lock');
+  q.run("sendTyped(task('demo.1').sessions[0], { value: 'try the other lock' }, null);");
+  await settle(); await settle();
+  assert.equal([...tab.storage.data.keys()].some((k) => k.includes('demo.1.author')), false);
+});
+
+const input = (p: Page, label: string) => dialog(p).all().find((e) => e.attrs['aria-label'] === label)!;
+
+test('a reload opens the title, name, and workstream dialogs again with what you typed; Cancel keeps it, undo drops it', async () => {
+  for (const [cmd, label, start] of [['title demo.1', 'Title of demo.1', 'demo.1'], ['name demo.1', 'Name of demo.1', ''], ['initiative demo', 'Goal of demo', '']] as const) {
+    const tab = tabOf();
+    const board = { ...BOARD, tasks: BOARD.tasks.map((t) => ({ ...t, ownTitle: t.id, ownName: '' })) };
+    const p = loadPage(tab);
+    apply(p, board);
+    p.run(`runCommand(':${cmd}'); render();`);
+    type(input(p, label), 'half a thought');
+    const q = loadPage(tab);
+    apply(q, board);
+    assert.equal(dialog(q).hidden, false, `${cmd}: opened again`);
+    assert.equal(input(q, label).value, 'half a thought');
+    assert.match(dialog(q).text, /unsaved edits, kept/);
+    button(q, 'Cancel')!.fire('click');
+    q.run(`runCommand(':${cmd}'); render();`);
+    assert.equal(input(q, label).value, 'half a thought', 'Cancel keeps it');
+    button(q, 'undo my edits')!.fire('click');
+    assert.equal(input(q, label).value, start);
+    // Closed before a reload: it stays closed.
+    button(q, 'Cancel')!.fire('click');
+    const r = loadPage(tab);
+    apply(r, board);
+    assert.equal(r.run('DLG'), null);
+    // Saved: no draft is left.
+    r.run(`runCommand(':${cmd}'); render();`);
+    type(input(r, label), 'done');
+    button(r, 'Save')!.fire('click');
+    await settle();
+    assert.deepEqual([...tab.storage.data.keys()].filter((k) => !k.endsWith('.view')), []);
+  }
+});
+
+test('a reload opens the idea dialogs again with what you typed', async () => {
+  for (const [k, kind, label] of [['e', 'idea-edit', 'Title'], ['x', 'idea', 'Why I4 is dropped'], ['L', 'idea', 'Labels of I4'], ['s', 'idea', 'Stages']] as const) {
+    const tab = tabOf();
+    const p = withIdeas(tab);
+    p.run("S.ideas.pick = 'I4'; loadIdea(); render();");
+    await settle(); await settle();
+    p.run(`key('${k}');`);
+    await settle();
+    type(input(p, label), 'half a thought');
+    const q = withIdeas({ ...tab, reload: true });
+    await settle(); await settle(); await settle();
+    assert.equal(q.run('DLG && DLG.kind'), kind, k);
+    assert.equal(input(q, label).value, 'half a thought');
+  }
+});
+
+test('an idea form keeps only what you changed, so a value changed elsewhere since is not put back', async () => {
+  const tab = tabOf();
+  const p = withIdeas(tab);
+  p.run("S.ideas.pick = 'I3'; key('e');");
+  type(input(p, 'Source'), 'a talk');
+  p.run('closeDialog(); render();');
+  p.run("ideaById('I3').title = 'Renamed elsewhere'; key('e');");
+  assert.deepEqual([input(p, 'Title').value, input(p, 'Source').value], ['Renamed elsewhere', 'a talk']);
+});
+
+test('a reload opens the answer, message, report, and digest dialogs again, with what you typed or chose', async () => {
+  const again = (tab: ReturnType<typeof tabOf>, board: unknown) => { const q = loadPage(tab); apply(q, board); return q; };
+  const open = (board: unknown, focus: number, o: ReturnType<typeof tabOf>) => { const p = loadPage(o); apply(p, board); p.run(`runCommand(':attention'); S.focus = ${focus}; key('a');`); return p; };
+  let tab = tabOf();
+  const choose = { ...QBOARD, attention: QBOARD.attention.map((i) => (i === QBOARD.attention[1] ? { ...prItem(7, 'pr-body'), question: { ...prItem(7, 'pr-body').question, pr: { line: '', choice: { ready: true, opens: true } } } } : i)) };
+  const asking = open(choose, 1, tab);
+  type(areas(asking)[1]!, 'say why');
+  const [ready, draft] = radios(asking);
+  ready!.checked = false;
+  draft!.checked = true;
+  draft!.fire('change');
+  let q = again(tab, choose);
+  assert.equal(q.run('DLG.kind'), 'answer');
+  assert.equal(areas(q)[1]!.value, 'say why');
+  assert.deepEqual(radios(q).map((x) => x.checked), [false, true], 'the draft you chose, not the default');
+  // Its question gone: no dialog, and the page says so.
+  q = again(tab, BOARD);
+  assert.equal(q.run('DLG'), null);
+  assert.match(String(q.run('S.msg')), /not on the board any more/);
+
+  tab = tabOf();
+  const relay = { ...BOARD, attention: [messageItem] };
+  let p = open(relay, 0, tab);
+  type(areas(p)[0]!, 'Rebase onto main.');
+  type(input(p, 'Why you decline it'), 'later');
+  q = again(tab, relay);
+  assert.deepEqual([areas(q)[0]!.value, input(q, 'Why you decline it').value], ['Rebase onto main.', 'later']);
+
+  tab = tabOf();
+  p = withReport(tab);
+  const reports = JSON.parse(String(p.run('JSON.stringify(B)')));
+  p.run("key('a');");
+  q = again(tab, reports);
+  assert.deepEqual([q.run('DLG.kind'), q.run('DLG.rep.id')], ['report', 2]);
+
+  tab = tabOf();
+  p = withDigest(tab);
+  const digests = JSON.parse(String(p.run('JSON.stringify(B)')));
+  p.run("key('a');");
+  dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.text === 'partly')!.fire('click');
+  q = again(tab, digests);
+  assert.equal(q.run('DLG.kind'), 'digest');
+  assert.ok(dialog(q).all().some((e) => e.text === 'partly' && e.className === 'chosen'), 'your choice, not recorded yet');
+  assert.equal(button(q, 'Record')!.disabled, false);
+});
+
+test('a reload opens what you were reading with the advisor again: a briefing, a brief, an idea, the memory, and an idea to answer or queue', async () => {
+  const board = { ...NEW_BOARD, ideas: IDEAS, advice: NO_ADVICE, tasks: [...NEW_BOARD.tasks, { ...taskView('demo.7'), brief: 'the brief', briefing: briefed() }] };
+  const fetch = (url: string) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/idea') ? { ok: true, idea: { ...IDEAS[1], brief: 'b' } } : url.startsWith('/api/memory') ? { ok: true, memory: { notes: [], log: [] } } : { ok: false, error: 'no' }) });
+  for (const [cmd, kind] of [['briefing demo.7', 'briefing'], ['brief demo.7', 'brief'], ['memory acme', 'memory'], ['advisor I4', 'ask'], ["", 'idea-answer'], ['queue I4 app', 'new']] as const) {
+    const tab = tabOf();
+    const p = loadPage({ ...tab, fetch });
+    apply(p, board);
+    p.run("runCommand(':ideas'); render();");
+    p.run(cmd ? `runCommand(':${cmd}'); render();` : "S.ideas.pick = 'I3'; key('a');");
+    await settle(); await settle(); await settle();
+    assert.equal(p.run('DLG && DLG.kind'), kind, `${kind}: opens`);
+    const text = dialog(p).text;
+    const q = loadPage({ ...tab, fetch });
+    apply(q, board);
+    await settle(); await settle(); await settle();
+    assert.equal(q.run('DLG && DLG.kind'), kind, `${kind}: opens again`);
+    assert.equal(dialog(q).text, text);
+  }
+});
+
+test('a reload opens the new-task form again, for the repository or the idea it was for', async () => {
+  const tab = tabOf();
+  const p = withRepos({ ...tab });
+  p.run("render(); S.focus = 0; key('n');");
+  await settle();
+  p.run("DLG.fields.title.value = 'A title'; DLG.fields.title.fire('input');");
+  const q = withRepos({ ...tab, reload: true });
+  await settle();
+  assert.equal(q.run('DLG && DLG.kind'), 'new');
+  assert.equal(q.run('DLG.fields.title.value'), 'A title');
+});
+
+test('a reload at the launch plan offers its choices again, while the task has not started', async () => {
+  const tab = tabOf();
+  const p = withRepos({ ...tab });
+  p.run("render(); S.focus = 0; key('n');");
+  await settle();
+  p.run("DLG.fields.title.value = 'T'; DLG.fields.brief.set('b');");
+  await p.run('DLG.submit()');
+  assert.equal(p.run('DLG.kind'), 'plan');
+  const ids = JSON.parse(String(p.run('JSON.stringify(DLG.ids)'))) as string[];
+  const board = { ...NEW_BOARD, tasks: [...NEW_BOARD.tasks, ...ids.map((id) => ({ ...taskView(id), sessions: [], state: 'planned' }))] };
+  const q = withRepos({ ...tab, reload: true, board });
+  assert.equal(q.run('DLG && DLG.kind'), 'plan');
+  button(q, 'Hold')!.fire('click');
+  assert.equal(q.run('DLG'), null);
+  assert.match(String(q.run('S.msg')), /planned and held/);
+});
+
+test('a dialog open on a page older than the console offers Reload itself, since it covers the notice', () => {
+  const p = loadPage({ version: V1, search: '?token=t' });
+  apply(p, QBOARD);
+  p.run("runCommand(':attention'); S.focus = 1; key('a');");
+  assert.equal(button(p, 'Reload'), undefined);
+  p.run(`applyHello({ version: ${JSON.stringify(V2)} });`);
+  assert.match(dialog(p).text, /This page is older than the console/);
+  button(p, 'Reload')!.fire('click');
+  assert.equal(p.reloads(), 1);
+});
+
+test('a page older than the console reloads by itself, once, and only while nothing is open, typed, marked, or on its way', async () => {
+  const start = (tab = tabOf()) => {
+    const p = loadPage({ ...tab, version: V1, search: '?token=t' });
+    apply(p, QBOARD);
+    p.run("runCommand(':attention'); S.focus = 1; render();");
+    p.run(`applyHello({ version: ${JSON.stringify(V2)} }); TOUCHED = 0;`);
+    return p;
+  };
+  const tab = tabOf();
+  const p = start(tab);
+  // Just used: it waits.
+  p.run('TOUCHED = Date.now(); reloadWhenIdle();');
+  assert.equal(p.reloads(), 0);
+  p.run('TOUCHED = 0; reloadWhenIdle();');
+  assert.equal(p.reloads(), 1);
+  // The page that came back is still not the console's: it does not go round in circles.
+  const q = start(tab);
+  q.run('reloadWhenIdle();');
+  assert.equal(q.reloads(), 0);
+  for (const [what, code] of [['a dialog', "key('a');"], ['the command line', "S.cmd = '';"], ['a y/n question', "S.confirm = { text: 'x', run() {} };"], ['the search', 'S.searching = true;'],
+    ['a draft to a session shown', "runCommand(':e demo.1'); drafts['demo.1.author'] = 'x'; render();"], ['an action on its way', 'RUNNING = 1;']] as const) {
+    const r = start();
+    r.run(`${code} reloadWhenIdle();`);
+    assert.equal(r.reloads(), 0, what);
+  }
+  const m = start();
+  m.selection.isCollapsed = false;
+  m.run('reloadWhenIdle();');
+  assert.equal(m.reloads(), 0, 'marked text');
+  // Without the tab's storage it could neither come back to the same place nor know it had reloaded.
+  const none = loadPage({ version: V1, search: '?token=t' });
+  apply(none, QBOARD);
+  none.run(`applyHello({ version: ${JSON.stringify(V2)} }); TOUCHED = 0; reloadWhenIdle();`);
+  assert.equal(none.reloads(), 0);
 });
