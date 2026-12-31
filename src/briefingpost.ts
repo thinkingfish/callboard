@@ -13,25 +13,25 @@
 // here too. The comment
 // passes the PR body's private-name check. Its first line is a marker, by
 // which a comment GitHub took though gh lost the answer is found and
-// recorded, never posted twice. A failed post is tried again after 5
-// minutes, 30 minutes, and 2 hours, then held until callboard pr retry.
+// recorded, never posted twice. A failed post is tried again by itself
+// (src/core/again.ts): for as long as GitHub cannot be reached, and after any
+// other failure three times, then held until callboard pr retry.
 import { join } from 'node:path';
 import { type DB, getSetting, logEvent, now } from './db.ts';
-import { nowIso, nowMs } from './clock.ts';
+import { nowIso } from './clock.ts';
 import { isAncestor } from './followup.ts';
 import { letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { gh } from './privacy.ts';
 import { privateInBody, prRemote, remoteHead } from './publish.ts';
 import { unapproved } from './prwatch.ts';
+import { unreachable } from './core/ghwrites.ts';
+import { againAt, publishesForward } from './outage.ts';
 import { postedText, postMarker } from './core/advisor.ts';
 import { all, one, q, run, type PrRow, type QuestionRow, type TaskRow } from './store.ts';
 import type { BriefingRow } from './advisor.ts';
 import { textLeft } from './points.ts';
 
 type Out = { db: DB; out: (s: string) => void };
-
-/** The wait after each failed post: after the first, second, and third. The fourth failure holds it until callboard pr retry. */
-export const POST_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 
 /** Whether a written briefing has nothing to add, so there is nothing to post or to put before the developer. One from before briefings were short always says something. */
 export const saysNothing = (b: Pick<BriefingRow, 'disagrees' | 'bigger'>): boolean => b.disagrees === 0 && b.bigger === 0;
@@ -138,17 +138,22 @@ function markedComment(pr: PrRow, task: TaskRow, b: BriefingRow): string | null 
 }
 
 function posted(c: Out, b: BriefingRow, pr: Pick<PrRow, 'number'>, url: string, how: string): void {
+  // It could not reach GitHub before, and now it did.
+  if (b.post_error && unreachable(b.post_error)) publishesForward(c.db);
   run(c.db, 'UPDATE briefings SET posted_at = ?, posted_url = ?, post_error = NULL, post_retry_at = NULL WHERE id = ?', now(), url, b.id);
   logEvent(c.db, 'briefing-posted', `briefing B${b.id} ${how} on PR #${pr.number}: ${url}`, { task: b.task_id });
   c.out(`${b.task_id}: briefing B${b.id} on PR #${pr.number}`);
 }
 
 function failed(c: Out, b: BriefingRow, pr: Pick<PrRow, 'number'>, error: string): void {
-  const attempts = b.post_attempts + 1;
-  const wait = POST_BACKOFF_MS[attempts - 1];
-  const retry = wait === undefined ? null : new Date(nowMs() + wait).toISOString();
+  const lost = unreachable(error) !== null;
+  // Failures of the same kind in a row: what an outage took leaves the tries after a refusal whole.
+  const again = b.post_attempts > 0 && b.post_error !== null && (unreachable(b.post_error) !== null) === lost;
+  const attempts = again ? b.post_attempts + 1 : 1;
+  const retry = againAt(lost ? 'unreachable' : 'other', attempts);
   run(c.db, 'UPDATE briefings SET post_error = ?, post_attempts = ?, post_retry_at = ? WHERE id = ?', error, attempts, retry, b.id);
-  logEvent(c.db, 'briefing-post-failed', `briefing B${b.id} not posted on PR #${pr.number} (attempt ${attempts}): ${error}${retry ? '' : '; held until callboard pr retry'}`, { task: b.task_id });
+  if (lost && again) return;
+  logEvent(c.db, 'briefing-post-failed', `briefing B${b.id} not posted on PR #${pr.number} (attempt ${attempts}): ${error}${lost ? '; Callboard tries again by itself, less often each time' : retry ? '' : '; held until callboard pr retry'}`, { task: b.task_id });
   c.out(`${b.task_id}: briefing B${b.id} not posted on PR #${pr.number}: ${error}`);
 }
 
@@ -231,7 +236,7 @@ export function settlePosts(c: Out, taskId: string | null = null): void {
   });
 }
 
-/** callboard pr retry: each briefing held after its last failed post is tried again on the next pass; how many. */
+/** callboard pr retry: each briefing whose post failed is tried again on the next pass; how many. */
 export function retryPosts(db: DB, taskId: string): number {
-  return run(db, 'UPDATE briefings SET post_retry_at = ? WHERE task_id = ? AND posted_at IS NULL AND post_attempts > 0 AND post_retry_at IS NULL', now(), taskId).changes;
+  return run(db, 'UPDATE briefings SET post_retry_at = ? WHERE task_id = ? AND posted_at IS NULL AND post_attempts > 0 AND (post_retry_at IS NULL OR post_retry_at > ?)', now(), taskId, now()).changes;
 }

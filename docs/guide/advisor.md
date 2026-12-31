@@ -107,21 +107,19 @@ Run `callboard advisor status --workspace orchard`. With or without lanes, an op
 
 **If an advisor is still unconfirmed after ten minutes or a retry hasn’t started**, check Attention for **[tmux]** even if Health shows recent passes. Follow the [`list-sessions` check](attention.md). If the initial session list times out, that pass can’t check startup evidence, enforce the cutoff, retry a briefing or assign new work. The launch keeps aging. Once tmux answers, let the watcher check again and reread `callboard advisor status --workspace orchard`.
 
-If a confirmed session exits on its own, Callboard moves unfinished work to a fresh session. A briefing gets two such retries before it fails. For other launch errors, read the reason in advisor status.
+If a confirmed session exits on its own, Callboard moves unfinished work to a fresh session. A briefing gets two such retries before it fails. Work whose session Callboard ended for other work goes to a fresh session too. When a briefing fails for good, the approval of the PR text says so, with `callboard briefing ask harvest.1` to ask for another.
 
-For **it did not start**, including the [agy warning](#choosing-antigravity-for-the-advisor), check what the session was handling.
+**When the sessions don’t start**, as with no network or with the [agy warning](#choosing-antigravity-for-the-advisor), all the advisor’s work waits: briefings, consults, PR-body checks and memory proposals. Callboard starts no session for five minutes, then tries again. It waits 30 minutes after a second failure in a row and two hours after a third. Sessions that fail together count as one failure. Advisor status gives the reason and the time of the next try. You have nothing to do. PRs don’t wait for the advisor meanwhile.
 
-- **Briefing.** Callboard automatically tries one fresh session with its own ten-minute window. After two consecutive startup failures, status and **[advisor-waiting]** give the reason immediately, without the usual 30-minute wait. Other work can use the slot. The question to you doesn’t wait for it any longer.
-- **Consult or PR-body check already given to that session.** The slot frees and the request fails. Check `callboard advisor consults idea:I1` with your item ID and ask again for a failed consult. For a failed check, choose **Approve** again. Only choose **Approve anyway** if you intend to bypass the check as developer. Requests still waiting for assignment are unaffected.
-- **Pending memory proposals.** The memory-maker can try again ten minutes after the launch request. That time may already have elapsed when startup fails.
+After four failures in a row Callboard stops trying. One **[advisor-waiting]** item for the workspace gives the last reason and lists what waits. Fix the cause. Then run `callboard advisor restart --workspace orchard`, or `callboard briefing ask harvest.1` for one of the briefings: either one starts the count again. Each failure is an `advisor-down` entry in `callboard log advisor-orchard`, with its launch ID and reason.
 
-For a held briefing, delegates should ask the developer. As developer, run `callboard briefing skip harvest.1` to call it off. A newer due briefing for the task replaces the held one. Turning the advisor off clears it.
+**At a usage limit**, Callboard ends the sessions that hit it. Their work, and what comes up later, waits for the reset, and Callboard goes on by itself then. A task that closes first drops out. One **[advisor-waiting]** item names the limit, the reset time and what waits; advisor status says the same. PRs don’t wait for the advisor meanwhile. To go on sooner, set `advisor.harness` to one with quota left and run `callboard advisor restart --workspace orchard`. If the message names no reset time, run that command once the limit has reset.
 
-**Compare both failures before restarting.** **[advisor-waiting]** gives the last reason. In `callboard log harvest.1`, match `briefing-requeued` and `briefing-held` for the same briefing number. Each entry gives a launch ID and reason. If the first entry is missing from the latest 40 events, try `callboard log harvest.1 -n 200`. Fix any cause the entries identify.
+To call a waiting briefing off, run `callboard briefing skip harvest.1`. A newer due briefing for the task replaces it. Turning the advisor off clears it.
 
-**Restart ends the entire workspace pool and the memory-maker.** If **[tmux]** is showing, wait until it clears. To retry pending briefings, run `callboard advisor restart --workspace orchard`. Briefings in progress start over. Held briefings get two new startup attempts. Pending consults and checks go to fresh sessions automatically.
+**Restart ends the entire workspace pool and the memory-maker.** If **[tmux]** is showing, wait until it clears. Briefings in progress start over, and everything that waits goes to fresh sessions. They run on the harness, model and profile the settings name now. After you change `advisor.harness` or `advisor.model`, a session already running keeps the old one until you restart.
 
-If both entries only say there was no sign the session was running, inspect the next attempt after restarting. Run `callboard advisor status --workspace orchard` and use the new session’s **attach:** command while it’s still **unconfirmed**. Callboard ends the session when it gives up on startup.
+If the reason is only that there was no sign the session was running, inspect the next attempt. Run `callboard advisor status --workspace orchard` and use the new session’s **attach:** command while it’s still **unconfirmed**. Callboard ends the session when it gives up on startup.
 
 ### Choosing Antigravity for the advisor
 
@@ -151,7 +149,7 @@ For a consult, read the item file your prompt names. If lanes were turned off af
 
 If you need fresh sessions, see [advisor startup](#advisor-startup) before restarting the pool. A restart doesn’t repeat a consult that was already answered or failed. Ask again for those.
 
-Use `callboard advisor free advisor-orchard.advisor` to end one session so waiting work can use its slot. Substitute the participant ID from advisor status. If tmux stops answering while `free` or `restart` ends sessions, the command can stop without reassigning the briefing. A session it already asked tmux to end can still exit.
+Use `callboard advisor free advisor-orchard.advisor` to end one session so waiting work can use its slot. Substitute the participant ID from advisor status. Both `free` and `restart` wait for a watcher pass that is running, up to 30 seconds. If tmux stops answering while either ends sessions, the command can stop without reassigning the briefing. A session it already asked tmux to end can still exit.
 
 Once tmux answers, let the watcher check the sessions. Run `callboard advisor status --workspace orchard` and compare the live launch numbers (L numbers) with those from before. If you have no earlier status, look for `launch-requested` and its time in `callboard log advisor-orchard -n 100`. Use `advisor-orchard-2` for the second slot and `advisor-orchard-memory` for the memory-maker.
 

@@ -231,6 +231,18 @@ onDraft('[ci] says so after 10 minutes in which GitHub could not be read', (h) =
   assert.match(ciItem(e), /Callboard has not been able to read what CI says of [0-9a-f]{10}, .* since /);
 });
 
+onDraft('while GitHub cannot be reached, [github] stands for the unread CI too, and says that the PR body waits for that read', (h) => {
+  const { e } = h;
+  onGithub(h);
+  ticks(e);
+  h.gh.fail('Post "https://api.github.com/graphql": net/http: TLS handshake timeout');
+  ticks(e);
+  advance(e, 11 * MIN);
+  ticks(e);
+  assert.equal(ciItem(e), '');
+  assert.match(e.cb('attention'), /\[github\][^\n]*\n[^\n]*demo\.1, PR #7: read it \(its PR body and the advisor wait for what CI says there\)/);
+});
+
 onDraft('turning delivery off while a question waits for CI keeps it waiting; a pass, or a full check here, still raises it', async (h) => {
   const { e, task, s } = h;
   onGithub(h, {});
