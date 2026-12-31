@@ -760,7 +760,7 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*GitHub refused to start the run of CI on PR #${n}: gh: Not Found[\\s\\S]*callboard ci run ${id}`));
   // Nor does another PR's run, which ends the stop there, bring this one a result.
   inDb(`INSERT INTO ci_runs (request, task_id, repo, branch, head, base_ref, base, asked_by, asked_at, sent_at, run, outcome, ended_at)
-    SELECT 'other', task_id, repo, 'feat/other', '${'e'.repeat(40)}', base_ref, base, 'developer', asked_at, asked_at, '9700', 'passed', asked_at FROM ci_runs LIMIT 1`);
+    SELECT 'other', task_id, repo, 'feat/other', '${'e'.repeat(40)}', base_ref, base, 'developer', asked_at, sent_at, '9700', 'passed', asked_at FROM ci_runs LIMIT 1`);
   ticks();
   assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*GitHub refused to start the run of CI on PR #${n}`));
 

@@ -9,7 +9,7 @@ const M = 'main-2';
 const OLD = 'main-1';
 const REPO = 'acme/demo';
 const pr = (n: number, o: Partial<RetestPr> = {}): RetestPr => ({ task: `demo.${n}`, number: n, head: `head-${n}`, baseRef: 'main', base: M, approvedAt: `2026-12-30T10:0${n}:00Z`, wait: null, result: null, ...o });
-const run = (n: number, o: Partial<RetestRun> = {}): RetestRun => ({ head: `head-${n}`, base: M, baseRef: 'main', after: null, tree: null, outcome: null, ...o });
+const run = (n: number, o: Partial<RetestRun> = {}): RetestRun => ({ task: `demo.${n}`, head: `head-${n}`, base: M, baseRef: 'main', after: null, tree: null, outcome: null, ...o });
 const tip = (is: Tip['is'] = null, commit = M): Map<string, Tip> => new Map([['main', { commit, is }]]);
 const next = (prs: RetestPr[], o: { runs?: RetestRun[]; tips?: Map<string, Tip>; inProgress?: number; stopped?: boolean } = {}) =>
   nextRetests({ repo: REPO, prs, runs: o.runs ?? [], tips: o.tips ?? tip(), inProgress: o.inProgress ?? 0, stopped: o.stopped ?? false });
@@ -62,6 +62,17 @@ test('the first in the order of approval goes first, then the second after it, t
 test('a PR whose test on this base ended badly holds no place in the stack', () => {
   const prs = [pr(1, { result: 'failed' }), pr(2), pr(3)];
   assert.deepEqual(says(next(prs, { runs: [run(1, { outcome: 'failed' })] })), ['demo.2', 'demo.3 after demo.2']);
+});
+
+test('two PRs on one head each have a run of their own, whichever is ready first, and neither is tested after the other', () => {
+  const same = { head: 'head-1' };
+  assert.deepEqual(says(next([pr(1), pr(2, same)])), ['demo.1', 'demo.2'], 'ready together');
+  for (const outcome of ['passed', 'failed', null] as const) {
+    const had = pr(1, { result: outcome ?? 'going' });
+    assert.deepEqual(says(next([had, pr(2, same)], { runs: [run(1, { outcome })] })), ['demo.2'], `the second ready later, ${outcome}`);
+  }
+  assert.deepEqual(says(next([pr(1), pr(2, { ...same, result: 'passed' })], { runs: [run(2, { ...same, outcome: 'passed' })] })), ['demo.1'], 'the first ready later');
+  assert.deepEqual(says(next([pr(1, { result: 'going' }), pr(2, { ...same, result: 'going' }), pr(3)], { runs: [run(1), run(2, same)] })), ['demo.3 after demo.1', 'demo.3'], 'the next with a head of its own is the second');
 });
 
 test('each base branch has its own tip and order, and all share the two places', () => {

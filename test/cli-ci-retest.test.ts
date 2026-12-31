@@ -63,6 +63,33 @@ onReady('a draft, a parked task, a PR that conflicts, one with a newer submissio
   assert.deepEqual(asked(gh), [on('three', base)]);
 });
 
+for (const what of ['has a new head', 'has closed'] as const) {
+  onReady(`nothing is asked for a PR while GitHub has not answered a newer read of it, which may say it ${what}`, async (h) => {
+    const { e, gh } = h;
+    draft(h, 3);
+    mainMoves(h);
+    ticks(e);
+    assert.equal(gh.asked().length, 2, 'demo, and two after it, take both places');
+    // #2's turn comes as its poll hangs.
+    end(h, 0);
+    end(h, 1);
+    if (what === 'has closed') gh.set(2, { state: 'CLOSED' });
+    else gh.set(2, { headRefOid: h.heads[3]! });
+    gh.hold('pr view https://github.com/acme/demo/pull/2');
+    e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+    ticks(e, 4);
+    assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 2 AND poll_started_at IS NOT NULL AND due_at IS NOT NULL AND state = 'OPEN'").length, 1, 'the last poll says it is open still');
+    assert.equal(rows(e, "SELECT 1 FROM ci_runs WHERE outcome = 'passed'").length, 2, 'places are free');
+    assert.equal(rows(e, 'SELECT 1 FROM ci_runs').length, 2, 'none asked for on the old read');
+    assert.match(checkLine(e, 2), /once GitHub has answered the newer read of it/);
+    gh.hold(null);
+    e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+    await e.tickUntil('the poll', () => rows(e, 'SELECT 1 FROM prs WHERE number = 2 AND poll_started_at IS NULL').length === 1);
+    ticks(e);
+    assert.equal(rows(e, 'SELECT 1 FROM ci_runs').length, 2);
+  });
+}
+
 onReady('a failed, a cancelled, an unreadable, and a lost run are never asked for again by themselves; ci run does, and a new main does', (h) => {
   const { e, gh } = h;
   draft(h, 2, 3);

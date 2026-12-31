@@ -58,15 +58,18 @@ export function squash(h: Home, n: number, base: string): string {
   return moved;
 }
 
-/** Parks a task as a park that has ended its sessions leaves it: these have none for the command to end. */
-export function parked(e: Env, task: string): void {
+/** Changes the home's database as something no command here can bring about would leave it. */
+export function inDb(e: Env, sql: string): void {
   const db = openDb(join(e.home, 'callboard.db'));
   try {
-    db.prepare('UPDATE tasks SET parked_at = ? WHERE id = ?').run(new Date(clockNow(e)).toISOString(), task);
+    db.exec(sql);
   } finally {
     db.close();
   }
 }
+
+/** Parks a task as a park that has ended its sessions leaves it: these have none for the command to end. */
+export const parked = (e: Env, task: string) => inDb(e, `UPDATE tasks SET parked_at = '${new Date(clockNow(e)).toISOString()}' WHERE id = '${task}'`);
 
 /** Keeps PR #n out of what is ready: a draft again. */
 export const draft = (h: Home, ...ns: number[]) => { for (const n of ns) h.gh.set(n, { isDraft: true }); };

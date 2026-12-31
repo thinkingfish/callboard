@@ -67,6 +67,8 @@ function notReady(c: Ctx, task: TaskRow, pr: Row, tip: string): string | null {
   if (converged === null) return 'its review has converged';
   if (converged !== pr.head_oid) return 'Callboard has pushed the converged commit';
   if (pr.error || !pr.due_at) return 'it has been read from GitHub again';
+  // What the last poll said may be from before a push or a close that this one reads.
+  if (pr.poll_started_at) return 'GitHub has answered the newer read of it';
   if (pr.base_oid !== tip) return `it has been read from GitHub since ${pr.base_ref} moved`;
   if (pr.mergeable === 'CONFLICTING') return `it no longer conflicts with ${pr.base_ref}`;
   if (pr.mergeable !== 'MERGEABLE') return 'GitHub has said whether it can merge';
@@ -89,7 +91,7 @@ function standing(c: Ctx, repo: string, prs: Row[]): Retests & { prs: RetestPr[]
     prs: facts,
     ...nextRetests({
       repo, prs: facts, tips, inProgress: runs.filter((r) => r.outcome === null).length, stopped: refusal(db, repo) !== null,
-      runs: runs.map((r) => ({ head: r.head, base: r.base, baseRef: r.base_ref, after: r.after_commit, tree: r.after_tree, outcome: r.outcome })),
+      runs: runs.map((r) => ({ task: r.task_id, head: r.head, base: r.base, baseRef: r.base_ref, after: r.after_commit, tree: r.after_tree, outcome: r.outcome })),
     }),
   };
 }

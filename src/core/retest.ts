@@ -6,8 +6,9 @@
 // For each base branch, with the PRs that are ready to merge in the order the
 // developer approved their texts: the first one on the base; the second one
 // after the first (a stacked run); then every other on the base, the second
-// included. A run is asked for once for each head, base, and commit merged
-// first, whatever became of it.
+// included. A run is asked for once for each PR's head, base, and commit
+// merged first, whatever became of it. Two PRs on one head each have their
+// own: a run is its task's, which is told of it and whose close cancels it.
 import type { AskedOutcome } from './cirun.ts';
 
 /** The most of Callboard's runs in progress in one repository: the rest of the account's jobs stay for pushes. */
@@ -33,6 +34,8 @@ export interface RetestPr {
 
 /** A run asked for, whoever asked. */
 export interface RetestRun {
+  /** The task it was asked for, the only one it says anything of. */
+  task: string;
   head: string;
   base: string;
   baseRef: string;
@@ -106,17 +109,19 @@ const inOrder = (prs: RetestPr[]) => [...prs].sort((a, b) => (a.approvedAt === b
 export function nextRetests(o: { repo: string; prs: RetestPr[]; runs: RetestRun[]; tips: Map<string, Tip>; inProgress: number; stopped: boolean }): Retests {
   const waits = new Map<string, string | null>();
   const wanted: RetestAsk[][] = [[], [], []];
-  const asked = (head: string, base: string, after: string | null) => o.runs.some((r) => r.head === head && r.base === base && r.after === after);
+  const asked = (p: RetestPr, base: string, after: string | null) => o.runs.some((r) => r.task === p.task && r.head === p.head && r.base === base && r.after === after);
   const order = inOrder(o.prs);
   for (const p of order) if (p.wait !== null && p.result === null) waits.set(p.task, p.wait);
   for (const [ref, tip] of o.tips) {
     const ready = order.filter((p) => p.wait === null && p.baseRef === ref);
     const sound = ready.filter((p) => !ENDED_BADLY.includes(p.result!));
-    const [first, second] = sound;
-    if (first && second && !asked(second.head, tip.commit, first.head)) wanted[1]!.push({ task: second.task, base: tip.commit, after: first.task });
+    const first = sound[0];
+    // One on the first's own head has nothing to add to it.
+    const second = sound.find((p) => p.head !== first!.head);
+    if (first && second && !asked(second, tip.commit, first.head)) wanted[1]!.push({ task: second.task, base: tip.commit, after: first.task });
     for (const p of ready) {
-      if (p.result !== null || asked(p.head, tip.commit, null)) continue;
-      const stacked = o.runs.filter((r) => r.head === p.head && r.after !== null && r.baseRef === ref && r.base !== tip.commit).map((r) => stackedOn(r, tip.is));
+      if (p.result !== null || asked(p, tip.commit, null)) continue;
+      const stacked = o.runs.filter((r) => r.task === p.task && r.head === p.head && r.after !== null && r.baseRef === ref && r.base !== tip.commit).map((r) => stackedOn(r, tip.is));
       if (stacked.includes('unread')) waits.set(p.task, `GitHub has said what ${ref}'s new commit is, which an earlier run may have tested`);
       else if (stacked.includes('may')) waits.set(p.task, `the run of it after the PR that has merged has ended, which may count for ${ref} as it is now`);
       else wanted[p === first ? 0 : 2]!.push({ task: p.task, base: tip.commit, after: null });

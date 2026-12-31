@@ -163,6 +163,8 @@ function step(c: Ctx, r: CiRunRow): void {
   }
   if (!r.sent_at) {
     if (r.moot !== null) return finish(c, r, 'cancelled', `was not sent, since ${r.moot}`);
+    // Forgotten, not ended: once the stop ends, it is asked for again if it is still wanted.
+    if (r.asked_by === BY_CALLBOARD && refusal(c.db, r.repo)) return void run(c.db, 'DELETE FROM ci_runs WHERE id = ?', r.id);
     return send(c, r);
   }
   // Its own request is still on its way: until that ends, no list says it is lost.
@@ -417,10 +419,10 @@ export function askedPass(db: DB, pr: PrRow): CiPass | null {
   return hit ? { head: hit.r.head, base: hit.base, run: hit.r.run! } : null;
 }
 
-/** The request GitHub refused in a repository since which none has started there: Callboard asks for none there by itself meanwhile. */
+/** The last request GitHub refused in a repository, while no run that someone asked for was sent after it and started: Callboard asks for none there by itself meanwhile. One it sent itself beside the refused one ends nothing. */
 export function refusal(db: DB, repo: string): { id: number; why: string; at: string } | null {
-  const r = one<CiRunRow>(db, "SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE AND outcome = 'refused' ORDER BY id DESC LIMIT 1", repo);
-  if (!r || one(db, 'SELECT 1 FROM ci_runs WHERE repo = ? COLLATE NOCASE AND id > ? AND run IS NOT NULL', repo, r.id)) return null;
+  const r = one<CiRunRow>(db, "SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE AND outcome = 'refused' ORDER BY sent_at DESC, id DESC LIMIT 1", repo);
+  if (!r || one(db, 'SELECT 1 FROM ci_runs WHERE repo = ? COLLATE NOCASE AND asked_by != ? AND run IS NOT NULL AND (sent_at > ? OR (sent_at = ? AND id > ?))', repo, BY_CALLBOARD, r.sent_at, r.sent_at, r.id)) return null;
   return { id: r.id, why: r.why ?? '', at: r.ended_at ?? r.asked_at };
 }
 

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { advance } from './helpers.ts';
-import { type Case, type Home, MIN, asked, checkLine, ciItems, draft, end, mainMoves, mergedTree, on, own, prompts, squash, ticks, runReady } from './ci-retest-home.ts';
+import { type Case, type Home, MIN, asked, checkLine, ciItems, draft, end, mainMoves, mergedTree, on, own, prompts, squash, ticks, runReady, inDb } from './ci-retest-home.ts';
 
 const cases: Case[] = [];
 /** A case that starts with three PRs, #1, #2 and #3, ready to merge in that order (runReady). */
@@ -101,6 +101,43 @@ onReady('GitHub refuses two requests: one item for the repository and no more re
   e.cb('ci', 'run', 'demo.1');
   ticks(e, 4);
   assert.ok(asked(gh).length >= 2, 'it starts them again');
+});
+
+onReady('GitHub refuses one request and starts another of the same pass: Callboard still asks for no more by itself until one on demand starts', (h) => {
+  const { e, gh } = h;
+  mainMoves(h);
+  ticks(e, 1);
+  assert.equal(gh.asked().length, 2, 'demo and two after it');
+  inDb(e, "UPDATE ci_runs SET run = NULL, outcome = 'refused', why = 'gh: API rate limit exceeded (HTTP 403)', ended_at = sent_at WHERE id = (SELECT MIN(id) FROM ci_runs)");
+  end(h, 1);
+  const moved = mainMoves(h);
+  ticks(e, 4);
+  assert.equal(gh.asked().length, 2, 'the one it started itself ends no stop');
+  const items = ciItems(e);
+  assert.equal(items.length, 1);
+  assert.match(items[0]!, /GitHub refused to start a run of CI in acme\/demo[\s\S]*PR #1, PR #2, PR #3/);
+  e.cb('ci', 'run', 'demo.3');
+  ticks(e, 3);
+  assert.equal(asked(gh)[2], on('three', moved));
+  assert.equal(gh.asked().length, 4, 'and then it goes on by itself');
+});
+
+onReady('a request of its own that waits when GitHub refuses one is dropped unsent, holds up none on demand, and is asked for after the stop', (h) => {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  mainMoves(h);
+  ticks(e, 1);
+  assert.equal(gh.asked().length, 1);
+  // Its request as it would stand unsent, and another PR's that GitHub refused meanwhile.
+  inDb(e, `UPDATE ci_runs SET run = NULL, sent_at = NULL;
+    INSERT INTO ci_runs (request, task_id, repo, branch, head, base_ref, base, asked_by, asked_at, sent_at, outcome, why, ended_at)
+    SELECT 'refused', 'demo.2', repo, 'feat/two', '${h.heads[2]!}', base_ref, base, 'callboard', asked_at, asked_at, 'refused', 'gh: Not Found (HTTP 404)', asked_at FROM ci_runs`);
+  ticks(e, 2);
+  assert.equal(gh.asked().length, 1, 'not sent');
+  assert.match(checkLine(e, 1), /once a run someone asks for has started/);
+  e.cb('ci', 'run', 'demo.2');
+  ticks(e, 3);
+  assert.deepEqual(asked(gh).slice(1).map((x) => x.split(' ')[0]), ['two', 'demo']);
 });
 
 onReady('a request refused beside one that started keeps an item of its own until it has a result', (h) => {
