@@ -58,7 +58,7 @@ test('a question pauses only its task; the answer resumes the pending exchange',
       { match: 'Review request for task demo\\.1', do: [{ ask: 'Should the retry budget apply per request or per operation?' }] },
       { match: 'answered your question', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'findings', body: 'Findings\n1. budget must be per operation' } }] },
       { match: 'Review request for task demo\\.2', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] },
-      { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Resolved.' } }] },
+      { match: 'answered in round|submitted a revision of', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Resolved.' } }] },
     ],
   });
   const t1 = basicInitiative(e, { profileDir: prof });

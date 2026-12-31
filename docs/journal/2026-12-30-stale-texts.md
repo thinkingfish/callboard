@@ -115,6 +115,18 @@ The type check and the unit, CLI, and end-to-end tests that the changes affect
 passed on each submitted commit, as `callboard check --quick` picked them. The
 full check is CI's.
 
+CI's first full check, on `a61fa70`, failed in three end-to-end tests that this
+change made out of date: `e2e-publish`, `e2e-docs`, and `e2e-advisor`. Two of
+their fake reviewers matched the old words of a re-review request, and one test
+expected an old PR text back without its author. No quick check had picked
+them, and I had not named them. A pick takes a changed area's light tests and
+the cheapest test known to run each changed block. These files are neither. A
+fake agent's rule depends on a prompt's words, which no record of the lines a
+test runs shows. `test/areas.json` puts a file in one area alone, so
+`src/core/prompts.ts` cannot be listed for these files as it is. That is
+proposed as an idea. Until then, a change to a prompt's words needs a search of
+the fake agents' `match` rules.
+
 Known limits: a plan draft that Claude Code writes through a shell command is
 not named, and git older than 2.40 cannot compare a change across two bases, so
 the author is then always asked.
