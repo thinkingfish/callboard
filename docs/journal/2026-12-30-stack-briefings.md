@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-31
-prs: []
+prs: [240]
 ---
 
 # The advisor explains the whole stack, and each PR keeps its own question
