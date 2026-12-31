@@ -23,8 +23,8 @@ are the third, and are not built here.
 
 In this entry, the task *below* is the one whose branch a task builds on, and
 the tasks *above* are those that build on its branch. That is not always how
-the views draw the stack (section 1). A task's *cut* is the commit of the branch below that its own commits start
-from.
+the views draw the stack (section 1). A task's *cut* is the commit of the
+branch below that its own commits start from.
 
 ## Decision Criteria
 
@@ -137,14 +137,23 @@ of it to stand on, when that was decided, and when the move was *settled*. A
 start on the branch below is the first move. Every rebase asked for in section
 4 is another, also when only the commit changes and not the branch. A row is
 only ever settled, never edited. So the latest row is where the task is going,
-and the rows from the last settled one on are where it may still be. A task with no row was never stacked. `tasks.base`
-keeps its meaning: the branch the work finally merges into.
+and the rows from the last settled one on are where it may still be. A task
+with no row was never stacked. `tasks.base` keeps its meaning: the branch the
+work finally merges into.
 
-**A move is settled** when the converged commit stands on the commit asked for
-and, if the task has a PR, GitHub shows that PR with the new base branch and
-with that converged commit as its head, both read in one poll. The rebase in the
-author's worktree, or its submission, does not settle it. Until then the move is pending, over
-any restart. While it is pending:
+**A move is settled** when the converged commit stands on the commit asked for,
+and GitHub has nothing older:
+
+- *The task has a PR:* one poll shows it with the new base branch and with that
+  converged commit as its head.
+- *It has no PR, but its branch may be on GitHub:* a read of the branch there
+  gives that converged commit. A branch may be there from the moment a push of
+  it starts, whatever became of the push or of the open after it.
+- *Neither:* no push of it was ever started, or none is under way and GitHub
+  says it has no such branch.
+
+The rebase in the author's worktree, or its submission, does not settle it.
+Until then the move is pending, over any restart. While it is pending:
 
 - the earlier row still names the old base, so the old cut can be found, also
   after a link was cleared or replaced twice;
@@ -173,11 +182,12 @@ against, only because it was linked later.
   repository, C starts once B merges, and is not stacked.
 
 **What a task builds on changes only with an event about the link itself**,
-never because the drawing changed: the task starts, `task after` links it while it runs, the PR
-below merges, or the link is cleared. The last two move it to `tasks.base`. So when a sibling closes
-and the drawing joins two tasks, nothing happens to their branches. A running
-task that gets a second link keeps its base, unless the new task below already
-holds the old one; its PR then waits for both to merge.
+never because the drawing changed: the task starts, `task after` links it while
+it runs, the PR below merges, or the link is cleared. The last two move it to
+`tasks.base`. So when a sibling closes and the drawing joins two tasks, nothing
+happens to their branches. A running task that gets a second link keeps its
+base, unless the new task below already holds the old one; its PR then waits
+for both to merge.
 
 `task after` refuses to link a task whose PR is open and marked ready, since
 that PR could then be merged into the branch below. It gives the command that
@@ -190,13 +200,12 @@ drawn neighbor in another repository reads "waits for its merge: another
 repository".
 
 The cut is read from git, not stored. Of the commits Callboard recorded for the
-tasks it stood on from the last settled move on (submissions, rounds, pushes) and
-the merge base with `tasks.base`, it is the latest one that the branch
-contains. These are ancestors of the
-branch, so git keeps them after the branch below is rewritten. If there are two
-such commits and neither contains the other, as after main is merged into an
-upper branch, the cut is unknown. Then nothing carries over, and the check is a full
-one.
+tasks it stood on from the last settled move on (submissions, rounds, pushes)
+and the merge base with `tasks.base`, it is the latest one that the branch
+contains. These are ancestors of the branch, so git keeps them after the branch
+below is rewritten. If there are two such commits and neither contains the
+other, as after main is merged into an upper branch, the cut is unknown. Then
+nothing carries over, and the check is a full one.
 
 One function, `standsOn(db, task, commit)` in a new `src/stackwork.ts`, answers
 with the cut and the branch the PR should target. Every place that measures a
@@ -218,8 +227,10 @@ Where drafts are off, what counts is the converged review of the task below.
 That is the moment a draft would open, and the branch starts from the commit on
 this machine, so nothing needs GitHub yet.
 
-The new branch starts from the latest converged commit of the task below, not
-from its branch's tip, which may hold work nobody reviewed. The author's
+The new branch starts from the *target*: the latest converged commit of the task
+below. It is not the branch's tip, which may hold work nobody reviewed. This is
+the one rule for where a task should stand, at the start and at every later
+rebase, with drafts on or off. The author's
 briefing names the task below, the cut, and the rule for changes: work above
 the cut, and leave the lower task's code to its author. A session runs in a
 worktree of its own, as now.
@@ -244,21 +255,23 @@ others'.
 
 The PR opens into the branch below, after that same read.
 
-When the PR below merges, or the link is cleared, Callboard sets the base of the PR above to
-`tasks.base` with `gh pr edit --base`, through the same guarded child as its
-other writes: it reads the PR first, and changes the base only from one the
-pending move is leaving. If GitHub has retargeted it already, there is nothing to do. A base
-that is neither is someone's choice, so Callboard leaves it and tells the
-developer. Callboard deletes no branch, and closing the task below says not to
-delete its branch while a PR still targets it.
+When the PR below merges, or the link is cleared, Callboard sets the base of
+the PR above to `tasks.base` with `gh pr edit --base`, through the same guarded
+child as its other writes: it reads the PR first, and changes the base only
+from one the pending move is leaving. If GitHub has retargeted it already,
+there is nothing to do. A base that is neither is someone's choice, so
+Callboard leaves it and tells the developer. Callboard deletes no branch, and
+closing the task below says not to delete its branch while a PR still targets
+it.
 
 The order after a merge is: retarget, rebase, push. Between the first and the
 last, the PR also lists the commits of the task below. The move is pending all
 that time, so the PR is neither marked ready nor to be merged.
 
 **An upper PR stays a draft** until its move to `tasks.base` is settled, also
-when the developer approved it as ready. The new base alone is not enough. GitHub merges no draft, so nobody can merge it
-into the branch below by mistake. Callboard then marks it ready.
+when the developer approved it as ready. The new base alone is not enough.
+GitHub merges no draft, so nobody can merge it into the branch below by
+mistake. Callboard then marks it ready.
 
 ### 4. Rebase when the task below changes
 
@@ -267,12 +280,19 @@ then records the move, or moves the pending one's target by adding a row:
 
 | The task below | Should stand on | Not owed when |
 | --- | --- | --- |
-| has an open PR | its latest converged commit that Callboard pushed (with drafts off, its latest converged commit) | the only commits since the cut are ones Callboard checked itself, such as a journal's close |
+| is open | the target of section 2 | the only commits since the cut are ones Callboard checked itself, such as a journal's close |
 | merged | `tasks.base` on origin, with the merge in it | never |
-| closed, abandoned | the cut it has | always, until the developer decides (section 6) |
+| closed without a merge | the cut it has | always, until the developer decides (section 6) |
 
-So neither an unreviewed push below nor a revision still under review asks
-anything of the task above.
+A revision below that is under review asks nothing of the task above, since the
+last converged commit stays the target until the next one converges.
+
+The target does not depend on whether that commit is on GitHub. If the task
+below converged on A2 while GitHub still has its A1, a task above starts on A2,
+or is asked to move there, and is never sent back to A1. Section 3 holds its
+push until A2 is on GitHub. If A2 cannot be published, as with a private name in
+it, the task below converges on another commit, and the one above rebases once
+more.
 
 **When the author is asked:**
 
@@ -350,12 +370,12 @@ question at the next rebase. Guessing would cost more.
 
 The push is `--force-with-lease=refs/heads/<branch>:<that commit>`, with the
 commit written out. GitHub compares it as it takes the push, so a commit that
-arrives in between is never replaced. It never uses `--force`, and never
-the short form of the lease, which trusts what was last fetched. If another
+arrives in between is never replaced. It never uses `--force`, and never the
+short form of the lease, which trusts what was last fetched. If another
 condition fails, nothing is pushed either, and the developer gets the
 `[publish]` item of today. A push whose answer was lost is made again with the
-same lease, which is harmless. Everywhere else the rule stays: Callboard never forces a
-push. The texts that say so are corrected for stacked tasks.
+same lease, which is harmless. Everywhere else the rule stays: Callboard never
+forces a push. The texts that say so are corrected for stacked tasks.
 
 **The alternative** is to add a merge commit that takes the new base in with
 the cut as its merge base. I tried it: it needs no forced push, and the PR's
@@ -383,16 +403,17 @@ change.
 
 That is true only if the upper branch holds the version asked about. Both heads
 are read from GitHub, and the lower one must be an ancestor of the upper one.
-Otherwise the request is refused, and says which task has to rebase first. In
-a stack A, B, C, after A changed and before B is rebased and pushed, C still
+Otherwise the request is refused, and says which task has to rebase first. In a
+stack A, B, C, after A changed and before B is rebased and pushed, C still
 stands on what B last pushed, so `C --after A` is refused though C itself owes
 nothing. There is one exception: if all that the upper branch lacks are commits
 Callboard checked itself, such as a journal's close, the run is made. It is
 recorded for the lower commit it does hold, and the report names the ones it
 left out. Without that, no stack could be tested once the lowest PR is ready to
-merge, since its journal closes last. As with any `--after`, the result is reported and
-never decides a merge. The notes on open PRs that conflict with each other
-compare PRs by `tasks.base`, and leave out a PR and those it builds on.
+merge, since its journal closes last. As with any `--after`, the result is
+reported and never decides a merge. The notes on open PRs that conflict with
+each other compare PRs by `tasks.base`, and leave out a PR and those it builds
+on.
 
 **An approved text** stands after a rebase that carried over, since the change
 it describes is the same. After a rebase that was reviewed, it also stands, as
@@ -400,12 +421,12 @@ it does today after any later revision. The rebase prompt asks the author to
 reread it and to ask for a new approval if it is no longer true. The
 developer's item names the files whose own change differs since they approved.
 
-**When the task below is parked, abandoned, or rethought,** the tasks above keep
-working. Each author gets one message saying what happened and that nothing is
-asked of it yet. The developer and delegates get one `[stack]` item that names
-the tasks above. "Rethought" means that its author submitted a new plan, or that
-its PR was closed without merging while the task stays open. For an abandoned task the item gives the two
-ways on:
+**When the task below is parked, abandoned, or rethought,** the tasks above
+keep working. Each author gets one message saying what happened and that
+nothing is asked of it yet. The developer and delegates get one `[stack]` item
+that names the tasks above. "Rethought" means that its author submitted a new
+plan, or that its PR was closed without merging while the task stays open. For
+an abandoned task the item gives the two ways on:
 
 - drop it: `callboard task after <task> --clear <below>`, after which the task
   above is asked to rebase onto main without it;
@@ -453,27 +474,31 @@ clean rebases carry.
   repositories, for which task each builds on, whether it is `[ready]`, and
   that closing or linking one task never changes what an unrelated one builds
   on.
-- `test/publish-decision.test.ts`: the new acts and conditions, each with a rule.
-  Among them: no forced push without every condition of section 5, no push
-  before what it builds on is on GitHub, and nothing marked ready while a move
-  is pending.
+- `test/publish-decision.test.ts`: the new acts and conditions, each with a
+  rule. Among them: no forced push without every condition of section 5, no
+  push before what it builds on is on GitHub, and nothing marked ready while a
+  move is pending.
 - `test/carry.test.ts`: a clean rebase carries. A conflict, an extra edit, a
   changed message, a file taken over below, a mode change made below too, and a
-  wrong cut do not. A journal's
-  close carries before and after a rebase.
+  wrong cut do not. A journal's close carries before and after a rebase.
 - `test/cli-stack-work.test.ts` (CLI, real git, fake `gh`): a stack of three
   through a change below, a conflict, and the three merges in order, with
   criterion 1 checked at each step. Also someone else's push before a forced
-  one, two tasks on one branch, a drawn neighbor in another repository,
-  `ci run --after` within the stack, a retarget GitHub made first, an answer lost at each write, and a task
-  below that is parked, abandoned, and closed.
+  one, two tasks on one branch, a drawn neighbor in another repository, `ci run
+  --after` within the stack, a retarget GitHub made first, an answer lost at
+  each write, and a task below that is parked, abandoned, and closed.
 - The same file, for what the first review found: with drafts off, an upper PR
   approved first while a private name holds the push below, and a branch below
   that lags on GitHub; a restart between the rebased submission and its push,
-  after a merge and after a mere change below; a
-  link cleared and one replaced after the PR is published; a link refused for a
-  ready PR; someone else pushing the same commit first, then a rebase, with and
-  without `--over`; and `C --after A` before B is pushed again.
+  after a merge and after a mere change below; a link cleared and one replaced
+  after the PR is published; a link refused for a ready PR; someone else
+  pushing the same commit first, then a rebase, with and without `--over`; and
+  `C --after A` before B is pushed again.
+- The same file, for the second review: a push that arrived and an open that
+  failed, then a merge below, the rebase, a restart, and the retry, which must
+  force the push and open the PR; and a start and a rebase, each with the exact
+  cut asserted, while the task below converged on A2, which rewrote A1: with
+  drafts on and A2 not pushed yet, and with drafts off before its first PR.
 - An end-to-end file for one restack prompt reaching a session and its answer.
 - `test/migration.test.ts`: a started task with a link stays unstacked, and an
   old push record gives no right to force.
