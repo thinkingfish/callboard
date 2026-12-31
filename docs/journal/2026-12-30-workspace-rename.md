@@ -151,7 +151,8 @@ maps each old name to the workspace.
 - `--workspace <old>` works in every command and goes on as `<new>`, with
   one line on standard error, so a script that reads standard output is not
   disturbed. It is resolved once, before the agents' gate, not at the 55
-  places that read the flag. `lanes show <old>` resolves too.
+  places that read the flag (changed after the review; see Outcome).
+  `lanes show <old>` resolves too.
 - A signal in the old name's spool folder is taken as the new workspace's.
 - `workspace set <old>` is refused: it would silently make an empty
   workspace that a stale script then fills. `callboard workspace forget
@@ -436,6 +437,15 @@ failed first is said above):
 - **Keys trading places.** Found while fixing those: `acme` renamed to
   `acme-memory` gives its advisor's key the text its memory-maker's had, and
   the rename failed. Keys now change in two steps.
+
+The workspace's advisor found one more after the review converged:
+
+- **An old name in an answer.** After `orchard` became `grove`, the answer
+  `--workspace=orchard` was recorded as `--workspace=grove`. The plan's one
+  resolution, before anything is parsed, cannot tell a flag from the words of
+  an answer, a note, a title, or a progress line. The name is now resolved
+  where `--workspace` is read: by the two functions every command parses its
+  flags with, and by the agents' gate. The arguments are never changed.
 
 Changes from the plan, all small:
 

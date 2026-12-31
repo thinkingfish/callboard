@@ -743,11 +743,19 @@ function repoWorkspace(db: DB, repo: string): string {
 }
 
 function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
+  let a;
   try {
-    return parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
   } catch (e) {
     die((e as Error).message);
   }
+  nameNow(a.values);
+  return a;
+}
+
+/** Puts the workspace that parsed flags name under the name it has now. */
+function nameNow(values: { workspace?: unknown }): void {
+  if (typeof values.workspace === 'string') values.workspace = calledNow(values.workspace);
 }
 
 /** An argument a view does not use, refused with what does what was asked: never dropped, which would show something else than was asked for. */
@@ -770,6 +778,7 @@ function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view:
   if (empty) die(`${view}: --${empty} was given no value: name one, or leave out --${empty}`);
   const extra = a.positionals[words];
   if (extra !== undefined) unusedArg(view, `"${extra}"`, instead);
+  nameNow(a.values);
   return a;
 }
 
@@ -1435,7 +1444,7 @@ const NAMING_FLAGS = { workspace: 'workspace', initiative: 'id', for: 'id', task
 /** What an argument names, by what it stands for; an item other than a briefing or a brief names none of these. */
 function named(kind: NonNullable<LaneSpec['names']>, arg: string | undefined): Named[] {
   if (!arg) return [];
-  if (kind !== 'item') return [{ kind, name: arg }];
+  if (kind !== 'item') return [{ kind, name: kind === 'workspace' ? calledNow(arg) : arg }];
   const item = parseItem(arg);
   return item?.kind === 'brief' || item?.kind === 'briefing' ? [{ kind: 'id', name: item.id }] : [];
 }
@@ -1475,6 +1484,9 @@ function flagValues(tokens: string[], name: string): string[] {
   return out;
 }
 
+/** Every workspace given with --workspace, by the name it has now. */
+const workspacesNamed = (tokens: string[]) => flagValues(tokens, 'workspace').map(calledNow);
+
 /**
  * Who runs this command. The developer when CALLBOARD_PARTICIPANT is unset;
  * otherwise the participant and its task, and, given the database, its
@@ -1506,7 +1518,7 @@ const STATUS_OPTIONS = { all: { type: 'boolean' }, workspace: { type: 'string' }
 
 /** The default scope: the agent's own workspace, and never another's. */
 const workspaceScope: Scope = (args, who) => {
-  const named = flagValues(args, 'workspace');
+  const named = workspacesNamed(args);
   if (named.some((c) => c !== who.client)) {
     return { refuse: `you can read only your own workspace's work (workspace ${who.client}); leave out --workspace, or pass --workspace ${who.client}` };
   }
@@ -1544,7 +1556,7 @@ function gcScope(args: string[], who: Agent & { client: string }, db: DB): Retur
 function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const mine = { refuse: `you can read only your own workspace's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
   if (flagValues(args, 'repo').length) return mine;
-  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return mine;
+  if (workspacesNamed(args).some((c) => c !== who.client)) return mine;
   // Another workspace's task or initiative is refused just as one that does not exist.
   for (const t of flagValues(args, 'for')) {
     if (one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t)?.client !== who.client) return mine;
@@ -1578,7 +1590,7 @@ function parkShowScope(args: string[], who: Agent & { client: string }, db: DB):
 
 /** idea show I<n>: only an idea of the agent's own workspace; another workspace's is refused as one that does not exist. */
 function ownIdeaScope(args: string[], who: Agent & { client: string }): ReturnType<Scope> {
-  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
+  if (workspacesNamed(args).some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
   return [...args, '--workspace', who.client];
 }
 
@@ -1770,7 +1782,7 @@ let self: Self | null = null;
  */
 function delegateSelf(db: DB, argv: string[], agent: string, client?: string): Self | { refuse: string } {
   const words = commandWords(argv);
-  const named = flagValues(argv, 'workspace');
+  const named = workspacesNamed(argv);
   if (named.length > 1) return { refuse: `${words}: name one workspace` };
   if (client !== undefined) {
     if (named.length && named[0] !== client) return { refuse: `${words}: this session works in workspace ${client}, and reaches no other; leave out --workspace` };
@@ -2884,41 +2896,36 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
   return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
 }
 
+/** The former names this command was given and has said the new name of. */
+let formerSaid = new Set<string>();
+
 /**
- * The arguments with a workspace's former name as it is called now, where
- * --workspace gives one (or lanes show), and a line that says so. It goes
- * before the lane gate, so every command takes the name. In a namespaced
- * lane the database is absent and nothing takes --workspace. An agent is
- * told only of its own workspace: another's names are not its to learn.
+ * A workspace by the name it has now, given one a command reads as a
+ * workspace: the value of its --workspace, or the word lanes show takes. A
+ * former name gives the new one, and says so once on standard error. The
+ * arguments themselves are never changed: only the command knows which of
+ * them are flags and which are the words of an answer or a note. In a
+ * namespaced lane the database is absent and nothing takes a workspace. An
+ * agent is told only of its own: another's names are not its to learn.
  */
-function formerArgs(argv: string[]): { argv: string[]; note: string | null } {
-  const at: { i: number; eq: boolean; name: string }[] = [];
-  for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
-    const t = argv[i]!;
-    if (t === '--workspace' && i + 1 < argv.length) at.push({ i: ++i, eq: false, name: argv[i]! });
-    else if (t.startsWith('--workspace=')) at.push({ i, eq: true, name: t.slice('--workspace='.length) });
-  }
-  if (argv[0] === 'lanes' && (argv[1] === 'show' || argv[1] === 'run') && argv[2] !== undefined && !argv[2].startsWith('-')) at.push({ i: 2, eq: false, name: argv[2] });
-  if (!at.length || process.env[LANE_ENV] !== undefined || !existsSync(dbPath())) return { argv, note: null };
-  const out = [...argv];
-  const notes = new Set<string>();
+function calledNow(name: string): string {
+  if (process.env[LANE_ENV] !== undefined || !existsSync(dbPath())) return name;
   let db: DB | null = null;
+  let now: string | null;
   try {
     // Only read: a session's sandbox may not write Callboard's home. The command itself says what is wrong with a database this cannot read.
     db = io.db ?? openDbReadOnly(dbPath());
-    const who = resolveCaller(db);
-    for (const { i, eq, name } of at) {
-      const now = workspaceNow(db, name);
-      if (!now || (who.kind === 'agent' && who.client !== now)) continue;
-      out[i] = eq ? `--workspace=${now}` : now;
-      notes.add(`workspace ${name} is now ${now}; use the new name.`);
-    }
+    now = workspaceNow(db, name);
+    const who = now === null ? null : resolveCaller(db);
+    if (now === null || (who?.kind === 'agent' && who.client !== now)) return name;
   } catch {
-    return { argv, note: null };
+    return name;
   } finally {
     if (db && db !== io.db) db.close();
   }
-  return { argv: out, note: notes.size ? [...notes].join(' ') : null };
+  if (!formerSaid.has(name)) process.stderr.write(`callboard: workspace ${name} is now ${now}; use the new name.\n`);
+  formerSaid.add(name);
+  return now;
 }
 
 /** Other words for a command: pref list is pref show, and initiative alone, or with only --workspace, is initiative list. */
@@ -2943,11 +2950,10 @@ function dispatch(argv: string[], given: CliIo): void {
   io = given;
   acting = null;
   self = null;
+  formerSaid = new Set();
   const renamed = renamedArgs(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
-  const former = formerArgs(sameCommand(renamed.argv));
-  if (former.note) process.stderr.write(`callboard: ${former.note}\n`);
-  argv = laneGate(former.argv);
+  argv = laneGate(sameCommand(renamed.argv));
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     process.stdout.write(USAGE);
@@ -3901,7 +3907,8 @@ function dispatch(argv: string[], given: CliIo): void {
     case 'lanes': {
       const [sub, ...more] = rest;
       if (sub === 'show') {
-        const [client, extra] = more;
+        const [given, extra] = more;
+        const client = given === undefined ? undefined : calledNow(given);
         if (extra !== undefined) die('usage: lanes show [<workspace>]');
         if (client !== undefined && !q.client(db, client)) die(`no workspace ${client}`);
         say(lanesShowText(db, client));
@@ -3911,7 +3918,8 @@ function dispatch(argv: string[], given: CliIo): void {
         // As the developer, in a terminal: what the workspace's sessions would see. Its exit status is the command's.
         const dash = more.indexOf('--');
         const a = args(dash < 0 ? more : more.slice(0, dash), { cwd: { type: 'string' } });
-        const [client] = a.positionals;
+        const [given] = a.positionals;
+        const client = given === undefined ? undefined : calledNow(given);
         const cmd = dash < 0 ? [] : more.slice(dash + 1);
         if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <workspace> [--cwd DIR] -- <command> [args...]');
         if (!q.client(db, client)) die(`no workspace ${client}`);

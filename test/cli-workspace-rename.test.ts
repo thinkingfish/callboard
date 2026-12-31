@@ -125,6 +125,34 @@ test('workspace rename keeps the work, preferences, seats, and files under the n
   e.cb('workspace', 'set', 'acme', '--fake', e.dir);
 });
 
+test('a former name in the words of an answer, a note, a title, or an idea is left as written, in both spellings of the flag', (t) => {
+  const e = acme(t);
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--workspace', 'acme');
+  e.cb('workspace', 'rename', 'acme', 'globex');
+  const plain = (sql: string) => rows<Record<string, unknown>>(e, sql).map((r) => ({ ...r }));
+  // The console passes an answer as one argument; a shell may split it.
+  for (const [n, words] of [['--workspace=acme'], ['--workspace', 'acme'], ['use', '--workspace=acme', 'here']].entries()) {
+    const text = words.join(' ');
+    withDb(e, (db) => run(db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (?, 'demo.1', 'demo.1.author', 'Which flag?', 'open', ?)", n + 1, AT));
+    const said = [e.cb('answer', `Q${n + 1}`, ...words), e.cb('initiative', 'progress', 'demo', ...words), e.cb('task', 'title', 'demo.1', ...words), e.cb('note', 'demo.1', ...words, '--as', 'lead')];
+    assert.deepEqual(plain(`SELECT answer FROM questions WHERE id = ${n + 1}`), [{ answer: text }]);
+    assert.deepEqual(plain("SELECT progress FROM initiatives WHERE id = 'demo'"), [{ progress: text }]);
+    assert.deepEqual(plain("SELECT title FROM tasks WHERE id = 'demo.1'"), [{ title: text }]);
+    assert.deepEqual(plain('SELECT text FROM delegate_notes ORDER BY id DESC LIMIT 1'), [{ text }]);
+    assert.doesNotMatch(said.join('\n'), /is now globex/);
+  }
+  // A command that does read the flag takes the old name still, a delegate's and a view with a word before it too.
+  for (const cmd of [['worknote', 'list', '--workspace=acme', '--as', 'lead'], ['worknote', 'list', '--workspace', 'acme', '--as', 'lead'], ['status', '--all', '--workspace=acme'], ['pref', 'show', '--client=acme']]) {
+    const r = e.cbRaw({}, ...cmd);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.out.split('workspace acme is now globex; use the new name.').length, 2, `said once: ${r.out}`);
+  }
+  // Where the command reads the flag too, words after -- are text.
+  e.cb('idea', 'add', '--workspace=acme', '--', '--workspace=acme');
+  assert.deepEqual(plain('SELECT client, title FROM ideas ORDER BY id DESC LIMIT 1'), [{ client: 'globex', title: '--workspace=acme' }]);
+});
+
 test('renamed twice, both old names reach the workspace; renamed back, it is as it was', (t) => {
   const e = acme(t);
   const before = [seatIds(e), files(e)];
