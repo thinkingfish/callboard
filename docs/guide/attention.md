@@ -2,13 +2,15 @@
 id: "attention"
 kind: "workflow"
 requires: ["first-pair"]
-teaches: ["attention", "console", "status", "probe", "release", "park", "park show", "resume", "reopen", "task add", "handoff show", "handoff resolve", "relay show", "relay done", "message", "message send", "message deliver", "message decline", "message list", "ask", "handoff list", "start", "retry", "assign", "digest show", "digest skip", "agents", "briefing show", "pref set", "log", "advisor briefings", "digest", "digest list", "pref show", "advisor status", "writer status", "config show", "resources", "plan show"]
+teaches: ["attention", "console", "status", "probe", "release", "park", "park show", "resume", "reopen", "task add", "handoff show", "handoff resolve", "relay show", "relay done", "message", "message send", "message deliver", "message decline", "message list", "ask", "handoff list", "start", "retry", "assign", "digest show", "digest skip", "agents", "briefing show", "pref set", "log", "advisor briefings", "digest", "digest list", "pref show", "advisor status", "writer status", "config show", "resources", "plan show", "signal dismiss", "cleanup tests", "launch abandon"]
 for: ["operator", "newcomer"]
 ---
 
 # Find the participant who can act
 
 If **[profile]** appears under **Something looks wrong** for a planned or failed role, correct the [binding](accounts.md), then plan and start again.
+
+## Check the tmux session list
 
 A **[tmux]** item under **Something looks wrong** means the tmux server that holds your sessions doesn’t answer Callboard, or can’t be reached while it may still run. Until it answers, Callboard types nothing, and starts or ends no session. It doesn’t take any session for ended, so your agents may still be working. Run the `list-sessions` command the item shows. If it answers, wait for the next watcher pass. The item clears on the first pass in which tmux answers every call. If the command hangs, fails or doesn’t list your sessions, [check the server process](#check-for-an-unreachable-tmux-server). For **[watcher]** and **[lock]** alerts, see [Waiting, steps 6–7](waiting.md#steps).
 
@@ -51,6 +53,27 @@ On the open task, look for **[session-ended]** if another session still runs, or
 
 ## Other alerts
 
+**[signal-rejected]** under **Something looks wrong** means Callboard refused a command. Check who can correct it.
+
+For a queued signal there’s usually no item. Callboard tells the sending author, reviewer or worker why it refused `submit`, `ask`, `done`, `derive`, `message send`, `pr`, `idea propose` or `advisor answer` in a `signal-rejected` handoff. The sender should correct the command and retry it. This needs an open task in an active initiative with delivery on. Launching, running and offline sessions qualify. Delivery can wait for resume. Repeated refusals for the same reason from one participant share a pending notice.
+
+Look for an item when any of the following applies.
+
+- **The sender was told and the same reason came up again.** The repeat appears even if another notice goes out.
+- **No session can be told.** The sender is unknown, external or ended, the task is closed or delivery is off. Ending the session or disabling delivery exposes pending notices. Sent notices stay hidden.
+- **The refusal always comes to you.** This includes a refused `handoff-note` or any signal from an advisor or writer.
+- **A session tried commands it can’t run**, such as a developer command. The item names the commands after two refusals from the same session, or after one if Callboard doesn’t know the session.
+
+Read the reason before asking anyone to retry.
+
+- **The command needs permission.** Check what the session is trying to do. Answer the session or run the command yourself if appropriate.
+- **The sender is still running.** Check whether it has already corrected the problem. If it hasn’t, ask it to fix the cause and retry. For a queued signal from an advisor or writer, tell that session the reason yourself. Callboard sends it no refusal notice.
+- **The sender has ended, is unknown or its task is closed.** Nothing retries the command automatically. If the work still matters, have a current session authorized for that task take it up.
+
+Then clear the item with the displayed `callboard signal dismiss N`. Dismissal doesn’t retry the command.
+
+**[cleanup] for test files** appears when aggregate size reaches the threshold. Check for active runs before using `callboard cleanup tests`. The hour rule applies at cleanup. See [Waiting, step 11](waiting.md#only-for-tasks-on-callboard-itself) for the shared memory count and what gets removed.
+
 A numbered handoff that may have reached the session when tmux stopped answering can show as **[handoff-uncertain]**. Callboard never sends it again by itself. If Callboard confirms receipt, that item clears too. Otherwise, look in the session and choose `--delivered` or `--resend` as in [step 6](#steps).
 
 A **[price]** item under **Something looks wrong** means sessions used a model ID that no price covers and that you haven’t dismissed. Nothing is blocked. Usage counts the tokens but excludes them from estimated cost.
@@ -61,6 +84,21 @@ A **[price]** item under **Something looks wrong** means sessions used a model I
 An old model can appear without new calls. After an upgrade from a version that didn’t track model IDs separately, the watcher’s first usage collection includes previously recorded calls, even from ended sessions. Callboard checks current prices each time you read Attention, so a new built-in price can clear an item.
 
 The console can’t set a price or dismiss this item. From a developer shell, [set the price or dismiss the reminder](usage.md#check-the-model-price). Either action affects all workspaces, even if you listed just one. Dismissal permanently silences only that exact ID. No command undoes it. It leaves estimates unchanged, and you can still set a price later.
+
+### A launch that waits
+
+A launch waits for one of two reasons. Memory or pressure is a **shortage**: nobody chose it. The session limit (`resources.max-sessions`) is a **policy**: you chose how much runs at once. Either way the launch starts by itself once there is room. `callboard status` and the console show the reason, and the place in line under the session limit. Attention has at most one item for a waiting task, labeled with the cause.
+
+| Item | What it means and what to do |
+| --- | --- |
+| **[waiting: memory]**, **[waiting: pressure]** | The machine is short. Close a task the item names as done, change the threshold or start the task now with the command shown. |
+| **[waiting: memory and session limit]** | Both hold the launch. The item gives the figures and commands for each. |
+| **[waiting: you]** | Every session that holds a place under the session limit waits on you, so nothing can free one without you. The item names that work: a question to answer, a PR to merge, a finished task to close or a reviewer to start now because its author holds the last place. |
+| **[waiting: session limit]** | A lead started the task and can free a place by closing a finished one. The lead gets this item. You see it only if the lead goes quiet. |
+
+An ordinary wait on the session limit is never an item. If a lead with the `ready` grant started the task, shortages go to that lead too, and return to you after `delegate-stale` without an update. That time counts from when the shortage began, not from when the launch began to wait. **[waiting: you]** is always yours.
+
+A prompt for a session that is still waiting to start is not listed as **[handoff-blocked]**. Callboard sends it once the session starts.
 
 ## Steps
 
@@ -74,8 +112,10 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    - **connection lost** dims the display. Wait for reconnection. If the token changed or reconnection fails, open the URL printed by `callboard console`.
    - **page outdated** means you need to reload.
-   - **board 45s old**, or another age, first appears when the displayed board is more than 30 seconds old, counted from when Callboard began building it. If builds are slow, the warning can stay after a younger board arrives. You don’t need to act on the age warning. Your actions still go through.
+   - **board 45s old**, or another age, first appears when the displayed board is more than 30 seconds old, counted from when Callboard began building it. A slow build alone doesn’t trigger the notice. Once it appears, it can stay while builds are slow, even on a younger board such as `board 22s old`. The page updates automatically. If the age keeps growing, open **Health**.
    - **no new board** means a build of the board failed. **worker stopped** means the console’s own board builder stopped. Either warning can appear on a young board. Callboard retries the build or restarts the builder automatically.
+
+   With a board age or build warning, you can still send actions. Check the command result before repeating one.
 
    **Match the heading to the command.** In `callboard status`, a task heading pairs the task ID with its PR if Callboard has recorded one. For example, **harvest.1 · #198 draft** identifies task `harvest.1` and draft PR #198. A merged PR says `merged`, one closed without merging says `closed`, and **#198** alone means the PR is open and ready for review.
 
@@ -85,7 +125,7 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    For **[launch-failed]**, look in the item text for the launch number. The heading omits it because `callboard retry harvest.1.author` uses the participant ID. For **[launch-unconfirmed]** or **[launch-ambiguous]**, the heading includes **L12** if the action names `callboard launch abandon L12`. Use the suggested attach command to inspect the session. Don’t abandon or retry until you’ve verified that no agent is still working in that worktree. A retry could start a second one. [Waiting, step 4](waiting.md#steps) gives the checks in order.
 
-   Clicking the PR opens only GitHub. To open the task, type `:e #198`. It searches open tasks here. If repositories share that number, use the suggested task ID. For an open question, `:e Q306` opens its task or, without an open task, selects its Attention or Delegated item. An exact workstream or repository name wins over either shortcut.
+   Clicking the PR opens only GitHub. To open the task, type `:e #198`. It searches open tasks here. If repositories share that number, use the suggested task ID, for example `:e harvest.1` as shown at the bottom. The suggestions omit repository names. Check the **repo** row in each task. For an open question, `:e Q306` opens its task or, without an open task, selects its Attention or Delegated item. An exact workstream or repository name wins over either shortcut.
 
    In Workstreams, the counts after **open** in an initiative’s title add up to that number. A running task can be waiting on you. Parked, converged, finished and no-go tasks count separately while open. Closed tasks are outside the total.
 
@@ -102,6 +142,8 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
    For **[stopped]**, [inspect the last reply](waiting.md) (step 2) before typing.
 3. **Delivery** means the watcher types prompts into sessions. New initiatives have it on by default. With delivery off, a **[relay]** under **Housekeeping** needs a manual paste. Run `callboard relay show harvest.1`. Paste its prompt into the named session and then run the exact `callboard relay done harvest.1 TRIGGER` command it prints. A **[message]** never needs a paste. Even with delivery off, Callboard types the approved message once the session is idle and ready, then tells the sender the outcome. Pasting it yourself would send it twice.
 4. An unsent draft in an attached or detached session can hold delivery. Return to the terminal and clear or submit it. A narrow window holds it too. Under 40 columns, or when the harness cuts its working line short, Callboard can’t tell whether the session is busy. Widen the attached terminal or detach it.
+
+   After refresh, Agents may show **running** while task status says `running/unknown`. Without confirmed idle, idle and stopped alerts can’t fire. Delivery waits, `say` can refuse before typing with a narrow-window warning and ordinary close can refuse. A normal park can leave the session running, logging `park-busy` if there’s no known working turn. After widening or detaching, check again. Wait for idle and an empty input box before `say`.
 
    **If the console reports HTTP 504 while typing**, read the error. “its screen cannot be shown” means Callboard couldn’t read the session. On a send request, that check failed before typing. A screen refresh can show the same error and tells you nothing about an earlier send. Try again once tmux answers unless an earlier send of the same prompt is still uncertain.
 
@@ -153,9 +195,13 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    Attention omits the prompt waiting behind H7. If H7 shows **[handoff-blocked]** because the session is still planned or its launch failed, follow the launch checks below. For **[typed]**, see step 4. If `callboard status` shows the author as `running/working`, wait for the turn to finish.
 
-   **Check the launch** in `callboard status harvest.1`. If tmux didn’t answer a launch request from `start`, `retry` or `resume`, the launch stays requested and blocks a duplicate until the watcher finds the session or records failure. Wait for that result.
+   **Check the launch** in `callboard status harvest.1`. Before a launch is recorded, even a forced start or retry can queue. For “no answer to go by from tmux” on the **Waiting** line in `callboard resources`, [check the server](#check-the-tmux-session-list). Unparked status says “starts by itself once tmux answers”. Let the watcher recheck eligibility and resources. This wait alone indicates no memory pressure and sheds no standby advisors. A matching live session or a block such as a missing profile or unsupported switch clears the wait so others can proceed. Check status again and resolve any block.
+
+   If tmux didn’t answer a launch request from `start`, `retry` or `resume`, the launch stays requested and blocks a duplicate until the watcher finds the session or records failure. Wait for that result.
 
    - If the launch failed, fix the cause and run `callboard retry harvest.1.author`, even if `resume` started it. A lead needs the `ready` grant and can retry only its own failed launch. Include `--as orchard-lead` when acting as that lead.
+
+   - If retry finds the previous launch ID still live, inspect that session. For a confirmed launch with stale offline status, wait for the watcher to catch up. For a failed launch, the suggested `callboard launch abandon L12` can interrupt real work. Use it only if you intend to end that session, then retry.
    - If the role is still planned with no launch, check the **Waiting** lines in `callboard resources --workspace orchard`. The watcher starts queued launches. If the author isn’t queued, run `callboard start harvest.1 --role author`. A lead can start only a **[ready]** task covered by its grant and runs `callboard start harvest.1 --role author --as orchard-lead`.
 
    A timeout can also stop `callboard cleanup session` with a plain error and leave the cleanup finding in place. A command can still take effect after a timeout. Check the session again once tmux answers before repeating cleanup.
@@ -188,7 +234,9 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    **If the closed task’s PR merged**, add a new task for the changes with `callboard task add`, as in [First pair](first-pair.md#steps) step 1. If you reopen the merged task anyway, it stays open until you run `callboard close harvest.1`. The watcher doesn’t close it again.
 
-9. Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. All three open only items still in Attention. Opening as developer records a read and clears the item. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
+9. **If you see [advisor]**, the advisor disagrees, or found something in the PR’s text, and you approved before you read it. Press `a`, then Enter, to open the briefing pane, or run the command it gives, such as `callboard briefing show harvest.1 B12`. Reading it clears the item. To act on it, tell the author, or ask the advisor beside it. See [Advisor](advisor.md).
+
+   Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. All three open only items still in Attention. Opening as developer records a read and clears the item. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
 
    **Recover a skipped digest.** Run `callboard digest list --workspace orchard`. Match the day to the digest ID in the history, newest first, with each entry marked `read`, `skipped` or `unread`. A day with no digest has no entry. When you run `callboard digest show D1` as developer, Callboard records your read and the list marks D1 `read`. Bare `callboard digest` shows the newest. The `--workspace` filter is optional for both `digest list` and `digest`. See [Writer](writer.md) step 6 to answer for several docs tasks together.
 
@@ -198,22 +246,22 @@ The console can’t set a price or dismiss this item. From a developer shell, [s
 
    Each task appears once, with its PR and briefing summary when available, including what the briefing left for you. A merge discovered late can appear next time even if the task is still open. Drift appears again when its ending revision or the writer input’s state changes. Moving between `working` and `waiting` alone doesn’t count as a change.
 
-   **Look for “Left for your judgment”** in the console or `callboard digest show D1`. The task summary is the briefing’s TL;DR, or a docs task’s Summary. The digest counts briefings with Action Items, so both kinds below count as one briefing. Bold headings in the briefing become plain list labels under the task.
+   **Look for “Left for your judgment”** in the console or `callboard digest show D1`. The task summary is the **TL;DR** of the PR text you approved. What the advisor said stands under the task, and the digest counts each briefing that said something:
 
    ```text
    Left for your judgment:
      harvest.1:
-       - Review judgment calls:
-         - Decide whether three retries are enough.
-       - Double-check risks:
-         - Check the retry budget under load.
+       - Where the advisor disagrees:
+         - Three retries are too few for a cold start.
+       - The bigger picture:
+         - harvest.4 raises the same limit.
    ```
 
-   A single line stays beside the task name. “None” adds nothing. For older briefings the summary uses up to 400 characters of the first paragraph of **What changed, as behavior** or **What the docs now say, and for whom**. Unsettled questions take the place of Action Items.
+   A single line stays beside the task name. A briefing with nothing to add adds nothing here. For briefings written while they had more sections, the summary is their **TL;DR** or **Summary**, and their **Action Items** stand under the task. The first ones give the opening paragraph of **What changed, as behavior** or **What the docs now say, and for whom**, and their unsettled questions.
 
-   **If the PR comment differs**, the digest summarizes the latest briefing the advisor wrote. Its link opens the latest briefing Callboard posted. Suppose your PR-body approval showed round 1 and round 2 converged later. The digest can summarize round 2 while the link opens round 1. Callboard posts round 2 only if you approve a newer body that shows it. The difference alone doesn’t mean posting failed. While the task is open, check the latest briefing’s status with [`callboard briefing show harvest.1`](advisor.md).
+   **If the PR comment differs**, the digest gives the latest briefing the advisor wrote. Its link opens the latest one Callboard posted. Callboard posts only the one [your approval named](publication.md#which-briefing-reaches-the-pr). While the task is open, check the latest briefing’s status with [`callboard briefing show harvest.1`](advisor.md).
 
-   **After the task closes**, Callboard deletes the briefing text. Run `callboard advisor briefings --workspace orchard` and find the task and round. Each written briefing still has an **On PR** entry. **posted** means the comment appeared on the PR. **kept here** means the briefing won’t be posted. **not posted** means Callboard hadn’t confirmed a post when the task closed. The post failed or was still waiting. Callboard won’t retry after close. Check the PR itself if you need to verify whether the comment arrived. A dash means Callboard didn’t open a PR for the task.
+   **After the task closes**, Callboard deletes the briefing text. A disagreement you hadn’t read stays until a day after you read it. Run `callboard advisor briefings --workspace orchard` and find the task and round. Each written briefing still has an **On PR** entry. **posted** means the comment appeared on the PR. **kept here** means the briefing won’t be posted. **not posted** means Callboard hadn’t confirmed a post when the task closed. The post failed or was still waiting. Callboard won’t retry after close. Check the PR itself if you need to verify whether the comment arrived. A dash means Callboard didn’t open a PR for the task.
 10. For a slow console action, distinguish the command result from the board refresh. A successful rename followed by a 503 fetching the board calls for a refresh.
 11. **While an answer or approval is sending**, the text boxes and **undo my edits** lock. Esc leaves a focused text box first. Outside it, Esc closes the dialog while the page follows the send. Look for **sending** on the question and press `a` to reopen it. **Cancel** requests cancellation, which can arrive after execution.
 
@@ -280,3 +328,5 @@ Heading evidence · [callboard@b1e70c9:src/view.ts:236](https://github.com/think
 Notice evidence · [callboard@b1e70c9:src/console.html:5778](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L5778) · [callboard@b1e70c9:src/console.html:5809](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L5809) · [callboard@b1e70c9:src/console.html:5835](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L5835) · [callboard@b1e70c9:src/console.html:5847](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L5847) · [callboard@b1e70c9:src/console.html:5555](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L5555) · [callboard@b1e70c9:src/console.html:5655](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L5655) · [callboard@b1e70c9:test/console-page.test.ts:1279](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/console-page.test.ts#L1279) · [callboard@b1e70c9:test/console-page.test.ts:1335](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/console-page.test.ts#L1335) · [callboard@b1e70c9:test/console-page.test.ts:4096](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/console-page.test.ts#L4096)
 
 Console evidence · [callboard@b1e70c9:src/console.html:2645](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L2645) · [callboard@b1e70c9:src/console.html:2653](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L2653) · [callboard@b1e70c9:test/console-page.test.ts:3314](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/test/console-page.test.ts#L3314) · [callboard@b1e70c9:src/board.ts:671](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/board.ts#L671) · [callboard@b1e70c9:src/core/boardage.ts:1](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/boardage.ts#L1) · [callboard@b1e70c9:src/core/boardage.ts:58](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/boardage.ts#L58) · [callboard@b1e70c9:src/console.html:6188](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L6188)
+
+Source evidence · [callboard@b1e70c9:src/console.html:672](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L672) · [callboard@b1e70c9:src/rejected.ts:80](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/rejected.ts#L80) · [callboard@b1e70c9:src/rejected.ts:106](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/rejected.ts#L106) · [callboard@b1e70c9:src/cli.ts:4416](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/cli.ts#L4416) · [callboard@b1e70c9:src/adapters/tmux.ts:608](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/adapters/tmux.ts#L608) · [callboard@b1e70c9:src/engine.ts:1298](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/engine.ts#L1298) · [callboard@b1e70c9:src/park.ts:312](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/park.ts#L312) · [callboard@b1e70c9:src/launch.ts:663](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/launch.ts#L663) · [callboard@b1e70c9:src/launch.ts:936](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/launch.ts#L936) · [callboard@b1e70c9:src/view.ts:166](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/view.ts#L166) · [callboard@b1e70c9:src/gate.ts:187](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/gate.ts#L187) · [callboard@b1e70c9:src/core/prompts.ts:577](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/prompts.ts#L577) · [callboard@b1e70c9:src/launch.ts:678](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/launch.ts#L678) · [callboard@b1e70c9:src/launch.ts:706](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/launch.ts#L706) · [callboard@b1e70c9:src/core/boardage.ts:46](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/core/boardage.ts#L46) · [callboard@b1e70c9:src/engine.ts:207](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/engine.ts#L207) · [callboard@b1e70c9:src/engine.ts:219](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/engine.ts#L219) · [callboard@b1e70c9:src/console.html:583](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L583) · [callboard@b1e70c9:src/console.html:2642](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L2642) · [callboard@b1e70c9:src/console.html:3147](https://github.com/thinkingfish/callboard/blob/b1e70c9784f20e801af9f5ffadf6baac7d000b0f/src/console.html#L3147)

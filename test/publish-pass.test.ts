@@ -43,8 +43,8 @@ function world(t: TestContext, o: { approved: boolean }): World {
   const opens: World['opens'] = [];
   // The child of an open writes nothing here: it only shows what it was told.
   useAnswers((c) => {
-    assert.match(c.args[0] ?? '', /ghwrite\.ts$/);
-    opens.push(JSON.parse(readFileSync(join(c.args[1]!, 'spec.json'), 'utf8')) as WriteSpec & { kind: 'open' });
+    assert.match(c.args.at(-2) ?? '', /ghwrite\.ts$/);
+    opens.push(JSON.parse(readFileSync(join(c.args.at(-1)!, 'spec.json'), 'utf8')) as WriteSpec & { kind: 'open' });
     return { status: 1, out: '', err: 'not here' };
   });
   t.after(() => {

@@ -19,10 +19,10 @@ import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComin
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
-import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, watchCommand, watcherHealth, watcherLine } from './gate.ts';
+import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, waitingStage, watchCommand, watcherHealth, watcherLine } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
-import { notStartedLines } from './queue.ts';
+import { nextInQueue, notStartedLines, queueLine, queueOf, standOf, type QueueStand } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
 import { questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
@@ -39,7 +39,8 @@ import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, briefingLine, depthLine, forDocsLine, latestBriefing, questionsOf } from './advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
+import { offeredBriefing, saysNothing } from './briefingpost.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 import { digestView, type DigestView } from './digest.ts';
@@ -55,8 +56,12 @@ export interface StreamView {
   progress: string;
   delivery: boolean;
   scope: string[];
-  /** Open task IDs, oldest first. */
+  /** Open task IDs in the order they are shown: work under way, then the queue; a stack's top first. */
   tasks: string[];
+  /** The same tasks as status draws them: each stack, or task that stands alone, top first. */
+  groups: string[][];
+  /** What status prints after "Queue": how many places, and the next to start; null when nothing is queued. */
+  queue: string | null;
   /** What its open tasks are doing: how many of each (countWord), in COUNT_WORDS' order, none of them zero. They add up to tasks. */
   counts: [string, number][];
   /** How many of its tasks are closed. */
@@ -184,6 +189,10 @@ export interface TaskView {
   /** Who moves next: author, reviewer, worker, you, converged, finished, no-go, or nobody. */
   who: string;
   state: TaskState;
+  /** What it does, in the word its workstream's title line counts it under (countWord). */
+  word: string;
+  /** Its place in the queue, its stack, and what else it depends on, as status prints them. */
+  queue: QueueStand;
   sessions: SessionView[];
   thread: ThreadRow[];
   /** A docs task's lines as status prints them (readers, tracked repositories or what it was checked against, skills), as [key, text]. */
@@ -218,8 +227,16 @@ export interface BriefingView {
   written: string;
   read: boolean;
   advisor: string | null;
-  /** The depth the advisor chose, against the developer's default; null before it is written. */
-  depth: string | null;
+  /** Written with nothing to add: the approval says so in its line, and shows no box. */
+  nothing: boolean;
+  /** Whether an approval of the PR's text may name it now, to go on the PR as a comment. */
+  offered: boolean;
+  /** What its look at the PR's text found, beside it: K<n>, the findings' Markdown, and whether the developer read them; null with none. */
+  look: { id: number; question: number; findings: string; read: boolean } | null;
+  /** Whether the developer may ask for one now: none came, or a later round converged since. */
+  askable: boolean;
+  /** Earlier briefings and findings that wait for the developer's read: each one's ref (B<n>, K<n>), a title, and its Markdown. */
+  unread: { ref: string; title: string; text: string }[];
   /** What becomes of its note for the docs when the task closes; null before it is written. */
   forDocs: string | null;
 }
@@ -240,7 +257,7 @@ export interface ConsultView {
   askedAuthor: number;
 }
 
-/** The advisor's check of a PR body the developer edited and approved. */
+/** The advisor's check of a PR body the developer edited and approved: a look at the author's text, for which nothing waits, is none of these. */
 export interface CheckView {
   id: number;
   status: CheckRow['status'];
@@ -274,6 +291,8 @@ export interface QuestionView {
   doc: { path: string; source: string | null; text: string } | null;
   /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
   pr: ReturnType<typeof questionPr>;
+  /** For a pr-body question, where the advisor stands on the change (advisorLine); null when it has not been asked. */
+  advisor?: string | null;
   /** How to reach the asker's session in a terminal (attachOf). */
   attach: AttachView;
   /** The delegate that asked a question naming no task (callboard ask --as A); null for a task's question. */
@@ -669,25 +688,26 @@ function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
 const COUNT_WORDS = ['running', 'queued', 'planned', 'ready', 'held', 'parked', 'converged', 'finished', 'no-go', 'unreadable'];
 
 /**
- * The word an open task counts under, that of its stage where it has one:
+ * The word an open task counts under. notStarted is notStartedLines' word:
  * queued and planned while it waits for another task, ready once it waits for
  * none, held while the developer holds it back; parked, converged, finished,
  * and no-go as its state says; and running for every other task that has
  * started, whoever has the turn, the developer included.
  */
-export function countWord(t: Pick<TaskView, 'state' | 'stage' | 'start'>): string {
-  if (t.state === 'parked') return 'parked';
-  if (t.start !== null) return /, (held|ready)\b/.exec(t.stage)?.[1] ?? (t.stage.startsWith('planned') ? 'planned' : 'queued');
-  if (t.state === 'error') return 'unreadable';
-  return COUNT_WORDS.includes(t.state) ? t.state : 'running';
+function countWord(state: TaskState, notStarted: string | undefined): string {
+  if (state === 'parked') return 'parked';
+  if (notStarted) return notStarted;
+  if (state === 'error') return 'unreadable';
+  return COUNT_WORDS.includes(state) ? state : 'running';
 }
 
 function countsOf(tasks: TaskView[]): StreamView['counts'] {
-  const words = tasks.map(countWord);
+  const words = tasks.map((t) => t.word);
   return COUNT_WORDS.map((w): [string, number] => [w, words.filter((x) => x === w).length]).filter(([, n]) => n > 0);
 }
 
-function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {
+/** A task's view, without its place in the queue, which the whole queue decides. */
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): Omit<TaskView, 'queue'> {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
@@ -697,7 +717,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     template: templateOf(t, parts), derivedFrom: t.derived_from, delegates: delegateLines(c.db, t.id),
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
     pr: prOf(c, t),
-    briefing: briefingView(c, t.id),
+    briefing: briefingView(c, t.id, null),
     advisor: advisorHold(c.db, t.id),
     parked: parkedView(c, t),
   };
@@ -707,20 +727,25 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   } catch (e) {
     const error = `cannot read thread: ${(e as Error).message.split('\n')[0]}`;
     return {
-      ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', error,
+      ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', word: 'unreadable', error,
       sessions: parts.map((p) => sessionView(c, p, null, questions, pending, procs)), thread: [], docs: [],
     };
   }
   const mine = items.filter((i) => i.task === t.id);
   const waits = notStartedLines(c.db, t.id, snap.prediction, client);
-  return {
-    ...base,
-    bridge: snap.bridge,
-    stage: waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo),
-    next: describePrediction(snap.prediction),
+  const held = waitingStage(c.db, t);
+  const shown = {
+    stage: waits?.stage ?? held ?? stage(snap.rounds, snap.prediction, snap.solo),
     start: waits?.start ?? null,
+    state: base.parked && !ended(snap.prediction) ? 'parked' as const : taskState(snap.prediction, false, mine, !!held || waiting.some((w) => w.task === t.id)),
+  };
+  return {
+    ...base, ...shown,
+    word: countWord(shown.state, waits?.word),
+    briefing: briefingView(c, t.id, snap.converged?.round.n ?? null),
+    bridge: snap.bridge,
+    next: describePrediction(snap.prediction),
     who: whoNext(snap.prediction),
-    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine, waiting.some((w) => w.task === t.id)),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending, procs)),
     thread: threadRows(c, t, snap.rounds),
     docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
@@ -736,19 +761,23 @@ function parkedView(c: Ctx, t: TaskRow): TaskView['parked'] {
   return line ? { line, notes: parkNotes(c.db, t).map(({ p, note }) => ({ who: p.agent_name, at: note.at, text: note.text })) } : null;
 }
 
-function briefingView(c: Ctx, taskId: string): BriefingView | null {
+/** The task's briefing. round: the latest converged round, as briefing ask takes it; null for none, or a thread that cannot be read. */
+function briefingView(c: Ctx, taskId: string, round: number | null): BriefingView | null {
   const b = latestBriefing(c.db, taskId);
   if (!b) return null;
   const qs = questionsOf(c.db, b.id);
   const advisor = b.advisor ? q.participant(c.db, b.advisor) : undefined;
-  const task = q.task(c.db, taskId);
+  const look = taskLook(c.db, taskId);
   return {
     id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
     text: b.status === 'written' && !b.deleted_at && b.text !== null ? shownText(b.text, b.depth, taskId) : null,
     questions: qs.length,
     bySection: bySectionOf(qs.map((a) => a.section)),
     written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
-    depth: b.status === 'written' && b.depth && task ? depthLine(c.db, task, b.depth) : null,
+    nothing: b.status === 'written' && saysNothing(b), offered: offeredBriefing(c.db, taskId)?.id === b.id,
+    look: look?.status === 'findings' && look.findings ? { id: look.id, question: look.question_id, findings: look.findings, read: !!look.read_at } : null,
+    askable: round !== null && (b.round < round || b.status === 'failed' || b.status === 'off'),
+    unread: unreadBeside(c.db, taskId, [`B${b.id}`, look ? `K${look.id}` : '']),
     forDocs: b.status === 'written' && (b.docs_note || b.docs_none) ? forDocsLine(b) : null,
   };
 }
@@ -766,7 +795,7 @@ function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
   }
   const checks: Record<string, CheckView> = {};
   for (const k of all<CheckRow>(c.db, `SELECT k.* FROM advisor_checks k JOIN questions x ON x.id = k.question_id
-    WHERE x.status = 'open' AND k.id = (SELECT MAX(id) FROM advisor_checks WHERE question_id = k.question_id)`)) {
+    WHERE x.status = 'open' AND k.id = (SELECT MAX(id) FROM advisor_checks WHERE question_id = k.question_id AND purpose = 'edit')`)) {
     if (client && k.client !== client) continue;
     checks[`Q${k.question_id}`] = {
       id: k.id, status: k.status, reason: k.reason, findings: k.findings, items: k.findings ? parseFindings(k.findings).findings : [],
@@ -784,7 +813,7 @@ function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
  * show the shell command for anything it does not run (attaching, relaying,
  * accepting a derived task).
  */
-export function consoleAct(i: AttentionItem): ConsoleAct {
+export function consoleAct(i: AttentionItem, closed = false): ConsoleAct {
   const k = i.key.split(':');
   switch (i.kind) {
     case 'decision':
@@ -793,6 +822,9 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
       return { command: `release ${k[1]}`, run: null };
     case 'message':
       return { command: `message deliver ${k[1]}`, run: null };
+    // What the advisor said after your approval: its pane, while the task is on the board; a closed task's is read in the terminal.
+    case 'advisor':
+      return closed ? { command: null, run: i.action } : { command: `briefing ${i.task}`, run: null };
     case 'converged':
     case 'finished':
     case 'no-go':
@@ -806,9 +838,6 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
     case 'close-left':
     case 'merged':
       return { command: `close ${i.task}`, run: null };
-    case 'waiting: memory':
-      // waiting:<task>.<role>:<since>
-      return { command: `start ${i.task} --role ${k[1]!.slice(i.task.length + 1)} --force`, run: null };
     case 'hold-no-verdict':
       return { command: `verdict ${i.task} ${k[2]} `, run: null };
     case 'hold-round-cap':
@@ -821,8 +850,11 @@ export function consoleAct(i: AttentionItem): ConsoleAct {
     case 'behavior-change':
     case 'skills':
       return { command: `verdict ${i.task} ${i.kind} `, run: null };
-    default:
-      return { command: null, run: i.action };
+    default: {
+      // A launch short of memory: start it now. One on the session limit: close what is done, the first command it offers.
+      const now = i.kind.startsWith('waiting: ') ? /callboard (start \S+(?: --role \w+)? --force)/.exec(i.action)?.[1] ?? /callboard (close [^;]+)/.exec(i.action)?.[1] : undefined;
+      return now ? { command: now, run: null } : { command: null, run: i.action };
+    }
   }
 }
 
@@ -844,7 +876,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }
@@ -907,7 +939,7 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, 
     const question = questionView(c, i);
     const report = itemReport(c, i);
     return {
-      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i), ref: itemRef(i), question, report,
+      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i, i.kind === 'advisor' && !!q.task(c.db, i.task)?.closed_at), ref: itemRef(i), question, report,
       digest,
       attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
       notes: isHeld(i) && i.task !== '-'
@@ -1237,7 +1269,17 @@ function build(c: Ctx, o: BoardOpts): Board {
   const waiting = waitingViews(c, quiet.waiting);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.
-  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting));
+  const bare = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting));
+  const byId = new Map(bare.map((t) => [t.id, t]));
+  const queues = new Map(inis.map((i) => {
+    const iq = queueOf(c, i.id);
+    // Each task's word says already whether it is ready, so git is not asked again.
+    return [i.id, { iq, next: nextInQueue(c.db, iq, (id) => byId.get(id)!.word === 'ready') }];
+  }));
+  const draft = bare.map((t) => {
+    const { iq, next } = queues.get(t.initiative)!;
+    return { ...t, queue: standOf(c.db, iq, t.id, next, o.client) };
+  });
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
@@ -1251,12 +1293,14 @@ function build(c: Ctx, o: BoardOpts): Board {
     waitingAfter: waitingAfterMinutes(c.db),
     streams: inis.map((i) => {
       const all = q.tasksOf(c.db, i.id);
-      const open = all.filter((t) => !t.closed_at).map((t) => t.id);
+      const { iq, next } = queues.get(i.id)!;
+      const groups = iq.groups.map((g) => [...g.tasks].reverse());
+      const open = groups.flat();
       const ids = new Set(all.map((t) => t.id));
       const last = [i.created_at, ...all.flatMap((t) => [t.created_at, t.closed_at ?? ''])].reduce((a, b) => (b > a ? b : a), '');
       return {
         id: i.id, name: i.name, client: i.client, goal: i.goal, progress: i.progress, delivery: i.delivery === 1, scope: scopeOf(c.db, i.id),
-        tasks: open, counts: countsOf(tasks.filter((t) => t.initiative === i.id)), closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
+        tasks: open, groups, queue: queueLine(c.db, iq, next), counts: countsOf(tasks.filter((t) => t.initiative === i.id)), closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
         quiet: !open.length && !items.some((x) => ids.has(x.task)),
       };
     }),

@@ -1,6 +1,6 @@
 // Recorded checks: `callboard check` runs the repository's check command in a
-// checkout and records the run by commit, so a reviewer of that commit need
-// not run the full suite again.
+// checkout and records the run by commit: the author's evidence, which the
+// reviewer of that commit judges in place of running tests.
 //
 // Each run is a JSON record beside its log, under the repository's common git
 // directory (<common>/callboard-checks/<commit>/), where every worktree of
@@ -8,8 +8,7 @@
 // composing the review request. A lane binds that directory read-write
 // (src/lanes.ts), and a launch outside a lane names it as writable to the
 // harness's own sandbox (checksDirFor, src/launch.ts). The records are what
-// an agent's session wrote, as a submission is: the reviewer is told to rerun
-// the suite when it doubts one.
+// an agent's session wrote, as a submission is.
 //
 // Sessions can write the directory, so nothing in it is trusted: Callboard
 // opens only real directories and regular files with the names it gives
@@ -24,8 +23,9 @@ import { closeSync, constants, createWriteStream, fstatSync, lstatSync, mkdirSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { nowIso, nowMs } from './clock.ts';
-import { asPartial, NO_CHECK_COMMAND, checkEntryOf, standingFor, type CheckEntry, type CheckRecord, type CheckStanding, type PartialRun } from './core/check.ts';
-import { asCoverageMap, type CoverageMap, type Need } from './core/scope.ts';
+import { asPartial, NO_CHECK_COMMAND, checkEntryOf, standingFor, type CheckEntry, type CheckRecord, type CheckStanding, type PartialRun, wasStopped } from './core/check.ts';
+import type { CiPass } from './core/ci.ts';
+import { asCoverageMap, type CoverageMap, covers, type Need } from './core/scope.ts';
 
 export const CHECKS_DIR = 'callboard-checks';
 
@@ -64,7 +64,7 @@ function realDir(p: string): boolean {
  * following a link and without blocking, so a FIFO or a device returns null
  * at once instead of stalling the reader.
  */
-function readRegular(p: string, max: number): string | null {
+export function readRegular(p: string, max: number): string | null {
   let fd: number;
   try {
     fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -107,7 +107,7 @@ export function commonGitDir(cwd: string): string | null {
  * resolving p again. Null when p is not a real directory (a link, a file, or
  * absent).
  */
-function inDir<T>(p: string, fn: (at: string) => T): T | null {
+export function inDir<T>(p: string, fn: (at: string) => T): T | null {
   let fd: number;
   try {
     fd = openSync(p, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -172,12 +172,16 @@ const PARTIAL_PASS = 'partial';
 
 /** The same for the pass of a run that left out unit and CLI files its change cannot break: a Callboard from before such runs would count it for a change that needs them. */
 const NARROW_PASS = 'narrow';
+
+/** The same for the pass of a run that leaves the rest to CI: a Callboard from before would spare a merge the wait for CI on it, whatever changed. */
+const TO_CI_PASS = 'rest-to-ci';
+const toCi = (r: { scope?: Need }) => r.scope?.kind === 'quick' && r.scope.ci === true;
 const leftOf = (r: { scope?: Need }) => (r.scope?.kind === 'quick' ? r.scope.left : undefined);
 
 /** A run as its record file holds it. */
 function encoded(r: CheckRecord): object {
   if (r.result !== 'pass') return r;
-  return r.partial ? { ...r, result: PARTIAL_PASS } : leftOf(r) ? { ...r, result: NARROW_PASS } : r;
+  return r.partial ? { ...r, result: PARTIAL_PASS } : toCi(r) ? { ...r, result: TO_CI_PASS } : leftOf(r) ? { ...r, result: NARROW_PASS } : r;
 }
 
 /** A record file's run, its fields still unchecked. One that says anything of being partial is: never read as a whole run. */
@@ -185,6 +189,9 @@ function decoded(j: unknown): CheckRecord {
   const r = j as Omit<CheckRecord, 'result'> & { result: string };
   // What it left out decides what it covers: a record that does not say it in a list is no record (its result stays unread).
   if (leftOf(r) !== undefined && !isPaths(leftOf(r))) return { ...r, result: 'unreadable' } as unknown as CheckRecord;
+  // A run that was stopped says nothing of the commit, nor does one recorded as failed before runs were told apart: its result stays unread.
+  if (r.result === 'fail' && wasStopped(r as { exit: number | null; signal: string | null })) return { ...r, result: 'stopped' } as CheckRecord;
+  if (r.result === TO_CI_PASS && r.partial === undefined && toCi(r)) return { ...r, result: 'pass' } as CheckRecord;
   if (r.result === NARROW_PASS && r.partial === undefined && leftOf(r)) return { ...r, result: 'pass' } as CheckRecord;
   if (r.result !== PARTIAL_PASS && r.partial === undefined) return r as CheckRecord;
   return { ...r, result: r.result === PARTIAL_PASS ? 'pass' : r.result, partial: asPartial(r.partial) } as CheckRecord;
@@ -208,6 +215,8 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
         const r = decoded(JSON.parse(text));
         // Only a record of this commit, with the fields a reader relies on.
         if (r.commit !== commit || typeof r.clean !== 'boolean' || (r.result !== 'pass' && r.result !== 'fail') || typeof r.started_at !== 'string' || typeof r.command !== 'string') continue;
+        // What names no commit is no start of a pick.
+        if (r.from !== undefined && !(typeof r.from === 'string' && COMMIT_NAME.test(r.from))) delete r.from;
         out.push(r);
       } catch {
         /* not a record */
@@ -215,6 +224,49 @@ export function readChecks(common: string, commit: string): CheckRecord[] {
     }
     return out;
   }) ?? []) ?? [];
+}
+
+/** The tasks whose full check CI runs (check.full), for callboard check and submit, which run where Callboard's database cannot be read. */
+const CI_TASKS = 'ci-tasks.json';
+const CI_TASKS_MAX = 256 * 1024;
+
+/** Each such task by ID, with the commit CI last passed on in full. */
+export type CiTasks = Record<string, { passed: CiPass | null }>;
+
+/**
+ * The tasks a pass last listed (writeCiTasks). A session can write the file,
+ * so what it says decides only what callboard check runs and how submit words
+ * it: whether CI decides a merge, or opens the PR body's question, is read
+ * from the database.
+ */
+export function readCiTasks(common: string): CiTasks {
+  const text = inDir(join(common, CHECKS_DIR), (dir) => readRegular(join(dir, CI_TASKS), CI_TASKS_MAX));
+  if (!text) return {};
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  const passOf = (v: unknown): CiPass | null => {
+    const p = v as Partial<CiPass> | null;
+    return typeof p?.head === 'string' && COMMIT_NAME.test(p.head) && typeof p.base === 'string' && COMMIT_NAME.test(p.base) && typeof p.run === 'string' && /^\d+$/.test(p.run)
+      ? { head: p.head, base: p.base, run: p.run } : null;
+  };
+  return Object.fromEntries(Object.entries((j ?? {}) as Record<string, unknown>).filter(([, v]) => v !== null && typeof v === 'object').map(([id, v]) => [id, { passed: passOf((v as { passed?: unknown }).passed) }]));
+}
+
+/** Lists the tasks, replacing the list; none leaves no file. The directory is made for the first. */
+export function writeCiTasks(common: string, tasks: CiTasks): void {
+  const root = join(common, CHECKS_DIR);
+  if (Object.keys(tasks).length) mkdirSync(root, { recursive: true });
+  inDir(root, (dir) => {
+    if (!Object.keys(tasks).length) return rmSync(join(dir, CI_TASKS), { force: true });
+    const tmp = join(dir, `.${CI_TASKS}.${process.pid}.tmp`);
+    rmSync(tmp, { force: true });
+    writeFileSync(tmp, `${JSON.stringify(tasks)}\n`, { flag: 'wx' });
+    renameSync(tmp, join(dir, CI_TASKS));
+  });
 }
 
 /** Every recorded run in the repository whose common git directory is given, of any commit. */
@@ -355,9 +407,16 @@ export interface CheckRun {
    * the runner gets as CALLBOARD_CHECK_BASE so it measures the same scope.
    * left is the unit and CLI files the scope leaves out; the record holds
    * those the runner says it left out (CALLBOARD_CHECK_LEFT), as one that
-   * says nothing ran them all.
+   * says nothing ran them all. ci: the change needs the full check, which
+   * CI runs, and e2e is what the author named.
+   *
+   * picks, where the command picks its own files (ScopeDecl's picks): what
+   * the change needs, which leaves nothing to CI when the pick covers it.
+   * The record then holds the end-to-end files the runner says it ran and
+   * the commit it picked from (CALLBOARD_CHECK_PICK). named is every file
+   * the author named, unit and CLI files too.
    */
-  quick?: { command: string; e2e: string[]; left?: string[]; base: string; baseRef: string };
+  quick?: { command: string; e2e: string[]; left?: string[]; ci?: true; picks?: Need; named?: string[]; base: string; baseRef: string };
   /** For a full run: the fingerprint of the commit's code, under which a coverage map the run writes is kept. */
   map?: { fingerprint: string };
 }
@@ -386,12 +445,12 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   const top = toplevel(cwd);
   // What runs is what the checkout declares; it counts for the commit only if the commit declares the same, in the same file.
   // A quick run's command is the one check-scope.json declares at the merge base, as git has it, so no checkout file decides it.
-  const entry = o.quick ? { command: [o.quick.command, ...o.quick.e2e.map(shellWord)].join(' '), file: 'check-scope.json' } : checkEntryIn(top);
+  const entry = o.quick ? { command: [o.quick.command, ...(o.quick.named ?? o.quick.e2e).map(shellWord)].join(' '), file: 'check-scope.json' } : checkEntryIn(top);
   if (!entry) throw new Error(`the repository at ${top} ${NO_CHECK_COMMAND}`);
   const declared = o.quick ? entry : checkEntryAt(top, commit);
   const differs = declared?.file === entry.file && declared.command === entry.command ? null
     : `the command came from ${entry.file} in the checkout, ${declared ? `but commit ${commit.slice(0, 12)} declares \`${declared.command}\` in ${declared.file}` : `which commit ${commit.slice(0, 12)} does not declare`} (a file git ignores or does not track decides it)`;
-  const scope: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e], ...(o.quick.left?.length ? { left: [...o.quick.left] } : {}) } : { kind: 'full' };
+  const scope: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e], ...(o.quick.left?.length ? { left: [...o.quick.left] } : {}), ...(o.quick.ci ? { ci: true } : {}) } : { kind: 'full' };
   const root = join(common, CHECKS_DIR);
   const dir = commitDir(common, commit);
   const notDir = (d: string) => new Error(`${d} is not a directory (a link or a file is in its place); remove it and run callboard check again`);
@@ -453,6 +512,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
   }
   const partialOut = join(reports, 'partial.json');
   const leftOut = join(reports, 'left.json');
+  const pickOut = o.quick?.picks ? join(reports, 'pick.json') : null;
   const mapOut = o.map ? join(reports, 'map.json') : null;
   started({ commit, command: entry.command, log, scope });
   return new Promise((done, fail) => {
@@ -467,7 +527,7 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
     };
     // A quick run's runner measures the scope again, for its summary and its files: against the base this run was planned from.
     // Its Node processes load src/stdio.ts first, so what they print reaches this pipe inside an agent's sandbox too.
-    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, CALLBOARD_CHECK_LEFT: leftOut, ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef } : {}) });
+    const env = withStdio({ ...process.env, CALLBOARD_CHECK_PARTIAL: partialOut, CALLBOARD_CHECK_LEFT: leftOut, ...(pickOut ? { CALLBOARD_CHECK_PICK: pickOut } : {}), ...(mapOut ? { CALLBOARD_COVERAGE_MAP: mapOut } : o.quick ? { CALLBOARD_CHECK_BASE: o.quick.baseRef, ...(o.task ? { CALLBOARD_TASK: o.task } : {}) } : {}) });
     const child = spawn('sh', ['-c', entry.command], { cwd: top, stdio: ['ignore', 'pipe', 'pipe'], env });
     const take = (chunk: Buffer) => {
       out.write(chunk);
@@ -488,7 +548,9 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
         const left = leftAt(leftOut);
         // A report of what it left out that cannot be read: something was, so the run is partial.
         const partial = partialAt(partialOut) ?? (left === 'unreadable' ? asPartial(null) : null);
-        const ran: Need = o.quick ? { kind: 'quick', e2e: [...o.quick.e2e], ...(Array.isArray(left) && left.length ? { left } : {}) } : scope;
+        const pick = pickOut ? pickAt(pickOut) : null;
+        const quick: Need = { kind: 'quick', e2e: pick?.e2e ?? [...(o.quick?.e2e ?? [])], ...(Array.isArray(left) && left.length ? { left } : {}) };
+        const ran: Need = !o.quick ? scope : o.quick.ci && !(o.quick.picks && covers(quick, o.quick.picks)) ? { ...quick, ci: true } : quick;
         if (mapOut) {
           const text = readRegular(mapOut, MAP_MAX);
           if (text !== null && code === 0 && unclean === null && !partial && o.map) {
@@ -506,9 +568,9 @@ export function runCheck(o: CheckRun, started: (s: CheckStart) => void): Promise
           /* gone */
         }
         const record: CheckRecord = {
-          commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
+          commit, clean: unclean === null, unclean, result: code === 0 ? 'pass' : wasStopped({ exit: code, signal }) ? 'stopped' : 'fail', exit: code, signal: signal ?? null, command: entry.command,
           started_at: startedAt, finished_at: nowIso(), duration_ms: nowMs() - startMs, log, task: o.task, by: o.by, scope: ran, ...(partial ? { partial } : {}),
-          ...(o.quick ? { base: o.quick.base } : {}), ...(o.map ? { map } : {}),
+          ...(o.quick ? { base: o.quick.base } : {}), ...(pick ? { from: pick.from } : {}), ...(o.map ? { map } : {}),
         };
         try {
           const tmp = join(at, `.${stem}.json.tmp`);
@@ -542,6 +604,16 @@ function leftAt(p: string): string[] | 'unreadable' {
     return isPaths(j) ? j : 'unreadable';
   } catch {
     return 'unreadable';
+  }
+}
+
+/** The commit a run says it picked its files from, and the end-to-end files it ran; null when it says no such thing. */
+function pickAt(p: string): { from: string; e2e: string[] } | null {
+  try {
+    const j = JSON.parse(readRegular(p, RECORD_MAX / 2) ?? 'null') as { from?: unknown; e2e?: unknown } | null;
+    return typeof j?.from === 'string' && COMMIT_NAME.test(j.from) && isPaths(j.e2e) ? { from: j.from, e2e: j.e2e } : null;
+  } catch {
+    return null;
   }
 }
 

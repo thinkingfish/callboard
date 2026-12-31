@@ -61,6 +61,8 @@ export interface ScopeDecl {
   /** Globs of the unit and CLI files, which the quick check runs whatever changed unless the rule leaves them out; without them it leaves none out. */
   unit?: string[];
   apart?: TestSet[];
+  /** Where CI runs the full check, the quick command picks its own files, a guess at what bears on what changed since the last pass, and tells callboard check (CALLBOARD_CHECK_PICK). */
+  picks?: true;
   classes: PathClass[];
 }
 
@@ -74,7 +76,7 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
   } catch (e) {
     return { error: `${SCOPE_FILE} is not JSON: ${(e as Error).message}` };
   }
-  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; classes?: unknown };
+  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; picks?: unknown; classes?: unknown };
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((p) => typeof p === 'string');
   if (!o || typeof o !== 'object' || typeof o.quick !== 'string' || !o.quick.trim()) return { error: `${SCOPE_FILE} names no quick command ("quick")` };
   if (!Array.isArray(o.classes)) return { error: `${SCOPE_FILE} has no "classes" list` };
@@ -94,7 +96,7 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
     if (k.tests !== undefined && (!strings(k.tests) || k.check !== 'quick')) return { error: `${SCOPE_FILE}: "tests" is a list of test files, on a class whose check is quick (${k.name})` };
     classes.push({ name: k.name, check: k.check as ClassCheck, paths: k.paths, ...(k.tests ? { tests: k.tests } : {}) });
   }
-  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), classes };
+  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), ...(o.picks === true ? { picks: true as const } : {}), classes };
 }
 
 /** A glob as a regular expression over a repository-relative path. */
@@ -243,9 +245,10 @@ export function changedFunctions(fns: [number, number, number[]][], s: Span): [n
 /**
  * The check a change needs. A quick need names the end-to-end files to run,
  * and the unit and CLI files it need not run (left), when there are any; of a
- * run, the ones it left out.
+ * run, the ones it left out. Of a run too, ci: the change needs the full
+ * check, which CI runs (check.full), and this ran what its author named.
  */
-export type Need = { kind: 'quick'; e2e: string[]; left?: string[] } | { kind: 'full' };
+export type Need = { kind: 'quick'; e2e: string[]; left?: string[]; ci?: true } | { kind: 'full' };
 
 /** Why: one path, the class it fell in, and what that asks for. */
 export interface Reason {
@@ -377,7 +380,7 @@ function reasonFor(c: Change, decl: ScopeDecl, map: MapState): Reason {
 export function needWords(n: Need): string {
   if (n.kind === 'full') return 'the full check';
   const left = n.left?.length ? `, leaving out ${plural(n.left.length, 'unit and CLI file')}` : '';
-  return `${n.e2e.length ? `the quick check with ${plural(n.e2e.length, 'end-to-end file')}` : 'the quick check, with no end-to-end file'}${left}`;
+  return `${n.e2e.length ? `the quick check with ${plural(n.e2e.length, 'end-to-end file')}` : 'the quick check, with no end-to-end file'}${left}${n.ci ? ', leaving the rest to CI' : ''}`;
 }
 
 /** The reasons, grouped by what each path needs and its class, a line each: "docs (no end-to-end file): docs/a.md, README.md". */

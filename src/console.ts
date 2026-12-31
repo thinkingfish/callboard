@@ -244,9 +244,9 @@ function namedFlags(flags: string[], allowed: string[], usage: string): { name: 
 const ACTIONS: Record<string, (a: string[]) => Planned> = {
   answer: (a) => {
     const n = qid(a[0]);
-    // The answer dialog's form: --approve, --ready or --draft, --comment=<text>, --body=<the edited body>.
+    // The answer dialog's form: --approve, --ready or --draft, --briefing=B<n>, --comment=<text>, --body=<the edited body>.
     // The body reaches callboard answer on stdin, so its size never meets a limit on arguments.
-    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft)(=|$)/.test(x))) {
+    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x))) {
       const argv = ['answer', `Q${n}`];
       let input: string | undefined;
       for (const x of a.slice(1)) {
@@ -255,11 +255,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
         else if (x === '--anyway') argv.push('--anyway');
         // What the approval does with the PR: marks it ready, or keeps it a draft.
         else if (x === '--ready' || x === '--draft') argv.push(x);
+        // The briefing the form showed when they approved, which goes on the PR with it.
+        else if (/^--briefing=B\d+$/.test(x)) argv.push(x);
         else if (x.startsWith('--comment=')) argv.push(`--comment=${x.slice('--comment='.length)}`);
         else if (x.startsWith('--body=') && input === undefined) {
           input = x.slice('--body='.length);
           argv.push('--body', '-');
-        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
+        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --briefing=B<n>, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
       }
       return { argv, target: { kind: 'question', id: n }, input };
     }
@@ -347,7 +349,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // The new-task form, a queued task's brief, its title and name, and holding a task back. A brief reaches the CLI on stdin.
   task: (a) => {
     const [sub, id, ...rest] = a;
-    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|hold|unhold|discard <task> ...');
+    if (!id || !ID.test(id)) throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|move|hold|unhold|discard <task> ...');
     if (sub === 'add') {
       const usage = 'task add takes --repo=, --branch=, --base=, --name=, --title=, --template=, --brief=, --idea=, --hold=yes, and any number of --after=, --track=, --reader=';
       const flags = namedFlags(rest, ['repo', 'branch', 'base', 'name', 'title', 'template', 'brief', 'idea', 'hold', 'after*', 'track*', 'reader*'], usage);
@@ -397,8 +399,15 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       // Empty clears it; after --, so a name that starts with a dash stays a name.
       return { argv: name ? ['task', 'name', id, '--', name] : ['task', 'name', id, '--clear'], target: { kind: 'task', id } };
     }
+    if (sub === 'move') {
+      const [at, other, ...extra] = rest;
+      const beside = at === 'before' || at === 'behind';
+      if ((!beside && at !== 'first' && at !== 'last') || beside !== (other !== undefined) || (other !== undefined && !ID.test(other)) || extra.length) throw new HttpError(400, 'usage: task move <task> first|last | task move <task> before|behind <other>');
+      // The other task is checked like the first, so another workspace's is refused as one that does not exist.
+      return { argv: ['task', 'move', id, at!, ...(other ? [other] : [])], target: { kind: 'task', id }, also: other ? [{ kind: 'task', id: other }] : [] };
+    }
     if ((sub === 'discard' || sub === 'hold' || sub === 'unhold') && !rest.length) return { argv: ['task', sub, id], target: { kind: 'task', id } };
-    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|hold|unhold|discard <task> ...');
+    throw new HttpError(400, 'usage: task add <initiative> --name=value... | task brief|title|name|move|hold|unhold|discard <task> ...');
   },
   // The ideas view: changes to an idea. A brief reaches the CLI on stdin.
   idea: (a) => {
@@ -469,6 +478,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   // A new initiative from the new-task form: its workspace decides which profiles its sessions use.
   initiative: (a) => {
     const [sub, id, ...rest] = a;
+    // The workstream dialog: its name, its goal, or both.
+    if (sub === 'edit' && id && ID.test(id)) {
+      const flags = namedFlags(rest, ['name', 'goal'], 'initiative edit takes --name= and --goal=');
+      if (!flags.length) throw new HttpError(400, 'usage: initiative edit <id> [--name=N] [--goal=G]');
+      return { argv: ['initiative', 'edit', id, ...flags.map((f) => `--${f.name}=${f.value}`)], target: { kind: 'initiative', id } };
+    }
     if (sub !== 'add' || !id || !ID.test(id)) throw new HttpError(400, 'usage: initiative add <id> --workspace=W --name=N [--goal=G] [--repo=PATH]');
     // --client= is the name --workspace= had; it still works, as --workspace=, so naming both is naming it twice.
     const named = rest.map((f) => (f.startsWith('--client=') ? `--workspace=${f.slice('--client='.length)}` : f));
@@ -491,13 +506,14 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (!question) throw new HttpError(400, 'write your question for the advisor');
     return { argv: ['advisor', 'consult', ref, '--file', '-'], target: itemTarget(ref), input: question };
   },
-  // Opening the briefing pane counts a read of the briefing it shows, as briefing show does.
+  // Opening the briefing counts a read of what it shows, as briefing show does: the briefing B<n>, and the findings K<n> of the advisor's look at the PR's text.
+  // Asking for one, and calling one off, run the same commands as the terminal's.
   briefing: (a) => {
-    const [sub, task, which] = a;
-    if (sub !== 'read' || !task || !ID.test(task) || a.length > 3 || (which !== undefined && !/^B\d+$/.test(which))) {
-      throw new HttpError(400, 'usage: briefing read <task> [B<n>]');
+    const [sub, task, ...which] = a;
+    if (!task || !ID.test(task) || !(sub === 'read' ? /^(B\d+)?( ?K\d+)?$/.test(which.join(' ')) : (sub === 'ask' || sub === 'skip') && !which.length)) {
+      throw new HttpError(400, 'usage: briefing read <task> [B<n>] [K<n>], briefing ask <task>, or briefing skip <task>');
     }
-    return { argv: ['briefing', 'read', task, ...(which ? [which] : [])], target: { kind: 'task', id: task } };
+    return { argv: ['briefing', sub!, task, ...which], target: { kind: 'task', id: task } };
   },
   // The digest dialog: opening it is your read; Record gives your docs answers in one step; :digest skip leaves it unread.
   digest: (a) => {
@@ -518,7 +534,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :resume <task>');
     return { argv: ['resume', task], target: { kind: 'task', id: task } };
   },
-  // Moving a waiting test run, by pid, or a task's next run, to the head of the test queue; --undo puts it back.
+  // Moving a waiting test run, by pid, or a task's next run, to the head of its lane of the test queue; --undo puts it back.
   tests: (a) => {
     const [sub, ref, undo] = a;
     if (sub !== 'first' || !ref || !(ID.test(ref)) || (undo !== undefined && undo !== '--undo') || a.length > 3) throw new HttpError(400, 'usage: :tests first <task>|<pid> [--undo]');

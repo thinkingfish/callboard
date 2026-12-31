@@ -294,6 +294,15 @@ test('a session in the test queue is waiting for a test run, with the runs still
   assert.match(waiting(w)[0]!.text, /^waiting for a test run: next in line, /);
   writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: true, e2eRuns: 2 }));
   assert.match(waiting(w)[0]!.text, /^waiting for a test run: 3 runs ahead, /, 'a run with end-to-end files passes nobody');
+  // A quick check of this runner waits too, in the fast lane: the full runs that came before it are not ahead of it.
+  const lane = { lane: 'fast', coreMin: 22, line: 30, quick: true, format: ORDER_FORMAT };
+  writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: false, e2eRuns: 2, ...lane }));
+  assert.match(waiting(w)[0]!.text, /^waiting for a test run: next in line, /);
+  assert.deepEqual(listed(w), [], 'neither idle nor stale');
+  await ticket(t, lock, 5005, { arrived: arrived - 500, e2e: false, e2eRuns: 2, ...lane });
+  assert.match(waiting(w)[0]!.text, /^waiting for a test run: 1 run ahead, /);
+  rmSync(join(lock, ticketName(5005)));
+  writeFileSync(join(lock, ticketName(1003)), JSON.stringify({ pid: 1003, arrived, e2e: true, e2eRuns: 2 }));
   // Next in line once the runs ahead have gone.
   for (let n = 0; n < 3; n++) rmSync(join(lock, ticketName(5000 + n)));
   assert.match(waiting(w)[0]!.text, /^waiting for a test run: next in line, /);
@@ -350,7 +359,7 @@ test('the runs ahead are counted as the runner counts them: an older runner\'s s
   assert.deepEqual(counts(), [0, 0]);
   const older = testQueueView(db, { dir: lock });
   assert.deepEqual(older.runs.filter((r) => r.state === 'running').map((r) => [r.pid, r.slot, r.kind]), [[0, 1, 'end-to-end files, by an older test runner holding slot 1']]);
-  assert.equal(older.runs.find((r) => r.pid === 5000)?.held, true, 'the end-to-end limit holds the earlier run');
+  assert.equal(older.runs.find((r) => r.pid === 5000)?.held, 'limit', 'the end-to-end limit holds the earlier run');
   assert.equal(older.newWaitUnknown, 'older-runner');
   assert.match(testsText(older), /\n {2}slot 1 {2}an older runner \(directory not recorded\): end-to-end files, by an older test runner holding slot 1, running\n/);
   assert.match(testsText(older), /a new full run's wait is not known \(an older test runner's run is in progress, and its start is not recorded\)/);

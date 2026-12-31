@@ -13,15 +13,15 @@ import { bwrapStatus, inLane, LANE_ENV, laneFor, lanesShowText, makeScratch, rem
 import { nowMs, sleep, sleepSync } from './clock.ts';
 import { callboardHome, dbPath, expandHome } from './paths.ts';
 import { writeSpool } from './spool.ts';
-import { checkCommandAt, commonGitDir, readCoverageMap, runCheck } from './check.ts';
+import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
-import { needWords, reasonLines } from './core/scope.ts';
+import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
 import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
-import { deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
+import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
   abandonLaunch, describeTemplate, listTemplates, planTask, previewParticipant, retryParticipant, saveTemplate, shapeOf, startTask, getTemplate, repoRoot, branchStart, hasOrigin,
@@ -30,7 +30,7 @@ import {
 import { ackVia, ago, attention, blockedByQuestion, reportState, staleReport, attentionText, clock, endedTasks, endingAck, endingOf, endingText, pendingRoundChange, plural, statusText, waitingAfterMinutes, type Ending, type TaskFilter } from './view.ts';
 import { NOTE_LIMIT as HANDOFF_NOTE_LIMIT, REPORT_LIMIT } from './core/prompts.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, notesText, parkPass, parkState, parkTask, parkTimeout, requeueHandoff, resumeTask } from './park.ts';
-import { DEFAULT_MAX_ROUNDS, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
+import { DEFAULT_MAX_ROUNDS, GUIDED, PREF_KEYS, maskedValue, winningRow, type PrefNote } from './core/prefs.ts';
 import { factsOf, factsText } from './policy.ts';
 import { localDay } from './core/policy.ts';
 import { confirmFolder, placeOf, recordFolder, workspacesOf } from './repository.ts';
@@ -50,7 +50,8 @@ import {
   unsetPrice, usageExport, usageReport, usageText,
 } from './usage.ts';
 import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, dimensionName, MEASURES, PERIODS, parsePrice, parseWhen, parseWhere, priceFor } from './core/usage.ts';
-import { addAfter, afterOf, clearAfter, isTaskHeld, waited } from './queue.ts';
+import { addAfter, afterOf, clearAfter, isTaskHeld, makeLater, moveTask, nextInQueue, queueOf, waited, waitsList } from './queue.ts';
+import type { Where as QueuePlace } from './core/stacks.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
 import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
@@ -59,6 +60,7 @@ import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from '.
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { githubBudget, sayGone } from './github.ts';
+import { askRun, CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
 import { moveFirst, testQueueView, testsText, waitingRunTask } from './testqueue.ts';
@@ -74,7 +76,7 @@ import {
   handoffText as delegateHandoffText, inForceCount, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
 } from './standing.ts';
 import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
-import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
+import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
@@ -82,16 +84,18 @@ import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, an
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
 import { HANDOFF_LIMIT, acceptDerivation, addScope, normalizePattern, ownerOf, rejectDerivation, remoteOf, scopeOf } from './derive.ts';
 import {
-  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, itemText, memoryText,
-  evidenceText, forDocsOf, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
+  ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, askBriefing, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, readBriefing, itemText, memoryText,
+  docsNoteProblem, evidenceText, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_LIMIT, DEPTHS, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, isDepth, isMemoryKind, missingSections, openingProblems, parseFindings, sectionOf, sectionsFor,
+  ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, briefingProblems, isMemoryKind, parseFindings,
 } from './core/advisor.ts';
+import { prTextProblems } from './core/prtext.ts';
+import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -107,6 +111,8 @@ Setup
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
                                         left out, delivery.default (on unless you set it to shadow)
+  initiative edit <id> [--name N] [--goal G]
+                                        change its name or goal; --goal "" clears the goal. The ID stays
   initiative archive <id> [--close-tasks] [--force]
                                         archive; refused while it has open tasks, unless
                                         --close-tasks closes each one first (as callboard close)
@@ -139,8 +145,16 @@ Setup
                                         (as the session lists it, such as superpowers:systematic-debugging)
                                         or Claude Code plugin turned off, to compare a skill on and off
                                         (see task skills-off)
-  task after <task> <other>             make a task wait for another
+  task after <task> <other>             make a task wait for another, whose work it depends on; tasks linked
+                                        so are shown as a stack. For "later", move it in the queue instead
   task after <task> --clear [<other>]   stop it waiting for <other>, or for every task
+  task move <task> first|last           move a task that has not started in its initiative's queue; its stack
+  task move <task> before|behind <other>   moves with it. A new task goes to the end. The first task that is not
+                                        held and waits for nothing is the next to start; launches that already
+                                        wait for a session are not in the queue, and nothing here moves them
+  task later [--workspace W]            list every wait for an open task, with the command that clears it
+  task later <task>... [--for <other>]  these waits, or only those for <other>, meant "later", not that the task
+                                        depends on the other: make each a place in the queue behind it
   task hold <task>                      hold back a task that has not started: it is not [ready], and no
                                         delegate starts it, until you release it
   task unhold <task>                    release a held task
@@ -223,8 +237,9 @@ Sessions
                                         Once a session has started, the task keeps its shape
   plan show <task>
   start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
-                                        A launch waits while memory is short (see callboard resources) and
-                                        starts by itself once it is available; --force starts it at once
+                                        A launch waits while memory is short, and waits its turn at the session
+                                        limit you set (resources.max-sessions); callboard resources shows both.
+                                        It starts by itself once there is room; --force starts it at once
   retry <participant> [--force]         relaunch one role whose launch failed
   park <task> [--reason TEXT] [--now]   end a task's sessions while its work waits, and keep the task and its
                                         worktrees: each session first writes a handoff note (up to park-timeout);
@@ -238,13 +253,14 @@ Sessions
   release <participant>                 you are done typing into a session; Callboard may deliver to it again
 
 Signals (run by agents)
-  check --task T [--quick [--base BRANCH]] [--as NAME]
+  check --task T [--quick [--base BRANCH] [<end-to-end test file> ...]] [--as NAME]
                                         run the repository's check command (a "check" script in package.json, or a
                                         check target in its Makefile) in the current checkout, and record the result
-                                        by commit, with whether the tree was clean, so its reviewer need not run it again.
+                                        by commit, with whether the tree was clean: the evidence its reviewer judges, who runs no tests.
                                         --quick: run what the commit's change needs instead, where check-scope.json
                                         declares a quick check: its quick command with the end-to-end files the change
-                                        runs; refused when the change needs the full check. The change is measured
+                                        runs, and any you name; refused when the change needs the full check, unless
+                                        CI runs that here (check.full), and the record then says so. The change is measured
                                         against BRANCH, else the task's base as its session has it
                                         (CALLBOARD_CHECK_BASE), else origin's default branch
   submit --task T --revision REV [--input PATH]... [--note TEXT] [--plan] [--rebase-of OLD] [--as NAME]
@@ -315,20 +331,26 @@ Ideas (work discussed but not yet scheduled, to choose the next work from; shown
                                         --all or --status
   idea show I<n>                        an idea with its brief, its tasks, its stages, and your answers
 
-Advisor (your coworker: it briefs you on each converged pair task before its PR body is drafted, and answers your questions
-about what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
+Advisor (your coworker: it reads each converged pair task's change cold, while the author writes the PR's text, and says only where
+it disagrees and what the change means for the bigger picture; often it has nothing to add. It answers your questions about
+what you read. Up to advisor.max-sessions sessions per workspace at once, advisor.standby of them kept ready, all reading
 the workspace's one memory, which the workspace's memory-maker alone writes from their proposals)
-  briefing show <task> [--full]         read the advisor's briefing on the task's latest convergence (your first read is recorded).
-                                        At short depth it leaves a code change's validation addendum out; --full shows it.
-                                        Callboard posts the one your approval of the PR body shows, whole, as a comment on
-                                        the PR it opens; later rounds' stay here.
-                                        Its own copy is kept while the task is open and deleted when it closes. Nothing waits on a read
-  briefing read <task> [B<n>]           record that you read it (B<n>: that briefing), without printing it (the console's)
-  briefing skip <task>                  go on without it: the author drafts the PR body now
+  briefing show <task> [B<n> | K<n>]    what the advisor says of the task's latest convergence, and what it found in the PR's
+                                        text (your first read is recorded); with B<n> or K<n>,
+                                        that briefing or those findings alone. It goes on the PR, as a comment, only when your
+                                        approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. Nothing
+                                        waits on it; a disagreement you had not read when you approved is in attention, under
+                                        [advisor]. The copy here is deleted when the task closes; a disagreement you had not
+                                        read by then stays until a day after you read it
+  briefing ask <task>                   ask for one: on a round that converged after your approval, which gets none by itself,
+                                        or after one that failed or that you called off
+  briefing read <task> [B<n>] [K<n>]    record that you read the briefing, or the findings K<n>, without printing it (the console's)
+  briefing skip <task>                  call off one that is not written yet
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
                                         pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
-                                        the advisor asks the author when it cannot settle something itself
+                                        the advisor asks the author when it cannot settle something itself.
+                                        briefing:<task> needs no briefing: ask before it is written, or with none coming
   advisor consults <kind:id>            your questions about it and the advisor's answers, kept while it exists
   advisor item <kind:id>                what the advisor reads for it
   advisor check Q<n>                    the advisor's check of a PR body you edited and approved: when you approve an edited
@@ -337,8 +359,8 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   advisor status [--workspace W]        its pool (serving and on standby), its memory-maker and the proposals waiting for
                                         it, its memory, and the briefings and questions in progress
   advisor briefings [--workspace W]     each briefing it wrote: how often you read and questioned it, how many questions
-                                        to the author it took, its depth, and what it handed to the docs. The evidence for
-                                        whether briefing every convergence is worth it
+                                        to the author it took, its length, what it says, how many went to each PR, and what it
+                                        handed to the docs. The evidence for whether they are worth reading
   advisor memory [--workspace W] [--log]
                                         what it remembers of you and the project, and (--log) each change with the proposals
                                         behind it, and the proposals declined or waiting. You never edit it: tell an advisor,
@@ -355,28 +377,23 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
             short. The memory-maker runs while proposals wait, beside the pool. All run under the workspace's profile.
             On agy, they run under ~/.gemini, agy's only profile, each in a lane of its own with agy's permission
             checks off, and none is kept on standby: callboard lanes show W says what that lane binds.
-            callboard pref set [--workspace W | --initiative I] briefing.depth short|normal|deep (default normal): how
-            deep briefings go by default; the advisor sets each one's depth from what you already know of the change.
-            At short, TL;DR and Action Items are in full and the rest in a few lines; the validation addendum is left
-            out of your copy (briefing show --full) and kept on the PR. A TL;DR is at most two sentences and 50 words. A docs
-            task's briefing has only a Summary, of at most 150 words, and Action Items
-  When a task closes, its briefing is deleted. Before that, the advisor's note for the docs is proposed to you as an
-  idea labeled docs (callboard idea list --label docs); queue it, and the task it adds is a docs task.
+  When a task closes, the advisor's note for the docs is proposed to you as an idea labeled docs (callboard idea list
+  --label docs); queue it, and the task it adds is a docs task.
   Run by the advisor and authors:
-  advisor ask --task T (--section S | --consult C<n> | --check K<n>) "<question>"
-                                        the advisor asks the task's author, for a briefing section, your question, or a check
+  advisor ask --task T [--consult C<n> | --check K<n>] "<question>"
+                                        the advisor asks the task's author, for the briefing, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
   advisor reply C<n> --file F           the advisor answers your question
-  advisor checked K<n> --file F | --none  the advisor's findings on your edited body, or none
+  advisor checked K<n> --file F | --none  the advisor's findings on the PR's text, or none
   advisor propose --kind K --topic "<topic>" --because "<why>" [--replaces N<n> | --forget N<n>] [--developer "<their words>"]
                 [--task T] "<note>"     the advisor proposes a change to the memory; --developer when you said so yourself
   advisor remember --for P<n>[,..] --kind K --topic "<topic>" [--replaces N<n>] [--because "<why>"] "<note>"
   advisor forget N<n> --for P<n>[,..] [--because "<why>"]
   advisor decline P<n> --because "<why>"  the memory-maker settles the proposals in order; each change is logged with them
-  briefing submit --task T --file F --depth short|normal|deep (--docs F | --no-docs "<why>") [--kind code|docs]
-                                        the advisor's briefing, with its fixed sections, the depth it chose, and its
-                                        note for the docs (proposed to you as an idea labeled docs when the task
-                                        closes), or why it has none
+  briefing submit --task T (--file F | --nothing)
+                                        the advisor's briefing: "Where I disagree", "The bigger picture", or both, at most
+                                        250 words; or that it has nothing to add
+  briefing docs --task T --file F       after it, when the docs need a change: its note for the docs
 
 Writer (keeps a workspace's docs current: one session per workspace at most, off until you turn it on. It takes one input at a
 time, oldest first: an idea labeled docs, drift in a repository it tracks, or your request. For each it starts a docs task
@@ -414,10 +431,12 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
-  answer Q<id> --approve [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
+  answer Q<id> --approve [--briefing B<n>] [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
                                         approve a PR-body question ("open it"). --body: your edited body, which the
                                         advisor checks first (advisor check Q<id>); --anyway: approve without the check
                                         (- reads it from stdin), saved as a new version the asker must use.
+                                        --briefing: post that briefing on the PR as a comment, where anyone who can
+                                        read the repository sees it; without it, none is posted.
                                         A PR Callboard opens, or its draft with no approved text yet, is marked ready
                                         for review; --draft keeps it a draft. An approved draft stays one: --ready
   answer Q<id> --comment TEXT [--body F|-]
@@ -459,6 +478,9 @@ Decisions
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
+  ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
+                                        is now, without a push; --after merges that task's PR first, and only reports.
+                                        The Check line in callboard status shows how it stands
   private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
   derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
@@ -466,7 +488,8 @@ Delegation (the developer's; delegates act with --as <agent>)
   delegate add <agent> --what <kind>[,<kind>...] (--workspace W | --initiative I | --repo PATH [--workspace W])
                                         let an agent take some of your actions; the items they answer
                                         are listed by callboard delegated, not as yours. Kinds:
-                                        converged  ack and close a converged pair task, after its PR
+                                        converged  ack and close a converged pair task, after its PR;
+                                                   ask CI to run on its PR (callboard ci run)
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  type into a session with callboard say, and release
                                                    the hold that causes
@@ -653,13 +676,13 @@ Resources
                                         From a session Callboard launched, resources shows only its own workspace
 
 Test queue
-  tests [--workspace W] [--json]        the npm test runs: running, then waiting in queue order, with
-                                        each one's task (or directory), when it can start, full or named
-                                        files, how long it has waited or run, why it waits, and the time a
+  tests [--workspace W] [--json]        the npm test runs and quick checks: running, then waiting in the
+                                        fast lane and the slow lane, in order, with each one's task (or
+                                        directory), what it costs, when it can start, full or named files,
+                                        how long it has waited or run, why it waits, and the time a
                                         run has left; the test files each is still running, with the time
-                                        used and the budget; quick checks, which run outside the queue; the
-                                        load, and how long a new full run waits
-  tests first <task>|<pid> [--undo]     move a waiting run, or a task's next run, to the head of the queue;
+                                        used and the budget; the load, and how long a new full run waits
+  tests first <task>|<pid> [--undo]     move a waiting run, or a task's next run, to the head of its lane;
                                         it still waits for room on the machine. --undo puts it back
 
 Loop
@@ -752,8 +775,8 @@ function roleOpt(r: string | undefined): TemplateRole[] | undefined {
 }
 
 /** The --approve, --comment, and --body form of answer, for a question that carries a document. */
-function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean } {
-  const a = args(argv, { approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
+function docReply(db: DB, qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean; briefing?: number | null } {
+  const a = args(argv, { briefing: { type: 'string' }, approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
   if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
@@ -773,7 +796,16 @@ function docReply(qn: QuestionRow, argv: string[]): { approve: boolean; comment:
   if (a.values.anyway && !a.values.approve) die('--anyway goes with --approve: it approves without the advisor\'s check, or despite it');
   if (a.values.ready && a.values.draft) die('choose one of --ready and --draft');
   for (const f of ['ready', 'draft'] as const) if (a.values[f] && (!a.values.approve || qn.kind !== 'pr-body')) die(`--${f} goes with --approve of a PR body`);
-  return { approve: !!a.values.approve, comment, body, anyway: !!a.values.anyway, ...(a.values.ready || a.values.draft ? { ready: !!a.values.ready } : {}) };
+  let briefing: number | null = null;
+  if (a.values.briefing !== undefined) {
+    if (!a.values.approve || qn.kind !== 'pr-body') die('--briefing goes with --approve of a PR body: it names the briefing to post on the PR');
+    try {
+      briefing = namedBriefing(db, questionTask(qn), a.values.briefing);
+    } catch (e) {
+      die((e as Error).message);
+    }
+  }
+  return { approve: !!a.values.approve, comment, briefing, body, anyway: !!a.values.anyway, ...(a.values.ready || a.values.draft ? { ready: !!a.values.ready } : {}) };
 }
 
 function idNum(s: string | undefined, prefix: string): number {
@@ -1182,6 +1214,8 @@ export const LANES: Record<string, LaneEntry> = {
   // Listing the logs due is a view, scoped to the session's workspace; deleting them is the developer's.
   gc: { subs: { '--dry-run': { lane: 'read', scope: gcScope } }, other: DEV },
   launch: DEV,
+  // Asks GitHub for a run of a PR's CI: the developer's, or a converged delegate's.
+  ci: DEV,
   assign: DEV,
   release: DEV,
   answer: DEV,
@@ -1247,8 +1281,8 @@ export const LANES: Record<string, LaneEntry> = {
     },
     other: DEV,
   },
-  // A briefing is the developer's to read; only the advisor submits one.
-  briefing: { subs: { submit: SIGNAL }, other: DEV },
+  // A briefing is the developer's to read and to ask for; only the advisor submits one, and its note for the docs.
+  briefing: { subs: { submit: SIGNAL, docs: SIGNAL }, other: DEV },
   // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
   digest: DEV,
   // The writer's status and memory are its workspace's to read; task, close, remember, and forget are its signals.
@@ -2413,7 +2447,7 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
 }
 
 /**
- * advisor ask, answer, propose, reply, checked, and briefing submit (the
+ * advisor ask, answer, propose, reply, checked, and briefing submit and docs (the
  * advisor's), and remember, forget, and decline (the memory-maker's):
  * checked here first (a session that is not its workspace's advisor, or not its
  * memory-maker, is refused at once), then written to the spool, where ingest
@@ -2427,6 +2461,8 @@ function advisorSignal(argv: string[]): void {
     task: { type: 'string' }, section: { type: 'string' }, question: { type: 'string' }, file: { type: 'string' }, as: { type: 'string' },
     kind: { type: 'string' }, topic: { type: 'string' }, because: { type: 'string' }, replaces: { type: 'string' }, forget: { type: 'string' },
     developer: { type: 'string' }, for: { type: 'string' }, consult: { type: 'string' }, check: { type: 'string' }, none: { type: 'boolean' },
+    nothing: { type: 'boolean' },
+    // What a prompt from before the briefing was short gives: read so that its refusal names the form now.
     depth: { type: 'string' }, docs: { type: 'string' }, 'no-docs': { type: 'string' },
   });
   const v = a.values;
@@ -2461,57 +2497,43 @@ function advisorSignal(argv: string[]): void {
   };
   const base = { participant, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
-    const usage = `usage: briefing submit --task T --file F --depth ${DEPTHS.join('|')} (--docs F | --no-docs "<why nothing is worth documenting>") [--kind code|docs]`;
-    if (!v.task || v.file === undefined) die(usage);
-    if (!v.depth || !isDepth(v.depth)) die(`${usage}: --depth is the depth you chose, one of ${DEPTHS.join(', ')}`);
-    if (v.kind !== undefined && v.kind !== 'code' && v.kind !== 'docs') die(`${usage}: --kind is code or docs, as your prompt gives it`);
-    // The kind says which sections the briefing has. --kind, which the prompt passes, is refused when it is not the task's; in a lane the database cannot be read here, and it is all there is.
-    const found: { kind: 'code' | 'docs' | null } = { kind: v.kind ?? null };
-    advisorOnly(v.task, (rdb) => {
-      const t = q.task(rdb, v.task!);
-      const kind = t && isDocsTask(rdb, t) ? 'docs' : 'code';
-      found.kind = kind;
-      return v.kind !== undefined && v.kind !== kind ? `${v.task} is a ${kind === 'docs' ? 'docs task' : 'code change'}, not --kind ${v.kind}` : null;
-    });
-    const body = text();
-    const kind = found.kind ?? 'code';
-    const missing = missingSections(body, kind);
-    if (missing.length) {
-      die(`the briefing has no ## heading for: ${missing.join('; ')}. Its sections, as ## headings in this order: ${sectionsFor(kind).map((x) => x.title).join('; ')}` +
-        `${kind === 'code' ? ' (one "If you …" section per reader)' : ''}${found.kind ? '' : '; for a docs task, pass --kind docs'}`);
+    if (sub === 'docs') {
+      if (!v.task || v.file === undefined) die('usage: briefing docs --task T --file F');
+      advisorOnly(v.task);
+      const note = text();
+      const problem = docsNoteProblem(note);
+      if (problem) die(problem);
+      writeSpool('briefing-docs', { ...base, task: v.task, text: note });
+      process.stdout.write(`your note for the docs of ${v.task} queued; Callboard proposes it to the developer when the task closes\n`);
+      return;
     }
-    const problems = openingProblems(body, kind);
-    if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
-    if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
-    let docs: string | null = null;
-    if (v.docs !== undefined) {
-      try {
-        docs = readFileSync(v.docs, 'utf8');
-      } catch (e) {
-        die(`cannot read ${v.docs}: ${(e as Error).message}`);
-      }
+    const usage = 'usage: briefing submit --task T (--file F | --nothing)';
+    if ([v.depth, v.kind, v.docs, v['no-docs']].some((x) => x !== undefined)) {
+      die(`${usage}. A briefing has no --depth, --kind, --docs, or --no-docs now, and is short. ${BRIEFING_FORM}. A note for the docs goes after it: callboard briefing docs --task T --file F`);
     }
-    try {
-      forDocsOf({ docs, no_docs: v['no-docs'] ?? null });
-    } catch (e) {
-      die(`${(e as Error).message.replace(/^briefing submit: /, '')}. ${usage}`);
+    if (!v.task || (v.file === undefined) !== !!v.nothing) die(usage);
+    advisorOnly(v.task);
+    if (v.nothing) {
+      writeSpool('briefing', { ...base, task: v.task, nothing: true });
+    } else {
+      const body = text();
+      const problems = briefingProblems(body);
+      if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
+      if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
+      writeSpool('briefing', { ...base, task: v.task, text: body });
     }
-    writeSpool('briefing', { ...base, task: v.task, text: body, depth: v.depth, docs, no_docs: v['no-docs'] ?? null });
-    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass, for the developer to read${docs ? ', and proposes your note for the docs when the task closes' : ''}. Now propose what it taught you, then end your turn.\n`);
+    process.stdout.write(`briefing on ${v.task} queued; Callboard stores it on its next pass${v.nothing ? ', and tells the developer you have nothing to add' : ', for the developer to read'}. Then a note for the docs and what it taught you, if anything, and end your turn.\n`);
     return;
   }
   if (sub === 'ask') {
     const q0 = text();
-    // Either kind's: ingest, which reads the task, refuses one its briefing does not have.
-    const keys = [...new Set([...sectionsFor('code'), ...sectionsFor('docs')].map((x) => x.key))];
-    const usage = `usage: advisor ask --task T (--section ${keys.join('|')} | --consult C<n> | --check K<n>) "<question>"`;
+    const usage = 'usage: advisor ask --task T [--consult C<n> | --check K<n>] "<question>"';
     const forDev = v.consult ?? v.check;
-    if (!v.task || !q0 || [v.section, v.consult, v.check].filter((x) => x !== undefined).length !== 1) die(usage);
-    if (v.section !== undefined && !sectionOf(v.section) && !sectionOf(v.section, 'docs')) die(`--section is one of ${keys.join(', ')}`);
+    if (!v.task || !q0 || (v.consult !== undefined && v.check !== undefined)) die(usage);
     if (forDev !== undefined && !/^[CK]?\d+$/i.test(forDev)) die(usage);
     if (q0.length > QUESTION_LIMIT) die(`the question is ${q0.length} characters; the limit is ${QUESTION_LIMIT}. Ask one thing at a time.`);
     advisorOnly(v.task);
-    writeSpool('advisor-ask', { ...base, task: v.task, section: v.section ?? null, consult: v.consult ?? null, check: v.check ?? null, text: q0 });
+    writeSpool('advisor-ask', { ...base, task: v.task, consult: v.consult ?? null, check: v.check ?? null, text: q0 });
     process.stdout.write(`question for ${v.task}'s author queued; Callboard delivers it, and the answer arrives here. End your turn now.\n`);
     return;
   }
@@ -2532,7 +2554,7 @@ function advisorSignal(argv: string[]): void {
     advisorOnly(null);
     if (v.none) {
       writeSpool('advisor-checked', { ...base, check: id, none: true });
-      process.stdout.write(`${id}: nothing found; Callboard sends the developer's approval to the author. End your turn.\n`);
+      process.stdout.write(`${id}: nothing found; recorded. End your turn.\n`);
       return;
     }
     const body = text();
@@ -2540,7 +2562,7 @@ function advisorSignal(argv: string[]): void {
     if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with [unsupported], [overstated], or [left out], with its evidence`);
     if (Buffer.byteLength(body) > ANSWER_LIMIT) die(`the findings are ${Buffer.byteLength(body)} bytes; the limit is ${ANSWER_LIMIT}`);
     writeSpool('advisor-checked', { ...base, check: id, text: body });
-    process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued; the developer reads them before the approval goes. End your turn.\n`);
+    process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued for the developer. End your turn.\n`);
     return;
   }
   if (sub === 'answer') {
@@ -2794,21 +2816,24 @@ function dispatch(argv: string[], given: CliIo): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown}${a.values.plan ? ' as a plan' : ''} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    const nv = needView(process.cwd(), at.commit, defaultBase(process.cwd()));
-    process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task)}\n`);
+    const against = defaultBase(process.cwd());
+    const ci = ciTask(process.cwd(), a.values.task);
+    const nv = needView(process.cwd(), at.commit, against, against, false, ci?.passed);
+    process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task, ci ? { quick: nv !== null } : null)}\n`);
     return;
   }
   if (cmd === 'check') {
     const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, quick: { type: 'boolean' }, base: { type: 'string' } });
     if (!a.values.task) die('check needs --task');
+    if (a.positionals.length && !a.values.quick) die('end-to-end files go with --quick: the full check runs every one');
     if (a.values.base !== undefined && !a.values.quick) die('--base goes with --quick: the full check runs everything, whatever the base');
     const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
     const cwd = process.cwd();
-    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd));
+    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd), a.positionals);
     let running: Promise<CheckRecord>;
     try {
       running = runCheck({ cwd, task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk), ...plan }, (s) => {
-        const what = s.scope.kind === 'quick' ? `, ${needWords(s.scope).replace(/^the /, '')}, which this commit's change needs` : plan.map ? ', recording a coverage map of the end-to-end files' : '';
+        const what = s.scope.kind === 'quick' ? `, ${needWords(s.scope).replace(/^the /, '')}${s.scope.ci ? '' : ", which this commit's change needs"}` : plan.map ? ', recording a coverage map of the end-to-end files' : '';
         process.stdout.write(`callboard check: running \`${s.command}\` on ${s.commit.slice(0, 12)}${what}; its output also goes to ${s.log}\n`);
       });
     } catch (e) {
@@ -2816,6 +2841,7 @@ function dispatch(argv: string[], given: CliIo): void {
     }
     void running.then((r) => {
       process.stdout.write(`\ncallboard check: recorded for ${r.commit.slice(0, 12)}: ${describeRun(r)}\n`);
+      if (r.result === 'stopped') process.stdout.write('callboard check: a stopped run is neither a pass nor a failure: an earlier result of this commit stands\n');
       if (r.map) process.stdout.write('callboard check: kept the coverage map of the end-to-end files for this commit\'s code; a quick check of a change from it runs only the end-to-end files that ran the changed code\n');
       else if (r.partial) process.stdout.write(`callboard check: this run does not cover the commit: it left out what its log names; ${RUN_WHOLE.replace('run it', 'run it again')}\n`);
       else if (plan.map && r.result === 'pass' && r.clean) process.stdout.write('callboard check: the run wrote no coverage map, so changes from this code still need the full check wherever they touch mapped code\n');
@@ -2846,6 +2872,9 @@ function dispatch(argv: string[], given: CliIo): void {
     let doc: { path: string; text: string } | null = null;
     // Read now: the developer reviews the file as it is when the question is raised.
     if (file) doc = readAsked(file);
+    // The developer reads the text's opening first, and may read no more: the author fixes it now, not they.
+    const problems = kind === 'pr-body' && doc ? prTextProblems(doc.text) : [];
+    if (problems.length) die(`${problems.join(' ')} Then ask again.`);
     writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
@@ -3002,7 +3031,7 @@ function dispatch(argv: string[], given: CliIo): void {
   }
 
   // The advisor's signals, and an author's answer to it: through the spool, like every signal.
-  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && rest[0] === 'submit')) {
+  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
     return advisorSignal(argv);
   }
   // The writer's signals: through the spool, like every signal.
@@ -3050,7 +3079,7 @@ function dispatch(argv: string[], given: CliIo): void {
         for (const r of rows) say(r.map((x, k) => (k < 4 ? x.padEnd(w[k]!) : x)).join('  '));
         return;
       }
-      if (!id) die('usage: initiative list [--workspace W] | initiative add|archive|reopen|progress|scope <id> ...');
+      if (!id) die('usage: initiative list [--workspace W] | initiative add|edit|archive|reopen|progress|scope <id> ...');
       if (sub === 'add') {
         const a = args(rest.slice(2), { workspace: { type: 'string' }, name: { type: 'string' }, goal: { type: 'string' }, repo: { type: 'string', multiple: true }, delivery: { type: 'string' } });
         if (!a.values.workspace || !q.client(db, a.values.workspace)) die(`initiative add needs --workspace naming a configured workspace`);
@@ -3085,6 +3114,17 @@ function dispatch(argv: string[], given: CliIo): void {
       // The advisor's own initiative is Callboard's: it is never archived, reopened, or given progress or scope.
       if (q.initiative(db, id)?.lifecycle === ADVISOR_LIFECYCLE) die(`${id} holds a workspace's advisor, not your work; see it with callboard advisor status`);
       if (q.initiative(db, id)?.lifecycle === WRITER_LIFECYCLE) die(`${id} holds a workspace's writer, not your work; see it with callboard writer status`);
+      if (sub === 'edit') {
+        const a = args(rest.slice(2), { name: { type: 'string' }, goal: { type: 'string' } });
+        if (a.positionals.length || (a.values.name === undefined && a.values.goal === undefined)) die('usage: initiative edit <id> [--name N] [--goal G] (--goal "" clears the goal)');
+        if (!q.initiative(db, id)) noInitiative(db, id);
+        try {
+          say(editInitiative(db, id, a.values));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'archive') {
         if (!q.initiative(db, id)) noInitiative(db, id);
         const a = args(rest.slice(2), { 'close-tasks': { type: 'boolean' }, force: { type: 'boolean' } });
@@ -3143,7 +3183,7 @@ function dispatch(argv: string[], given: CliIo): void {
         say(`scope of ${id}: ${[...scopeOf(db, id), ...repos].join(', ') || '(empty)'}`);
         return;
       }
-      die('usage: initiative list [--workspace W] | initiative add|archive|reopen|progress|scope <id> ...');
+      die('usage: initiative list [--workspace W] | initiative add|edit|archive|reopen|progress|scope <id> ...');
     }
     case 'delivery': {
       const [mode, id] = rest;
@@ -3163,6 +3203,29 @@ function dispatch(argv: string[], given: CliIo): void {
         if (!q.task(db, id)) die(`no task ${id}`);
         try {
           say(a.values.clear ? clearAfter(db, id, other ?? null) : addAfter(db, id, other!));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'move') {
+        const [id, at, other, ...extra] = rest.slice(1);
+        const to: QueuePlace | null = at === 'first' || at === 'last' ? (other ? null : { at }) : (at === 'before' || at === 'behind') && other ? { at, other } : null;
+        if (!id || !to || extra.length) die('usage: task move <task> first|last | task move <task> before|behind <other>');
+        try {
+          say(moveTask(c, id, to));
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
+      if (sub === 'later') {
+        const a = args(rest.slice(1), { for: { type: 'string', multiple: true }, workspace: { type: 'string' } });
+        const only = a.values.for ?? [];
+        if (only.length > 1 || (a.positionals.length ? a.values.workspace !== undefined : only.length)) die('usage: task later [--workspace W] | task later <task>... [--for <other>]');
+        const ws = knownWorkspace(db, a.values.workspace);
+        try {
+          for (const l of a.positionals.length ? makeLater(c, a.positionals, only[0]) : waitsList(db, ws)) say(l);
         } catch (e) {
           die((e as Error).message);
         }
@@ -3240,7 +3303,7 @@ function dispatch(argv: string[], given: CliIo): void {
         }
         return;
       }
-      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|hold|unhold|brief|title|name|skills-off|plugins-off|discard <task> ... (see callboard help)');
+      if (sub !== 'add' || !ini) die('usage: task add <initiative> [--repo PATH] [--branch B] ... | task after|move|later|hold|unhold|brief|title|name|skills-off|plugins-off|discard <task> ... (see callboard help)');
       taskAdd(db, ini, rest.slice(2), say);
       return;
     }
@@ -3358,6 +3421,7 @@ function dispatch(argv: string[], given: CliIo): void {
           if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
           return;
         }
+        if (GUIDED[key]) say(`What to weigh, and when to look again: ${GUIDED[key]}.`);
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
           : 'New sessions get the change in their briefing; a session already running gets it with its next handoff prompt.');
@@ -3402,6 +3466,7 @@ function dispatch(argv: string[], given: CliIo): void {
         if (!row) continue;
         const note = prefNote(row, !!process.env['CALLBOARD_PARTICIPANT']);
         if (note) say(`  ${''.padEnd(width)}  ${note}`);
+        if (GUIDED[e.key]) say(`  ${''.padEnd(width)}  what to weigh: ${GUIDED[e.key]}`);
       }
       if (chain.repo !== undefined && !process.env['CALLBOARD_PARTICIPANT']) {
         say(`What Callboard knows of ${placeOf(db, chain.client!, chain.repo).scope}:`);
@@ -3601,13 +3666,18 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!q.task(db, task)) die(`no task ${task}`);
       const a = args(rest.slice(1), { role: { type: 'string' }, force: { type: 'boolean' } });
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
-      const held = isTaskHeld(q.task(db, task)!);
+      const row = q.task(db, task)!;
+      const held = isTaskHeld(row);
+      // The queue as it stood: a task started for the first time leaves it.
+      const iq = queueOf(c, row.initiative_id);
+      const next = iq.members.some((m) => m.id === task && !m.started) ? nextInQueue(db, iq) : null;
       const results = startTask(db, c.adapter, task, roleOpt(a.values.role), { force: a.values.force, by: requester() });
       for (const r of results) say(`${r.participant}: ${r.outcome}`);
       if (acting && results.length) logDelegated(db, acting, `start of ${task} (${results.map((r) => `${r.participant}: ${r.outcome}`).join('; ')})`, task);
       // A launch held for memory has started too: the task left its queue.
       const left = results.some((r) => r.outcome.startsWith('started') || r.outcome.startsWith('waiting:'));
       if (open.length && left) say(`note: ${task} was waiting for ${open.join(', ')}, which ${open.length === 1 ? 'is' : 'are'} still open`);
+      if (next && next !== task && left) say(`note: ${next} ${taskName(q.task(db, next)!)} is next in the queue of ${row.initiative_id}`);
       // Only the developer starts a held task, and starting it ends the hold.
       if (held && left) {
         run(db, 'UPDATE tasks SET held_at = NULL WHERE id = ?', task);
@@ -3827,21 +3897,24 @@ function dispatch(argv: string[], given: CliIo): void {
       return;
     }
     case 'briefing': {
-      // --full: at short depth too, the validation addendum the developer's copy leaves out.
+      // --full: a stored briefing at short depth too, with the validation addendum the developer's copy leaves out.
       const sub = rest[0];
       const full = sub === 'show' && rest.at(-1) === '--full';
-      const [, task, which] = full ? rest.slice(0, -1) : rest;
-      const usage = 'usage: briefing show <task> [--full] | briefing read <task> [B<n>] | briefing skip <task>';
-      if (!task || !['show', 'skip', 'read'].includes(sub ?? '')) die(usage);
-      if (rest.length - (full ? 1 : 0) > (sub === 'read' ? 3 : 2) || (which !== undefined && !/^B\d+$/.test(which))) die(usage);
+      const [, task, ...which] = full ? rest.slice(0, -1) : rest;
+      const usage = 'usage: briefing show <task> [B<n> | K<n>] | briefing ask <task> | briefing read <task> [B<n>] [K<n>] | briefing skip <task>';
+      if (!task || !['show', 'ask', 'skip', 'read'].includes(sub ?? '')) die(usage);
+      const idOf = (letter: string) => which.find((x) => new RegExp(`^${letter}\\d+$`).test(x))?.slice(1);
+      const [b, k] = [idOf('B'), idOf('K')];
+      if (which.length !== (sub === 'read' ? Number(b !== undefined) + Number(k !== undefined) : sub === 'show' ? Number(b !== undefined || k !== undefined) : 0)) die(usage);
       try {
-        if (sub === 'read') {
-          // The console's: counts your read of the briefing it shows (B<n>), as show does, without printing it.
-          const out = showBriefing(db, task, { developer: true, id: which ? Number(which.slice(1)) : undefined });
-          say(out.startsWith(`${task}: `) ? out : `${task}: your read of the briefing is recorded`);
-          return;
-        }
-        say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full }) : skipBriefing(db, task));
+        // read is the console's: it counts your read of what it shows (the briefing B<n>, the findings K<n>), as show does, without printing it.
+        if (sub === 'read') say(readBriefing(db, task, b === undefined ? undefined : Number(b), k === undefined ? undefined : Number(k)));
+        else if (sub === 'ask') {
+          const t = q.task(db, task);
+          if (!t) die(`no task ${task}`);
+          const at = taskSnapshot(c, t).converged;
+          say(askBriefing(c, t, at && { n: at.round.n, commit: at.commit }));
+        } else say(sub === 'show' ? showBriefing(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], full, ref: which[0] }) : skipBriefing(db, task));
       } catch (e) {
         die((e as Error).message);
       }
@@ -3978,12 +4051,12 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!qn) die(`no question Q${id}`);
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
-      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft)(=|$)/.test(x)) ? docReply(qn, rest.slice(1)) : null;
+      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x)) ? docReply(db, qn, rest.slice(1)) : null;
       const doc = flags && qn.kind === 'pr-body' ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
-      if (qn.status === 'waiting') die(`Q${id} waits: the review of ${qn.task_id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges.`);
+      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!)}.`);
       if (qn.status === 'withdrawn') {
         const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
         die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);
@@ -4031,7 +4104,7 @@ function dispatch(argv: string[], given: CliIo): void {
           const k = tx(db, () => {
             const mine = q.documents(db, id).filter((v) => v.by === 'developer').at(-1);
             const saved = mine && mine.text === doc.body ? mine : storeVersion(db, id, 'developer', doc.body!, null);
-            return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready), saved };
+            return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready, doc.briefing), saved };
           });
           say(`your version of the body is saved as ${k.saved.path}`);
           say(`Q${id}: the advisor checks your body before it goes to the author (K${k.check.id}). If it finds nothing, your approval goes at once; ` +
@@ -4045,9 +4118,13 @@ function dispatch(argv: string[], given: CliIo): void {
         }
         // Marked under way with the answer, so no pass closes the task at the same time.
         let closing: (() => void) | null = null;
+        // A briefing the approval could have named and did not: said, since it stays off the PR.
+        const offered = qn.kind === 'pr-body' && (doc ? doc.approve && !doc.briefing : approves(text)) ? offeredBriefing(db, questionTask(qn)) : null;
+        const unnamed = offered && `the advisor's briefing B${offered.id} stays here, off the PR: this approval did not name it (--briefing B${offered.id})`;
         if (doc) {
           const reply = answerWithDocument(db, qn, doc);
           if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
+          if (unnamed) say(unnamed);
         } else {
           // 'open it' typed as the answer to a PR body approves the copy the developer read.
           const approved = qn.kind === 'pr-body' && approves(text) ? (q.documents(db, id)[0]?.id ?? null) : null;
@@ -4055,6 +4132,7 @@ function dispatch(argv: string[], given: CliIo): void {
             run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
             logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
             if (approved !== null) requestReady(db, qn);
+            if (approved !== null && unnamed) say(unnamed);
             if (qn.kind === 'no-pr' && closesWithNoPr(text)) closing = beginClose(db, questionTask(qn));
           });
         }
@@ -4454,6 +4532,22 @@ function dispatch(argv: string[], given: CliIo): void {
       say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
       return;
     }
+    case 'ci': {
+      const named = ciRunArgs(rest);
+      if (!named) die(`usage: ${CI_RUN_USAGE}`);
+      const { task: id, after } = named;
+      const by = acting as Acting | null;
+      let done = '';
+      try {
+        done = askRun(db, id, after, by?.agent ?? 'developer');
+      } catch (e) {
+        die(`ci run: ${(e as Error).message}`);
+      }
+      logEvent(db, 'ci-run', `a run of CI asked for${after ? ` after ${after}` : ''} ${byWhom(by)}`, { task: id });
+      if (by) logDelegated(db, by, `ci run ${id}${after ? ` --after ${after}` : ''}`, id);
+      say(done);
+      return;
+    }
     case 'private-name': {
       const t = q.task(db, rest[1] ?? '');
       if (rest[0] !== 'dismiss' || !rest[1]) die('usage: private-name dismiss <task>');
@@ -4733,7 +4827,7 @@ function dispatch(argv: string[], given: CliIo): void {
         const t = q.task(db, x ?? '');
         if (!x) die('usage: relay show <task>');
         if (!t) die(`no task ${x}`);
-        const w = wouldSend(c, t);
+        const w = wouldSend(c, t, { fresh: true });
         if (!w) {
           say('No prompt is due: nobody is to be prompted for this task right now.');
           return;
@@ -5012,22 +5106,42 @@ if (!existsSync(callboardHome())) {
 // Run as the CLI, not when a test imports the lane table.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
 
+/** The task among those whose full check CI runs, as a pass listed it where a session can read it; undefined for any other. */
+function ciTask(cwd: string, task: string): CiTasks[string] | undefined {
+  const common = commonGitDir(cwd);
+  return common ? readCiTasks(common)[task] : undefined;
+}
+
 /**
  * What callboard check runs in cwd: with --quick, the quick command and the
  * end-to-end files the change's scope against baseRef gives, refused when the scope needs
- * the full check, since nobody runs less than it gives; without, the full
+ * the full check, since nobody runs less than it gives, unless CI runs the
+ * task's full check (readCiTasks), and then only the end-to-end files named,
+ * or, where the declaration says so (picks), what the command picks itself;
+ * without, the full
  * check, which also records a coverage map when the commit's code maps
  * coverage and has none recorded yet.
  */
-function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string): { quick?: { command: string; e2e: string[]; left?: string[]; base: string; baseRef: string }; map?: { fingerprint: string } } {
+function checkPlan(cwd: string, task: string, quick: boolean, baseRef: string, named: string[] = []): { quick?: CheckRun['quick']; map?: { fingerprint: string } } {
   if (quick) {
-    const sc = scopeFor(cwd, 'HEAD', baseRef);
+    const ci = ciTask(cwd, task);
+    const sc = scopeFor(cwd, 'HEAD', baseRef, false, ci?.passed);
+    if (ci && sc.kind !== 'scoped') die(`${sc.kind === 'unknown' ? `cannot tell what this commit's change needs (${sc.why})` : 'this repository declares no quick check (check-scope.json at its merge base)'}, so there is no quick check to record: run the tests your change affects, and give the command, the test files, and the result in --note or your round. CI runs the full check once the review converges`);
     if (sc.kind === 'undeclared') die(`this repository declares no quick check (check-scope.json at its merge base); run callboard check --task ${task}, the full check`);
     if (sc.kind === 'unknown') die(`cannot tell what this commit's change needs (${sc.why}), so it needs the full check: run callboard check --task ${task}`);
+    const picks = ci && sc.decl.picks;
+    const isE2e = (f: string) => classOf(f, sc.decl)?.check === 'self';
+    const notE2e = named.find((f) => !(isE2e(f) || (picks && isUnit(f, sc.decl))) || !existsSync(join(cwd, f)));
+    if (notE2e !== undefined && picks) die(`${notE2e} is not a test file here: --quick picks the files itself, and takes more by their paths from the top of the repository`);
+    if (notE2e !== undefined) die(`${notE2e} is not an end-to-end file here: --quick takes those by their paths from the top of the repository, and runs the unit and CLI files by itself`);
+    if (picks) return { quick: { command: sc.decl.quick, e2e: [...new Set(named.filter(isE2e))], named: [...new Set(named)], ci: true, picks: sc.scope.need, base: sc.base, baseRef } };
+    if (sc.scope.need.kind === 'full' && ci) {
+      return { quick: { command: sc.decl.quick, e2e: [...new Set(named)], left: sc.scope.left.flatMap((l) => l.files).sort(), ci: true, base: sc.base, baseRef } };
+    }
     if (sc.scope.need.kind === 'full') {
       die(`this commit's change against ${sc.baseRef} needs the full check, which --quick does not cover: run callboard check --task ${task}. Why:\n${reasonLines(sc.scope.reasons).map((l) => `  ${l}`).join('\n')}`);
     }
-    return { quick: { command: sc.decl.quick, e2e: sc.scope.need.e2e, left: sc.scope.need.left, base: sc.base, baseRef } };
+    return { quick: { command: sc.decl.quick, e2e: [...new Set([...sc.scope.need.e2e, ...named])], left: sc.scope.need.left, base: sc.base, baseRef } };
   }
   const decl = scopeDeclAt(cwd, 'HEAD');
   if (!decl || 'error' in decl || !decl.classes.some((c) => c.check === 'map')) return {};

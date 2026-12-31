@@ -58,17 +58,22 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'delivery.default': { layers: ['global', 'client'], why: "it is read once, when an initiative is added, so it belongs to you or a workspace: callboard pref set [--workspace <workspace>] delivery.default shadow; an initiative's own delivery changes with callboard delivery on|off <initiative>" },
   'sessions.keep-days': { layers: ['global', 'client'], why: "a task's session logs are in its workspace's profiles, so how long they stay is yours or a workspace's: callboard pref set [--workspace <workspace>] sessions.keep-days 30" },
   'pr.draft-at-convergence': { layers: ['client', 'repo'], why: "it makes work public before you approve its text, so it is turned on for one workspace or one repository at a time: callboard pref set --workspace <workspace> | --repo <path> pr.draft-at-convergence on" },
+  'check.full': { layers: ['repo'], why: 'what CI costs and how fast it is differ between repositories: callboard pref set --repo <path> check.full ci --because "<why>"' },
   'digest.at': { layers: ['global', 'client'], why: 'the daily digest is written per workspace, so its time is yours or a workspace\'s: callboard pref set [--workspace <workspace>] digest.at 18:00' },
-  'briefing.depth': { layers: ['global', 'client', 'initiative'], why: 'how deep your briefings go is set for you, a workspace, or an initiative: callboard pref set [--workspace <workspace> | --initiative <id>] briefing.depth short' },
 };
 
 /**
  * Policies: keys whose choice has a cost that differs between repositories
  * (what CI charges, how fast this machine is). Setting one needs a reason
  * (--because) and a layer other than global, and Callboard asks you to look
- * at the choice again (src/policy.ts). None ships yet; a test adds one.
+ * at the choice again (src/policy.ts). A test adds others.
  */
-export const NEEDS_REASON: Set<string> = new Set();
+export const NEEDS_REASON: Set<string> = new Set(['check.full']);
+
+export const FULL_CHECKS = ['local', 'ci'] as const;
+
+/** Where the guide helps choose a key's value; pref set and pref show point there. */
+export const GUIDED: Record<string, string> = { 'check.full': 'docs/guide/checks.md, "Choose where the full check runs"' };
 
 /** Keys that let something leave this machine without the developer's say, and the value that does not: what applies in a folder whose origin changed until they confirm it (src/repository.ts). */
 export const WITHHELD: Record<string, string> = { 'pr.draft-at-convergence': 'off', 'push.policy': 'ask' };
@@ -80,9 +85,6 @@ export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
 export const WRITER_HARNESSES = ['codex', 'claude', 'fake'] as const;
 /** The harnesses an advisor may run on: the writer's, and agy, whose one profile is ~/.gemini and which always starts in a lane. */
 export const ADVISOR_HARNESSES = [...WRITER_HARNESSES, 'agy'] as const;
-
-/** briefing.depth's values; the advisor's core says what each means. */
-export const BRIEFING_DEPTHS = ['short', 'normal', 'deep'] as const;
 
 /** advisor.max-sessions when no layer sets it, and its largest value. */
 export const DEFAULT_ADVISOR_SESSIONS = 3;
@@ -153,6 +155,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     check: (v) => {
       const s = v.trim();
       if (s !== 'on' && s !== 'off') throw new Error(`pr.draft-at-convergence is on or off, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'check.full',
+    help: 'who runs a pair task\'s full check: local, on this machine, as its change needs; ci, GitHub Actions, on the draft PR once the review converges, while agents run only the tests of what changed. ci needs pr.draft-at-convergence on. Set only with --repo, and with --because',
+    default: 'local',
+    check: (v) => {
+      const s = v.trim();
+      if (!(FULL_CHECKS as readonly string[]).includes(s)) throw new Error(`check.full is local or ci, not "${v}"`);
       return s;
     },
   },
@@ -238,7 +250,7 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor',
-    help: "on: the workspace's advisor briefs you on each converged pair task before its PR body is drafted; off: the PR body is drafted without a briefing",
+    help: "on: the workspace's advisor reads each converged pair task and tells you where it disagrees and the bigger picture, if there is anything to say, while the author writes the PR's text; off: no briefing",
     default: 'on',
     check: (v) => {
       const s = v.trim();
@@ -307,16 +319,6 @@ export const PREF_KEYS: readonly PrefKey[] = [
     help: "the model the workspace's writer uses; unset, its profile's default",
     default: null,
     check: (v) => plainText('writer.model', v, { multiline: false, limit: 100 }),
-  },
-  {
-    key: 'briefing.depth',
-    help: "how deep the advisor's briefings go by default: short, normal, or deep. The advisor sets each briefing's depth from what you already know of the change, starting here",
-    default: 'normal',
-    check: (v) => {
-      const s = v.trim();
-      if (!(BRIEFING_DEPTHS as readonly string[]).includes(s)) throw new Error(`briefing.depth is ${BRIEFING_DEPTHS.join(', ')}, not "${v}"`);
-      return s;
-    },
   },
   {
     key: 'sessions.keep-days',

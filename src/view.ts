@@ -15,25 +15,29 @@ import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carriedWords, type Convergence, type Prediction, type SubmissionRef } from './core/predict.ts';
-import { chainForTask, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
-import { notStartedLines, readyItem } from './queue.ts';
+import { chainForTask, ciChoice, ciDecides, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
+import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyItem, standOf } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, resourceItems, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitOf, waitsUntil, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
+import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
+import { ciTrouble } from './cigate.ts';
+import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
+import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorsFull, briefingLine, briefingOf, latestBriefing, overdueWork } from './advisor.ts';
-import { keptHere } from './briefingpost.ts';
+import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, unreadAdvice } from './advisor.ts';
+import { offeredBriefing } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
 import { REACHABLE, rejectionsToSee } from './rejected.ts';
@@ -110,8 +114,8 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     return `${how}, report R${p.report.id} (callboard report show ${part.task_id})`;
   }
   if (p.next === 'waiting-on-yao') return `held: ${p.reason}`;
-  const w = waitOf(db, part.id);
-  if (w) return `waiting to start: ${w.reason}`;
+  const w = heldLaunch(db, part.id);
+  if (w) return `waiting to start: ${waitText([w])}`;
   if (isNotStarted(p)) return 'planned, not started';
   if (part.role === 'worker') return 'working on the chore';
   if (p.next === part.role) {
@@ -161,11 +165,10 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const seen = part.status === 'external' ? 'external session' : `${part.status}/${state}, seen ${ago(part.last_seen_at)}`;
   const held = typedHold(db, part);
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: ${releaseCommand(db, part)}` : '';
-  const w = waitOf(db, part.id);
-  const task = w ? q.task(db, part.task_id) : undefined;
-  const waiting = !w ? ''
-    : task && parkState(task) ? ` · waiting to start since ${clock(w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${task.id}) and memory is available`
-      : ` · waiting to start since ${clock(w.since)}: ${w.reason}; starts by itself once ${waitsUntil(w) ?? `memory is available, or now with: ${forceCommand(part)}`}`;
+  const h = heldLaunch(db, part.id);
+  const waiting = !h ? ''
+    : parkState(h.task) ? ` · waiting to start since ${clock(h.w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${h.task.id}) and there is room`
+      : ` · waiting to start since ${clock(h.w.since)}: ${waitText([h])}; starts by itself once ${startsOnce(h)}${h.until ? '' : `, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
 }
 
@@ -191,7 +194,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
   const initiativeLines = (ini: InitiativeRow) => {
-    const lines = [`  Goal      ${ini.goal || '(not set)'}`];
+    const lines = ini.goal ? [`  Goal      ${ini.goal}`] : [];
     // One line per workspace, under its first initiative: whether its sessions run in a namespaced lane.
     if (!laned.has(ini.client)) {
       laned.add(ini.client);
@@ -205,10 +208,30 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
   for (const ini of inis) {
     out.push(`■ ${ini.name} [${ini.id}]  workspace ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
     if (!only) out.push(...initiativeLines(ini));
-    for (const t of only ? [only] : q.tasksOf(c.db, ini.id)) {
+    const iq = queueOf(c, ini.id);
+    const next = nextInQueue(c.db, iq);
+    const line = only ? null : queueLine(c.db, iq, next);
+    if (line) out.push(`  Queue     ${line}`);
+    // Open tasks as the queue has them, a stack's top first; then the closed ones, which are hidden unless --all.
+    const order = iq.groups.flatMap((g) => [...g.tasks].reverse());
+    const listed = only ? [only] : [...order.map((id) => q.task(c.db, id)!), ...q.tasksOf(c.db, ini.id).filter((t) => t.closed_at)];
+    for (const t of listed) {
+      const from0 = out.length;
+      taskLines(t);
+      const g = only ? undefined : iq.groups.find((x) => x.tasks.length > 1 && x.tasks.includes(t.id));
+      // The line that joins a stack's tasks, down the left of their lines.
+      if (g) {
+        const at = g.tasks.indexOf(t.id);
+        const lines = out.splice(from0).join('\n').split('\n');
+        const mark = at === g.tasks.length - 1 ? '┌' : at === 0 ? '└' : '├';
+        out.push(...lines.map((l, i) => `  ${i === 0 ? mark : at === 0 ? ' ' : '│'} ${l.slice(2)}`));
+      }
+    }
+    out.push('');
+    function taskLines(t: TaskRow): void {
       if (t.closed_at) {
         // Hidden unless --all or named, where it shows how it ended.
-        if (!opts.all && !only) continue;
+        if (!opts.all && !only) return;
         out.push(`  ▸ ${numbersText(t.id, prRef(q.pr(c.db, t.id))?.ref)}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
         if (switchesText(parseSwitches(t))) out.push(`    Off     ${switchesText(parseSwitches(t))} (this task's sessions only)`);
@@ -220,14 +243,14 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
           const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
           out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
         }
-        continue;
+        return;
       }
       let snap;
       try {
         snap = taskSnapshot(c, t);
       } catch (e) {
         out.push(`  ▸ ${numbersText(t.id, prRef(q.pr(c.db, t.id))?.ref)}  ${taskName(t)}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
-        continue;
+        return;
       }
       const pending = openHandoffs(c.db, t.id);
       const questions = q.openQuestions(c.db, t.id);
@@ -241,20 +264,27 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const off = switchesText(parseSwitches(t));
       if (off) out.push(`    Off     ${off} (this task's sessions only)`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
-      out.push(`    Stage   ${waits?.stage ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
+      out.push(`    Stage   ${waits?.stage ?? waitingStage(c.db, t) ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
+      const stand = standOf(c.db, iq, t.id, next, opts.client);
+      if (stand.place) out.push(`    Queue   ${stand.place}`);
+      if (stand.stack && only) out.push(`    Stack   ${stand.stack}`);
+      if (stand.needs) out.push(`    Needs   ${stand.needs}`);
       const coming = pr ? null : draftComing(c.db, t);
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
       else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
-      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr) } : null;
-      const checked = snap.solo || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open);
+      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr), asked: askedFor(c.db, pr) } : null;
+      // A solo task has none, but where someone asked CI for a run on it.
+      const checked = (snap.solo && !open?.asked.any) || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
       const hold = open && prHold(c.db, pr!);
-      if (checked || hold) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}`].filter(Boolean).join(' ')}`);
+      // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
+      const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
+      if (checked || hold || beside) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && beside ? '.' : ''}`, beside].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -281,7 +311,6 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
       for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
-    out.push('');
   }
   return out.join('\n');
 }
@@ -358,6 +387,8 @@ export interface AttentionItem {
   waitsOn?: string;
   /** When the item last stopped waiting on the developer (a question answered): delegate-stale counts from it, as from a note. */
   waitEnded?: string;
+  /** The finished tasks the delegate that started this waiting task may close to free room (src/launchwaits.ts). */
+  delegateCloses?: string[];
   /** Set when a delegation covers the item: it is the delegate's, not the developer's, until it goes stale. */
   delegated?: Delegated;
   /** Set when the developer took the item back from its delegate: theirs until the delegate posts again. */
@@ -585,7 +616,7 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const docs = isDocsTask(c.db, t);
   const readers = docs ? readersOf(c.db, t.id) : [];
   const ask = docs ? ` Whether it helped ${readers.length === 1 ? 'its reader' : 'its readers'} (${readers.join('; ')}) is yours to record, if you like, here or from the day's digest: callboard docs helped ${t.id} yes|partly|no.` : '';
-  // The advisor's briefing on this convergence, once one is due: it goes on the PR and into the day's digest, so nothing waits on reading it here.
+  // The advisor's briefing on this convergence, once one is due: nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
   return {
@@ -707,6 +738,17 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
 /** Changed lines of an edited PR body that attention shows; the rest are counted. */
 const DRIFT_LINES = 12;
 
+/** What the task's converged commit waits on CI for that needs the developer (ciTrouble); a parked task publishes nothing, and an unreadable thread is told elsewhere. */
+function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
+  if (deferring(t) || !ciDecides(c.db, t)) return null;
+  try {
+    const { converged } = taskSnapshot(c, t);
+    return converged && ciTrouble(c.db, t, converged);
+  } catch {
+    return null;
+  }
+}
+
 function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
   const items: AttentionItem[] = [];
   const base = { initiative: t.ini_name, task: t.id };
@@ -723,6 +765,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
+  const ci = ciItem(c, t);
+  if (ci) items.push({ ...base, kind: 'ci', ...ci });
   const unsure = unsureWrite(c.db, t.id);
   if (unsure) {
     items.push({
@@ -931,11 +975,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
-      // What else the approval publishes, whatever the author's question says: the briefing, as a comment on the PR.
-      const b = doc ? latestBriefing(c.db, t.id) : undefined;
-      const posts = b && b.audience === 'pr' && b.status !== 'failed' && b.status !== 'off' && !b.posted_url && !keptHere(c.db, b, true)
-        ? ` Approving it also posts the advisor's briefing as a comment on the PR, where anyone who can read the repository sees it: callboard briefing show ${t.id}.`
-        : '';
+      // Where the advisor stands on it, and what of it the approval may put on the PR.
+      const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
+      const b = doc ? offeredBriefing(c.db, t.id) : null;
+      const posts = (says ? ` ${says}` : '') + (b ? ` Approving with --briefing B${b.id} also posts that briefing as a comment on the PR, where anyone who can read the repository sees it; without it, it stays here.` : '');
       const open = doc ? q.pr(c.db, t.id) : undefined;
       const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
@@ -943,7 +986,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
         text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
-          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
             ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
             : `callboard answer Q${qn.id} "<answer>"${where}`,
@@ -1013,6 +1056,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
       } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+        // One for a session whose own launch waits goes once that starts: the launch's item says so when that needs someone (src/launchwaits.ts).
+        if (heldLaunch(c.db, to.id) && /^waiting: .* is (planned|failed|offline)$/.test(h.hold_reason)) continue;
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
         items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
@@ -1094,6 +1139,15 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // A task being parked, or parked: nothing of its sessions is left to clean up, and nothing starts before the resume.
   const parkedIds = new Set(tasks.filter((t) => parkState(t)).map((t) => t.id));
   items.push(...resourceItems(c, client).filter((i) => !parkedIds.has(i.task)));
+  // What the advisor said that you had not read when you approved the text: until you read it, the task's close included.
+  for (const u of unreadAdvice(c.db, client)) {
+    items.push({
+      key: `advisor:${u.ref}`, kind: 'advisor', initiative: u.initiative, task: u.task, at: u.at,
+      text: `${u.text} ${u.approved ? "You approved the PR's text" : 'The task closed'} before you read this.`,
+      // A closed task takes no question.
+      action: `read it: callboard briefing show ${u.task} ${u.ref}${u.closed ? '' : `; to answer it: callboard advisor consult briefing:${u.task} "<question>"`}`,
+    });
+  }
   // Advisor work that has waited too long: a briefing, your question to the advisor, or its check of your PR body.
   for (const w of overdueWork(c.db, nowMs()).filter((x) => !client || x.client === client)) {
     const ini = w.task ? one<{ name: string }>(c.db, 'SELECT i.name FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', w.task)?.name : undefined;
@@ -1147,6 +1201,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   // A stopped session may hold a question, so it comes right after the questions asked properly.
   const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
+  // Read from the items above, and whose they are: whether the sessions that hold the places wait on the developer.
+  const waits = launchWaitItems(c, client, items);
+  markDelegated(c.db, waits);
+  items.push(...waits);
   // Two or more such tasks of the developer's: one command acknowledges them all.
   const ended = items.filter((i) => news(i.kind) && isYours(i));
   if (ended.length >= 2) {
@@ -1154,7 +1212,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
   for (const i of items) i.section = attentionSection(i.kind, i.kind === 'decision' && prBodyQuestion(c.db, i.key));
-  return withNames(c.db, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? '')));
+  return withNames(c.db, readyInOrder(c, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''))));
 }
 
 /** Whether a [decision] item, by its key decision:Q<n>, asks the developer to approve a PR body. */

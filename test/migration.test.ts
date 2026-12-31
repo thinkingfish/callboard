@@ -215,6 +215,12 @@ test('a database of each schema in the fixtures upgrades to the current schema a
     db.exec("INSERT INTO clients (name) VALUES ('acme')");
     db.exec("INSERT INTO initiatives (id, name, client, created_at) VALUES ('i', 'I', 'acme', 't0')");
     db.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.1', 'i', '/r', 'b', 't0')");
+    // A wait between two tasks, in every version that has them: it holds after the upgrade, and neither task has moved.
+    const waits = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_after'").get();
+    if (waits) {
+      db.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.2', 'i', '/r', 'c', 't1')");
+      db.exec("INSERT INTO task_after (task_id, after, at) VALUES ('i.2', 'i.1', 't1')");
+    }
     // A solo report, in every version that has reports: it predates outcomes, so it upgrades as done.
     const reports = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reports'").get();
     if (reports) {
@@ -224,8 +230,10 @@ test('a database of each schema in the fixtures upgrades to the current schema a
     for (let pass = 0; pass < 2; pass++) {
       setUp(db);
       assert.deepEqual(shape(db), fresh, `${f}, open ${pass + 1}`);
-      assert.deepEqual(db.prepare('SELECT id, branch, closed_at, template FROM tasks').all().map((r) => ({ ...r })),
+      assert.deepEqual(db.prepare("SELECT id, branch, closed_at, template FROM tasks WHERE id = 'i.1'").all().map((r) => ({ ...r })),
         [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
+      assert.equal(db.prepare('SELECT 1 FROM tasks WHERE queue_place IS NOT NULL').all().length, 0, f);
+      if (waits) assert.deepEqual(db.prepare('SELECT task_id, after FROM task_after').all().map((r) => ({ ...r })), [{ task_id: 'i.2', after: 'i.1' }], f);
       if (reports) {
         assert.deepEqual(db.prepare('SELECT task_id, text, outcome FROM reports').all().map((r) => ({ ...r })),
           [{ task_id: 'i.1', text: 'Installed.', outcome: 'done' }], f);

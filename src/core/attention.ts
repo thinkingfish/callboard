@@ -28,12 +28,12 @@ const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged', 'digest'])
 /** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock, tmux. */
 const WRONG = new Set([
   'watcher', 'lock', 'tmux', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
-  'close-left', 'close-waits', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish',
+  'close-left', 'close-waits', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'ci',
   'schedule-error', 'schedule-skipped', 'schedule-merge', 'price',
 ]);
 
-/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space to free, a policy to look at again. */
-const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked', 'policy']);
+/** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space or a place under the session limit to free, a policy to look at again. */
+const HOUSEKEEPING = new Set(['cleanup', 'typed', 'relay', 'ready', 'parked', 'waiting: session limit', 'waiting: you', 'policy']);
 
 /**
  * The section an item of this kind goes under. prBody: the item is a
@@ -45,8 +45,9 @@ export function attentionSection(kind: string, prBody = false): AttentionSection
   if (kind === 'decision') return prBody ? 'pr-body' : 'question';
   if (kind === 'pr-body-edited') return 'pr-body';
   if (FINISHED.has(kind)) return 'finished';
-  if (WRONG.has(kind) || kind.startsWith('launch-') || kind.startsWith('handoff-') || kind.startsWith('waiting')) return 'wrong';
   if (HOUSEKEEPING.has(kind)) return 'housekeeping';
+  // A launch short of memory or held by pressure is [waiting: ...] too.
+  if (WRONG.has(kind) || kind.startsWith('launch-') || kind.startsWith('handoff-') || kind.startsWith('waiting')) return 'wrong';
   return 'question';
 }
 

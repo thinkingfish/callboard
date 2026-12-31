@@ -99,7 +99,7 @@ test('a failing gh pr edit leaves the newly approved body for the developer, wit
     e.cb('tick');
     return openQuestion(e)!.id;
   };
-  const q2 = ask('next.md', '## Summary\n\nA better body.\n');
+  const q2 = ask('next.md', '## TL;DR\n\nA better body.\n');
   gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
   e.cb('answer', `Q${q2}`, '--approve');
   await e.tickUntil('the edit refused', () => /could not set the body/.test(publishItem(e)));
@@ -113,7 +113,7 @@ test('a failing gh pr edit leaves the newly approved body for the developer, wit
 
   gh.failEdit(null);
   e.cb('pr', 'retry', task);
-  await e.tickUntil('the new body on the PR', () => gh.view(7).body === '## Summary\n\nA better body.\n');
+  await e.tickUntil('the new body on the PR', () => gh.view(7).body === '## TL;DR\n\nA better body.\n');
   assert.equal(gh.view(7).title, 'Do the demo');
   e.cb('tick');
   assert.equal(publishItem(e), '');
@@ -121,7 +121,7 @@ test('a failing gh pr edit leaves the newly approved body for the developer, wit
   // Once the PR merged, a body approved after it is not set.
   gh.pr(7, { state: 'MERGED', head: '@feat/demo' });
   await e.tickUntil('the merge seen', () => rows(e, "SELECT 1 FROM prs WHERE state = 'MERGED'").length === 1);
-  const q3 = ask('late.md', '## Summary\n\nToo late.\n');
+  const q3 = ask('late.md', '## TL;DR\n\nToo late.\n');
   e.cb('answer', `Q${q3}`, '--approve');
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(gh.calls().filter((c) => c.startsWith('pr edit')).length, 2, 'no edit of a merged PR');

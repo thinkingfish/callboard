@@ -13,6 +13,7 @@ import { run } from './store.ts';
 import { attention, idleTurns, itemTask, type AttentionItem } from './view.ts';
 import type { Ctx } from './engine.ts';
 import { isYours } from './delegate.ts';
+import { copiesArgs } from './copies.ts';
 
 export const NOTIFY_SETTING = 'notify_command';
 export const NOTIFY_TIMEOUT_SETTING = 'notify_timeout_s';
@@ -112,7 +113,7 @@ function startRunner(command: string, summary: string, i: AttentionItem, timeout
   const lost = spoolEntry('notify-failed', { key: i.key, task: i.task === '-' ? null : i.task, why: 'the background notify runner could not start or was stopped' });
   const script = 'tmp=$1 file=$2 entry=$3; shift 3; { "$@" || { printf \'%s,"exit":%d}\' "$entry" $? >"$tmp" && mv "$tmp" "$file"; }; } </dev/null >/dev/null 2>&1 &';
   const r = spawnSync('/bin/sh', ['-c', script, 'callboard-notify', lost.tmp, lost.file, lost.text.slice(0, -1),
-    process.execPath, '--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'cli.ts'), 'notify-run'], {
+    process.execPath, '--disable-warning=ExperimentalWarning', ...copiesArgs(), join(import.meta.dirname, 'cli.ts'), 'notify-run'], {
     stdio: 'ignore',
     timeout: 5000,
     env: {

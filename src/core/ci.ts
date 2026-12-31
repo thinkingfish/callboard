@@ -61,12 +61,21 @@ export interface Checked {
  * would not give its annotations); and runConclusion, its run's conclusion
  * (success, failure, ...), on each job that counts for the run as gh listed
  * its jobs once it ended (withEndedRun), absent on any other job, with
- * runAmbiguous where which jobs count is unclear (EndedRun).
+ * runAmbiguous where which jobs count is unclear, and runAttempt (EndedRun).
  */
 export interface CiJob extends ActionsJob {
   checked?: Checked | null;
   runConclusion?: string;
   runAmbiguous?: string;
+  runAttempt?: Attempt;
+  /** What a failed job's error annotations say failed (errorsOf); absent for any other. */
+  errors?: string[];
+}
+
+/** A run's latest attempt, from 1, and when it began: a run started again keeps its id. */
+export interface Attempt {
+  n: number;
+  at: string;
 }
 
 /**
@@ -81,6 +90,8 @@ export interface EndedRun {
   conclusion: string;
   jobs: ActionsJob[];
   ambiguous?: string;
+  /** Absent where gh does not say when it began. */
+  attempt?: Attempt;
 }
 
 const NOTICE = /^head ([0-9a-f]{40}|[0-9a-f]{64}) merged with base ([0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -137,6 +148,41 @@ export function ciRunTime(jobs: CiJob[]): { ms: number; at: string } | null {
   return ms > 0 ? { ms, at: new Date(Math.max(...ends)).toISOString() } : null;
 }
 
+/** The head's latest run of the CI check, as far as its place among other runs goes. */
+export interface OwnRun {
+  run: string;
+  /** The base its jobs name; null while none does. */
+  base: string | null;
+  /** Its latest attempt, once it ended and gh said when that began. */
+  attempt: Attempt | null;
+  /** While it runs, when the first job of the attempt under way started; null once it ended. */
+  going: string | null;
+  /** Whether what runs is a further attempt of a run that had ended. */
+  again: boolean;
+}
+
+export function ownRun(jobs: CiJob[]): OwnRun | null {
+  const r = latestRun(jobs);
+  if (!r) return null;
+  const listed = jobs.filter((j) => isCiJob(j) && j.run === r.run && j.runConclusion !== undefined);
+  // Jobs newer than every one gh listed are of the attempt under way (latestRun).
+  const newest = Math.max(...listed.map((j) => Number(j.id)));
+  const under = r.ended === null ? r.inRun.filter((j) => !listed.length || Number(j.id) > newest) : [];
+  return {
+    run: r.run, base: r.inRun.find((j) => j.checked)?.checked?.base ?? null,
+    attempt: r.ended === null ? null : r.inRun[0]!.runAttempt ?? null,
+    going: under.flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort()[0] ?? null,
+    again: r.ended === null && listed.length > 0,
+  };
+}
+
+/** The latest attempt, in gh's answer for an Actions run; null where it does not say. */
+export function attemptIn(json: unknown): Attempt | null {
+  const r = json as Record<string, unknown> | null;
+  const [n, at] = [r?.['run_attempt'], r?.['run_started_at']];
+  return typeof n === 'number' && typeof at === 'string' ? { n, at } : null;
+}
+
 /** Whether gh's answer for an Actions run (gh api repos/<o>/<r>/actions/runs/<run>) says it ended. */
 export function runEndedIn(json: unknown): boolean {
   return (json as Record<string, unknown> | null)?.['status'] === 'completed';
@@ -157,6 +203,7 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
   const r = run as Record<string, unknown> | null;
   if (!runEndedIn(r) || typeof r!['conclusion'] !== 'string' || typeof r!['run_attempt'] !== 'number') return null;
   const attempt = r!['run_attempt'] as number;
+  const began = attemptIn(r);
   const list = (Array.isArray(pages) ? pages : [pages]) as (Record<string, unknown> | null)[];
   const totals = new Set(list.map((p) => p?.['total_count']));
   const listed = list.flatMap((p) => (Array.isArray(p?.['jobs']) ? (p!['jobs'] as Record<string, unknown>[]) : [null]));
@@ -184,7 +231,7 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
     const inAttempt = (a: number) => of.filter((j) => j.attempt === a).length;
     return of.some((j) => inAttempt(j.attempt) > inAttempt(last));
   });
-  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(ambiguous !== undefined ? { ambiguous } : {}) };
+  return { conclusion: String(r!['conclusion']), jobs: kept.map(({ attempt: _, ...j }) => j), ...(began ? { attempt: began } : {}), ...(ambiguous !== undefined ? { ambiguous } : {}) };
 }
 
 /**
@@ -196,11 +243,11 @@ export function readEndedRun(run: unknown, pages: unknown): EndedRun | null {
  */
 export function withEndedRun(jobs: CiJob[], run: string, ended: EndedRun): CiJob[] {
   const listed = new Map(ended.jobs.map((j) => [j.id, j]));
-  const mark = { runConclusion: ended.conclusion, ...(ended.ambiguous !== undefined ? { runAmbiguous: ended.ambiguous } : {}) };
+  const mark = { runConclusion: ended.conclusion, ...(ended.ambiguous !== undefined ? { runAmbiguous: ended.ambiguous } : {}), ...(ended.attempt ? { runAttempt: ended.attempt } : {}) };
   const out = jobs.map((j): CiJob => {
     if (j.run !== run) return j;
     const l = listed.get(j.id);
-    const { runConclusion: _, runAmbiguous: __, ...rest } = j;
+    const { runConclusion: _, runAmbiguous: __, runAttempt: ___, ...rest } = j;
     return l ? { ...rest, ...l, ...mark } : rest;
   });
   const have = new Set(jobs.map((j) => j.id));
@@ -217,6 +264,82 @@ export function readCheckedNotice(annotations: unknown): Checked | null {
     if (m) return { head: m[1]!, base: m[2]! };
   }
   return null;
+}
+
+/** The most failures kept of one job, as many as a step may annotate, and the longest text of one. */
+const ERRORS_KEPT = 10;
+const ERROR_LENGTH = 200;
+
+/**
+ * What a failed job's annotations say failed: each error's title and
+ * message on one line, but not GitHub's own line for any step that failed.
+ * The text is the workflow's, so whatever a branch's tests print: control
+ * characters and those that reorder text go, for a prompt is typed into a
+ * terminal, and its length is bounded.
+ */
+export function errorsOf(annotations: unknown): string[] {
+  if (!Array.isArray(annotations)) return [];
+  const line = (v: unknown) => (typeof v === 'string' ? v : '').replace(/[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '').replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim();
+  return (annotations as Record<string, unknown>[])
+    .filter((a) => a?.['annotation_level'] === 'failure')
+    .map((a) => [line(a['title']), line(a['message'])])
+    .filter(([, message]) => !/^Process completed with exit code \d+\.$/.test(message!))
+    .map((parts) => parts.filter(Boolean).join(': ').slice(0, ERROR_LENGTH))
+    .filter(Boolean).slice(0, ERRORS_KEPT);
+}
+
+/** A job of CI that failed, and what its annotations say failed in it. */
+export interface FailedJob {
+  name: string;
+  run: string | null;
+  errors: string[];
+}
+
+/**
+ * What CI says of one commit, the PR's head. The gate before the PR body,
+ * the author's prompt, attention's [ci] item, and the Check line where CI
+ * runs the full check all read this, so no state falls between them.
+ * - none: no run of it is on the head.
+ * - running: its run, or the reading of it, is not over.
+ * - passed: every job passed on this head merged with one base (fullPass),
+ *   whichever: only the merge asks for the current one.
+ * - failed: jobs of it failed, once none is still running.
+ * - unclear: it is over, and is neither; why follows "CI's" in a sentence.
+ */
+export type CiVerdict =
+  | { kind: 'none' }
+  | { kind: 'running'; run: string; startedAt: string | null }
+  | { kind: 'passed'; pass: CiPass }
+  | { kind: 'failed'; run: string; failed: FailedJob[] }
+  | { kind: 'unclear'; run: string; why: string };
+
+export function ciVerdict(jobs: CiJob[], head: string): CiVerdict {
+  const r = latestRun(jobs);
+  if (!r) return { kind: 'none' };
+  const { run, inRun, ended } = r;
+  const unclear = (why: string): CiVerdict => ({ kind: 'unclear', run, why: `run ${run} ${why}` });
+  // Of the jobs still running, where one is: those an earlier attempt ran may have ended long ago.
+  const going = inRun.filter((j) => j.result === 'running');
+  const starts = (going.length ? going : inRun).flatMap((j) => (j.startedAt ? [j.startedAt] : [])).sort();
+  const running: CiVerdict = { kind: 'running', run, startedAt: (going.length ? starts[0] : starts.at(-1)) ?? null };
+  if (going.length) return running;
+  if (r.ambiguous !== undefined) return unclear(`was run again in part, and which of its jobs named ${r.ambiguous} count is unclear`);
+  const failed = inRun.filter((j) => j.result === 'failed');
+  if (failed.length) return { kind: 'failed', run, failed: failed.map((j) => ({ name: j.name, run: j.run, errors: j.errors ?? [] })) };
+  if (ended === null) return running;
+  if (ended === 'failure') return unclear('ended in failure, but no failed job of it is named');
+  if (ended !== 'success') return unclear(`ended ${ended}`);
+  const other = inRun.find((j) => j.result !== 'passed');
+  if (other) return unclear(`ended in success, but ${other.name} ended ${other.result}`);
+  // Its notice is read on the next poll.
+  if (inRun.some((j) => j.checked === undefined)) return running;
+  const unnamed = inRun.find((j) => !j.checked);
+  if (unnamed) return unclear(`passed, but ${unnamed.name} names no commits it checked`);
+  const parts = partsProblem(inRun);
+  if (parts) return unclear(`passed, but ${parts}`);
+  const pass = fullPass(jobs);
+  if (!pass) return unclear('passed, but its jobs checked different commits');
+  return pass.head === head ? { kind: 'passed', pass } : unclear(`passed on ${pass.head.slice(0, 12)}, not on this commit`);
 }
 
 /** The part of the check a job's name ends in: "end-to-end (part 6 of 6)". */
@@ -322,6 +445,16 @@ export function ciSentence(jobs: CiJob[], t: CiTarget, earlier: Spared | null = 
   return spare ? `${own ?? 'CI has not started on it as last polled.'} ${spare}` : own;
 }
 
+/** Each job, how it ended, and how long it took. */
+export function eachJob(jobs: ActionsJob[]): string {
+  return jobs.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
+}
+
+/** How a sentence about a pass on the head and base as polled ends: what the lead confirms before merging on it. */
+export function standsInIf(t: CiTarget): string {
+  return `so it stands in for the check before merging if both still hold when you merge: ${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
+}
+
 /**
  * What CI says of the PR's head: the latest run of the CI check on the
  * polled head, how each of its jobs ended and how long each took, and
@@ -336,8 +469,7 @@ function headSentence(jobs: CiJob[], t: CiTarget): string | null {
   const r = latestRun(jobs);
   if (!r) return null;
   const { run, inRun, ended, ambiguous } = r;
-  const each = inRun.map((j) => `${j.name} ${j.result}${j.startedAt && j.completedAt ? ` in ${duration(Date.parse(j.completedAt) - Date.parse(j.startedAt))}` : ''}`).join(', ');
-  const what = `run ${run}: ${each}`;
+  const what = `run ${run}: ${eachJob(inRun)}`;
   const named = inRun.filter((j) => j.checked);
   const checked = named[0]?.checked ?? null;
   const differ = named.find((j) => j.checked!.head !== checked!.head || j.checked!.base !== checked!.base);
@@ -361,10 +493,9 @@ function headSentence(jobs: CiJob[], t: CiTarget): string | null {
   if (checked!.head !== t.head) return `CI passed on ${on} (${what}), which is not the PR's head as polled, so it does not stand in for the check before merging.`;
   if (checked!.base !== t.base) {
     return `CI passed on ${on} (${what}), not on its base as polled, ${t.baseRef} at ${t.base.slice(0, 12)}, so it does not stand in for the check before merging; ` +
-      'CI runs again on the PR\'s next push, merged with its base then.';
+      'CI runs again on the PR\'s next push, merged with its base then, or now if you ask: callboard ci run <task>.';
   }
   const parts = partsProblem(inRun);
   if (parts) return `CI passed on ${on} (${what}), but ${parts}, so it does not stand in for the check before merging.`;
-  return `CI passed on ${on} (${what}), so it stands in for the check before merging if both still hold when you merge: ` +
-    `${confirmPr(t.number, t.head, t.baseRef)}, and ${tipCommand(t.repo, t.baseRef)} must show ${t.base}.`;
+  return `CI passed on ${on} (${what}), ${standsInIf(t)}`;
 }

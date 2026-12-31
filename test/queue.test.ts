@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, now } from '../src/db.ts';
 import { q, run } from '../src/store.ts';
@@ -13,9 +13,11 @@ import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
-import { addAfter, mergedInto } from '../src/queue.ts';
+import { launchGate } from '../src/gate.ts';
+import { setPref } from '../src/prefs.ts';
+import { addAfter, mergedInto, moveTask } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
-import { ROOT, fileTempDir } from './helpers.ts';
+import { ROOT, fileTempDir, meminfo } from './helpers.ts';
 
 const dir = fileTempDir();
 // This home's own, so the tick lock that attention and status read is never the developer's.
@@ -197,6 +199,8 @@ test('a launch the memory gate holds has started the task: the console shows the
   participant('cb.30.reviewer', 'reviewer', 'planned');
   assert.deepEqual(itemsFor('cb.30'), ['ready'], 'before the start, it is ready');
   run(db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('cb.30.author', ?, 'start', '1 GiB of memory is available', ?)", now(), now());
+  writeFileSync(join(dir, 'meminfo'), meminfo({ available: 1 }));
+  process.env['CALLBOARD_MEMINFO'] = join(dir, 'meminfo');
   const items = itemsFor('cb.30');
   assert.ok(items.includes('waiting: memory'), `waiting: memory in ${items.join(', ')}`);
   assert.ok(!items.includes('ready'), `no [ready] in ${items.join(', ')}`);
@@ -204,5 +208,74 @@ test('a launch the memory gate holds has started the task: the console shows the
   assert.notEqual(t.state, 'planned');
   assert.equal(t.start, null, 'a started task has no Start line');
   assert.doesNotMatch(t.stage, /planned|queued/);
-  assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available');
+  assert.equal(t.sessions.find((s) => s.id === 'cb.30.author')!.waiting, 'waiting to start: 1 GiB of memory is available, below the 4 GiB threshold (resources.min-available)');
+});
+
+test('a launch that waits is not in the queue, and a direct start does not look at who waits', () => {
+  assert.equal(boardTask('cb.30').queue.place, null);
+  assert.throws(() => moveTask(c, 'cb.30', { at: 'last' }), /cb\.30 has started/);
+  // cb.30's launch waits still. With room for one more session, the gate lets any task's start have it.
+  task('cb.32', 'started-directly');
+  const running = launchGate(db, q.task(db, 'cb.32')!).sessions;
+  setPref(db, { layer: 'client', scope: 'acme' }, 'resources.max-sessions', String(running + 1));
+  writeFileSync(join(dir, 'meminfo'), meminfo({ available: 30 }));
+  assert.equal(launchGate(db, q.task(db, 'cb.32')!).ok, true);
+  run(db, "DELETE FROM prefs WHERE key = 'resources.max-sessions'");
+});
+
+test('status and the board give the same order, the same stacks, the same places, and the same next task', () => {
+  task('cb.50', 'fifty');
+  task('cb.51', 'fifty-one');
+  addAfter(db, 'cb.51', 'cb.50');
+  addAfter(db, 'cb.51', 'cb.43');
+  moveTask(c, 'cb.51', { at: 'first' });
+  const board = buildBoard(c);
+  const stream = board.streams.find((x) => x.id === 'cb')!;
+  const text = statusText(c);
+  assert.deepEqual([...text.matchAll(/▸ (cb\.\d+)/g)].map((m) => m[1]), stream.tasks);
+  assert.deepEqual(stream.groups.find((g) => g.includes('cb.50')), ['cb.51', 'cb.50']);
+  // Each stack's rows, from the mark at the left of each task.
+  const drawn: string[][] = [];
+  for (const m of text.matchAll(/^ {2}(?:([┌├└]) )?▸ (cb\.\d+)/gm)) {
+    if (!m[1] || m[1] === '┌') drawn.push([]);
+    drawn.at(-1)!.push(m[2]!);
+  }
+  assert.deepEqual(drawn, stream.groups);
+  assert.match(text, new RegExp(`\n {2}Queue {5}${stream.queue!.replace(/[.\[\]()]/g, '\\$&')}\n`));
+  assert.match(stream.queue!, /next to start: cb\.50/);
+  for (const t of board.tasks) {
+    const block = text.slice(text.indexOf(`▸ ${t.id} `)).split(/\n.*▸ /)[0]!;
+    assert.equal(/ Queue {3}(.*)/.exec(block)?.[1] ?? null, t.queue.place, t.id);
+    assert.equal(/ Needs {3}(.*)/.exec(block)?.[1] ?? null, t.queue.needs, t.id);
+  }
+  assert.equal(board.tasks.find((t) => t.id === 'cb.51')!.queue.needs, /in another stack/.test(text) ? 'cb.43, in another stack' : 'cb.43');
+});
+
+test('another workspace\'s task is said only as one', () => {
+  run(db, 'INSERT INTO clients (name, fake_profile) VALUES (?, ?)', 'globex', dir);
+  run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', 'gx', 'Hush', 'globex', '', now());
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('gx.1', 'gx', ?, 'hush', 'main', 'hush', ?)", repo, now());
+  addAfter(db, 'cb.40', 'gx.1');
+  const mine = buildBoard(c, { client: 'acme' });
+  assert.equal(mine.tasks.find((t) => t.id === 'cb.40')!.queue.needs, 'a task of another workspace');
+  assert.doesNotMatch(JSON.stringify(mine) + statusText(c, { client: 'acme' }), /gx\.1|hush/i);
+  assert.equal(boardTask('cb.40').queue.needs, 'gx.1, of initiative gx');
+});
+
+test('a wait on a task whose ID begins "ready." or "held." is not read as a state: status and the board agree', () => {
+  for (const id of ['other', 'ready', 'held']) {
+    run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', id, id, 'acme', '', now());
+    run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', `${id}.1`, id, repo, `${id}-1`, 'main', id, now());
+  }
+  run(db, 'INSERT INTO initiatives (id, name, client, goal, created_at) VALUES (?, ?, ?, ?, ?)', 'nx', 'nx', 'acme', '', now());
+  for (const n of [1, 2, 3]) run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, 'nx', ?, ?, 'main', ?, ?)", `nx.${n}`, repo, `nx-${n}`, `nx ${n}`, now());
+  addAfter(db, 'nx.1', 'other.1');
+  addAfter(db, 'nx.1', 'ready.1');
+  addAfter(db, 'nx.2', 'other.1');
+  addAfter(db, 'nx.2', 'held.1');
+  const board = buildBoard(c);
+  const stream = board.streams.find((x) => x.id === 'nx')!;
+  assert.deepEqual(board.tasks.filter((t) => t.initiative === 'nx').map((t) => t.word), ['queued', 'queued', 'ready']);
+  assert.match(stream.queue!, /next to start: nx\.3 /);
+  assert.ok(statusText(c).includes(`\n  Queue     ${stream.queue}\n`));
 });

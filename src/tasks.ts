@@ -315,6 +315,25 @@ export function setName(db: DB, taskId: string, text: string, by = 'the develope
   return name ? `${taskId} is now named ${name}` : `${taskId}'s name is cleared; it shows as ${taskName({ ...t, name: '' })}`;
 }
 
+/** Changes an initiative's name, its goal, or both; an empty goal clears it. The event keeps the old text. Its ID never changes. */
+export function editInitiative(db: DB, id: string, o: { name?: string; goal?: string }): string {
+  const ini = q.initiative(db, id)!;
+  const clean = (x: string) => x.replace(/\s+/g, ' ').trim();
+  const name = o.name === undefined ? ini.name : clean(o.name);
+  const goal = o.goal === undefined ? ini.goal : clean(o.goal);
+  if (!name) throw new Error('the name is empty: an initiative needs one');
+  const did = [
+    ...(name !== ini.name ? [{ log: `name changed from "${ini.name}" to "${name}"`, say: `${id} is now named "${name}"` }] : []),
+    ...(goal !== ini.goal ? [{ log: `goal changed from "${ini.goal}" to "${goal}"`, say: goal ? `${id}'s goal is now "${goal}"` : `${id}'s goal is cleared` }] : []),
+  ];
+  if (!did.length) return `${id}'s name and goal are unchanged`;
+  tx(db, () => {
+    run(db, 'UPDATE initiatives SET name = ?, goal = ? WHERE id = ?', name, goal, id);
+    logEvent(db, 'initiative', `initiative ${id}: ${did.map((d) => d.log).join('; ')}`);
+  });
+  return did.map((d) => d.say).join('\n');
+}
+
 /** Every table with the column, which a discarded task's rows are removed from; the event log keeps its history. */
 function tablesWith(db: DB, column: string): string[] {
   return all<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")

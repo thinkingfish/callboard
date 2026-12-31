@@ -1,6 +1,6 @@
 // The daily digest, with no session: once a workspace's digest.at passes,
 // Callboard writes one digest of what merged or closed since the last cut,
-// each task with its PR and its briefing in brief, and attention lists it
+// each task with its PR, the change in brief, and what its briefing says, and attention lists it
 // until the developer reads or skips it. From it the developer records
 // whether several docs tasks' docs helped, in one step. The window rules
 // (quiet days, the writer's wait, drift) are in digest.test.ts.
@@ -10,18 +10,12 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { clockText } from '../src/clock.ts';
+import { shortBriefing } from './briefing-fixtures.ts';
 import { advance, basicInitiative, clockNow, fakeGh, rows, seededConverged, setup, type Env } from './helpers.ts';
 
 const HOUR = 60 * 60_000;
 
-const BRIEFING = [
-  '## TL;DR', 'Retries now stop after three tries, and the status line says why.', '',
-  '## Why it exists', 'The developer asked for it.', '',
-  '## The key insight', 'One idea.', '',
-  '## If you run the watcher', 'A second paragraph the digest leaves out.', '',
-  '## Action Items', '**Decide open questions**', '- Should the limit be a preference? Decide, or leave it for later.', '',
-  '## Addendum: validation (optional)', 'Tested.',
-].join('\n');
+const BRIEFING = shortBriefing({ disagree: '- Three tries is too few for a cold start. `draft.md:1`' });
 
 /** Moves the test's clock to the next 17:00 UTC: an hour before the digest's cut at 18:00 UTC. */
 function beforeCut(e: Env): void {
@@ -41,9 +35,9 @@ async function mergedAndClosed(e: Env): Promise<void> {
   seededConverged(e, { task, prBody: true });
   const commit = e.git('rev-parse', 'feat/demo');
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
-  db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, depth)
-    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', 'normal')
-    ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at`).run(task, commit, BRIEFING);
+  db.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, text, created_at, written_at, disagrees, bigger, words)
+    VALUES (?, 1, ?, 'acme', 'written', ?, '2026-12-01T09:00:00.000Z', '2026-12-01T09:30:00.000Z', 1, 0, 12)
+    ON CONFLICT (task_id, round) DO UPDATE SET status = 'written', reason = NULL, text = excluded.text, written_at = excluded.written_at, disagrees = 1, bigger = 0, words = 12`).run(task, commit, BRIEFING);
   db.close();
   await e.tickUntil('the PR-body question', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 1);
   e.cb('answer', `Q${rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0]!.id}`, '--approve');
@@ -64,14 +58,13 @@ test("the day's digest lists the day's merged tasks, each with its PR and its br
   advance(e, 2 * HOUR);
   e.cb('tick');
   const item = digestItem(e);
-  assert.match(item, /Your digest for workspace acme for \d{4}-\d{2}-\d{2}: 1 task merged or closed, 1 briefing left action items for you/);
+  assert.match(item, /Your digest for workspace acme for \d{4}-\d{2}-\d{2}: 1 task merged or closed, 1 briefing with something for your judgment/);
   assert.match(item, /→ callboard digest show D1/);
   const shown = e.cb('digest', 'show', 'D1');
   assert.match(shown, /^Digest D1 for workspace acme, \d{4}-\d{2}-\d{2}/);
   assert.match(shown, /demo\.1 .* merged and closed: PR #7 https:\/\/github\.com\/acme\/demo\/pull\/7/);
-  assert.match(shown, /Retries now stop after three tries, and the status line says why\./);
-  assert.doesNotMatch(shown, /A second paragraph|Tested\./, 'the briefing in brief: its TL;DR');
-  assert.match(shown, /\n {4}- Decide open questions:\n {6}- Should the limit be a preference\? Decide, or leave it for later\./, 'what the briefing left for you: its Action Items, each kind with its items nested under it');
+  assert.match(shown, /\n {4}The change on feat\/demo\.\n/, "in brief: the approved PR text's TL;DR");
+  assert.match(shown, /Left for your judgment:\n {2}demo\.1:\n {4}- Where the advisor disagrees:\n {6}- Three tries is too few for a cold start\. `draft\.md:1`/, 'what the briefing says');
   assert.doesNotMatch(e.cb('attention'), /\[digest\]/, 'read, it leaves attention');
   // The next cut has nothing new: no digest, nothing in attention.
   advance(e, 24 * HOUR);

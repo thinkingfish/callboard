@@ -174,7 +174,7 @@ test('a body edited on GitHub is shown against the approved one, then restored o
   e.cb('pref', 'set', 'privacy.names', 'Summary');
   const refused = e.cbRaw({}, 'pr', 'restore', task);
   assert.equal(refused.status, 2, refused.out);
-  assert.match(refused.out, /the body you approved in Q1 holds a name marked private \(not shown here\), at \S+v1-agent\.md:1, so Callboard does not put it back/);
+  assert.match(refused.out, /the body you approved in Q1 holds a name marked private \(not shown here\), at \S+v1-agent\.md:5, so Callboard does not put it back/);
   assert.doesNotMatch(refused.out, /Summary/);
   assert.match(gh.view(7).body ?? '', /Edited on GitHub/, 'GitHub keeps the edited body');
   e.cb('pref', 'unset', 'privacy.names');
@@ -192,12 +192,12 @@ test('a body edited on GitHub is shown against the approved one, then restored o
   const wt = authorWorktree(e, task);
   const file = join(wt, '..', 'pr-bodies', 'next.md');
   mkdirSync(join(wt, '..', 'pr-bodies'), { recursive: true });
-  writeFileSync(file, '## Summary\n\nA better body.\n');
+  writeFileSync(file, '## TL;DR\n\nA better body.\n\n## Summary\n\nMore.\n');
   const asked = e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', 'Do the demo', '--file', file, 'PR body for feat/demo, again');
   assert.equal(asked.status, 0, asked.out);
   await e.tickUntil('the new question open', () => openQuestion(e)?.id === 2);
   e.cb('answer', 'Q2', '--approve');
-  await e.tickUntil('the new body on the PR', () => gh.view(7).body === '## Summary\n\nA better body.\n');
+  await e.tickUntil('the new body on the PR', () => gh.view(7).body === '## TL;DR\n\nA better body.\n\n## Summary\n\nMore.\n');
   assert.equal(gh.view(7).title, 'Do the demo');
   assert.ok(gh.calls().some((c) => /^pr edit https:\/\/github\.com\/acme\/demo\/pull\/7 --title Do the demo --body-file \S+Q2\/v1-agent\.md$/.test(c)));
   await e.tickUntil('the answer sent', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'answer' AND trigger_key = 'answer:Q2' AND status = 'sent'").length);
@@ -254,7 +254,7 @@ test('a PR-body question waits while a newer revision is under review, never hol
   // A body asked for while a review is under way waits for it; a newer one replaces it.
   submitAsAuthor(s, 'draft.md', 'draft v3\n');
   const file = join(e.dir, 'body.md');
-  writeFileSync(file, '## Summary\n\nv3\n');
+  writeFileSync(file, '## TL;DR\n\nv3\n');
   for (const title of ['One', 'Two']) assert.equal(e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', title, '--file', file, 'Again?').status, 0);
   e.cb('tick');
   const states = rows<{ id: number; status: string; title: string }>(e, "SELECT id, status, title FROM questions WHERE kind = 'pr-body' ORDER BY id");
@@ -400,7 +400,7 @@ test("a newly approved body is checked for private names against the PR's reposi
   const wt = authorWorktree(e, task);
   const file = join(wt, '..', 'pr-bodies', 'next.md');
   mkdirSync(join(wt, '..', 'pr-bodies'), { recursive: true });
-  writeFileSync(file, '## Summary\n\nA better body.\n');
+  writeFileSync(file, '## TL;DR\n\nA better body.\n\n## Summary\n\nMore.\n');
   const asked = e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', 'Do the demo', '--file', file, 'PR body for feat/demo, again');
   assert.equal(asked.status, 0, asked.out);
   await e.tickUntil('the new question open', () => openQuestion(e)?.id === 2);
@@ -525,7 +525,7 @@ test('an approved body that holds a name marked private since is not published; 
   e.cb('pref', 'set', 'privacy.names', 'Summary');
   await e.tickUntil('the [publish] item', () => /\[publish\]/.test(e.cb('attention')));
   const att = e.cb('attention');
-  assert.match(att, /could not open the PR for feat\/demo with the body you approved in Q1: the title or body you approved in Q1 holds a name marked private \(not shown here\), at \S+v1-agent\.md:1, so Callboard does not publish it/);
+  assert.match(att, /could not open the PR for feat\/demo with the body you approved in Q1: the title or body you approved in Q1 holds a name marked private \(not shown here\), at \S+v1-agent\.md:5, so Callboard does not publish it/);
   assert.doesNotMatch(att.split('\n').filter((l) => /\[publish\]|Callboard could not/.test(l)).join('\n'), /Summary/);
   assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
 });
@@ -576,7 +576,7 @@ test('a PR body asked before the review converged waits, and a convergence with 
   const body = join(e.dir, 'early.md');
   const { task, gh, s } = emptyTask(e);
   // The author asks for its PR body first, then submits.
-  writeFileSync(body, '## Summary\n\nEarly.\n');
+  writeFileSync(body, '## TL;DR\n\nEarly.\n');
   assert.equal(e.cbAt(s.worktree, 'ask', '--task', task, '--kind', 'pr-body', '--title', 'Change feat/demo', '--file', body, 'PR body ready early', '--as', 'fake-author').status, 0);
   s.submit();
   await e.tickUntil('the early question waiting', () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'waiting'").length);

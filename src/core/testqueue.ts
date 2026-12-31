@@ -18,6 +18,11 @@
 // that goes first still waits for room on the machine; it only goes ahead
 // of earlier waiters.
 //
+// The line is split in two lanes by what each run costs (estimate, laneOf):
+// each lane is the one line, less the other lane's runs. The fast lane's
+// first run goes next, but fast runs may pass a slow run that could go only
+// by twice the line between the lanes (turnOf).
+//
 // A runner from before this order (a ticket without ORDER_FORMAT) counts
 // as ahead of it exactly the waiters that arrived before it. So no move
 // crosses such a waiter: each one splits the queue into segments, and a
@@ -75,6 +80,15 @@ export interface Placed {
   e2e?: boolean;
   /** The end-to-end limit it waits under (CALLBOARD_TEST_E2E_RUNS); present with e2e. */
   e2eRuns?: number;
+  /** The lane it waits in, and what it costs in core-minutes; absent on a ticket from before the lanes, which counts as slow (laneless). */
+  lane?: Lane;
+  coreMin?: number;
+  /** Its checkout's line between the lanes, in core-minutes (lineOf). */
+  line?: number;
+  /** Whether it is a quick check. */
+  quick?: boolean;
+  /** Whether it takes the quick place whatever it costs, as a run that cannot list itself does. */
+  place?: boolean;
 }
 
 /** Whether a request is still in force at `now`. A pid request lasts while its run waits. */
@@ -157,7 +171,9 @@ export function inOrder<T extends Placed>(ws: readonly T[], requests: readonly F
 }
 
 /**
- * Of the waiters that go before `me` in the order, how many go first
+ * How a runner from before the lanes counts its own place, which
+ * callboard tests shows for its waiting run: of the waiters that go before
+ * `me` in the order, how many go first
  * (`ahead`) and how many it goes ahead of (`passing`), given how many runs
  * with end-to-end files are in progress. A run with end-to-end files, or
  * of unknown kind, passes nobody. A run with no end-to-end files passes an
@@ -173,6 +189,158 @@ export function placeOf(me: Placed, all: readonly Placed[], inE2e: number, reque
   if (me.e2e !== false) return { ahead: earlier.length, passing: 0 };
   const passing = earlier.filter((w) => w.e2e === true && w.e2eRuns !== undefined && inE2e >= w.e2eRuns).length;
   return { ahead: earlier.length - passing, passing };
+}
+
+// ---------------------------------------------------------------- the lanes
+
+export type Lane = 'fast' | 'slow';
+
+const MINUTE = 60_000;
+/** What a file with no record counts as: one core-minute over one minute. */
+export const UNKNOWN_FILE = { cpu: MINUTE, ms: MINUTE };
+/** What a quick check's typecheck costs, in core-minutes and in minutes. */
+export const TYPECHECK = 0.25;
+/** The share of its checkout's whole suite a fast run costs at most. */
+export const FAST_SHARE = 0.8;
+/** A run that costs more core-minutes than this is substantial: of the fast runs and quick checks that are, one goes at a time. */
+export const SUBSTANTIAL = 2;
+/** How far fast runs may pass a slow run that could go: this many times the line. */
+export const BOUND_LINES = 2;
+
+/** What each test file used when it last passed, in ms, by its path in the project (test/file-times.ts): its CPU time, and its time on the clock. */
+export interface FileCosts {
+  cpu: ReadonlyMap<string, number>;
+  times: ReadonlyMap<string, number>;
+}
+
+/** What a run is expected to cost. */
+export interface Estimate {
+  coreMin: number;
+  /** The busy cores its larger tier uses. */
+  cores: number;
+  /** How long it takes on a machine with room for it. */
+  ms: number;
+}
+
+/** A file's cost: its record; with its CPU time alone, that on one core; else UNKNOWN_FILE. */
+function costOf(f: string, c: FileCosts): { cpu: number; ms: number } {
+  const cpu = c.cpu.get(f);
+  return cpu === undefined ? UNKNOWN_FILE : { cpu, ms: c.times.get(f) ?? cpu };
+}
+
+/**
+ * What a run costs, from its files' records: their CPU time, and for a
+ * quick check its typecheck's. The tiers go one after the other, each with
+ * so many files at once: a tier takes as long as its longest file, or its
+ * files' times shared out, whichever is longer, and uses its CPU time over
+ * that.
+ */
+export function estimate(tiers: readonly { files: readonly string[]; atOnce: number }[], c: FileCosts, quick = false): Estimate {
+  const out: Estimate = quick ? { coreMin: TYPECHECK, cores: 1, ms: TYPECHECK * MINUTE } : { coreMin: 0, cores: 0, ms: 0 };
+  for (const t of tiers) {
+    const files = t.files.map((f) => costOf(f, c));
+    const cpu = files.reduce((n, f) => n + f.cpu, 0);
+    const ms = files.reduce((n, f) => Math.max(n, f.ms), files.reduce((n, f) => n + f.ms, 0) / t.atOnce);
+    out.coreMin += cpu / MINUTE;
+    out.ms += ms;
+    if (ms > 0) out.cores = Math.max(out.cores, cpu / ms);
+  }
+  return out;
+}
+
+/** The line between the lanes, in core-minutes: FAST_SHARE of what the whole suite costs by the same records. */
+export const lineOf = (suite: readonly string[], c: FileCosts): number => FAST_SHARE * estimate([{ files: suite, atOnce: 1 }], c).coreMin;
+
+export const laneOf = (coreMin: number, line: number): Lane => (coreMin <= line ? 'fast' : 'slow');
+
+/** Whether a run needs the quick place: it is substantial, and in the fast lane or a quick check in either; or it is one that takes it whatever it costs. */
+export const needsPlace = (w: Pick<Placed, 'lane' | 'coreMin' | 'quick' | 'place'>): boolean => !!w.place || ((w.coreMin ?? 0) > SUBSTANTIAL && (w.lane === 'fast' || !!w.quick));
+
+/** Whether a waiter's runner is from before the lanes. */
+export const laneless = (w: Placed): boolean => w.lane === undefined;
+
+/** What the lanes' rules read of the runs in progress, and of those since the last slow run started. */
+export interface LaneState {
+  /** Slow runs in progress with end-to-end files, which the slow lane's limit counts. */
+  slowE2e: number;
+  /** All runs in progress with end-to-end files, which a runner from before the lanes counts. */
+  inE2e: number;
+  /** Whether the quick place is taken. */
+  place: boolean;
+  /** The core-minutes of the fast runs that have passed the slow lane's first run while its limit would let it go. */
+  passed: number;
+}
+
+/** Where a waiting run stands. */
+export interface Turn {
+  /** How many runs go before it. */
+  ahead: number;
+  /** What of the lanes' rules holds it, whatever the machine has room for: its lane's end-to-end limit, or the quick place. */
+  held: 'limit' | 'place' | null;
+  /** A fast run: whether the slow lane's first run goes before the fast lane's, as fast runs have passed it by the bound; it is one of those ahead. */
+  yields: boolean;
+  /** A slow run: whether a fast run goes first; it is one of those ahead. */
+  afterFast: boolean;
+  /** A run from before the lanes: how many earlier ones it goes ahead of (placeOf). */
+  passing: number;
+}
+
+const limitHolds = (w: Placed, s: LaneState): boolean => w.lane !== 'fast' && w.e2e !== false && (laneless(w) ? s.inE2e : s.slowE2e) >= (w.e2eRuns ?? DEFAULT_E2E_RUNS);
+const heldBy = (w: Placed, s: LaneState): Turn['held'] => (limitHolds(w, s) ? 'limit' : s.place && needsPlace(w) ? 'place' : null);
+
+/** The one line, `me` in it, and each lane of it. */
+function lanes(me: Placed, all: readonly Placed[], requests: readonly FirstRequest[], now: number) {
+  const order = inOrder([...all.filter((w) => w.pid !== me.pid), me], requests, now);
+  return { order, fast: order.filter((w) => w.lane === 'fast'), slow: order.filter((w) => w.lane !== 'fast') };
+}
+
+/**
+ * Where `me` stands among the waiters. A lane goes in its order, and its
+ * first run, held by its lane's limit or by the quick place, does not hold
+ * the other lane. Nor does a fast run the quick place holds hold a cheap
+ * one behind it, which needs only room. The fast lane's first run goes next, unless the slow
+ * lane's first run could go and fast runs have passed it by the bound: with
+ * the next one, they would add up to more than BOUND_LINES times the line
+ * on the slow run's ticket. While none has passed it, one may, so a run
+ * that costs more than the bound is not held for good. Every waiter judges
+ * from the same tickets, so all of them agree.
+ *
+ * A waiter from before the lanes counts as ahead of it every run before it
+ * in the line. So no fast run before it yields to it: each would wait for
+ * the other.
+ */
+export function turnOf(me: Placed, all: readonly Placed[], s: LaneState, requests: readonly FirstRequest[], now: number): Turn {
+  if (laneless(me)) return { ...placeOf(me, all, s.inE2e, requests, now), held: heldBy(me, s), yields: false, afterFast: false };
+  const { order, fast, slow } = lanes(me, all, requests, now);
+  // Those the quick place does not hold go ahead of those it does, which could not start anyway.
+  const free = fast.filter((w) => !heldBy(w, s));
+  const f = free[0] ?? fast[0];
+  const first = slow[0];
+  const yields = !!f && !!first && !heldBy(first, s) && !(laneless(first) && order.indexOf(f) < order.indexOf(first))
+    && s.passed > 0 && s.passed + (f.coreMin ?? 0) > BOUND_LINES * (first.line ?? f.line ?? 0);
+  const turn = { held: heldBy(me, s), yields: false, afterFast: false, passing: 0 };
+  if (me.lane === 'fast') return { ...turn, ahead: (turn.held ? fast : free).indexOf(me) + (yields ? 1 : 0), yields };
+  const afterFast = !!free.length && !yields;
+  return { ...turn, ahead: slow.indexOf(me) + (afterFast ? 1 : 0), afterFast };
+}
+
+/** The count (LaneState.passed) once `me` starts: a slow run takes it back to zero, and a fast one adds its cost while a slow run waits that its lane's limit would let go. */
+export function chargeStart(me: Placed, all: readonly Placed[], s: LaneState, requests: readonly FirstRequest[], now: number): number {
+  const first = lanes(me, all, requests, now).slow[0];
+  if (me.lane !== 'fast' || !first) return 0;
+  return limitHolds(first, s) ? s.passed : s.passed + (me.coreMin ?? 0);
+}
+
+/**
+ * The count once `me` has looked at the quick place, which `holder` has, a
+ * run that could not list itself (null when it is free, or a listed run
+ * has it). Such a run cannot write the count, so the slow lane's first run
+ * charges it one line, once for each holder (`charged`: the last), whenever
+ * its lane's limit would let it go, also when it waits for the place itself.
+ */
+export function chargeHolder(me: Placed, all: readonly Placed[], s: LaneState, charged: string | null, holder: string | null, requests: readonly FirstRequest[], now: number): { passed: number; charged: string | null } {
+  if (!holder || holder === charged || lanes(me, all, requests, now).slow[0] !== me || limitHolds(me, s)) return { passed: s.passed, charged };
+  return { passed: s.passed + (me.line ?? 0), charged: holder };
 }
 
 /** A request as its file holds it; null when the file is not one. */
@@ -202,14 +370,23 @@ export interface Took {
   /** ms the run took from admission. */
   took: number;
   cost: number;
+  /** Its cost in core-minutes; null from a runner from before the lanes. */
+  coreMin?: number | null;
 }
 
 /** How many of the latest finished runs of a cost an estimate takes the median of. */
 export const TOOK_HISTORY = 5;
 
-/** The median time the last TOOK_HISTORY finished runs of this cost took; null with none. */
-export function usualTook(history: readonly Took[], cost: number): number | null {
-  const xs = history.filter((h) => Math.abs(h.cost - cost) < 0.01).slice(-TOOK_HISTORY).map((h) => h.took).sort((a, b) => a - b);
+/**
+ * The median time the last TOOK_HISTORY finished runs like this one took;
+ * null with none. `cost` is a run's size (runCost in test/admission.ts);
+ * with its cost in core-minutes, only runs that cost about as much, within
+ * a quarter, are like it: one file and another are of one size, and may
+ * take a second or a minute.
+ */
+export function usualTook(history: readonly Took[], cost: number, coreMin: number | null = null): number | null {
+  const like = (h: Took) => (coreMin === null ? Math.abs(h.cost - cost) < 0.01 : typeof h.coreMin === 'number' && Math.abs(h.coreMin - coreMin) <= coreMin / 4);
+  const xs = history.filter(like).slice(-TOOK_HISTORY).map((h) => h.took).sort((a, b) => a - b);
   if (!xs.length) return null;
   const m = Math.floor(xs.length / 2);
   return xs.length % 2 ? xs[m]! : (xs[m - 1]! + xs[m]!) / 2;

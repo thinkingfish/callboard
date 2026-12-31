@@ -4,6 +4,7 @@
 // settles each day's cut and keeps the digests.
 import { parseDailyTime, type Cadence } from './schedule.ts';
 import { sectionText, type BriefingKind } from './advisor.ts';
+import { prTldr } from './prtext.ts';
 
 /** How long a cut waits for the writer to finish the inputs it had by then. */
 export const WRITER_WAIT_MS = 6 * 60 * 60_000;
@@ -36,7 +37,12 @@ function cutOnWord(text: string, chars: number): string | null {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : chars)}…`;
 }
 
-/** The briefing in brief: its TL;DR, or a docs task's Summary, whole up to its limit; a docs briefing stored before Summary, its TL;DR; a briefing stored before it had one, the first paragraph of what changed (a code change) or of what the docs now say (a docs task). */
+/** The change in brief: the TL;DR of the PR's text as the developer approved it, or null when it has none, as a text from before every one had it. */
+export function changeInBrief(text: string): string | null {
+  return cutOnWord(prTldr(text) ?? '', TLDR_CHARS);
+}
+
+/** The change in brief, by a stored briefing that summed it up: its TL;DR, or a docs task's Summary, whole up to its limit; a docs briefing stored before Summary, its TL;DR; a briefing stored before it had one, the first paragraph of what changed (a code change) or of what the docs now say (a docs task). */
 export function briefOf(text: string, kind: BriefingKind): string | null {
   const summary = kind === 'docs' ? sectionText(text, 'summary') : null;
   if (summary) return cutOnWord(summary, SUMMARY_CHARS);
@@ -45,15 +51,17 @@ export function briefOf(text: string, kind: BriefingKind): string | null {
   return cutOnWord((sectionText(text, kind === 'docs' ? 'says' : 'behavior') ?? '').split(/\n\s*\n/)[0]!, BRIEF_CHARS);
 }
 
-/** What a briefing left for the developer: its Action Items (a briefing stored before them, its questions the advisor could not settle), unless it says there are none. */
+/** What a briefing says to the developer: where it disagrees and the bigger picture; of one stored while it had other sections, its Action Items (before those, its questions the advisor could not settle), unless it says there are none. */
 export function flagOf(text: string): string | null {
+  const [disagree, bigger] = [sectionText(text, 'disagree'), sectionText(text, 'bigger')];
+  if (disagree || bigger) return [disagree && `**Where the advisor disagrees**\n${disagree}`, bigger && `**The bigger picture**\n${bigger}`].filter(Boolean).join('\n');
   const body = sectionText(text, 'actions') ?? sectionText(text, 'open');
   if (!body) return null;
   if (/^(none|nothing|no (open )?questions?)\b/i.test(body.trim())) return null;
   return body.trim();
 }
 
-/** One task in a digest: what became of it, its PR, its briefing in brief, and, for a docs task, its readers and the developer's read. */
+/** One task in a digest: what became of it, its PR, the change in brief, what its briefing says, and, for a docs task, its readers and the developer's read. */
 export interface DigestTask {
   id: string;
   title: string;
@@ -62,6 +70,8 @@ export interface DigestTask {
   closed: boolean;
   pr: { number: number; url: string } | null;
   docs: { readers: string[] } | null;
+  /** The change in brief, from the approved PR text; left out of a digest from before it was read there, whose briefing has it. */
+  brief?: string | null;
   briefing: { id: number; brief: string | null; flagged: string | null; url: string | null } | null;
 }
 
@@ -102,7 +112,7 @@ export function digestSummary(b: DigestBody): string {
   const flags = b.tasks.filter((t) => t.briefing?.flagged).length;
   return [
     `${plural(b.tasks.length, 'task')} merged or closed`,
-    flags ? `${plural(flags, 'briefing')} left action items for you` : '',
+    flags ? `${plural(flags, 'briefing')} with something for your judgment` : '',
     b.ideas.length ? `${plural(b.ideas.length, 'docs proposal')}` : '',
     b.drift.length ? `${plural(b.drift.length, 'drift change')}` : '',
   ].filter(Boolean).join(', ');
@@ -152,8 +162,9 @@ export function renderDigest(d: { id: number; client: string; day: string; since
   if (b.tasks.length) out.push('', 'Merged or closed:');
   for (const t of b.tasks) {
     out.push(`  ${t.id} "${t.title}" ${fate(t)}${t.pr ? `: PR #${t.pr.number} ${t.pr.url}` : ''}`);
-    if (t.briefing?.brief) out.push(`    ${t.briefing.brief}`);
-    if (t.briefing) out.push(`    The briefing: ${t.briefing.url ?? `callboard briefing show ${t.id}, while the task is open`}`);
+    const brief = t.brief ?? t.briefing?.brief;
+    if (brief) out.push(`    ${brief}`);
+    if (t.briefing && (t.briefing.flagged || t.briefing.brief || t.briefing.url)) out.push(`    The briefing: ${t.briefing.url ?? `callboard briefing show ${t.id}, while the task is open`}`);
     if (t.docs) out.push(`    Docs for ${t.docs.readers.length ? t.docs.readers.join('; ') : 'its readers'}${reads[t.id] ? `; you said the docs helped: ${reads[t.id]}` : ''}`);
   }
   const flagged = b.tasks.filter((t) => t.briefing?.flagged);

@@ -14,12 +14,12 @@ test('the sections, in order, named for what they ask of you', () => {
 test('each kind of item goes under the section for what it asks of you', () => {
   const want: Record<string, string[]> = {
     'pr-body': ['pr-body-edited'],
-    question: ['decision', 'derive', 'hold-no-verdict', 'hold-round-cap', 'hold-missing-role', 'behavior-change', 'skills', 'docs-scope', 'permission', 'private-name', 'pr-review', 'pr-closed', 'message'],
+    question: ['decision', 'derive', 'hold-no-verdict', 'hold-round-cap', 'hold-missing-role', 'behavior-change', 'skills', 'docs-scope', 'permission', 'private-name', 'pr-review', 'pr-closed', 'message', 'advisor'],
     finished: ['converged', 'finished', 'no-go', 'merged', 'digest'],
     wrong: ['watcher', 'lock', 'tmux', 'stopped', 'idle', 'signal-rejected', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous', 'profile',
       'handoff-unconfirmed', 'handoff-uncertain', 'handoff-blocked', 'advisor-waiting', 'advisor-full', 'session-ended', 'submission-warning',
-      'round-changed', 'close-left', 'close-waits', 'memory', 'waiting: memory', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'price'],
-    housekeeping: ['cleanup', 'typed', 'relay', 'ready', 'parked', 'policy'],
+      'round-changed', 'close-left', 'close-waits', 'memory', 'waiting: memory', 'waiting: pressure', 'waiting: memory and session limit', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'price'],
+    housekeeping: ['cleanup', 'typed', 'relay', 'ready', 'parked', 'waiting: session limit', 'waiting: you', 'policy'],
   };
   for (const [section, kinds] of Object.entries(want)) {
     for (const k of kinds) assert.equal(attentionSection(k), section, `[${k}]`);

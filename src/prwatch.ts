@@ -16,7 +16,7 @@ import { GithubPending, githubStep, letPending } from './github.ts';
 import { progress } from './ticklock.ts';
 import { gh, githubHead } from './privacy.ts';
 import { all, one, run, type PrRow } from './store.ts';
-import { type ActionsJob, type CiJob, type CiPass, type EndedRun, fullPass, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
+import { type ActionsJob, type CiJob, type CiPass, type EndedRun, errorsOf, fullPass, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
 
 const FIELDS = 'state,mergedAt,mergeCommit,statusCheckRollup,reviewDecision,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner,mergeable,latestReviews,comments,title,body,isDraft';
 /** Polls while mergeable is UNKNOWN: GitHub computes it shortly after the base moves. */
@@ -261,7 +261,8 @@ export function ciOf(repo: string, jobs: ActionsJob[], known: CiJob[]): CiJob[] 
   return all.map((j) => {
     if (j.checked !== undefined || j.result === 'running') return j;
     try {
-      return { ...j, checked: readCheckedNotice(JSON.parse(gh(['api', `repos/${repo}/check-runs/${j.id}/annotations`])) as unknown) };
+      const notes = JSON.parse(gh(['api', `repos/${repo}/check-runs/${j.id}/annotations`])) as unknown;
+      return { ...j, checked: readCheckedNotice(notes), ...(j.result === 'failed' ? { errors: errorsOf(notes) } : {}) };
     } catch (e) {
       letPending(e);
       return j;

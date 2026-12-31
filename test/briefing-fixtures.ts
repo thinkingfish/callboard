@@ -1,8 +1,8 @@
-// Briefings for the tests: one in the structure the advisor writes now
-// (callboard.173's real briefing, rewritten by hand; the developer approved
-// it as the reference; its TL;DR is over today's limit, and it is a docs
-// task's, so today it is only ever stored), a docs task's of two sections, and
-// briefings stored before that structure, which must still show, post, and count.
+// Briefings for the tests: as the advisor writes one now (shortBriefing), with
+// the steps a fake advisor takes to hand one in (briefSteps); and those stored
+// before it, each in the structure of its time, which must still show, post,
+// and count: six sections (callboard.173's real briefing, rewritten by hand,
+// and briefing), a docs task's two (docsBriefing), and the first ones.
 
 /** The reference briefing: TL;DR, why, insight, an audience section each, Action Items, the validation addendum. */
 export const REFERENCE = [
@@ -69,12 +69,12 @@ export const OLD_DOCS = [
   ['What collaborators need to know', 'SUGGESTED-BODY-OPENING'],
 ].map(([h, b]) => `## ${h}\n${b}`).join('\n\n');
 
-/** A docs task's briefing as the advisor writes it now: Summary and Action Items. */
+/** A docs task's briefing of Summary and Action Items, as stored before it had the short form. */
 export function docsBriefing(o: { summary?: string; actions?: string } = {}): string {
   return `## Summary\n${o.summary ?? 'SUMMARY-NEW: the guide now says when to wait.'}\n\n## Action Items\n${o.actions ?? '**Read for yourself**\n- READ-NEW: the recovery steps. Read them.'}`;
 }
 
-/** A code change's briefing in the new structure, built from its parts: each section's body names it. */
+/** A code change's briefing of six sections, as stored before the short form, built from its parts: each section's body names it. */
 export function briefing(o: { tldr?: string; actions?: string; validation?: string; audiences?: string[] } = {}): string {
   return [
     `## TL;DR\n${o.tldr ?? 'TLDR-NEW: the idea and the work.'}`,
@@ -85,3 +85,25 @@ export function briefing(o: { tldr?: string; actions?: string; validation?: stri
     `## Addendum: validation (optional)\n${o.validation ?? 'VALIDATION-NEW: tested at abc123.'}`,
   ].join('\n\n');
 }
+
+/** A briefing as the advisor writes it now: only the parts given, each under its heading. */
+export function shortBriefing(o: { disagree?: string; bigger?: string } = {}): string {
+  return [
+    ...(o.disagree === undefined ? [] : [`## Where I disagree\n${o.disagree}`]),
+    ...(o.bigger === undefined ? [] : [`## The bigger picture\n${o.bigger}`]),
+  ].join('\n\n');
+}
+
+/** What a fake advisor says in the end-to-end tests: one disagreement, naming its task. */
+export const DISAGREES = shortBriefing({ disagree: '- Three tries is too few for {task}: a cold start fails twice. `draft.md:1`' });
+
+/** A fake advisor's steps for its briefing: at a gate if one is named, the text written and submitted, then its note for the docs if it has one. */
+export const briefSteps = (o: { gate?: string; text?: string; docs?: string } = {}) => [
+  ...(o.gate ? [{ gate: o.gate }] : []),
+  { write: { file: '{draft}', text: o.text ?? DISAGREES } },
+  { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}'] },
+  ...(o.docs ? [{ write: { file: '{for-docs}', text: o.docs } }, { cb: ['briefing', 'docs', '--task', '{task}', '--file', '{for-docs}'] }] : []),
+];
+
+/** A fake advisor's rule for each look at a PR's text: nothing found. */
+export const LOOK_CLEAN = { match: '\\(look K\\d+\\)', repeat: true, do: [{ cb: ['advisor', 'checked', '{check}', '--none'] }] };

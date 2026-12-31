@@ -7,22 +7,25 @@ import { join, resolve } from 'node:path';
 import { inside } from './paths.ts';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
+import { copiesPass } from './copies.ts';
 import { readSpool, removeSpool } from './spool.ts';
 import { laneDirName } from './core/lanes.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow, type QuestionRow, type PrRow,
-  all, one, q, run, submissionRefs,
+  all, one, q, run, submissionRefs, withVerdicts,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
 import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
-import { draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
+import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
 import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
-import { startWaiting } from './launch.ts';
+import { fetchBase, startWaiting } from './launch.ts';
+import { baseTip, commitAt, tryMerge } from './conflicts.ts';
+import type { Clash } from './core/conflicts.ts';
 import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
 import { storeVersion } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
@@ -34,7 +37,7 @@ import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObser
 import { docsReturnText } from './core/docs.ts';
 import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
 import { placesOf, redact } from './core/privacy.ts';
-import { dropOthersDrafts, failingChecks, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
+import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
@@ -48,7 +51,9 @@ import { progress } from './ticklock.ts';
 import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
-import { needView, quickAfter, standingWith } from './scope.ts';
+import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
+import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
+import { watchRuns } from './cirun.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -59,7 +64,7 @@ import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
-  ADVISOR_KINDS, advise, briefingGate, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -109,6 +114,7 @@ export function ingestSpool(c: Ctx): void {
       else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
       else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
       else if (kind === 'briefing') ingestBriefing(c, data);
+      else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
       else if (kind === 'advisor-memory') ingestMemory(c, data, name);
       else if (kind === 'advisor-propose') ingestPropose(c, data, name);
       else if (kind === 'advisor-decline') ingestDecline(c, data, name);
@@ -573,7 +579,7 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
   const signed = thread.slice(rounds).map((r) => r.n);
   const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
-  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base)));
+  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, task.base, task.base, false, ciPassFor(c.db, task))));
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${plan ? ', as a plan' : ''}${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // Recorded first: a crash before the check's result leaves an ordinary submission, which is reviewed.
   if (on) carryOver(c, task, r.lastId, on, { commit, plan, rebaseOf, note: String(d['note'] ?? '') });
@@ -855,11 +861,11 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
     if (by?.role === 'writer') noteWriterQuestion(c.db, by, r.lastId, launchOf(d));
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
-    if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: the latest revision's review has not converged; it is raised to you once it does`, { task: task.id, participant: by?.id });
+    if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: ${asked?.ci ? CI_WAIT(asked.commit!) : "the latest revision's review has not converged; it is raised to you once it does"}`, { task: task.id, participant: by?.id });
     if (status === 'withdrawn') logEvent(c.db, 'question-withdrawn', `Q${r.lastId} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id, participant: by?.id });
     return r;
   });
-  c.out(`question Q${r.lastId} ${status === 'waiting' ? 'waits for convergence' : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
+  c.out(`question Q${r.lastId} ${status === 'waiting' ? `waits for ${asked?.ci ? 'CI' : 'convergence'}` : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
 }
 
 type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
@@ -872,12 +878,14 @@ type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
  * - waiting: a pair task whose latest review has not converged, before the
  *   first submission too, so it never holds that review and is never
  *   approved before one converges;
+ *   Or CI has not passed on the converged commit yet, where it runs the
+ *   full check (ciHold);
  * - empty: the review converged on a branch with no commits beyond its
  *   base, which gets no PR (the no-pr decision instead): the question is
  *   withdrawn.
  */
-function bodyState(task: TaskRow, snap: BodySnap): 'open' | 'waiting' | 'empty' {
-  if (snap.converged) return hasCommits(task.repo, task.base, snap.converged.commit) ? 'open' : 'empty';
+function bodyState(c: Ctx, task: TaskRow, snap: BodySnap): 'open' | 'waiting' | 'empty' {
+  if (snap.converged) return !hasCommits(task.repo, task.base, snap.converged.commit) ? 'empty' : ciHold(c.db, task, snap.converged)?.beforeBody ? 'waiting' : 'open';
   return reviewed(snap.parts) ? 'waiting' : 'open';
 }
 
@@ -893,13 +901,24 @@ const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${ta
  * cannot be read records none; a pair task's question then waits, for the
  * pass that reads the thread to raise it, and another's is open.
  */
-function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty' } {
+function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty'; ci?: boolean } {
   try {
     const snap = taskSnapshot(c, task);
-    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(task, snap) };
+    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(c, task, snap), ci: snap.converged !== null };
   } catch {
     return { commit: null, state: reviewed(q.participantsOf(c.db, task.id)) ? 'waiting' : 'open' };
   }
+}
+
+/** What a PR-body question whose review converged waits for, where CI runs the full check. */
+const CI_WAIT = (commit: string) => `CI has not passed on ${commit.slice(0, 10)}, the converged commit; it is raised to you once it does`;
+
+/** Why a waiting PR-body question is not before the developer yet, and when it comes back. */
+export function bodyWait(c: Ctx, task: TaskRow): string {
+  const { converged } = taskSnapshot(c, task);
+  return converged && ciHold(c.db, task, converged)
+    ? `CI has not passed on ${converged.commit.slice(0, 10)}, the converged commit, so its PR body is not before you yet. It comes back once CI passes, or once a full check of that commit is recorded here`
+    : `the review of ${task.id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges`;
 }
 
 /**
@@ -911,7 +930,7 @@ function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'op
  * newer submission, a later convergence, commits, or a PR) is withdrawn too.
  */
 function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
-  const state = bodyState(task, snap);
+  const state = bodyState(c, task, snap);
   const converged = snap.converged;
   const pr = q.pr(c.db, task.id);
   const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
@@ -927,12 +946,12 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
     } else if (state === 'open' && qn.status === 'waiting') {
       run(c.db, "UPDATE questions SET status = 'open', commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
       logEvent(c.db, 'question-raised', converged
-        ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})`
+        ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})${ciDecides(c.db, task) ? ', and nothing waits on CI' : ''}`
         : `Q${qn.id} raised: the task has no review to wait for`, { task: task.id });
       c.out(`question Q${qn.id} raised on ${task.id}`);
     } else if (state === 'waiting' && qn.status === 'open') {
       run(c.db, "UPDATE questions SET status = 'waiting' WHERE id = ? AND status = 'open'", qn.id);
-      logEvent(c.db, 'question-waiting', `Q${qn.id} waits: a newer revision is under review; it is raised to you again once that review converges`, { task: task.id });
+      logEvent(c.db, 'question-waiting', `Q${qn.id} waits: ${converged ? CI_WAIT(converged.commit) : 'a newer revision is under review; it is raised to you again once that review converges'}`, { task: task.id });
       c.out(`question Q${qn.id} waits on ${task.id}`);
     }
   }
@@ -1378,7 +1397,7 @@ function assigned(p: ParticipantRow | undefined, parts: ParticipantRow[]): Assig
 
 export function taskCtx(db: DB, t: TaskRow): P.TaskCtx {
   const ini = q.initiative(db, t.initiative_id)!;
-  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefFor(t.repo, t.base, t.branch), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
+  return { taskId: t.id, title: t.title, initiative: ini.name, goal: ini.goal, branch: t.branch, base: t.base, baseRef: baseRefFor(t.repo, t.base, t.branch), brief: t.brief, prefs: prefsForTask(db, t), docs: docsCtx(db, t), journal: keepsJournal(t.repo, t.base, t.branch), pair: hasAuthor(db, t.id), check: taskCheckCommand(t.repo, t.branch, t.base), ci: hasAuthor(db, t.id) && ciDecides(db, t) ? { quick: scopeDeclAt(t.repo, t.base) !== null } : null, scheduled: scheduledCtx(db, t.id), bridge: bridgeVersion(t.repo) };
 }
 
 /**
@@ -1535,11 +1554,7 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
     return { rounds: [], prediction, bridge: 0, parts, submissions: [], solo, cap: null, converged: null };
   }
   const bridge = bridgeVersion(task.repo);
-  const rounds = bridge > 0 ? readThread(task.repo, task.branch) : [];
-  for (const o of all<{ n: number; verdict: string }>(c.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ?', task.id)) {
-    const r = rounds.find((x) => x.n === o.n);
-    if (r && r.verdict === null && r.role === 'reviewer') r.verdict = o.verdict as 'converged' | 'findings';
-  }
+  const rounds = bridge > 0 ? withVerdicts(c.db, task.id, readThread(task.repo, task.branch)) : [];
   const submitted = submissionRefs(c.db, task.id);
   const seen = new Map(all<{ n: number; seen_at: string }>(c.db, 'SELECT n, seen_at FROM rounds WHERE task_id = ?', task.id).map((r) => [r.n, r.seen_at]));
   // An implementation the reviewer had not been told of when it converged on the plan counts as submitted after that round.
@@ -1603,11 +1618,54 @@ export function describePrediction(p: Prediction): string {
   return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
 }
 
-function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[]): string {
+/** The base a task's branch merges into: its open PR's as polled, which a retarget may have moved off the task's; else the task's. */
+const mergeBase = (task: TaskRow, pr: PrRow | undefined): string => (pr && pr.state !== 'CLOSED' && pr.base_ref) || task.base;
+
+/**
+ * How a task's branch conflicts with its base, as last fetched; null when it
+ * does not, or git cannot tell. The branch's tip is read, not the commit
+ * reviewed: the author may have merged the base in since. readLinear asks
+ * GitHub for the base's rules, unless the poll that saw the conflict did;
+ * without it they are left unread.
+ */
+function clashOf(c: Ctx, task: TaskRow, commit: string, readLinear = false): Clash | null {
+  const pr = q.pr(c.db, task.id);
+  if (pr?.state === 'MERGED') return null;
+  const base = mergeBase(task, pr);
+  const tip = baseTip(task.repo, base);
+  if (!tip) return null;
+  const m = tryMerge(task.repo, commitAt(task.repo, `refs/heads/${task.branch}`) ?? commit, tip.commit);
+  if (m.kind !== 'conflict') return null;
+  const slug = pr?.repo ?? githubSlug(remoteOf(task.repo));
+  const linear = pr?.mergeable === 'CONFLICTING' ? pr.linear_history : !readLinear ? undefined : slug ? linearHistory(slug, base) : null;
+  return { base, from: tip.name, files: m.files, linear };
+}
+
+/**
+ * Runs read once the base is fetched, for a prompt that names the files that
+ * conflict with it. A fetch that fails leaves the base as last fetched. While
+ * origin has not answered, this throws GithubPending, and a later pass asks
+ * again: the prompt waits for it at most READ_LIMIT_MS.
+ */
+function onFreshBase<T>(task: TaskRow, base: string, key: string, read: () => T): T {
+  return githubStep(`conflict:${task.id}:${key}`, { what: `fetching ${base} for ${task.id}`, task: task.id }, () => {
+    fetchBase(task.repo, base);
+    return read();
+  });
+}
+
+/** How the branch conflicts with its base, fetched, and what the base's rules ask, for a findings prompt; undefined for any other turn. */
+function freshClash(c: Ctx, task: TaskRow, p: Turn): Clash | null | undefined {
+  if (p.kind !== 'findings') return undefined;
+  return onFreshBase(task, mergeBase(task, q.pr(c.db, task.id)), p.trigger!, () => clashOf(c, task, p.round!.commit, true));
+}
+
+/** clash: how the branch conflicts with its base, for findings; left out, it is read with what was last fetched. */
+function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, id: number, rounds: Round[], clash?: Clash | null): string {
   const t = taskCtx(c.db, task);
   const pc = partCtx(target);
   if (p.kind === 'findings') {
-    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
+    return P.findingsPrompt(t, pc, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent, clash: clash === undefined ? clashOf(c, task, p.round!.commit) : clash });
   }
   if (p.kind === 'implement') {
     return P.implementPrompt(t, { id, round: p.round!.n, commit: p.round!.commit, reviewer: p.round!.agent });
@@ -1626,14 +1684,14 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const { implementsPlan } = p;
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
-    const at = atCommit(t, task, tip);
+    const at = atCommit(c, t, task, tip);
     return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
   }
   const rebase = rebaseOf(c, task, p.submission);
   if (p.kind === 'first-review' && p.submission) {
     const [sub] = submittedOf(c, [p.submission]);
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
-    const at = atCommit(t, task, p.submission!.commit);
+    const at = atCommit(c, t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
       id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
@@ -1642,7 +1700,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
   const commit = p.submission ? p.submission.commit : p.round!.commit;
-  const at = atCommit(t, task, commit);
+  const at = atCommit(c, t, task, commit);
   return P.reReviewPrompt(at, pc, {
     id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
     author: p.round?.agent ?? 'the author', covers, implementsPlan, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
@@ -1663,8 +1721,8 @@ function submittedOf(c: Ctx, subs: readonly SubmissionRef[]): P.Submitted[] {
  * submission may name an earlier commit), and the need is its change's,
  * against its merge base with the task's base.
  */
-function atCommit(t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
-  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base), baseRef: baseRefFor(task.repo, task.base, commit) };
+function atCommit(c: Ctx, t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
+  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base, task.base, false, ciPassFor(c.db, task)), baseRef: baseRefFor(task.repo, task.base, commit) };
 }
 
 /** Whether a review request says all a covered submission adds: its note, its inputs, and, for the one under review, its rebase. */
@@ -1712,19 +1770,22 @@ function handoffCommit(p: Turn): string | null {
 }
 
 /** Makes a turn's handoff that was never sent anew, as of the rounds there are: what it asks, and the round after which an answer counts. */
-function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[]): void {
+function remake(c: Ctx, task: TaskRow, p: Turn, h: HandoffRow, rounds: Round[], clash?: Clash | null): void {
   run(c.db, 'UPDATE handoffs SET kind = ?, round = ?, base_round = ?, round_hash = ?, commit_sha = ?, prompt = ? WHERE id = ?',
-    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds), h.id);
+    p.kind!, p.round?.n ?? null, lastRoundNumber(rounds), p.round?.hash ?? null, handoffCommit(p), composePrompt(c, task, p, q.participant(c.db, h.to_participant)!, h.id, rounds, clash), h.id);
 }
 
+/** Makes the turn's handoff. Findings wait for the base to be fetched, since their prompt names what conflicts with it: until then this throws GithubPending. */
 function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): void {
   if (!isTurn(p)) return;
   if (!p.trigger || !p.target) return;
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, p.trigger);
+  // Before any row is written: a fetch that is not answered yet leaves nothing half made.
+  const clash = !existing || superseded(existing) ? freshClash(c, task, p) : undefined;
   if (existing) {
     if (superseded(existing)) {
       // Rounds may have been signed since it was queued: a verdict the developer gave later, on the plan's round.
-      remake(c, task, p, existing, rounds);
+      remake(c, task, p, existing, rounds, clash);
       const made = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE id = ?', existing.id)!;
       revive(c, task, existing, p.kind === 'first-review' && !p.submission ? NEEDS_SUBMISSION : null, made.commit_sha, made.prompt);
       return;
@@ -1764,7 +1825,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'pending', ?, ?)`,
       task.id, p.trigger!, p.kind!, target.id, task.branch, p.round?.n ?? null, lastRoundNumber(rounds),
       handoffCommit(p), p.round?.hash ?? null, hold, now());
-    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds), r.lastId);
+    run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, r.lastId, rounds, clash), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${p.kind} to ${target.agent_name} (${p.trigger})`, { task: task.id, participant: target.id });
   });
 }
@@ -1903,48 +1964,57 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   // A draft whose text the developer has not approved: its body is still to be asked for, and what follows an approval waits.
   const placeholder = !!pr && unapproved(c.db, pr);
   if (pr) {
-    // Every convergence is briefed; with a PR open, Callboard's push, which the developer already approved, does not wait for it.
-    if (fresh && !placeholder) briefingGate(c, task, round);
     // The journal entry is closed once the PR is open with its approved text, so that its close names the PR and merges with the change.
     const journal = fresh && !placeholder ? journalState(task.repo, task.base, commit, pr.number) : null;
     if (journal?.kind === 'open') {
       const k = `${key}:journal:${pr.number}`;
       current.add(k);
-      createFollowUp(c, task, ctx, k, 'journal', author, n, commit, (t, id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: quickAfter(task.repo, commit, task.base, journal.entries), pr: { number: pr.number, url: pr.url } }));
+      createFollowUp(c, task, ctx, k, 'journal', author, n, commit, (t, id) => P.convergedPrompt(t, { ...base, id, stage: 'journal', entries: journal.entries, quick: ciDecides(c.db, task) ? t.ci?.quick : quickAfter(task.repo, commit, task.base, journal.entries), pr: { number: pr.number, url: pr.url } }));
     }
     if (pr.state === 'OPEN' && pr.head_oid === commit) {
-      const failing = failingChecks(pr);
-      if (pr.checks === 'failing' && failing.length) {
-        const k = `checks:${pr.head_oid}`;
-        current.add(k);
-        createFollowUp(c, task, ctx, k, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing }));
+      const failed = failedChecks(c.db, task, pr);
+      if (failed) {
+        current.add(failed.key);
+        createFollowUp(c, task, ctx, failed.key, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing: failed.failing }));
       }
       if (pr.mergeable === 'CONFLICTING') {
         // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
-        const base = pr.base_ref ?? task.base;
+        const base = mergeBase(task, pr);
         const k = `rebase:${pr.head_oid}${base === task.base ? '' : `:${base}`}`;
         current.add(k);
+        // Which files: read once, for the prompt that is made now. None when git finds no conflict or cannot tell, since GitHub says there is one.
+        const told = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, k);
+        const files = told && !superseded(told) ? [] : onFreshBase(task, base, k, () => {
+          const tip = baseTip(task.repo, base);
+          // The prompt names origin's branch: a local one, where origin's was never fetched, may differ.
+          const m = tip && tip.name !== base ? tryMerge(task.repo, pr.head_oid!, tip.commit) : null;
+          return m?.kind === 'conflict' ? m.files : [];
+        });
         // Kind rebase, as before merging the base in became the fix: the key and the kind stay, so a conflict already told is not told again.
-        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base }));
+        createFollowUp(c, task, ctx, k, 'rebase', author, n, pr.head_oid, (t, id) => P.conflictPrompt(t, { id, number: pr.number, url: pr.url, old: pr.head_oid!, linear: pr.linear_history, base, files }));
       }
     }
     if (!placeholder || pr.state === 'MERGED') return current;
   }
   if (!fresh) return current;
-  // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back); the briefing is still offered.
+  // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back), with a briefing beside it.
   if (!hasCommits(task.repo, task.base, commit)) {
-    briefingGate(c, task, round);
+    briefingDue(c, task, round);
     if (!pr) raiseNoPr(c, task, author, round, commit);
     return current;
   }
-  // A body the developer approved (Callboard opens the PR), or one before them or waiting to be: nothing to draft.
-  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND (status IN ('open', 'waiting') OR approved_doc IS NOT NULL)", task.id)) return current;
+  // Where CI runs the full check, the briefing and the body wait for its pass; attention's [ci] item says when that wait needs the developer.
+  if (ciHold(c.db, task, p)?.beforeBody) return current;
+  // A body the developer approved: Callboard opens the PR, nothing is left to draft, and no briefing starts by itself.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)) return current;
+  // The advisor reads the change while the author writes; neither waits for the other.
+  briefingDue(c, task, round);
+  // A body before the developer, or waiting to be: nothing to draft.
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting')", task.id)) return current;
   const journal = journalState(task.repo, task.base, commit);
-  // The developer is briefed before the body is drafted: the prompt waits for the advisor, and says when it could not brief.
-  const briefing = briefingGate(c, task, round);
-  if (briefing === 'wait') return current;
+  const reading = briefingOf(c.db, task.id, round.n);
   createFollowUp(c, task, ctx, key, 'pr-body', author, n, commit, (t, id) => P.convergedPrompt(t, {
-    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), briefing,
+    ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), advisor: !!reading && ['queued', 'briefing'].includes(reading.status),
     pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
     notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0,
   }));
@@ -2265,7 +2335,7 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     sendMessageHandoffs(c, task);
     return;
   }
-  ensureHandoff(c, task, snap.prediction, snap.rounds);
+  whenAnswered(() => ensureHandoff(c, task, snap.prediction, snap.rounds));
   // Null while GitHub has not answered: the follow-ups made before stay as they are.
   let followUps: Set<string> | null = null;
   whenAnswered(() => {
@@ -2326,6 +2396,8 @@ function pass(ctx: Ctx): void {
     settlePosts(c);
     dropOthersDrafts(c);
     watchPrs(c);
+    // After the polls, which say whether a request is still about the PR as it is.
+    watchRuns(c);
   } catch (e) {
     logEvent(c.db, 'error', `pull requests: ${(e as Error).message}`);
     c.out(`error watching pull requests: ${(e as Error).message}`);
@@ -2334,6 +2406,7 @@ function pass(ctx: Ctx): void {
     // Before the tasks: what applies in a folder follows its address.
     recordFolders(c.db);
     readVisibilities(c.db);
+    noteCiTasks(c.db);
   } catch (e) {
     logEvent(c.db, 'error', `repositories: ${(e as Error).message}`);
     c.out(`error reading repositories: ${(e as Error).message}`);
@@ -2363,13 +2436,13 @@ function pass(ctx: Ctx): void {
   // merges once it may. Memory: a launch that waits starts once memory is available; a laned
   // session's scratch goes once it has ended; the sweep lists what Callboard
   // does not track; usage reads what sessions appended
-  // to their transcripts, for the agents view; session logs deletes, once a
+  // to their transcripts, for the agents view; copies keeps the stripped sources lanes see up to date and removes old ones; session logs deletes, once a
   // day, the logs of sessions whose task closed sessions.keep-days ago,
   // each read to its end first; background work reads the CPU
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
   // Those marked tmux start, end, or judge sessions, so they wait for a tmux that answers.
-  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
+  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['copies', '', () => copiesPass(nowMs())], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
     progress(`doing its housekeeping (${what})`);
     try {
       if (needs) withTmux(step);
@@ -2386,13 +2459,17 @@ function pass(ctx: Ctx): void {
 
 export { signatureProblem };
 
-/** The prompt Callboard would send for the task's current turn, for callboard relay show. */
-export function wouldSend(c: Ctx, task: TaskRow): { to: ParticipantRow; text: string; trigger: string } | null {
+/**
+ * The prompt Callboard would send for the task's current turn. fresh: for
+ * callboard relay show, which gives it to the developer to paste: read as a
+ * delivery reads it, with the base fetched and waited for.
+ */
+export function wouldSend(c: Ctx, task: TaskRow, o: { fresh?: boolean } = {}): { to: ParticipantRow; text: string; trigger: string } | null {
   const snap = taskSnapshot(c, task);
   const p = snap.prediction;
   if (!isTurn(p) || !p.trigger || !p.target) return null;
   const to = q.participant(c.db, p.target.participantId)!;
-  const prompt = composePrompt(c, task, p, to, 0, snap.rounds).replace(P.handoffNonce(0), '[callboard shadow relay]');
+  const prompt = composePrompt(c, task, p, to, 0, snap.rounds, o.fresh ? freshClash(c, task, p) : undefined).replace(P.handoffNonce(0), '[callboard shadow relay]');
   const text = handoffText({ prompt, prefs: prefsDue(c.db, task, to) });
   return { to, text, trigger: p.trigger };
 }

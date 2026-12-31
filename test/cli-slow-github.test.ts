@@ -329,23 +329,23 @@ async function withNewBody(e: Env, { gh, task, approve }: ReturnType<typeof conv
 
 from('open', 'an edit GitHub took, its answer lost, is done: no second edit', async ({ e, gh, task, approveNew }, t) => {
   gh.lose('edit');
-  const q = approveNew('The new body.\n');
+  const q = approveNew('## TL;DR\n\nThe new body.\n');
   await e.tickUntil('the edit recorded', () => pr(e, task)!.body_question === q);
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(edits(gh), 1);
-  assert.equal(gh.view(7).body, 'The new body.\n');
+  assert.equal(gh.view(7).body, '## TL;DR\n\nThe new body.\n');
   assert.doesNotMatch(items(e), /\[publish\]|\[pr-body-edited\]/);
 });
 
 from('open', "a collaborator's edit made after a lost one stays, and the developer is offered both, a newer approval waiting behind it", async ({ e, gh, task, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   gh.lose('edit');
-  approveNew('The new body.\n');
-  await writeUntil(e, gh, 'body', 'GitHub to take the edit', () => gh.view(7).body === 'The new body.\n');
+  approveNew('## TL;DR\n\nThe new body.\n');
+  await writeUntil(e, gh, 'body', 'GitHub to take the edit', () => gh.view(7).body === '## TL;DR\n\nThe new body.\n');
   gh.editBody(7, 'A collaborator wrote this.\n');
   // The recovery's read is not answered before the newer approval is given.
   gh.hold('pr view');
-  const newer = approveNew('A newer body yet.\n');
+  const newer = approveNew('## TL;DR\n\nA newer body yet.\n');
   gh.hold(null);
   await e.tickUntil('the choice', () => /\[pr-body-edited\]/.test(items(e)));
   for (let i = 0; i < 3; i++) e.cb('tick');
@@ -357,12 +357,12 @@ from('open', "a collaborator's edit made after a lost one stays, and the develop
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
   e.cb('pr', 'retry', task);
   await e.tickUntil('the newer body', () => pr(e, task)!.body_question === newer);
-  assert.equal(gh.view(7).body, 'A newer body yet.\n');
+  assert.equal(gh.view(7).body, '## TL;DR\n\nA newer body yet.\n');
 });
 
 from('open', 'an edit that never arrived is not sent again by itself, nor by a retry over an edit made after the recovery read', async ({ e, gh, task, old, approveNew }, t) => {
   gh.lose('edit-before');
-  approveNew('The new body.\n');
+  approveNew('## TL;DR\n\nThe new body.\n');
   // Its answer, and the recovery's read of the old text, come in passes after they were asked for.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   const recovery = () => rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE key LIKE 'settle:%'")[0];
@@ -387,13 +387,13 @@ from('open', 'an edit that never arrived is not sent again by itself, nor by a r
 
 from('open', 'an edit that never arrived, and nobody else touched, goes once on the retry', async ({ e, gh, task, old, approveNew }, t) => {
   gh.lose('edit-before');
-  const q = approveNew('The new body.\n');
+  const q = approveNew('## TL;DR\n\nThe new body.\n');
   await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(gh.view(7).body, old);
   e.cb('pr', 'retry', task);
   e.cb('tick');
-  assert.equal(gh.view(7).body, 'The new body.\n');
+  assert.equal(gh.view(7).body, '## TL;DR\n\nThe new body.\n');
   assert.equal(pr(e, task)!.body_question, q);
   assert.equal(edits(gh), 2);
 });
@@ -432,18 +432,18 @@ async function heldEdit(e: Env, gh: FakeGh): Promise<number> {
 
 from('open', 'a write whose wrapper alone died still counts as under way while gh runs: nothing settles before it ends, and it lands on no later edit of Callboard\'s', async ({ e, gh, task, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  const q = approveNew('The new body.\n');
+  const q = approveNew('## TL;DR\n\nThe new body.\n');
   const pid = await heldEdit(e, gh);
   assert.ok(processesOf(e.home).some((p) => p.pid === pid && p.cmd.includes('ghwrite')), 'the wrapper');
   process.kill(pid, 'SIGKILL');
   // Time enough for a read of the PR, were one to be taken for the outcome.
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
   e.cb('tick');
-  assert.ok(gh.view(7).body !== 'The new body.\n', 'gh has not written yet');
+  assert.ok(gh.view(7).body !== '## TL;DR\n\nThe new body.\n', 'gh has not written yet');
   assert.ok(writing(e, 'body'), 'so its write is not settled');
   gh.hold(null);
   await e.tickUntil('the edit recorded', () => pr(e, task)!.body_question === q);
-  assert.equal(gh.view(7).body, 'The new body.\n');
+  assert.equal(gh.view(7).body, '## TL;DR\n\nThe new body.\n');
   assert.equal(edits(gh), 1);
 });
 
@@ -460,7 +460,7 @@ function procOf(t: TestContext, e: Env, pids: number[]): string {
 
 from('open', 'a gh the write starts while Callboard ends it is ended in the same pass', async ({ e, gh, old, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  approveNew('The new body.\n');
+  approveNew('## TL;DR\n\nThe new body.\n');
   await heldEdit(e, gh);
   const late = editing(e).filter((p) => !p.cmd.includes('ghwrite')).map((p) => p.pid);
   assert.equal(late.length, 1, 'gh pr edit');
@@ -488,7 +488,7 @@ from('open', 'a gh the write starts while Callboard ends it is ended in the same
 
 from('open', 'a write is not settled while a process of it cannot be told, in the midst of its exec', async ({ e, gh, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  approveNew('The new body.\n');
+  approveNew('## TL;DR\n\nThe new body.\n');
   const wrapper = await heldEdit(e, gh);
   for (const p of editing(e)) process.kill(p.pid, 'SIGKILL');
   await waitFor('its processes to end', () => !editing(e).length, { env: e });
@@ -508,7 +508,7 @@ from('open', 'a write is not settled while a process of it cannot be told, in th
 
 from('open', 'a process that never shows an environment, in the session of a write past its limit, is never signalled: the developer is asked, and a process of the write itself still holds it', async ({ e, gh, task, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  approveNew('The new body.\n');
+  approveNew('## TL;DR\n\nThe new body.\n');
   const wrapper = await heldEdit(e, gh);
   const id = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'body'")[0]!.id;
   for (const p of editing(e)) process.kill(p.pid, 'SIGKILL');
@@ -559,7 +559,7 @@ from('open', 'a process that never shows an environment, in the session of a wri
 
 from('open', 'a write past its limit is ended, whole, before it is settled', async ({ e, gh, old, approveNew }, t) => {
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
-  approveNew('The new body.\n');
+  approveNew('## TL;DR\n\nThe new body.\n');
   await heldEdit(e, gh);
   advance(e, 121_000);
   e.cb('tick');

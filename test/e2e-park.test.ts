@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { briefSteps } from './briefing-fixtures.ts';
 import { MEMORY_MAKER, advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, tempDir, typeInto, waitFor, waitForScreen, type Env } from './helpers.ts';
 import { DEFERRED } from '../src/park.ts';
 import { flockHeld, ticketName, waitersIn } from '../src/testqueue.ts';
@@ -383,7 +384,7 @@ test('park --now ends a park in progress; a role waiting to start waits for the 
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM launches WHERE participant_id = ?', `${task}.reviewer`).length, 0);
   assert.equal(rows(e, 'SELECT 1 FROM launch_waits WHERE participant_id = ?', `${task}.reviewer`).length, 1);
-  assert.match(e.cb('status'), /waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and memory is available/);
+  assert.match(e.cb('status'), /waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d; the task is parked, so it starts once it is resumed \(callboard resume demo\.1\) and there is room/);
   assert.doesNotMatch(e.cb('attention'), /\[waiting: memory\]/);
 
   // A PR closed without merging has its own item; once the developer has seen it, the task, parked on purpose with nothing new, is off the list again.
@@ -516,21 +517,10 @@ for (const sentFirst of [false, true]) {
       author: [noteRule('author'), { match: 'You are the author', do: [{ say: 'ready' }] }],
       reviewer: [noteRule('reviewer')],
     });
-    const briefingText = [
-      '## TL;DR', 'A failing operation in {task} gives up after three tries.',
-      '## Why it exists', 'The developer asked for {task}. [author]',
-      '## The key insight', 'A retry budget per operation. [checked] draft.md:1',
-      '## If you run operations', 'A failing operation gives up after three tries. [unverified]',
-      '## Action Items', '**Review judgment calls**', '- Three tries, not five. [developer] Accept, or overrule.',
-      '## Addendum: validation (optional)', 'The reviewer converged. [reviewer]',
-    ].join('\n');
     writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([
       // It asks only once the test opens the gate, by when the task is parked.
-      { match: 'You are briefing the developer', do: [{ gate: 'ask' }, { cb: ['advisor', 'ask', '--task', '{task}', '--section', 'actions', 'Why three tries?'] }] },
-      { match: 'answered your question A', do: [
-        { write: { file: '{draft}', text: briefingText } },
-        { cb: ['briefing', 'submit', '--task', '{task}', '--file', '{draft}', '--depth', 'normal', '--no-docs', 'nothing here is new to a reader'] },
-      ] },
+      { match: 'You are briefing the developer', do: [{ gate: 'ask' }, { cb: ['advisor', 'ask', '--task', '{task}', 'Why three tries?'] }] },
+      { match: 'answered your question A', do: briefSteps() },
     ]));
     writeFileSync(join(prof, 'memory-maker.script.json'), JSON.stringify(MEMORY_MAKER));
     const task = basicInitiative(e, { profileDir: prof });
@@ -570,7 +560,5 @@ for (const sentFirst of [false, true]) {
     assert.ok(taskRow(e, task).parked_at, 'still parked');
     // Answered, nothing else is new: the task, parked on purpose, is off the list.
     assert.doesNotMatch(e.cb('attention'), /The advisor asks the author|\[parked\]/);
-    // What the author would get next waits for the resume.
-    assert.equal(rows<{ hold_reason: string }>(e, "SELECT hold_reason FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0]?.hold_reason, DEFERRED);
   });
 }

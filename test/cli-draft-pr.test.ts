@@ -347,13 +347,13 @@ test('with the draft open the author is still asked for the PR body, and hears o
   assert.equal(handoffs(e, 'checks').length, 1, 'the author hears of the failure before the approval');
   assert.equal(handoffs(e, 'journal').length, 0);
   assert.equal(gh.comments(7).length, 0, 'the briefing waits');
-  assert.match(e.cb('briefing', 'show', task), /posts on PR #7 once you approve its title and body/);
+  assert.match(e.cb('briefing', 'show', task), /goes on PR #7 only if your approval of its text names it/);
   const att = e.cb('attention');
   assert.match(att, new RegExp(`Q${q} [\\s\\S]*PR #7 is open as a draft with placeholder text \\(checks failing\\): \\S+ Approving marks it ready for review, unless you add --draft\\.`));
   assert.match(e.cbRaw({}, 'pr', 'restore', task).out, /you have not approved a title and body for .*PR #7 yet; approve them first: callboard answer Q/);
   assert.match(e.cbRaw({}, 'pr', 'keep', task).out, /you have not approved a title and body for .*PR #7 yet/);
 
-  e.cb('answer', `Q${q}`, '--approve');
+  e.cb('answer', `Q${q}`, '--approve', '--briefing', 'B1');
   await e.tickUntil('the approved text', () => gh.view(7).title === 'Change feat/demo');
   await e.tickUntil('the briefing', () => gh.comments(7).length === 1);
   await e.tickUntil('the journal prompt', () => handoffs(e, 'journal').length === 1);
@@ -507,9 +507,9 @@ for (const by of ['callboard', 'manual'] as const) {
     two.submit();
     two.review('converged');
     await e.tickUntil('its own draft', () => recordOf(e, 'demo.2')[0] === 9);
-    const own = two.askPrBody('The second change.\n');
+    const own = two.askPrBody('## TL;DR\n\nThe second change.\n');
     e.cb('answer', `Q${own.id}`, '--approve');
-    await e.tickUntil('its text', () => gh.view(9).body === 'The second change.\n');
+    await e.tickUntil('its text', () => gh.view(9).body === '## TL;DR\n\nThe second change.\n');
     assert.deepEqual(approval(), approved);
     assert.equal(gh.view(7).body, 'Their changes.\n');
     e.cb('pr', 'restore', task);
@@ -566,18 +566,18 @@ onDraft('asked', 'a newer approval goes over the text of the one before it, whos
   gh.lose('edit-before');
   e.cb('answer', `Q${q}`, '--approve');
   await e.tickUntil('the failure', () => /\[publish\]/.test(e.cb('attention')));
-  gh.set(7, { title: 'Change feat/demo', body: '## Summary\n\nThe change on feat/demo.\n' });
-  const newer = s.askPrBody('A newer body.\n');
+  gh.set(7, { title: 'Change feat/demo', body: '## TL;DR\n\nThe change on feat/demo.\n\n## Summary\n\nMore.\n' });
+  const newer = s.askPrBody('## TL;DR\n\nA newer body.\n');
   e.cb('answer', `Q${newer.id}`, '--approve');
   await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
-  assert.equal(gh.view(7).body, 'A newer body.\n');
+  assert.equal(gh.view(7).body, '## TL;DR\n\nA newer body.\n');
 });
 
 onDraft('asked', 'the approved text set by hand after a failed edit, as [publish] offers, counts: the item goes and the PR is marked ready with no retry', async ({ e, gh, q }) => {
   gh.lose('edit-before');
   e.cb('answer', `Q${q}`, '--approve');
   await e.tickUntil('the failure', () => /\[publish\]/.test(e.cb('attention')));
-  gh.set(7, { title: 'Change feat/demo', body: '## Summary\n\nThe change on feat/demo.\n' });
+  gh.set(7, { title: 'Change feat/demo', body: '## TL;DR\n\nThe change on feat/demo.\n\n## Summary\n\nMore.\n' });
   await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
   assert.equal(edits(gh).length, 1, 'Callboard sent no other edit');
   ticks(e);
@@ -595,16 +595,16 @@ onDraft('asked', '--draft sets the text and keeps the draft; a newer body leaves
   assert.deepEqual(readies(gh), []);
   assert.match(e.cb('status'), /PR {6}PR #7 draft/);
   assert.doesNotMatch(e.cb('status'), /not approved yet/);
-  const newer = s.askPrBody('A newer body.\n');
+  const newer = s.askPrBody('## TL;DR\n\nA newer body.\n');
   e.cb('answer', `Q${newer.id}`, '--approve');
-  await e.tickUntil('the newer text', () => gh.view(7).body === 'A newer body.\n');
+  await e.tickUntil('the newer text', () => gh.view(7).body === '## TL;DR\n\nA newer body.\n');
   ticks(e);
   assert.deepEqual(readies(gh), [], 'the developer kept it a draft');
   assert.match(e.cb('pr', 'ready', task), /Callboard marks PR #7 ready for review/);
   await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
   ticks(e);
   assert.match(e.cb('pr', 'ready', task), /PR #7 is ready for review already; nothing changed/);
-  const third = s.askPrBody('A third body.\n');
+  const third = s.askPrBody('## TL;DR\n\nA third body.\n');
   const refused = e.cbRaw({}, 'answer', `Q${third.id}`, '--approve', '--draft');
   assert.notEqual(refused.status, 0);
   assert.match(refused.out, /PR #7 is ready for review already.*gh pr ready --undo https:\/\/github\.com\/acme\/demo\/pull\/7/);
@@ -691,10 +691,10 @@ onDraft('asked', 'a request to mark it ready that is not done yet is kept by a n
   e.cb('answer', `Q${q}`, '--approve');
   await e.tickUntil('the failure', () => /could not mark PR #7 ready/.test(e.cb('attention')));
   gh.failReady(null);
-  const newer = s.askPrBody('A newer body.\n');
+  const newer = s.askPrBody('## TL;DR\n\nA newer body.\n');
   e.cb('answer', `Q${newer.id}`, '--approve');
   await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
-  assert.equal(gh.view(7).body, 'A newer body.\n');
+  assert.equal(gh.view(7).body, '## TL;DR\n\nA newer body.\n');
 });
 
 for (const x of [
@@ -746,7 +746,7 @@ for (const how of ['keep', 'restore', 'poll'] as const) {
     assert.deepEqual(readies(gh), []);
     if (how === 'poll') {
       // As after a restore whose answer was lost.
-      gh.set(7, { title: 'Change feat/demo', body: '## Summary\n\nThe change on feat/demo.\n' });
+      gh.set(7, { title: 'Change feat/demo', body: '## TL;DR\n\nThe change on feat/demo.\n\n## Summary\n\nMore.\n' });
     } else e.cb('pr', how, task);
     await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
     assert.equal(gh.view(7).title, how === 'keep' ? 'Theirs' : 'Change feat/demo');
@@ -788,7 +788,7 @@ onDraft('asked', 'the dialog names the draft, its checks, and the default; a dra
   e.cb('answer', `Q${q}`, '--approve', '--draft');
   await e.tickUntil('the text', () => gh.view(7).title === 'Change feat/demo');
   ticks(e);
-  const newer = s.askPrBody('A newer body.\n').id;
+  const newer = s.askPrBody('## TL;DR\n\nA newer body.\n').id;
   assert.deepEqual(dialogPr(e, newer), { line: 'PR #7 is a draft (checks passing).', choice: { ready: false, opens: false } });
   e.cb('pr', 'ready', task);
   await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);

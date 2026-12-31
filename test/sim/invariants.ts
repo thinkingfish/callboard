@@ -61,7 +61,7 @@ export interface Typed {
   whileClosed: boolean;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'publish' | 'schedule' | 'close' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'publish' | 'schedule' | 'close' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -72,6 +72,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   'stopped-item': 'Stopped without a signal: attention never lists a session as [stopped] when the developer typed into it after Callboard last prompted it, once Callboard has read the hook that reports the typing (the developer is there)',
   memory: "The advisor's memory: only the workspace's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
+  briefing: 'One briefing for a PR: once the developer approved the PR\'s text, no briefing on the task is queued by itself, only one the developer asks for',
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
@@ -158,6 +159,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   out.push(...ownTurn(w));
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
+  out.push(...briefingRules(w));
   out.push(...publishRules(w));
   out.push(...scheduleRules(w));
   if (w.closing) out.push(...w.closing.take());
@@ -303,6 +305,15 @@ function memoryRules(w: World): Violation[] {
     if (p.status !== 'applied' && p.n) out.push({ inv: 'memory', text: `P${p.id} is ${p.status}, but ${p.n} change(s) cite it` });
   }
   return out;
+}
+
+/** One briefing for a PR: none queued by itself after the developer approved its text. */
+function briefingRules(w: World): Violation[] {
+  return all<{ id: number; task_id: string; created_at: string; qid: number }>(w.db, `SELECT b.id, b.task_id, b.created_at, x.id AS qid FROM briefings b
+    JOIN questions x ON x.task_id = b.task_id AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL AND x.answered_at < b.created_at
+    WHERE b.asked_by IS NULL GROUP BY b.id`).map((b) => ({
+    inv: 'briefing' as const, text: `B${b.id} on ${b.task_id} was queued at ${b.created_at}, after Q${b.qid} approved the PR's text, and nobody asked for it`,
+  }));
 }
 
 /** The pool: within advisor.max-sessions, and standby holds no case. */

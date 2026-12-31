@@ -174,7 +174,7 @@ test('a commit that adds only docs to one whose full check passed needs only the
   const said = () => e.cbRaw({}, 'submit', '--task', task, '--revision', 'HEAD', '--as', 'claude-author').out;
   const submitted = said();
   assert.ok(submitted.includes(builds), submitted);
-  assert.match(submitted, /No recorded check covers it; the reviewer runs callboard check --task \S+ --quick --base main before it converges/);
+  assert.match(submitted, /No recorded check covers it\. The reviewer runs no tests, .*record a check of this commit \(callboard check --task \S+ --quick --base main\)/);
   const pr = { number: 7, repo: 'acme/demo', head: head(), base, polledAt: null };
   assert.ok(mergeCheck(e.repo, 'feat/engine', 'main', pr)!.includes(builds));
 

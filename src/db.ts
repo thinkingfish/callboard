@@ -117,6 +117,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- --skills-off/--plugins-off), as JSON lists; read at every launch.
   skills_off    TEXT NOT NULL DEFAULT '[]',
   plugins_off   TEXT NOT NULL DEFAULT '[]',
+  -- Its place in its initiative's queue while it has not started, set when
+  -- anything in the queue moves (task move, task later). NULL: added since,
+  -- so after those with one, by when it was added (src/core/stacks.ts).
+  queue_place   INTEGER,
   UNIQUE (repo, branch)
 );
 
@@ -205,8 +209,9 @@ CREATE TABLE IF NOT EXISTS derivations (
   resolved_at    TEXT
 );
 
--- A task that waits its turn behind other tasks (task add --after, task
--- after). A task that has not started is [ready] once every task it waits
+-- A task that depends on another's work (task add --after, task after), so
+-- it waits for it. "Later" alone is a place in the queue (tasks.queue_place).
+-- The links between open tasks also make the stacks. A task that has not started is [ready] once every task it waits
 -- for has closed or merged, or at once when it waits for none, unless the
 -- developer holds it. Callboard never starts it by itself.
 CREATE TABLE IF NOT EXISTS task_after (
@@ -405,10 +410,44 @@ CREATE TABLE IF NOT EXISTS github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
   task_id    TEXT,
-  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge; NULL: a read
+  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge | dispatch | cancel; NULL: a read
   what       TEXT NOT NULL,      -- in words, for whoever asks what a pass waits on
   ctx_json   TEXT,               -- a write: what it was for
   started_at TEXT NOT NULL
+);
+
+-- Runs of the CI check asked for on a PR's branch by callboard ci run
+-- (src/cirun.ts), one row a request: the commits it is to test, the run
+-- GitHub gave it, and what came of it. A row counts for its head and base only.
+CREATE TABLE IF NOT EXISTS ci_runs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  request      TEXT NOT NULL UNIQUE,  -- the ID in the run's title, by which a run whose answer was lost is found
+  repeat_of    INTEGER REFERENCES ci_runs(id),  -- the lost request this one was made again for
+  task_id      TEXT NOT NULL REFERENCES tasks(id),
+  repo         TEXT NOT NULL,         -- owner/name on GitHub
+  branch       TEXT NOT NULL,
+  head         TEXT NOT NULL,
+  base_ref     TEXT NOT NULL,
+  base         TEXT NOT NULL,
+  after_task   TEXT,                  -- a stacked run: the task whose PR's head goes into the base first
+  after_commit TEXT,
+  after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
+  asked_by     TEXT NOT NULL,         -- developer, or the delegate
+  asked_at     TEXT NOT NULL,
+  sent_at      TEXT,
+  run          TEXT,                  -- the Actions run
+  attempt      INTEGER,               -- its latest attempt as last read, from 1, and when that began
+  attempt_at   TEXT,
+  moot         TEXT,                  -- why nobody needs it any more
+  cancel_at    TEXT,
+  outcome      TEXT,                  -- passed | failed | cancelled | unreadable | lost | refused; NULL: under way
+  why          TEXT,
+  jobs_json    TEXT,                  -- [ActionsJob] of the run that ended
+  ended_at     TEXT,
+  reading_at   TEXT,                  -- when the read now under way began
+  due_at       TEXT,                  -- no read before this
+  error        TEXT,                  -- the last failure to read it, until a read succeeds
+  error_at     TEXT                   -- when reads began to fail
 );
 
 -- Each PR Callboard opened as a draft before the developer approved its title
@@ -569,7 +608,8 @@ CREATE TABLE IF NOT EXISTS launch_waits (
   requested_by   TEXT,              -- who asked for it, as launches.requested_by; the launch carries it on
   requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
-  checked_at     TEXT NOT NULL
+  checked_at     TEXT NOT NULL,
+  short_since    TEXT               -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
 );
 
 -- What the watcher's sweep found that Callboard does not track: tmux
@@ -877,7 +917,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 -- The advisor (src/advisor.ts): one standing session per workspace that briefs
--- the developer on each converged change before the PR body is drafted. Its
+-- the developer on each converged change. Its
 -- participant lives in a task of its own, in an initiative of its own whose
 -- lifecycle is 'advisor', so every view of active work leaves it out.
 --
@@ -905,7 +945,7 @@ CREATE TABLE IF NOT EXISTS briefings (
   read_at     TEXT,                  -- the developer first read it (callboard briefing show)
   last_read_at TEXT,                 -- and last read it
   deleted_at  TEXT,
-  depth       TEXT,                  -- short | normal | deep: what the advisor chose for it
+  depth       TEXT,                  -- short | normal | deep: what the advisor chose for one written while a briefing had a depth
   reads       INTEGER NOT NULL DEFAULT 0, -- how many times the developer read it
   docs_note   TEXT,                  -- the advisor's "for the docs" note: an idea's brief, proposed at close
   docs_none   TEXT,                  -- or why it had nothing for the docs
@@ -917,8 +957,12 @@ CREATE TABLE IF NOT EXISTS briefings (
   post_error  TEXT,                  -- or why the last attempt did not post it, in words
   post_attempts INTEGER NOT NULL DEFAULT 0, -- failed attempts to post it
   post_retry_at TEXT,                -- when the next attempt may go; NULL after a failure: held until callboard pr retry
-  brief       TEXT,                  -- its first paragraph of what changed, for the digest: kept when the text is deleted
-  flagged     TEXT,                  -- the questions it left for the developer, for the digest: kept too
+  brief       TEXT,                  -- one written while it summed up the change: that summary, for the digest; kept when the text is deleted
+  flagged     TEXT,                  -- what it says to the developer, for the digest: kept too
+  disagrees   INTEGER,               -- 1: it says where the advisor disagrees; NULL: written while a briefing had other sections
+  bigger      INTEGER,               -- 1: it gives a bigger picture
+  words       INTEGER,               -- its length, kept when the text is deleted
+  asked_by    TEXT,                  -- developer: they asked for it; NULL: Callboard started it at the convergence
   UNIQUE (task_id, round)
 );
 
@@ -998,7 +1042,10 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
   requested_at TEXT NOT NULL,
   done_at     TEXT,
   decision    TEXT,                  -- sent (nothing found: approved at once) | anyway (approved despite it) | revised (a new body replaced it)
-  decided_at  TEXT
+  decided_at  TEXT,
+  purpose     TEXT NOT NULL DEFAULT 'edit', -- edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing
+  read_at     TEXT,                  -- the developer first read a look's findings
+  briefing_id INTEGER                -- the briefing the approval named, kept until the approval goes
 );
 
 -- The advisor's memory of the developer and the project, per workspace: never
@@ -1455,6 +1502,7 @@ export function setUp(db: DB): void {
   for (const col of ['park_requested_at', 'parked_at', 'parked_how', 'park_reason', 'park_by', 'resumed_at']) addColumn(db, 'tasks', col, 'TEXT');
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, 'tasks', 'queue_place', 'INTEGER');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'dev_released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'typing_claims', 'released_at', 'TEXT');
@@ -1495,6 +1543,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
+  addColumn(db, 'launch_waits', 'short_since', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   // Workspaces from before they had colors get one each, the oldest first.
   addColumn(db, 'clients', 'color', 'TEXT');
@@ -1551,6 +1600,20 @@ export function setUp(db: DB): void {
   addColumn(db, 'questions', 'pr_ready', 'INTEGER');
   addColumn(db, 'questions', 'pr_ready_at', 'TEXT');
   addColumn(db, 'advisor_checks', 'pr_ready', 'INTEGER');
+  // What a briefing says, kept past the close: whether it disagrees, whether it gives a bigger picture, and its words (NULL: written while
+  // it had other sections); and developer when the developer asked for it (NULL: Callboard started it at the convergence).
+  for (const col of ['disagrees', 'bigger', 'words']) addColumn(db, 'briefings', col, 'INTEGER');
+  addColumn(db, 'briefings', 'asked_by', 'TEXT');
+  // edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing. read_at: when the developer read a look's findings.
+  addColumn(db, 'advisor_checks', 'purpose', "TEXT NOT NULL DEFAULT 'edit'");
+  addColumn(db, 'advisor_checks', 'read_at', 'TEXT');
+  // The briefing the developer's approval named, which goes on the PR; for an edited body, kept with its check until the approval goes.
+  addColumn(db, 'advisor_checks', 'briefing_id', 'INTEGER');
+  addColumn(db, 'questions', 'briefing_id', 'INTEGER');
+  // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
+  // A briefing has one length now: what was set for its depth says nothing.
+  db.exec("DELETE FROM prefs WHERE key = 'briefing.depth'");
   // A delegate's status may hold its items until a time (note --until).
   addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
   addColumn(db, 'writer_inputs', 'start_failures', 'INTEGER NOT NULL DEFAULT 0');

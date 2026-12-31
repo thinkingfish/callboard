@@ -92,7 +92,7 @@ test('an author\'s pr-body question is the developer\'s, even when the converged
   const task = addTask(e, 'demo', 'feat/two', true, true);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged,ready,own-holds,cleanup', '--initiative', 'demo');
   const body = join(e.dir, 'pr-body.md');
-  writeFileSync(body, '# Delegations\n\nThe body.\n');
+  writeFileSync(body, '## TL;DR\n\nThe body.\n');
   e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Add the answer dialog', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   const att = e.cb('attention');
@@ -244,7 +244,7 @@ test('a tests delegate moves a covered task\'s next test run to the head of the 
 
   assert.match(e.cbRaw({}, 'tests', 'first', mine, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for demo\.2/);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'tests', '--initiative', 'demo');
-  assert.match(e.cb('tests', 'first', mine, '--as', 'claude-lead'), /demo\.2's next test run goes to the head of the queue when it starts waiting/);
+  assert.match(e.cb('tests', 'first', mine, '--as', 'claude-lead'), /demo\.2's next test run goes to the head of its lane when it starts waiting/);
   assert.match(e.cb('tests'), /Next runs moved first \(no run of theirs waits yet\):\n {2}demo\.2 Task on feat\/two: by claude-lead/);
   assert.match(e.cbRaw({}, 'tests', 'first', theirs, '--as', 'claude-lead').out, /claude-lead holds no tests delegation for other\.1/);
   assert.match(e.cbRaw({}, 'tests', 'first', '999999999', '--as', 'claude-lead').out, /no test run with pid 999999999 is waiting/);
@@ -343,7 +343,7 @@ test('a converged task whose PR body waits on the developer\'s approval stays th
   const task = addTask(e, 'demo', 'feat/two', true, true);
   e.cb('delegate', 'add', 'claude-lead', '--what', 'converged', '--initiative', 'demo');
   const body = join(e.dir, 'pr-body.md');
-  writeFileSync(body, '# Two\n\nThe body.\n');
+  writeFileSync(body, '## TL;DR\n\nThe body.\n');
   e.cb('ask', '--task', task, '--kind', 'pr-body', '--title', 'Two', '--file', body, 'Approve this PR body?', '--as', 'claude-author');
   e.cb('tick');
   advance(e, 45 * 60_000);

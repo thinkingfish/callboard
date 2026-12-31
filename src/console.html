@@ -575,10 +575,13 @@ function taskPane(t) {
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
       t.start ? row('start', t.start, 'dim') : '',
+      t.queue && t.queue.place ? row('queue', t.queue.place, 'dim') : '',
+      t.queue && t.queue.stack ? row('stack', t.queue.stack, 'dim') : '',
+      t.queue && t.queue.needs ? row('needs', t.queue.needs, 'dim') : '',
       t.parked ? row('parked', t.parked.line, 'hold') : '',
       t.parked ? t.parked.notes.map((n) => row('note', [h('span', { class: 'dim' }, `${n.who}, ${clock(n.at)}: `), h('div', { style: 'white-space:pre-wrap' }, n.text.trimEnd())])) : '',
       row('edit', t.brief !== null ? 'a or :brief edits the brief (until a session starts), :name the name, :title the title' : ':name edits the name, :title the title', 'dim'),
-      t.briefing ? row('briefing', t.briefing.text ? `${t.briefing.read ? 'read' : 'ready, not read yet'}: b reads it, with the advisor beside it` : t.briefing.line, 'dim') : '',
+      t.briefing ? row('briefing', t.briefing.text ? `${t.briefing.nothing ? 'nothing to add' : t.briefing.read ? 'read' : 'ready, not read yet'}: b opens it, with the advisor beside it` : t.briefing.line, 'dim') : '',
       t.pr ? row('pr', /^https:\/\//.test(t.pr.url) ? h('a', { href: t.pr.url, target: '_blank', rel: 'noopener noreferrer' }, t.pr.summary) : t.pr.summary) : '',
       row('repo', `${t.repoKey}${t.bridge ? ` · bridge v${t.bridge}` : ''}${t.derivedFrom ? ` · from ${t.derivedFrom}` : ''}`, 'dim'),
       (t.docs || []).map(([k, v]) => row(k, v, /^MISSING/.test(v) ? 'hold' : 'dim')),
@@ -671,6 +674,36 @@ function threadPane(t) {
 /** What each word on an initiative's title line counts (countWord in src/board.ts). */
 const COUNTS_HELP = 'Open tasks, by what each does. running: started, whoever has the turn, you included; queued and planned: waits for another task; ready: can start; held: you hold it back; parked, converged, finished, no-go: as its stage says.';
 
+/** A task's state as a word, for its row: the word its workstream counts it under, or what sets it apart from the other running ones. */
+const stateWord = (t) => (t.state === 'you' ? 'needs you' : t.state === 'idle' || t.state === 'waiting' ? t.state : t.word);
+
+/** A task's row in its workstream's pane. */
+function streamTaskRow(id) {
+  const t = task(id);
+  if (!t) return '';
+  const word = h('span', { class: `state ${STATE_TONE[t.state] || ''}` }, stateWord(t));
+  const at = t.queue || {};
+  return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
+    h('div', null, word, prOf(id) || t.name ? ' ·' : '', prOf(id) ? [' ', prLink(prOf(id))] : '', t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : ''),
+    waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next),
+    at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
+}
+
+/** A workstream's stack: its rows, top first, joined by a line; a task alone is only its row. */
+function stackRows(ids) {
+  if (ids.length < 2) return ids.map(streamTaskRow);
+  const el = h('div', { class: 'stack', role: 'list', 'aria-label': `Stack of ${ids.length}, merges from the bottom up: ${[...ids].reverse().join(', ')}` });
+  for (const id of ids) {
+    const r = streamTaskRow(id);
+    if (!r) continue;
+    r.setAttribute('role', 'listitem');
+    if (id === ids[ids.length - 1]) r.className += ' last';
+    el.append(r);
+  }
+  el.append(h('div', { class: 'dim stack-foot' }, 'merges from the bottom up'));
+  return el;
+}
+
 function streamPane(s) {
   const n = s.tasks.length;
   return {
@@ -685,12 +718,10 @@ function streamPane(s) {
       h('div', { class: 'dim' }, s.name),
       s.goal ? row('goal', s.goal, 'dim') : '',
       s.progress ? row('progress', s.progress, 'dim') : '',
+      s.queue ? row('queue', s.queue, 'dim') : '',
+      row('edit', ':initiative edits the name and the goal', 'dim'),
       sep(),
-      s.tasks.length ? s.tasks.map((id) => {
-        const t = task(id);
-        if (!t) return '';
-        return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [prOf(id) ? h('div', null, prLink(prOf(id)), t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : '') : t.name ? h('div', { class: 'tname' }, t.name) : '', waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next)], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
-      }) : h('div', { class: 'dim' }, `no open tasks${s.lastAgo ? ` · last activity ${s.lastAgo}` : ''}`),
+      s.tasks.length ? (s.groups || s.tasks.map((id) => [id])).map(stackRows) : h('div', { class: 'dim' }, `no open tasks${s.lastAgo ? ` · last activity ${s.lastAgo}` : ''}`),
     ],
     enter: () => { S.stream = s.id; S.level = 1; S.focus = 0; },
     act: () => startCmd(`delivery ${s.delivery ? 'off' : 'on'} ${s.id}`),
@@ -977,9 +1008,9 @@ function attentionPane(i) {
     MD.render(doc.text),
     sep(),
     (() => { const k = openCheck(qn.id); return k ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
-    advisorHoldRow(t, 'beside the body'),
+    qn.advisor ? row('advisor', qn.advisor, 'dim') : advisorHoldRow(t, 'beside the body'),
     keptRow(i),
-    row('act', 'a → read your briefing, then the body below it; edit the body if you want, then approve it or send a comment', 'fx'),
+    row('act', 'a → read it in the dialog, with what the advisor says above it; edit it if you want, then approve it or send a comment', 'fx'),
     row('cli', i.action, 'dim'),
     tail(),
   ];
@@ -991,7 +1022,7 @@ function attentionPane(i) {
     body: () => doc ? docBody() : [
       delegateRow(i),
       h('div', { class: 'v' }, i.text),
-      i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? 'b reads it, with the advisor beside it' : t.briefing.line}`, 'dim') : '',
+      i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? `${t.briefing.nothing ? 'nothing to add: b asks the advisor' : 'b reads it, with the advisor beside it'}` : t.briefing.line}`, 'dim') : '',
       i.report ? consultRows(`report:R${i.report.id}`) : '',
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
       sep(),
@@ -1998,10 +2029,10 @@ function agentsSessionsPane() {
 }
 
 // The test queue (callboard tests): the npm test runs in progress, those
-// waiting in queue order (each says when it can start), and quick checks,
-// which run outside the queue. In a workspace's console, other workspaces' runs,
-// and runs of no task, are counts only. A waiting run's "first" moves it to the head of the
-// queue (:tests first), where it still waits for room on the machine.
+// waiting in each lane, in the order they go (each says when it can start),
+// and older runners' quick checks, which run outside the queue. In a workspace's console, other workspaces' runs,
+// and runs of no task, are counts only. A waiting run's "first" moves it to the head of its
+// lane (:tests first), where it still waits for room on the machine.
 function testsSpan(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return `${s}s`;
@@ -2010,12 +2041,17 @@ function testsSpan(ms) {
 }
 const testsBy = (by) => (by === 'developer' ? 'you' : by);
 function testsWho(r) {
+  if (r.unlisted) return h('span', { class: 'dim' }, 'a run in a sandbox, not listed');
   return r.task ? [taskOpener(r.task), h('span', { class: 'dim' }, ` ${r.role}`)] : h('span', { class: 'dim' }, r.dir || 'an older runner');
 }
 function testsTime(r) {
   if (r.state === 'waiting') return r.forMs === null ? 'waiting' : `waiting ${testsSpan(r.forMs)}`;
   const left = r.leftMs === null ? '' : r.leftMs >= 0 ? `, about ${testsSpan(r.leftMs)} left` : `, ${testsSpan(-r.leftMs)} past its usual ${testsSpan(r.usualMs)}`;
   return `${r.forMs === null ? 'running' : `running ${testsSpan(r.forMs)}`}${left}`;
+}
+function testsCost(r) {
+  const cost = r.coreMin === null ? '' : `, about ${Number(r.coreMin.toFixed(1))} core-minutes`;
+  return `${cost}${r.state === 'waiting' && r.usualMs !== null ? `, usually ${testsSpan(r.usualMs)}` : ''}`;
 }
 function testsPane() {
   const T = B.tests;
@@ -2031,29 +2067,28 @@ function testsPane() {
   const wait = T.newWaitMs === null ? (T.newWaitUnknown === 'older-runner' ? 'not known: an older test runner\'s run is in progress, its start not recorded' : 'not known yet') : T.newWaitMs < 60_000 ? 'none beyond room on the machine' : `about ${testsSpan(T.newWaitMs)}`;
   return {
     key: 'agents:tests', kind: 'item', title: 'test queue',
-    tag: `${running.length} running · ${waiting.length} waiting${quick.length ? ` · ${quick.length} quick` : ''}`,
+    tag: `${running.length} running · ${waiting.length} waiting${quick.length ? ` · ${quick.length} outside` : ''}`,
     tone: waiting.length ? 'hold' : '',
     body: () => [
       heading(`running (${running.length})`),
-      running.length ? running.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}`, moved(r)))
+      running.length ? running.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, r.unlisted ? '' : [at(r), `, ${testsTime(r)}${testsCost(r)}`, moved(r), r.why ? `; ${r.why}` : '']))
         : h('div', { class: 'dim' }, 'No run in progress.'),
-      heading(`waiting, in queue order (${waiting.length})`),
-      waiting.length ? waiting.map((r) => h('div', null,
-        h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}`, h('span', { class: r.ahead === 0 ? 'go' : 'dim' }, ` · ${r.place}`), moved(r), ' ',
+      waiting.length ? ['fast', 'slow'].map((l) => [l, waiting.filter((r) => r.lane === l)]).filter(([, rs]) => rs.length).map(([l, rs]) => [heading(`waiting in the ${l} lane, in order (${rs.length})`), rs.map((r) => h('div', null,
+        h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${testsCost(r)}`, h('span', { class: r.ahead === 0 ? 'go' : 'dim' }, ` · ${r.place}`), moved(r), ' ',
           r.movable ? h('button', {
-            type: 'button', class: 'link', title: `Move pid ${r.pid} to the head of the test queue (callboard tests first ${r.pid})`,
+            type: 'button', class: 'link', title: `Move pid ${r.pid} to the head of its lane of the test queue (callboard tests first ${r.pid})`,
             onclick: (e) => { e.stopPropagation(); runAction('tests', ['first', String(r.pid)]); },
           }, 'first') : ''),
-        h('div', { class: 'dim' }, `pid ${r.pid} · ${r.why ? `why: ${r.why}` : 'why: not said yet'}`)))
-        : h('div', { class: 'dim' }, 'No run waiting.'),
-      quick.length ? [heading(`outside the queue (${quick.length})`), quick.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${r.why ? `; ${r.why}` : ''}`))] : '',
+        h('div', { class: 'dim' }, `pid ${r.pid} · ${r.why ? `why: ${r.why}` : 'why: not said yet'}`)))])
+        : [heading('waiting (0)'), h('div', { class: 'dim' }, 'No run waiting.')],
+      quick.length ? [heading(`outside the queue, by an older test runner (${quick.length})`), quick.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${r.why ? `; ${r.why}` : ''}`))] : '',
       T.pending.length ? [heading('next runs moved first'), T.pending.map((p) => h('div', null, taskOpener(p.task), h('span', { class: 'dim' }, ` by ${testsBy(p.by)}`)))] : '',
       sep(),
       others ? h('div', { class: 'dim' }, others) : '',
       h('div', { class: 'dim' }, `${T.load ? `${T.load}; ` : ''}A new full run's wait: ${wait}.`),
-      h('div', { class: 'dim' }, ':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of the queue; it still waits for room on the machine. In a terminal: callboard tests'),
+      h('div', { class: 'dim' }, ':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of its lane; it still waits for room on the machine. In a terminal: callboard tests'),
     ],
-    act: () => say(':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of the queue; --undo puts it back', 'fx'),
+    act: () => say(':tests first TASK|PID moves a waiting run, or a task\'s next run, to the head of its lane; --undo puts it back', 'fx'),
   };
 }
 
@@ -3368,37 +3403,38 @@ function openDialog(item) {
   const progress = h('div', { class: 'progress hold', role: 'status' });
   // The question that replaced this one, once the board has it (questionGone).
   const next = h('button', { type: 'button', hidden: true, onclick: () => openNext(DLG) });
-  // A PR body: the briefing above it, the advisor to ask beside it, and its check of a body you edit and approve.
+  // A PR body: what the advisor says above it, the advisor to ask beside it, and its check of a body you edit and approve.
   const check = doc ? checkSection(qn, who, () => submitAnswer(true, true)) : null;
   // Any other question: the advisor beside it only when one has taken in the task.
   const held = !doc && t && t.advisor ? t.advisor : null;
   const askKey = doc ? `pr-body:Q${qn.id}` : held ? held.item : null;
   const panel = askKey ? askPanel(askKey) : null;
   const hold = askKey ? advisorHoldBlock(item.task, askKey) : null;
-  // The briefing goes first, full width, in a box that scrolls on its own; without one, a line beside the body says why.
+  // One line says where the advisor stands. Only when it says something does a box come first, full width, which scrolls on its own.
   const briefingEl = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${item.task}` });
-  const briefingTop = h('div', { class: 'briefing-top' }, heading('your briefing, which Callboard posts as a comment on the PR it opens'), briefingEl);
-  const noBriefing = h('div', { class: 'dim no-briefing' });
-  // Showing the briefing here is one read of it, as the briefing pane's is; a board refresh redraws the same one, which is not.
-  let counted = null;
+  const briefingTop = h('div', { class: 'briefing-top' }, heading('what the advisor says'), briefingEl);
+  const advisorLine = h('div', { class: 'detail advisor-line', role: 'status' });
+  const postsLine = h('div', { class: 'detail posts-line' });
+  // The briefing this form shows and Approve names, which Callboard then posts on the PR; null when it shows none that would go there.
+  let shown = null;
+  const reads = readCounter(item.task);
   const drawBriefing = () => {
-    // The task as the board has it now: a briefing written while the dialog is open shows when the board refreshes.
+    // The task and the question as the board has them now: what the advisor says while the dialog is open shows when the board refreshes.
     const now = task(item.task);
     const b = now ? now.briefing : null;
-    const has = !!(b && b.text);
-    briefingTop.hidden = !has;
-    noBriefing.hidden = has;
-    if (has && counted !== b.id) {
-      counted = b.id;
-      runAction('briefing', ['read', item.task, `B${b.id}`]);
-    }
-    if (has) {
-      briefingEl.replaceChildren(h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}${b.questions ? ` · it asked the author ${plural(b.questions, 'question')}` : ''}`), MD.render(b.text));
-      noBriefing.replaceChildren();
-    } else {
-      briefingEl.replaceChildren();
-      noBriefing.replaceChildren(document.createTextNode(b ? `No briefing to read: ${b.line}` : `No briefing on ${item.task}: the advisor briefs a pair task once its review converges.`));
-    }
+    const asked = ((B && B.attention) || []).map((i) => i.question).find((x) => x && x.id === qn.id) || qn;
+    advisorLine.textContent = asked.advisor || '';
+    advisorLine.hidden = !asked.advisor;
+    const says = !!(b && b.text && !b.nothing);
+    const look = b && b.look && b.look.question === qn.id ? b.look : null;
+    shown = says && b.offered ? b.id : null;
+    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.` : '';
+    postsLine.hidden = !shown;
+    briefingTop.hidden = !says && !look;
+    briefingEl.replaceChildren(
+      ...(says ? [h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}`), MD.render(b.text)] : []),
+      ...(look ? lookFound(look) : []));
+    reads(says ? b.id : null, look ? look.id : null);
   };
   if (doc) drawBriefing();
   const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); comment.lock(busy); if (body) body.lock(busy); if (approve) approve.disabled = busy; if (ready) ready.lock(busy); if (check) check.anyway.disabled = busy; };
@@ -3419,11 +3455,12 @@ function openDialog(item) {
     h('div', { class: 'v' }, qn.text),
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc && qn.pr ? h('div', { class: 'detail' }, qn.pr.line) : '',
-    doc ? [briefingTop, beside(main, [hold.el, noBriefing, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
+    doc ? [advisorLine, briefingTop, beside(main, [hold.el, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
     progress,
     err,
     ready ? ready.el : '',
+    doc ? postsLine : '',
     h('div', { class: 'buttons' }, approve, check ? check.anyway : '', send, next, cancel),
     h('div', { class: 'help-line' }, doc
       ? `Approve sends "open it": Callboard pushes the branch and opens the PR with this title and body, exactly as you leave the body (or sets them on the PR already open), marks it ready for review or keeps it a draft, as you pick, and pushes each later revision whose review converges. If you changed the body, your version is the one used, and the advisor first checks each of its claims against what it learned: with nothing found, the approval goes at once; ` +
@@ -3434,7 +3471,7 @@ function openDialog(item) {
     ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts; Esc while your answer goes closes this too, and the question's pane then says how it stands. ` +
       (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
     asker || delegate ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, ready, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
+  showDialog({ kind: 'answer', ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, ready, posts: () => shown, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
@@ -3444,7 +3481,7 @@ function openDialog(item) {
     return false;
   } });
   sync();
-  // A briefing opens at its start, with the focus on it so the keyboard scrolls it at once: the dialog's keys still work there (i edits the body).
+  // What the advisor says opens at its start, with the focus on it so the keyboard scrolls it at once: the dialog's keys still work there (i edits the body).
   if (doc && !briefingTop.hidden) { briefingEl.focus({ preventScroll: true }); $('dialog').scrollTop = 0; }
   else if (body) body.focusView(); else comment.focus();
 }
@@ -3651,6 +3688,9 @@ async function submitAnswer(approve, anyway) {
   // What you saw picked goes, default or not: the PR may have changed since the dialog opened.
   const pick = approve && d.ready ? d.ready.flag() : '';
   if (pick) args.push(pick);
+  // The briefing you had before you when you approved: Callboard posts that one, and none that came since.
+  const posts = approve && d.posts ? d.posts() : null;
+  if (posts) args.push(`--briefing=B${posts}`);
   // An earlier attempt whose reply was lost: its word no longer counts.
   stopFollowing(d);
   const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
@@ -4186,7 +4226,7 @@ function openNewTask(targets, from) {
   const branchNote = h('div', { class: 'detail' });
   const base = textInput({ 'aria-label': 'Base', value: saved.base || first.defaultBranch });
   const open = B.tasks.filter((t) => !t.closed);
-  const after = selectInput({ 'aria-label': 'Waits for' }, [['', 'nothing: it can start at once'], ...open.map((t) => [t.id, `${tidText(t.id)} · ${t.title}`])]);
+  const after = selectInput({ 'aria-label': 'Waits for' }, [['', 'nothing: it goes to the end of the queue'], ...open.map((t) => [t.id, `${tidText(t.id)} · ${t.title}`])]);
   after.value = saved.after && open.some((t) => t.id === saved.after) ? saved.after : '';
 
   const readers = Editor({ label: 'Readers', rows: 3, draft: `${key}.readers`, placeholder: 'One per line: who the docs are for, and what each wants to do with them.' });
@@ -4348,7 +4388,7 @@ function openNewTask(targets, from) {
       said,
       h('div', { class: 'buttons' }, startBtn, queueBtn, holdBtn, discardBtn),
       h('div', { class: 'help-line' },
-        `Start now launches the sessions (callboard start). If memory is short, ${ids.length === 1 ? 'the task waits' : 'each waits'} as [waiting: memory] and starts by itself once memory is available. `,
+        `Start now launches the sessions (callboard start). If memory is short, or the workspace is at its session limit, ${ids.length === 1 ? 'the task waits' : 'each waits'} and starts by itself once there is room; short memory also shows as [waiting: memory] in attention. `,
         `Until you choose, ${ids.length === 1 ? 'it is' : 'they are'} held, so no delegate starts ${ids.length === 1 ? 'it' : 'one'}. `,
         `Queue releases ${ids.length === 1 ? 'it' : 'them'} (callboard task unhold), planned and ${waits ? `waiting for ${waits}, then [ready] once ${waits} closes or merges` : '[ready]'}: start ${ids.length === 1 ? 'it' : 'one'} with :start ${ids[0]}, or a delegate with ready may; Callboard never starts ${ids.length === 1 ? 'it' : 'one'} by itself. `,
         `Hold leaves ${ids.length === 1 ? 'it' : 'them'} planned and held: not [ready], and no delegate starts ${ids.length === 1 ? 'it' : 'one'}, until you release ${ids.length === 1 ? 'it' : 'one'} with :unhold ${ids[0]}. `,
@@ -4532,6 +4572,33 @@ function openTitle(id) {
   input.focus();
 }
 
+/** :initiative: a workstream's name and goal. The ID never changes. Saved empty, the goal is cleared, and nothing shows in its place. */
+function openInitiative(id) {
+  const s = stream(id);
+  if (!s) return say(`no active workstream ${id}`, 'bad');
+  const name = textInput({ 'aria-label': `Name of ${id}`, value: s.name });
+  const goal = textInput({ 'aria-label': `Goal of ${id}`, value: s.goal || '', placeholder: 'optional: left empty, no goal is shown' });
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const d = { kind: 'initiative', ws: s.client, el: null, keep: () => {}, busy: false };
+  const save = async () => {
+    if (d.busy) return;
+    if (!name.value.trim()) { err.textContent = 'Write the name: a workstream needs one.'; return; }
+    d.busy = true;
+    const r = await runAction('initiative', ['edit', id, `--name=${name.value.trim()}`, `--goal=${goal.value.trim()}`]);
+    d.busy = false;
+    if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard initiative edit failed' : 'callboard initiative edit failed'; return; }
+    if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
+    render();
+  };
+  for (const x of [name, goal]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+  d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the workstream ${id}`, tabindex: '-1' },
+    h('h2', null, id, ' · edit the name and the goal'), field('name', name), field('goal', goal), err,
+    h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
+    h('div', { class: 'help-line' }, 'Enter or Save sets both (callboard initiative edit). The ID stays. Sessions already running keep the goal their briefing gave them.'));
+  showDialog(d);
+  name.focus();
+}
+
 /** :name: the few words shown beside the task's ID everywhere. It changes at any time: it is only shown. Saved empty, it is cleared. */
 function openName(id) {
   const t = task(id);
@@ -4674,6 +4741,20 @@ function closeIfOpen(d) {
   $('dialog').replaceChildren();
 }
 
+/** Records a read of what a dialog shows of the advisor's on a task, the briefing B<n> and the findings K<n>, once each while the dialog is open: a board refresh redraws the same ones. */
+function readCounter(taskId) {
+  const counted = new Set();
+  return (briefing, look) => {
+    const fresh = [briefing ? `B${briefing}` : '', look ? `K${look}` : ''].filter((x) => x && !counted.has(x));
+    if (!fresh.length) return;
+    fresh.forEach((x) => counted.add(x));
+    runAction('briefing', ['read', taskId, ...fresh]);
+  };
+}
+
+/** What the advisor's look at the PR's text found: a heading, then its findings. */
+const lookFound = (k) => [heading(`what it found in the PR's text (K${k.id})`), MD.render(k.findings)];
+
 /** The briefing's header: what it briefs, how it stands, and how many questions it took. */
 function briefingMeta(id, b) {
   return [
@@ -4681,40 +4762,51 @@ function briefingMeta(id, b) {
     row('state', b.line, b.status === 'written' ? (b.read ? 'dim' : 'hold') : b.status === 'failed' ? 'bad' : 'hold'),
     b.status === 'written' ? row('questions', b.questions ? `it asked the author ${plural(b.questions, 'question')}${b.bySection.length ? `: ${b.bySection.map(([t, n]) => `${t} ${n}`).join(' · ')}` : ''}` : 'it asked the author nothing', 'dim') : '',
     b.written ? row('written', `${b.written}${b.advisor ? ` by ${b.advisor}` : ''}`, 'dim') : '',
-    b.depth ? row('depth', `${b.depth}; ask it for more beside the briefing`, 'dim') : '',
     b.forDocs ? row('for the docs', b.forDocs.replace(/^For the docs: /, ''), 'dim') : '',
   ];
 }
 
 /**
  * The briefing pane: the advisor's briefing on a converged task, rendered,
- * with the round it briefs, how many questions it took, and beside it the
- * advisor, to ask follow-ups. Opening it records your first read (callboard
+ * with the round it briefs, how many questions it took, and what it found in
+ * the PR's text; beside it the advisor, to ask, from the start: with no
+ * briefing, or before it is written, too. With none on its way, a button asks
+ * for one (callboard briefing ask). Opening it records your read (callboard
  * briefing read). b on the task or its [converged] item, or :briefing.
  */
 function openBriefing(id) {
   const t = task(id);
   if (!t) return say(`no open task ${id}`, 'bad');
-  if (!t.briefing) return say(`${id} has no briefing: the advisor briefs a pair task once its review converges`, 'dim');
   const meta = h('div');
   const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${id}` });
   const panel = askPanel(`briefing:${id}`);
-  const right = h('div');
   const attach = itemAttachLine(itemFor(id));
   const d = { kind: 'briefing', ws: taskWs(id), task: id, el: null, keep: () => {}, busy: false, itemAttach: attach || null };
-  // Each opening is one read, and so is a briefing first shown while the dialog is open; a board refresh redraws the same one, which is not.
-  let counted = null;
+  const reads = readCounter(id);
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const ask = h('button', { type: 'button', onclick: async () => {
+    ask.disabled = true;
+    err.textContent = '';
+    const r = await runAction('briefing', ['ask', id]);
+    ask.disabled = false;
+    if (!r || !r.ok) err.textContent = (r && (r.error || r.output)) || 'callboard briefing ask failed';
+  } }, 'Ask for a briefing');
+  // Earlier ones not read yet, kept once shown: the read this records takes each off the board while it is still before you.
+  const earlier = new Map();
   const draw = () => {
-    const b = (task(id) && task(id).briefing) || t.briefing;
-    if (b.text && counted !== b.id) {
-      counted = b.id;
-      runAction('briefing', ['read', id, `B${b.id}`]);
+    const b = (task(id) || t).briefing;
+    const look = b && b.look;
+    reads(b && b.text ? b.id : null, look ? look.id : null);
+    for (const u of (b && b.unread) || []) {
+      earlier.set(u.ref, u);
+      reads(u.ref[0] === 'B' ? u.ref.slice(1) : null, u.ref[0] === 'K' ? u.ref.slice(1) : null);
     }
-    meta.replaceChildren(...briefingMeta(id, b));
-    body.replaceChildren(b.text ? MD.render(b.text) : h('div', { class: 'dim' }, `No briefing to read: ${b.line}`));
-    // The panel is put in only when it is not there already: taking it out, even to put it back at once, takes the focus out of its box while you type.
-    if (!b.text) right.replaceChildren(h('div', { class: 'dim' }, 'Once the briefing is written, you can ask the advisor about it here.'));
-    else if (panel.el.parentNode !== right) right.replaceChildren(panel.el);
+    ask.hidden = !!b && !b.askable;
+    meta.replaceChildren(...(b ? briefingMeta(id, b) : []));
+    body.replaceChildren(
+      b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
+      ...(look ? lookFound(look) : []),
+      ...[...earlier.values()].flatMap((u) => [heading(u.title), MD.render(u.text)]));
     panel.refresh();
   };
   d.refreshAdvice = draw;
@@ -4726,9 +4818,10 @@ function openBriefing(id) {
     h('h2', null, tidHead(id), ' · your briefing from the advisor'),
     attach,
     h('div', { class: 'v' }, t.title),
-    beside([meta, body], right),
-    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
-    h('div', { class: 'help-line' }, `The advisor read the change cold and wrote this for you alone; it is kept while ${id} is open and deleted when it closes. ` +
+    beside([meta, body], panel.el),
+    err,
+    h('div', { class: 'buttons' }, ask, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
+    h('div', { class: 'help-line' }, `The advisor reads the change cold, and says only where it disagrees and what the change means for the bigger picture; what the PR does is in the PR's own text. It is kept while ${id} is open. ` +
       'Esc leaves the text box; Esc again, or Close, closes this. In the dialog: i or c writes a question for the advisor. In a terminal: ', `callboard briefing show ${id}`, '.'));
   showDialog(d);
   draw();
@@ -4793,7 +4886,7 @@ async function openBriefRead(id) {
 
 /**
  * b and :advisor: what you are reading, opened with the advisor beside it. A
- * task's briefing (or its brief when there is none yet), a [converged]
+ * task's briefing, or its brief when there is none yet, a [converged]
  * item's briefing, a PR-body question's approval dialog, a report, or the
  * picked idea.
  */
@@ -5122,7 +5215,7 @@ function equalize() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'theme', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'rescan', 'ideas', 'queue',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'move', 'initiative', 'rescan', 'ideas', 'queue',
   'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction', 'digest', 'notice'];
 
 function focusedPane() {
@@ -5214,6 +5307,14 @@ function names(head, parts = [head, '']) {
   if (head === 'briefing') return B.tasks.filter((t) => t.briefing).map((t) => t.id);
   if (head === 'memory') return B.clients.map((x) => x.name);
   if (head === 'title' || head === 'name') return B.tasks.map((t) => t.id);
+  if (head === 'move') {
+    const queued = B.tasks.filter(waiting).map((t) => t.id);
+    const places = ['first', 'last', 'before', 'behind'];
+    const last = parts[parts.length - 2];
+    if (parts.length === 2) return [...queued, ...places];
+    return last === 'before' || last === 'behind' ? queued : parts.length === 3 && !places.includes(last) ? places : [];
+  }
+  if (head === 'initiative') return B.streams.map((s) => s.id);
   if (head === 'start' || head === 'hold' || head === 'unhold') return B.tasks.filter(waiting).map((t) => t.id);
   return [];
 }
@@ -5315,6 +5416,21 @@ function runCommand(line) {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
       return runAction('task', [cmd, t]);
+    }
+    case 'move': {
+      const places = ['first', 'last', 'before', 'behind'];
+      const named = args.length && !places.includes(args[0]);
+      const [at, other, extra] = named ? args.slice(1) : args;
+      const beside = at === 'before' || at === 'behind';
+      if (!places.includes(at) || !!other !== beside || extra) return say('E471: :move [TASK] first|last, or :move [TASK] before|behind OTHER', 'bad');
+      const t = named ? args[0] : focusedTask();
+      if (!t) return need('task');
+      return runAction('task', ['move', t, at, ...(other ? [other] : [])]);
+    }
+    case 'initiative': {
+      const id = args[0] || focusedStream();
+      if (!id) return need('workstream');
+      return openInitiative(id);
     }
     case 'agents': case 'ag': {
       if (args.length && (args[0] !== 'all' || args.length > 1)) return say('E488: :agents opens the agents view; :agents all also lists sessions that ended, or leaves them out again', 'bad');
@@ -6212,6 +6328,11 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .row { display: flex; gap: 8px; }
 .row + .row { margin-top: 2px; }
 .k { color: var(--dim); min-width: 7.5ch; flex: none; }
+/* A stack in a workstream's pane: a line down the column of the state marks, from under each task's mark to the next one's. */
+.stack { margin: 6px 0; }
+.stack .row { position: relative; padding-bottom: 6px; }
+.stack .row:not(.last)::before { content: ''; position: absolute; left: 0.5ch; top: 1.5em; bottom: -2px; border-left: 1px solid var(--dim); }
+.stack-foot { font-size: 11px; }
 .v { min-width: 0; overflow-wrap: anywhere; }
 .go { color: var(--go); }
 .hold { color: var(--hold); }
@@ -6358,10 +6479,9 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
 .dialog .report:focus-visible { outline: 1px solid var(--focus); }
 .dialog .brief { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 40vh; margin-top: 6px; }
 .dialog.wide { max-width: 1500px; }
-/* The PR-body dialog's briefing, above the body: capped, so the body stays in reach, and it scrolls on its own. */
+/* What the advisor says in the PR-body dialog, above the body: capped, so the body stays in reach, and it scrolls on its own. */
 .briefing-top { margin-bottom: 12px; }
 .dialog .briefing-top .report { max-height: 35vh; }
-.no-briefing { margin: 6px 0; }
 .beside { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
 .beside > .col { min-width: 0; }
 .ask-panel { margin-top: 6px; }
@@ -6441,7 +6561,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>a</td><td>The focused pane's action: put its Callboard command on the command line (Enter runs it), or show the shell command it needs, such as tmux attach. On a question in attention, a opens a dialog to answer it: for a PR body, read the body, rendered as GitHub shows it, edit it with i if you want, then approve it or send a comment. Once you answer, the pane shows the asker's session, where you can watch it act and type a follow-up; it closes by itself once the question is answered and the session released. On a [finished] or [no-go] item, a opens the solo task's report, rendered, with Acknowledge and Close the task; on a task's timeline, a opens its latest report, and a click opens any report row. On a delegated item, a shows the delegate's latest notes and the command it would run; :take takes the item back. When an advisor has already taken in the item's task (it briefed you on it, is briefing it, or answered your questions on it), the question and report dialogs show which advisor holds it, what it has read, and how to ask it, with the ask panel beside; otherwise they say nothing of the advisor and start none. Every dialog you open from an attention item (with a, or b) shows under its heading the command to attach to the item's session, with a copy button, or why there is none.</td></tr>
       <tr><td>n</td><td>In repositories, start a new task in the focused repository: a form for the initiative, name, title, branch, template, brief, and what it waits for. Add and plan shows the launch plan; then Start now, Queue, Hold, or Discard.</td></tr>
       <tr><td>/</td><td>In repositories, search every repository by name or path, also those under your roots (callboard pref set repos.roots ~/src). Enter goes to the results; there, Enter shows a result's repository, space marks it, n starts a task in the focused or marked ones (a docs task writes to the first and tracks the rest), and Esc closes the search.</td></tr>
-      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog shows your briefing above the body, and when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
+      <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog says in one line where the advisor stands, shows what it says above the body when it says something, and names the briefing Approve posts on the PR; when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
       <tr><td>!</td><td>Open the notice in the workspace bar in full, or close it (also :notice, or a click on it). It shows while the page is not connected, is older than the console, or shows a board that is old or could not be built again.</td></tr>
@@ -6462,7 +6582,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
     <table>
       <tr><td><span class="vk" data-view="streams">:1</span> :streams</td><td>All workstreams side by side (also :ws).</td></tr>
       <tr><td><span class="vk" data-view="attention">:2</span> :attention</td><td>Everything that needs you, across workstreams (also :att).</td></tr>
-      <tr><td><span class="vk" data-view="agents">:3</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then the test queue: the npm test runs in progress, with about how long each has left; those waiting, in queue order, each with its task, when it can start, how long it has waited, and why, and a first button that moves it to the head of the queue (:tests first); and the quick checks, which run outside the queue, each with how many files it runs at once while the CPU is too busy for more. A workspace's console lists its own tasks' runs and counts the rest. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
+      <tr><td><span class="vk" data-view="agents">:3</span> :agents</td><td>Every session Callboard launched, one row each: its harness, model, effort, and profile; its state and for how long; tokens in context against the model's window; tokens used; when it was launched and last active; and its memory. Then the test queue: the npm test runs in progress, with about how long each has left; those waiting in the fast lane and in the slow one, in order, each with its task, what it costs, when it can start, how long it has waited, and why, and a first button that moves it to the head of its lane (:tests first). A run in progress also says how many files it runs at once while the CPU is too busy for more. A workspace's console lists its own tasks' runs and counts the rest. Then a usage pane: what the sessions used, their estimated cost, or how consistently they invoked each skill, as a pivot :usage chooses and Enter zooms into to drill down. Then one pane per profile with the quota windows its provider reports (Codex in its session logs, Claude Code to its status line), each with the tokens Callboard's sessions used in it, by task. Where the provider reports no quota, the pane says so and shows only Callboard's own count. Sessions that ended are left out: :agents all lists them too, or leaves them out again (also :ag). Last, for each workspace with a writer, its pane: its session, its queue, what it decided, the docs tasks it started, and the repositories it tracks for drift. A click on a session's row opens its task; so does Enter on the picked row, which j and k move while the sessions pane is focused (past the first or last row, they move between panes again). An advisor, the memory-maker, and the writer serve no ordinary task, so their rows open a pane beside the sessions instead: for an advisor, the task it serves (a opens it, b reads it with the advisor beside it), what it does there, and since when, or since when it has been on standby; for the memory-maker, the proposals waiting for it and the last changes it made, with a link to the memory; for the writer, the writer pane described above. Each says how to attach in a terminal. Esc closes the pane.</td></tr>
       <tr><td>:usage [rows=D[,D…]] [cols=D|none] [measure=cost|tokens|calls|coverage] [D=V[,V…]] [clear] [top=N|none] [since=1d|7d|30d|all]</td><td>In agents, what the usage pane shows, as a pivot: rows nested by each dimension in rows (with subtotals), one dimension across in cols (with a total), and the measure. D is one of task, initiative, workspace, role, agent, profile, harness, model, template, phase, subagent, turn, prompt, round, skill, day, week, and class (the token class). D=V keeps only those values, as one step that Esc or - backs out; clear drops every filter. top=N keeps the largest N values per level and folds the rest into other. Coverage is, of the turns in each group, the share that invoked the skill: put skill in the rows or columns, or filter on one skill. A turn is one session's work from the prompt that started it (its launch, or a handoff) until the next, and a turn's calls count under each skill invoked in it. Costs are estimates from list prices, not a bill; callboard config show lists the prices. Tab completes settings, dimensions, and the values in the slice. :usage alone goes back to cost by task over the last 7 days.</td></tr>
       <tr><td>Enter on the usage pane</td><td>Zooms into the pivot: j and k move between rows, h and l between columns (the last is the total), and Enter drills into the cell, adding its row's and column's values as filters; the line above the table shows them. Esc or - backs out the last drill, and leaves the zoom when there is none. m changes the measure; r, c, and f open :usage to change the rows, the column, or the filters. A click on a cell drills into it.</td></tr>
       <tr><td>:sort task|state|profile|context|age</td><td>In agents, order the sessions: by task, by state (waiting for you first), by profile, by context used (fullest first), or by age (oldest first).</td></tr>
@@ -6483,8 +6603,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
-      <tr><td>:briefing [TASK]</td><td>The advisor's briefing on a converged task, rendered, with how many questions it asked the author, and the advisor beside it for your follow-ups (b). Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts the one your approval of the PR body shows on the PR it opens; later rounds' stay here.</td></tr>
-      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings left for you, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
+      <tr><td>:briefing [TASK]</td><td>What the advisor says of a converged task: where it disagrees, and the bigger picture; and what it found in the PR's text. The advisor is beside it for your questions (b), with a briefing or without one, and Ask for a briefing asks for one when none is on its way. Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts on the PR only the briefing your approval showed and named.</td></tr>
+      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
       <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
       <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>
@@ -6492,6 +6612,8 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:start [TASK]</td><td>Start a queued or planned task's sessions (callboard start). Asks first.</td></tr>
       <tr><td>:hold [TASK]</td><td>Hold back a task that has not started (callboard task hold): it is not [ready], and no delegate starts it, until you release it.</td></tr>
       <tr><td>:unhold [TASK]</td><td>Release a held task (callboard task unhold): it is [ready] once it has nothing left to wait for.</td></tr>
+      <tr><td>:move [TASK] first|last<br>:move [TASK] before|behind OTHER</td><td>Move a task that has not started in its workstream's queue (callboard task move); its stack moves with it. The next to start is the first that is not held and waits for nothing.</td></tr>
+      <tr><td>:initiative [ID]</td><td>Edit a workstream's name and goal (callboard initiative edit). Saved empty, the goal is cleared. The ID stays.</td></tr>
       <tr><td>:rescan</td><td>Look again for repositories under your roots, for the search.</td></tr>
       <tr><td>:answer Q3 TEXT</td><td>Answer a question through Callboard (callboard answer). For a long answer, press a on the question instead.</td></tr>
       <tr><td>:answered Q3 [NOTE]</td><td>You replied in the terminal; the exchange resumes (callboard answered).</td></tr>
@@ -6507,7 +6629,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:park [TASK] [--now] [--reason=TEXT]</td><td>Park a task while its work waits (callboard park): each session writes a handoff note, then ends; the task and its worktrees stay. --now ends them without notes. Asks first.</td></tr>
       <tr><td>:resume [TASK]</td><td>Start a parked task's sessions again, or those that ended unexpectedly (callboard resume): each starts from its handoff note.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
-      <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of the test queue (callboard tests first): it starts before earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
+      <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of its lane of the test queue (callboard tests first): it starts before that lane's earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
       <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
     </table>
   </div>

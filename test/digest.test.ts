@@ -17,7 +17,7 @@ import { parseMarkdown, type MdBlock, type MdInline } from '../src/core/markdown
 import type { Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
-import { OLD_CODE, OLD_DOCS, REFERENCE, REFERENCE_TLDR, briefing, docsBriefing } from './briefing-fixtures.ts';
+import { OLD_CODE, OLD_DOCS, REFERENCE, REFERENCE_TLDR, briefing, docsBriefing, shortBriefing } from './briefing-fixtures.ts';
 
 const HOUR = 60 * 60_000;
 
@@ -242,6 +242,12 @@ test("what a briefing left for the developer is its Action Items, unless it says
   assert.equal(flagOf('## Why it exists\nWhy.'), null);
 });
 
+test('what a short briefing says is each of its sections under a label of its own, so one line still says whose it is; nothing to add leaves nothing', () => {
+  assert.equal(flagOf(shortBriefing({ disagree: '- Three is too few.' })), '**Where the advisor disagrees**\n- Three is too few.');
+  assert.equal(flagOf(shortBriefing({ bigger: 'demo.4 raises the same limit.' })), '**The bigger picture**\ndemo.4 raises the same limit.');
+  assert.equal(flagOf(shortBriefing({ disagree: '- Three is too few.', bigger: '- demo.4 raises it.' })), '**Where the advisor disagrees**\n- Three is too few.\n**The bigger picture**\n- demo.4 raises it.');
+});
+
 /** A parsed list as plain nested arrays: each item's text, then its nested lists' items. */
 type Tree = (string | Tree)[];
 const words = (c: MdInline[]): string => c.map((x) => ('s' in x ? x.s : 'c' in x ? words(x.c) : '\n')).join('');
@@ -259,7 +265,7 @@ test("the digest lists a briefing's Action Items under its task, each kind an it
     drift: [], ideas: [], writerWait: [],
   };
   const lines = renderDigest({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, {});
-  assert.match(lines[0]!, /: 2 tasks merged or closed, 2 briefings left action items for you\.$/);
+  assert.match(lines[0]!, /: 2 tasks merged or closed, 2 briefings with something for your judgment\.$/);
   const at = lines.indexOf('Left for your judgment:');
   assert.deepEqual(lines.slice(at + 1, at + 7), [
     '  demo.1:',
@@ -295,7 +301,7 @@ test('the page reads the digest as Markdown with the same text the terminal prin
   };
   const md = digestMarkdown({ id: 4, client: 'acme', day: '2026-12-15', since: 'a', until: 'b' }, b, { 'demo.2': 'yes' });
   assert.equal(md, [
-    'Digest D4 for workspace acme, 2026-12-15: 2 tasks merged or closed, 1 briefing left action items for you.',
+    'Digest D4 for workspace acme, 2026-12-15: 2 tasks merged or closed, 1 briefing with something for your judgment.',
     '',
     'It covers a to b.',
     '',
