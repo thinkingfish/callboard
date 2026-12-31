@@ -41,8 +41,9 @@ Written before the implementation.
    by a page test in which either is missing or a draft is lost.
 2. No text of the overview, no place line, and no `[stack]` point reaches
    GitHub. Refuted by a test in which a posted comment holds any of them.
-3. What a session is told to read whole about the other members is at most
-   24 KiB, for a stack of any length. Refuted by a test with 30 members.
+3. What a session is told to read whole about the stack, the overview included,
+   is at most 24 KiB in UTF-8, for a stack of any length. Refuted by a test with
+   100 members whose overview alone is larger.
 4. No overview session starts for a rebase, a poll, or a briefing whose session
    is still there. Refuted by a test that counts sessions over a stack's life.
 5. A task that is in no stack gets the prompts, the `case.md`, and the
@@ -179,20 +180,38 @@ highest one with a converged change, whose branch holds those below it, or
 else the lowest open one. If that member closes first, the overview is due
 again with another member's case.
 
-**Two sessions may write at once.** Each version names the one it started from
-(`--from 3`). If that is no longer the latest, Callboard refuses it, writes the
-latest to the session's case, and tells the session to work it in.
+**A session answers for what it was given, and no more.** Each time Callboard
+writes the stack's files to a case, it stores a *reading*, `V7`: the overview's
+version, the members and links, and for each member the brief, plan, and commit
+that the files show. `stack submit` and `stack same` both name it (`--from V7`).
+
+- **Only what the reading holds counts as taken in.** If a member got a new
+  commit, plan, or brief since, its entry stays "as planned", the change stays
+  marked as new, and the update it asks for stays due. This holds when the
+  overview's version is still the same, as with `same`.
+- **A member the index left out for lack of room** (section 4) does not count as
+  taken in either.
+- **If members or links changed since,** the text is judged against those of the
+  reading. A member added since has no entry yet and waits for the next update;
+  the entry of one that left is not shown.
+- **If the overview has a newer version, or another overview replaced it,**
+  Callboard refuses the answer. It writes the files again, as a new reading, and
+  tells the session to work from that.
 
 ### 4. Reading the whole stack
 
-`case.md` gets a section "The stack", and the case directory a folder `stack/`:
+`case.md` gets a section "The stack", with the place line, and the case directory
+a folder `stack/`:
 
-- `overview.md`: the latest version, with each member's state.
-- `index.md`: for each member, its state, PR, brief, and plan, the files it
-  changes with line counts, and which of them this PR changes too. The last
-  matters most for a member beside this one, whose code this branch lacks. The
-  index also marks what the overview has not taken in yet: a new brief, plan,
-  or commit.
+- `index.md`, the one file a session is told to read whole: from the overview,
+  what the stack is for, the entries, and the diagram; and for each member its
+  state, PR, brief, and plan, the files it changes with line counts, and which
+  of them this PR changes too. The last matters most for a member beside this
+  one, whose code this branch lacks. It marks what the overview has not taken
+  in yet: a new brief, plan, or commit.
+- `overview.md`: the whole latest version. A session that hands in a new version
+  edits a copy of it.
+- `members.md`: every member, one line each.
 - `<task>/brief.md`, `plan.md` (the files its latest plan submission named, at
   that commit), and `change.patch` (its own change, from its cut to its latest
   converged commit, or the latest submitted one).
@@ -200,13 +219,23 @@ latest to the session's case, and tells the session to work it in.
 A merged member has its approved PR text in place of a patch, since the code is
 in the checkout or the base already.
 
-**How this stays within a session's context.** `index.md` and `overview.md` are
-what every session reads whole, 24 KiB together at most, about 6,000 tokens.
-The three members on each side of this one, and any that changed since the
-overview, get up to 1,200 characters of their brief; the others get one line.
-When the limit is still reached, entries shrink to one line, farthest first,
-and past that to a count. The files behind them are not cut, and the index
-gives their sizes.
+**How this stays within a session's context.** `index.md` is at most 24 KiB,
+counted in UTF-8 bytes, about 6,000 tokens. The overview can be larger than that
+alone, in a long stack or with a wide diagram, so the index holds as much of it
+as fits. One function fills it in this order, and leaves out an item that would
+pass the limit:
+
+1. What the stack is for, and this PR's own entry. The form limits both in
+   characters too (1,200, and 80 for a label with 300 for an entry), so these
+   always fit.
+2. The nearest three members on each side, then the members with something new:
+   entry, state, files, and up to 1,200 characters of the brief.
+3. The diagram.
+4. The other members, nearest first: one line each, with the entry's label.
+5. In room kept for it from the start: what was left out, as counts, and the
+   path and size of the full file that has it.
+
+Nothing is cut in the files behind the index.
 
 **The overview carries what earlier sessions read.** Each change is read whole
 once, by the session that briefs it, which puts what matters to the others in
@@ -272,9 +301,13 @@ limits a later PR, or counts on code beside it. The point starts with `[stack]`,
 and gives its evidence like any other: a file and line here, and the brief or
 plan there.
 
-- **The author gets it first,** answers `fixed` or `kept`, and the developer sees
-  it with that answer. If the choice is the developer's, as when it would change
+- **A point in the batch goes to the author first,** who answers `fixed` or
+  `kept`, and the developer sees it with that answer. If the choice is the developer's, as when it would change
   what a later PR is to do, the author says so in `kept`.
+- **A later one goes to the developer as open, with no answer,** as any point
+  does under `callboard.258`: one that comes after the batch closed, at the 15
+  minutes or before, and one from the second read. After the approval it is an
+  `[advisor]` item. It stays out of the public comment all the same (section 7).
 - **So the developer has something to decide only when a point is kept or still
   open.** That is the brief's rule for Action Items.
 - **A harmless difference is no point.** The advisor updates the overview.
@@ -317,14 +350,16 @@ A new version raises no attention item.
 - `overview_tasks`: the members, when each joined, and the brief, plan, and
   commit that the overview has taken in.
 - `overview_versions`: the text, why, who wrote it, in which briefing, when.
+- `overview_readings`: what each session was given (section 3), deleted with the
+  overview's text.
 - `advisor_points`, which `callboard.258` adds, gains whether a point is a
   `[stack]` one. One new schema fixture.
 - `src/core/overview.ts`: membership, the form, the tree, the line, the
   changes, and the index's limit, all pure. `src/overview.ts`: the rows, the triggers,
   and the case's files. `src/advisor.ts` gets one more kind of work.
 - Commands: `callboard stack show | ask | skip` for the developer, and
-  `callboard stack submit --from V --why "…" --file F` and
-  `callboard stack same --from V` for an advisor.
+  `callboard stack submit --from V7 --why "…" --file F` and
+  `callboard stack same --from V7` for an advisor.
 
 **At the end**, when the last member closes, the versions' text is deleted, as a
 briefing's is at its task's close. The journal is the lasting record.
@@ -361,14 +396,19 @@ implementation.
   the middle, old links through closed tasks, joins, splits, another
   workspace); the form; the tree and the line, in a straight stack, a fork,
   and a task that depends on two; the line's limit; the changed lines; the
-  index's limit with 30 members.
+  index's size in bytes with 100 members, with an overview that alone passes the
+  limit, and with a diagram of three-byte characters, each naming the full file.
 - **CLI**, `test/cli-overview.test.ts`: each trigger, and no session for a
   rebase or a poll; the check after a briefing, sent only once the batch closed,
-  with its session there and gone; a skipped change; the hourly limit; `--from`
-  refused after a newer version; the case's files; the reads; the end. In
+  with its session there and gone; a skipped change; the hourly limit; the
+  readings: with the overview's version unchanged, a member's new commit, brief,
+  or plan stays marked after `same` and after `submit`, as does a member the
+  index left out, and a newer version refuses both; the case's files; the reads; the end. In
   `test/cli-overview-briefing.test.ts`: `[stack]` points accepted, refused, and
   answered by the author; the names check; and a posted comment that holds none
-  of it, also when a `[stack]` point is the only one.
+  of it, also when a `[stack]` point is the only one. A `[stack]` point after the
+  15 minutes, one from the second read, and one after the approval: each reaches
+  the developer as open, the last as an `[advisor]` item, and none the comment.
 - **End to end**, `test/e2e-overview.test.ts`: a planned stack of two gets its
   overview before the first PR's question, and the first briefing's session
   hands in the second version.
@@ -403,5 +443,6 @@ Open: the plan is under review. Nothing is implemented, and no code starts befor
 
 - `brainstorming`: read for the design step; the task's brief replaces its
   approval by the developer with the plan's review.
+- `superpowers:receiving-code-review`, `review-exchange`: review round 1.
 - `engineering-journal`: this entry.
 - `technical-prose`: the wording of this entry.
