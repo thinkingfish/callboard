@@ -164,7 +164,7 @@ apart from whether Callboard may type now (`mayType`), and only the first cancel
 it. One cancelled since nothing was left to do waits again if work comes back for
 the same error.
 
-**That return could type a prompt twice**, as the advisor's next briefing found.
+**That return could type a prompt twice** (I515), as the advisor's next briefing found.
 Closing a task cancels its uncertain prompts too, those tmux stopped answering for,
 and a session that refuses `/exit` lives on through a reopening. The prompt then
 came back as one never typed. One whose typing had begun (`sending_at`) now comes
