@@ -6196,3 +6196,11 @@ test("from the writer's pane in agents, j and k pick a docs task it started that
   assert.equal(focused(p), 'agents:sessions');
 });
 
+test('the answer dialog says to type at once, since its box has the focus, and how to come back to it', () => {
+  const p = withQuestions();
+  p.run("S.focus = 2; key('a');");
+  assert.equal(El.focused, areas(p)[0]);
+  assert.match(dialog(p).text, /Type your answer in the box\. After Esc, i or c returns to it\./);
+  assert.doesNotMatch(dialog(p).text, /i or c edits your answer/);
+});
+
