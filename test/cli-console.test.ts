@@ -827,7 +827,7 @@ const getJson = async <T>(c: Console, path: string): Promise<{ status: number } 
 test('with --workspace, the new-task form offers only that workspace\'s initiatives and repositories, and search leaves out another workspace\'s', async (t) => {
   if (noSockets(t)) return;
   // The search reads whole paths, and a random directory name can hold what it looks for (this one always does), but not a slash.
-  const e = setup(t, { tries: [mkdtempSync(join(testRoot(), 'cb-e2e-fre-'))] });
+  const e = setup(t, { tries: [mkdtempSync(join(testRoot(), 'cb-e2e-fre-globex-theirs-'))] });
   basicInitiative(e, { profileDir: e.profile('acme') });
   // Under one root: a repository globex uses, one no initiative uses, and one deeper than two levels.
   const root = join(e.dir, 'work');
@@ -843,7 +843,8 @@ test('with --workspace, the new-task form offers only that workspace\'s initiati
   const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { streams: { id: string }[]; clients: { name: string }[]; repos: { path: string }[] };
   assert.deepEqual(b.streams.map((s) => s.id), ['demo']);
   assert.deepEqual(b.clients.map((x) => x.name), ['acme']);
-  assert.ok(!JSON.stringify(b).replaceAll(e.dir, '').includes('hush') && !JSON.stringify(b).includes('globex'));
+  const said = JSON.stringify(b).replaceAll(e.dir, '');
+  assert.ok(!said.includes('hush') && !said.includes('globex'));
 
   const found = await getJson<{ results: { path: string; known: boolean; initiatives: { id: string; client: string }[] }[]; roots: string[] }>(c, '/api/repos?q=');
   const paths = found.results.map((r) => r.path);
@@ -853,7 +854,7 @@ test('with --workspace, the new-task form offers only that workspace\'s initiati
   assert.deepEqual((await getJson<{ results: { path: string }[] }>(c, '/api/repos?q=team/fre')).results.map((r) => r.path.split('/').pop()), ['free']);
   // Without --workspace, the developer's console finds globex's repository too, with its workspace.
   const all = await startConsole(e, 'console');
-  const hit = (await getJson<{ results: { path: string; initiatives: { id: string; client: string }[] }[] }>(all, '/api/repos?q=theirs')).results;
+  const hit = (await getJson<{ results: { path: string; initiatives: { id: string; client: string }[] }[] }>(all, '/api/repos?q=work/theirs')).results;
   assert.deepEqual(hit.map((r) => r.initiatives), [[{ id: 'hush', client: 'globex', active: true }]]);
 
   // Another workspace's initiative, repository, or workspace is refused as one that does not exist.
