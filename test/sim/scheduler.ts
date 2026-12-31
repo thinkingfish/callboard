@@ -336,7 +336,7 @@ export class World implements RuntimeHost, ActorHost {
   judged = 0;
   /** Watcher passes so far. */
   passes = 0;
-  /** When the last pass started; and the advisor's points already seen to be fixed, for the advice invariant. */
+  /** When the last pass over the open task started: none settles the questions of a closed one; and the advisor's points already seen to be fixed, for the advice invariant. */
   passedAt = 0;
   readonly fixesJudged = new Set<string>();
   /** The pass counts at which the developer's close was refused while every session looked idle. */
@@ -680,8 +680,10 @@ export class World implements RuntimeHost, ActorHost {
         const waiting = this.submits.filter((x) => x.roundsAtIngest === undefined && existsSync(join(spoolDir(), x.spool)));
         const rounds = waiting.length ? this.thread().length : 0;
         const from = this.clock.t;
+        const open = () => !q.task(this.db, this.taskId)?.closed_at;
+        const wasOpen = open();
         tick(this.ctx);
-        this.passedAt = from;
+        if (wasOpen && open()) this.passedAt = from;
         this.passes++;
         for (const x of waiting) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
         return;

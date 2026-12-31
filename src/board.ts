@@ -39,10 +39,10 @@ import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, briefingsOf, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
 import { offeredBriefing, offeredText, publicText, saysNothing } from './briefingpost.ts';
 import { stackNote } from './overview.ts';
-import { pointViews, textLeft } from './points.ts';
+import { findingsText, pointsStand, pointViews, textLeft, textOpen } from './points.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 import { digestView, type DigestView } from './digest.ts';
@@ -234,13 +234,17 @@ export interface BriefingView {
   advisor: string | null;
   /** Written with nothing to add: the approval says so in its line, and shows no box. */
   nothing: boolean;
+  /** The Markdown without the points the author settled, which show last; null when nothing else is in it. */
+  left: string | null;
+  /** How everything the advisor holds against the change and its texts stands: how much is open, in words for the top, and the count over what is settled; null when it holds nothing. */
+  stand: { open: number; top: string; settled: string } | null;
   /** Whether an approval of the PR's text may name it now, to go on the PR as a comment. */
   offered: boolean;
-  /** The comment that naming it posts, when points the author fixed are left out of it; null when it is the whole briefing. */
+  /** The comment that naming it posts, when it is not the briefing as shown: points the author fixed are left out of it, or settled ones out of what is shown; null when it is. */
   comment: string | null;
-  /** What became of each point the author was asked to answer before the developer. */
-  points: { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open' }[];
-  /** What its look at the PR's text found, beside it: K<n>, the findings' Markdown, whether the developer read them, and whether it was the check of the author's fixes; null with none. */
+  /** What became of each point the author was asked to answer before the developer; on: what one still open was made on, where another text replaced that. */
+  points: { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open'; on: string | null }[];
+  /** What its look at the PR's text found, beside it: K<n>, the Markdown of those that are not among the points, whether the developer read them, and whether it was the check of the author's fixes; null with none. */
   look: { id: number; question: number; findings: string; read: boolean; second: boolean } | null;
   /** Whether the developer may ask for one now: none came, or a later round converged since. */
   askable: boolean;
@@ -789,17 +793,22 @@ function briefingView(c: Ctx, taskId: string, round: number | null): BriefingVie
   const advisor = b.advisor ? q.participant(c.db, b.advisor) : undefined;
   const look = taskLook(c.db, taskId);
   const offered = offeredBriefing(c.db, taskId)?.id === b.id;
+  const text = b.status === 'written' && !b.deleted_at ? b.text : null;
+  const left = text === null ? null : textOpen(c.db, b);
+  const findings = findingsText(c.db, look);
+  const unread = unreadBeside(c.db, taskId, [`B${b.id}`, look ? `K${look.id}` : '']);
   return {
     id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
-    text: b.status === 'written' && !b.deleted_at && b.text !== null ? shownText(b.text, b.depth, taskId) : null,
+    text: text === null ? null : shownText(text, b.depth, taskId),
+    left: left === null ? null : shownText(left, b.depth, taskId), stand: pointsStand(c.db, taskId, briefingsOf(c.db, unread)),
     questions: qs.length,
     bySection: bySectionOf(qs.map((a) => a.section)),
     written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
     nothing: b.status === 'written' && saysNothing(b), offered,
-    comment: offered && b.text && publicText(textLeft(c.db, b)) !== b.text.trim() ? offeredText(c.db, b) : null, points: pointViews(c.db, taskId),
-    look: look?.status === 'findings' && look.findings ? { id: look.id, question: look.question_id, findings: look.findings, read: !!look.read_at, second: !!look.second } : null,
+    comment: offered && b.text && (publicText(textLeft(c.db, b)) !== b.text.trim() || left !== text) ? offeredText(c.db, b) : null, points: pointViews(c.db, taskId),
+    look: look && findings ? { id: look.id, question: look.question_id, findings, read: !!look.read_at, second: !!look.second } : null,
     askable: round !== null && (b.round < round || ['failed', 'off', 'skipped'].includes(b.status)),
-    unread: unreadBeside(c.db, taskId, [`B${b.id}`, look ? `K${look.id}` : '']),
+    unread,
     forDocs: b.status === 'written' && (b.docs_note || b.docs_none) ? forDocsLine(b) : null,
   };
 }

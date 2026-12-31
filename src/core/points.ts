@@ -34,6 +34,10 @@ export interface Settled {
   why: string;
 }
 
+/** Points as a Markdown list, each under the name the author answers it by. */
+export const namedList = (points: readonly { name: string; text: string }[]): string =>
+  points.map((p) => `- ${p.name} ${p.text.replace(/\n(?=[^\n])/g, '\n  ')}`).join('\n');
+
 /** The lines an author may answer with, for the prompt and a refusal. */
 export const SETTLE_FORM = [
   '<point> fixed in <commit>: <how>',
@@ -45,8 +49,8 @@ export const SETTLE_FORM = [
 const NAME = /^(?:[-*+]\s+)?[`*]*([BK]\d+\.\d+)[`*]*\s+(.*)$/;
 const ANSWER = /^(?:(kept)|fixed in (?:([0-9a-f]{7,64})(?: (and text))?|(text)))\s*:\s*(.*)$/i;
 
-/** The author's answers to the points named, one each; problems say what is not so, and then nothing is recorded. */
-export function parseSettle(text: string, names: readonly string[]): { answers: Settled[]; problems: string[] } {
+/** The author's answers to the points named, one each; problems say what is not so, and then nothing is recorded. owed: which of them must have one, given those answered; all, unless told otherwise. */
+export function parseSettle(text: string, names: readonly string[], owed: (said: readonly string[]) => readonly string[] = () => names): { answers: Settled[]; problems: string[] } {
   const answers: Settled[] = [];
   const problems: string[] = [];
   let cur: Settled | null = null;
@@ -77,7 +81,7 @@ export function parseSettle(text: string, names: readonly string[]): { answers: 
     if (!names.includes(x)) problems.push(`${x} is not a point you were sent`);
     if (answers.filter((y) => y.name === x).length > 1) problems.push(`${x} is answered twice`);
   }
-  for (const n of names) if (!answers.some((x) => x.name === n)) problems.push(`${n} has no answer`);
+  for (const n of owed(answers.map((y) => y.name))) if (!answers.some((x) => x.name === n)) problems.push(`${n} has no answer`);
   for (const x of answers) if (!x.why) problems.push(`${x.name} gives no reason`);
   return { answers, problems };
 }

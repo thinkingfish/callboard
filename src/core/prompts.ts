@@ -5,6 +5,7 @@ import type { OwedRebase } from './stackwork.ts';
 import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx, roleName } from './docs.ts';
 import { PR_TEXT_RULE } from './prtext.ts';
+import { namedList, SETTLE_FORM } from './points.ts';
 import { CI_RUNS_IT, ciQuickCommand, describeRun, needSentence, type CheckStanding, type NeedView } from './check.ts';
 import { scheduledSection, type ScheduledCtx } from './schedule.ts';
 
@@ -689,7 +690,7 @@ export function implementPrompt(t: TaskCtx, a: { id: number; round: number; comm
  * copy kept when the question was raised. The asker's own file may have
  * changed since, so the PR uses this one.
  */
-export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null; approved?: boolean; pr?: { number: number; url: string; opened?: boolean; drafted?: boolean } }): string {
+export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question: string; answer: string; kind?: string | null; body?: string | null; approved?: boolean; findings?: readonly { name: string; text: string }[]; pr?: { number: number; url: string; opened?: boolean; drafted?: boolean } }): string {
   if (a.kind === 'pr-body') return prBodyAnswerPrompt(t, a);
   if (a.kind === 'no-pr') return noPrAnswerPrompt(t, a);
   return (
@@ -937,6 +938,8 @@ export interface ConvergedArgs {
   pr?: { number: number; url: string; ready?: boolean; /** It carries a text the developer approved. */ approved?: boolean };
   /** pr-body: a text asked about before the change moved on, which the author brings up to date: its question, what it was written for and what differs since, and Callboard's copy. */
   renew?: { question: number; words: string; copy: string | null };
+  /** pr-body: what the advisor found on an earlier text that the author has not answered, each by its name. */
+  findings?: readonly { name: string; text: string }[];
   /** pr-body: no PR is open yet, and Callboard opens a draft for this round. */
   drafting?: boolean;
   /** private: where a private name is, never the name. */
@@ -954,6 +957,14 @@ export interface ConvergedArgs {
   notes?: boolean;
   /** pr-body: the developer's advisor reads the change while the author writes, and may ask it something. */
   advisor?: boolean;
+}
+
+/** What the advisor found on a text that goes back to its author, and how they answer it before they ask again; nothing when it is all answered. */
+function unansweredLines(t: TaskCtx, findings: readonly { name: string; text: string }[] | undefined): string {
+  if (!findings?.length) return '';
+  return `The advisor found this on the text you asked about before, and the developer sees it as open until you answer it:\n${namedList(findings.map((f) => ({ ...f, name: `${f.name}:` })))}\n` +
+    `Check each in the code first: the advisor can be wrong. Before you ask again, answer every one in a file, one line each, and run: callboard advisor settle --task ${t.taskId} --file <file>\n` +
+    SETTLE_FORM.map((f) => `   ${f}\n`).join('');
 }
 
 const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --task ${t.taskId}${file ? ` --file ${file}` : ''}`;
@@ -1045,6 +1056,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     (a.renew ? `Your PR body (Q${a.renew.question}) ${a.renew.words}. The developer has not been asked to approve it since.\n` +
       `\nNext: bring its text up to date with commit ${a.commit}, and ask again. The new question replaces Q${a.renew.question}.\n`
       : `\nNext: draft the PR body and ask the developer to approve it.\n`) +
+    unansweredLines(t, a.findings) +
     (a.notes ? `Before that, you may take notes of round ${a.round} that give exact text. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: ` +
       `callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Callboard checks that commit itself, and the convergence stands. Anything else in it sends it to the ${roleName(t.docs?.labels, 'reviewer')}. Leaving every note is fine too.\n` : '') +
@@ -1070,7 +1082,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
  */
 export function prBodyAnswerPrompt(
   t: TaskCtx,
-  a: { id: number; qid: number; question: string; answer: string; body?: string | null; approved?: boolean; pr?: { number: number; url: string; opened?: boolean; drafted?: boolean } },
+  a: { id: number; qid: number; question: string; answer: string; body?: string | null; approved?: boolean; findings?: readonly { name: string; text: string }[]; pr?: { number: number; url: string; opened?: boolean; drafted?: boolean } },
 ): string {
   const body = a.body ?? '<the file the answer names>';
   const head =
@@ -1095,6 +1107,7 @@ export function prBodyAnswerPrompt(
   return (
     head +
     (a.body ? `The body the developer answered about is Callboard's copy at ${a.body}; your own file may differ from it.\n` : '') +
+    unansweredLines(t, a.findings) +
     `\nThe developer did not approve it: the answer is a comment. Revise the body as it says, starting from ${body}. ${PR_TEXT_RULE} Check it again (${PRIVATE_CHECK(t, '<path>')}), ` +
     `and ask again the same way: callboard ask --task ${t.taskId} --kind pr-body --title "<the PR title>" --file <path> "${prBodyQuestion(t, !!a.pr)}". Then stop and wait.`
   );

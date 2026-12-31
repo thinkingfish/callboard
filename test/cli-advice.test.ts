@@ -7,6 +7,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { adviceWorld, SEAT, type AdviceWorld } from './advice.ts';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from '../src/spawn.ts';
 import { shortBriefing } from './briefing-fixtures.ts';
 import { advance, clockNow, rows, savedHome } from './helpers.ts';
 
@@ -127,6 +130,7 @@ it('one point needs code and one needs wording: the new text alone does not do, 
   assert.equal(w.question(q2).status, 'open', 'its author can bring nothing more');
   const shown = w.e.cb('briefing', 'show', w.task);
   assert.match(shown, new RegExp(`B${b}\\.1[\\s\\S]*the author says it is fixed, but not in this commit`));
+  assert.match(shown, new RegExp(`B${b}\\.1 \\(on the change at commit \\w{10}; no commit came after it\\) Three tries`), 'a point on the change names no text');
   assert.match(shown, new RegExp(`K${k}\\.1[\\s\\S]*fixed in the text`));
   // Open for the comment too.
   assert.match(w.offer(q2)!, /Three tries is too few/);
@@ -331,13 +335,13 @@ it('a finding that came too late for the author stays before the developer when 
   advance(w.e, 16 * MIN);
   w.e.cb('tick');
   assert.equal(w.question(q2).advice, 'unchecked');
-  assert.match(w.e.cb('attention').replace(/\s+/g, ' '), new RegExp(`It also found 1 thing in the text of Q${w.qn}, which this one replaced: callboard briefing show demo\\.1 K${k}\\.`));
+  assert.match(w.e.cb('attention').replace(/\s+/g, ' '), new RegExp(`On the text of Q${w.qn} at commit \\w+, which this one replaced, it also found 1 thing; 1 commit came after it, and the author has not answered it: callboard briefing show demo\\.1 K${k}\\.`));
   assert.equal(w.toAuthor().length, 1);
   assert.doesNotMatch(w.toAuthor()[0]!.prompt, /fully tested/);
   const back = w.e.cb('briefing', 'show', w.task);
-  assert.match(back, new RegExp(`Also waiting for you, what it found in the PR's text for Q${w.qn}, which you have not read \\(K${k}\\)`));
+  assert.match(back, new RegExp(`Also waiting for you, what it found on the text of Q${w.qn} at commit \\w+, which Q${q2} replaced; 1 commit came after it, and the author has not answered it \\(K${k}\\)`));
   w.e.cb('answer', `Q${q2}`, '--approve');
-  assert.match(w.e.cb('attention').replace(/\s+/g, ' '), new RegExp(`\\[advisor\\].*The advisor found 1 thing in the text of Q${w.qn}, which a later one replaced.*briefing show demo\\.1 K${k}`));
+  assert.match(w.e.cb('attention').replace(/\s+/g, ' '), new RegExp(`\\[advisor\\].*On the text of Q${w.qn} at commit \\w+, which a later one replaced, the advisor found 1 thing.*1 commit came after it.*briefing show demo\\.1 K${k}`));
   w.e.cb('briefing', 'show', w.task, `K${k}`);
   assert.doesNotMatch(w.e.cb('attention'), /\[advisor\]/);
 });
@@ -550,6 +554,174 @@ it('nor on a fix in code and text whose commit is in while its wording is not, w
   w.settle(`B${b}.1 kept: three was right`);
   assert.equal(w.question(q2).status, 'open');
   assert.match(stands(), /^changed code for it in 4\. Up to 4, 1 in 5, the rules hold/);
+});
+
+const STILL = '- [not fixed] B1.1 still stands: the text says five, the code tries three. `draft.md:1`\n- [wrong] The TL;DR names the old limit.';
+
+/** The author fixed the briefing's point in the text, the check of that fix found STILL, and its question is before the developer: that question, and the look. */
+function checkFound(w: AdviceWorld): { b: number; q2: number; k: number } {
+  const b = w.brief(ONE);
+  w.look(null);
+  w.settle(`B${b}.1 fixed in text: it says five now`);
+  const q2 = w.ask(NEW_TEXT);
+  const k = w.look(STILL);
+  assert.equal(w.question(q2).status, 'open');
+  return { b, q2, k };
+}
+
+/** The author commits a fix, and its review converges: the commit. */
+function fixed(w: AdviceWorld): string {
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.s.submit();
+  w.e.cb('tick');
+  w.s.review('converged');
+  return fix;
+}
+const flat = (text: string) => text.replace(/\s+/g, ' ');
+const showsPage = (w: AdviceWorld) => w.e.cb('briefing', 'show', w.task);
+
+it('a finding on a text that a later one replaced says so first: the commit it was made on, and what came after it', (w) => {
+  const { q2, k } = checkFound(w);
+  const was = w.e.git('rev-parse', w.s.branch).slice(0, 10);
+  fixed(w);
+  const q3 = w.ask(NEW_TEXT.replace('Two', 'Three'));
+  assert.equal(w.question(q3).status, 'open');
+  const says = `on the text of Q${q2} at commit ${was}, which Q${q3} replaced; 1 commit came after it, and the author has not answered them`;
+  assert.ok(flat(showsPage(w)).includes(says), showsPage(w));
+  const alone = flat(w.e.cb('briefing', 'show', w.task, `K${k}`));
+  assert.ok(alone.indexOf(says) >= 0 && alone.indexOf(says) < alone.indexOf('[not fixed]'), alone);
+  assert.match(alone, new RegExp(`K${k}\\.1 \\[not fixed\\].*K${k}\\.2 \\[wrong\\]`), 'each has the name the author answers it by');
+  assert.match(flat(w.e.cb('attention')), new RegExp(`On the text of Q${q2} at commit ${was}, which this one replaced, it also found 2 things; 1 commit came after it, and the author has not answered them: callboard briefing show demo\\.1 K${k}\\.`));
+  // Read, and still not answered: it does not go.
+  assert.match(showsPage(w), new RegExp(`briefing show demo\\.1 K${k}`));
+});
+
+it('the author answers a finding of the check of the fixes before they ask again, and the page then has nothing open', (w) => {
+  const { b, k } = checkFound(w);
+  const fix = fixed(w);
+  const [, renew] = rows<{ prompt: string }>(w.e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", w.task);
+  for (const x of [`K${k}.1: [not fixed]`, `K${k}.2: [wrong]`, 'callboard advisor settle --task demo.1 --file']) assert.ok(renew!.prompt.includes(x), x);
+  w.settle(`K${k}.1 fixed in ${fix.slice(0, 12)}: it tries five times`, `K${k}.2 kept: the old limit is still the default`);
+  const q3 = w.ask(NEW_TEXT.replace('Two', 'Three'));
+  assert.equal(w.question(q3).status, 'open');
+  const page = showsPage(w);
+  assert.match(page, new RegExp(`K${k}\\.1 \\[not fixed\\][^\\n]*\\n  fixed in ${fix.slice(0, 10)}: it tries five times`));
+  assert.match(page, new RegExp(`K${k}\\.2 \\[wrong\\][^\\n]*\\n  kept: the old limit is still the default`));
+  assert.doesNotMatch(page, /has not answered/);
+  assert.match(page, /Nothing the advisor said is still open/);
+  assert.match(page, /\n3 settled \(2 fixed, 1 kept\), 0 open:\n/);
+  assert.ok(page.indexOf('Nothing the advisor said is still open') < page.indexOf('same budget'), 'said at the top');
+  assert.equal(page.split('Three tries is too few').length, 2, 'the settled point is among the settled ones alone');
+  assert.ok(page.indexOf('same budget') < page.indexOf(`B${b}.1`), 'and those come last');
+  const item = flat(w.e.cb('attention'));
+  assert.match(item, /3 points first: 2 fixed, 1 kept, 0 open\. It checked the fixes, but not that of K\d+\.1\./);
+  assert.doesNotMatch(item, /it also found|has not answered/);
+});
+
+it('a finding on the text before the developer may be answered too, with every finding of that check, and what is open comes first', (w) => {
+  const { q2, k } = checkFound(w);
+  assert.match(w.settle(`K${k}.1 kept: three is enough`), new RegExp(`K${k}\\.2 has no answer`));
+  const old = w.e.git('rev-parse', w.s.branch);
+  assert.match(w.settle(`K${k}.1 fixed in ${old}: there`, `K${k}.2 kept: x`), /was made on/);
+  assert.match(showsPage(w), /2 open, 1 settled/);
+  w.settle(`K${k}.1 kept: three is enough`, `K${k}.2 fixed in text: it names the new one`);
+  assert.equal(w.question(q2).status, 'open', 'an answer takes no question away');
+  assert.match(flat(w.e.cb('attention')), /It found 1 thing in the PR's text to look at/, 'the open one alone');
+  const page = showsPage(w);
+  const open = page.indexOf('open: the author says it is fixed, but not in this text: it names the new one');
+  assert.ok(open > 0 && open < page.indexOf('2 settled (1 fixed, 1 kept), 1 open'), page);
+  // The answer stands beside the text that carries it, and an answer that counts as fixed is not given again.
+  const q3 = w.ask(NEW_TEXT.replace('Two', 'Three'));
+  assert.equal(w.question(q3).status, 'open');
+  assert.match(showsPage(w), /3 settled \(2 fixed, 1 kept\), 0 open/);
+  assert.match(w.settle(`K${k}.2 kept: no`), new RegExp(`K${k}\\.2 counts as fixed already`));
+  assert.doesNotMatch(w.settle(`K${k}.1 kept: three is what the brief asks`), /nothing is recorded/);
+  assert.match(showsPage(w), /kept: three is what the brief asks/);
+});
+
+it('the developer who sends a text back has its open findings go to the author with their comment', (w) => {
+  const { q2, k } = checkFound(w);
+  w.e.cb('answer', `Q${q2}`, '--comment', 'See what the advisor found.');
+  w.e.cb('tick');
+  const [h] = rows<{ prompt: string }>(w.e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'answer'", w.task);
+  assert.ok(h!.prompt.includes(`K${k}.1: [not fixed]`) && h!.prompt.includes('callboard advisor settle'), h!.prompt);
+});
+
+it('with no point in time for the author, an answer to a later finding holds no later question, whether its fix came or not', (w, t) => {
+  advance(w.e, 16 * MIN);
+  w.e.cb('tick');
+  assert.deepEqual([w.question().status, w.question().advice], ['open', 'late']);
+  w.brief(null);
+  const k = w.look(FINDING);
+  w.e.cb('answer', `Q${w.qn}`, '--comment', 'See what the advisor found.');
+  w.e.cb('tick');
+  w.settle(`K${k}.1 fixed in text: it says one test now`);
+  assert.equal(w.points().length, 1);
+  const back = savedHome(t, w.e);
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).status, 'open', 'no check of the fix holds it');
+  assert.equal(w.looks().filter((x) => x.second).length, 0);
+  assert.match(showsPage(w), /1 settled \(1 fixed, 0 kept\), 0 open/);
+  assert.match(flat(w.e.cb('attention')), /1 fixed, 0 kept, 0 open\. Nobody checked the fixes\./);
+  back();
+  const same = w.ask(w.body);
+  assert.equal(w.question(same).status, 'open', 'nor the text that is still to come');
+  assert.match(showsPage(w), /but not in this text: it says one test now/);
+  // Still open, so it still says which text the advisor read, and before what it found.
+  const was = w.e.git('rev-parse', w.s.branch).slice(0, 10);
+  const on = `on the text of Q${w.qn} at commit ${was}, which Q${same} replaced; no commit came after it`;
+  assert.ok(flat(showsPage(w)).includes(`- K${k}.1 (${on}) [overstated]`), showsPage(w));
+  assert.ok(flat(w.e.cb('attention')).includes(`1 open. K${k}.1 is ${on}.`), w.e.cb('attention'));
+});
+
+it('a later finding answered with the points that were sent holds nothing: only those do', (w) => {
+  const b = w.brief(ONE);
+  advance(w.e, 16 * MIN);
+  const k = w.look(FINDING);
+  assert.equal(w.question().advice, 'author');
+  w.settle(`B${b}.1 fixed in text: it says five now`, `K${k}.1 fixed in text: it says one test`);
+  assert.equal(w.question().status, 'waiting', 'for the text that fixes the point sent');
+  const waits = w.e.cbRaw({}, 'answer', `Q${w.qn}`, '--approve').out;
+  assert.match(waits, new RegExp(`the author said that they fixed B${b}\\.1, and`), 'the late one is no reason to wait');
+  w.settle(`B${b}.1 kept: it is enough`);
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.looks().filter((x) => x.second).length, 0);
+});
+
+it('with the change not read, a look at the text alone says the same: what is open first, and nothing open once it is answered', (w) => {
+  w.sql("UPDATE briefings SET status = 'skipped', reason = 'docs alone'");
+  const q2 = w.ask('## TL;DR\nRetries take 40% less time.\n');
+  const k = w.look(FINDING);
+  assert.equal(w.question(q2).status, 'waiting');
+  w.settle(`K${k}.1 kept: one is enough`);
+  assert.equal(w.question(q2).status, 'open');
+  assert.match(showsPage(w), /Nothing the advisor said is still open: 1 settled\./);
+});
+
+it('once the text is approved, its findings are answered no more', (w) => {
+  const { q2, k } = checkFound(w);
+  w.e.cb('answer', `Q${q2}`, '--approve');
+  assert.match(w.settle(`K${k}.1 kept: a`, `K${k}.2 kept: b`), /the developer approved the text/);
+});
+
+it('the command that sends a waiting approval without its check sends the comment and the briefing it named too', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  w.settle(`B${b}.1 kept: three is enough`);
+  const edited = join(w.e.dir, 'my edit.md');
+  writeFileSync(edited, NEW_TEXT);
+  const comment = `-- it's "five"; not $HOME, or \`three\``;
+  w.e.cb('answer', `Q${w.qn}`, '--approve', '--draft', '--body', edited, '--briefing', `B${b}`, `--comment=${comment}`);
+  assert.equal(w.question().status, 'open', 'it waits for the check');
+  atLimit(w);
+  const command = /callboard (answer Q\d+ --approve .*--anyway)/.exec(w.e.cb('attention').split('without the check: ')[1]!)![1]!;
+  const args = execFileSync('sh', ['-c', `callboard() { printf '%s\\0' "$@"; }\ncallboard ${command}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+  assert.ok(args.includes(`--comment=${comment}`) && args.includes('--draft'), command);
+  w.e.cb(...args);
+  const [row] = rows<{ status: string; briefing_id: number | null; answer: string }>(w.e, 'SELECT status, briefing_id, answer FROM questions WHERE id = ?', w.qn);
+  assert.equal(row!.status, 'answered');
+  assert.equal(row!.briefing_id, b);
+  assert.ok(row!.answer.includes(comment), row!.answer);
 });
 
 /** The advisor's account is at a usage limit until 2100: its work goes back to the queue. */

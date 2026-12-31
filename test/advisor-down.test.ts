@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
-import { all, one, q, run, type LaunchRow } from '../src/store.ts';
+import { all, one, q, run, type LaunchRow, type QuestionRow } from '../src/store.ts';
 import { reconcileLaunches } from '../src/engine.ts';
-import { adviceComes, advise, advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
+import { adviceComes, advise, advisorLine, askBriefing, driveAdvisor, requestCheck, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
 import { startWaiting } from '../src/launch.ts';
 import { askStack, type OverviewRow } from '../src/overview.ts';
 import { goOnPass } from '../src/turnerrors.ts';
@@ -613,4 +613,48 @@ test('a question on the task of an overview at work goes to its session once tha
   run(w.db, 'UPDATE overviews SET work = NULL, advisor = NULL, launch_id = NULL');
   w.pass();
   assert.equal(one<{ advisor: string | null }>(w.db, 'SELECT advisor FROM advisor_consults')!.advisor, has);
+});
+
+/** The developer approved an edited text of the task's PR, question Q<n>, which the advisor is to check first. */
+function editedApproval(w: ReturnType<typeof world>, n: number, task: string): void {
+  run(w.db, "INSERT INTO questions (id, task_id, text, status, created_at, kind) VALUES (?, ?, 'Approve?', 'open', ?, 'pr-body')", n, task, iso());
+  run(w.db, "INSERT INTO documents (question_id, version, by, text, path, created_at) VALUES (?, 2, 'developer', 'Mine.', ?, ?)", n, `/docs/q${n}-v2.md`, iso());
+  requestCheck(w.db, one<QuestionRow>(w.db, 'SELECT * FROM questions WHERE id = ?', n)!, 2, '');
+}
+const WITHOUT_CHECK = /callboard answer Q7 --approve --body \/docs\/q7-v2\.md --anyway/;
+
+test('at a usage limit, the item says that an approval with an edited text waits for its check, and how to send it without', (t) => {
+  const w = world(t, 'demo.1');
+  w.pass();
+  hitsLimit(w, 'advisor-acme.advisor', `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  editedApproval(w, 7, 'demo.1');
+  w.pass();
+  const [item, ...more] = w.items();
+  assert.ok(item && !more.length, 'one item');
+  assert.match(item.text, /Your approval of Q7 waits for that check; no other PR waits for the advisor\.$/);
+  assert.doesNotMatch(item.text, /No PR waits/);
+  assert.match(item.action, WITHOUT_CHECK);
+});
+
+test('while the sessions do not start, an approval with an edited text is an item of its own after 30 minutes, and part of the one for the workspace once Callboard stops trying', (t) => {
+  const w = world(t, 'demo.1');
+  w.net.down = true;
+  editedApproval(w, 7, 'demo.1');
+  const settle = () => { w.pass(); w.pass(); };
+  settle();
+  assert.deepEqual(w.items(), [], 'Callboard tries again soon');
+  w.advance(5 * MIN);
+  settle();
+  w.advance(29 * MIN);
+  settle();
+  assert.equal(w.items().length, 1);
+  assert.match(w.items()[0]!.text, /check K1 of your PR body for Q7 has waited 34m: the advisor's sessions do not start/);
+  assert.match(w.items()[0]!.text, WITHOUT_CHECK);
+  for (const pause of [30, 120]) {
+    w.advance(pause * MIN);
+    settle();
+  }
+  assert.equal(w.items().length, 1, 'said once');
+  assert.match(w.items()[0]!.text, /does not start, 4 times in a row.*Your approval of Q7 waits for that check; no other PR waits for the advisor\.$/);
+  assert.match(w.items()[0]!.action, WITHOUT_CHECK);
 });

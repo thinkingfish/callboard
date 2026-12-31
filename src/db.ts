@@ -1102,7 +1102,8 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
 
 -- The advisor's points the author was asked to answer before the developer is
 -- asked to approve the PR's text: one batch a task (src/points.ts). What
--- became of each; a point the author never got has no row. A fix counts once
+-- became of each. A finding that came too late to be sent has no row until
+-- the author answers it; its sent_at is when it was found. A fix counts once
 -- fixed_at is set: the question it was shown beside carried what fixes it.
 CREATE TABLE IF NOT EXISTS advisor_points (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1118,7 +1119,8 @@ CREATE TABLE IF NOT EXISTS advisor_points (
   answer      TEXT,                  -- how, or why not
   answered_by TEXT,
   answered_at TEXT,
-  fixed_at    TEXT
+  fixed_at    TEXT,
+  late        INTEGER NOT NULL DEFAULT 0 -- 1: found too late to be sent, and answered all the same: no question waits for it, and no second read is of it
 );
 
 -- The advisor's page about a whole stack (src/overview.ts): one for the open
@@ -1789,6 +1791,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'briefings', 'why', 'TEXT');
   addColumn(db, 'briefings', 'sampled', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'advisor_checks', 'second', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'advisor_points', 'late', 'INTEGER NOT NULL DEFAULT 0');
   // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
   // A briefing has one length now: what was set for its depth says nothing.

@@ -3603,7 +3603,7 @@ const BRIEFING_MD = '## Where I disagree\n\nThree tries is too few.\n\n## The bi
 const briefed = (o: Record<string, unknown> = {}) => ({
   id: 3, round: 2, commit: 'abcdef1234567', status: 'written', line: 'briefing ready; it asked the author 2 questions: callboard briefing show demo.2',
   text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor',
-  nothing: false, offered: true, comment: null, points: [], look: null, askable: false, unread: [], ...o,
+  nothing: false, offered: true, comment: null, points: [], look: null, askable: false, unread: [], left: 'text' in o ? o.text : BRIEFING_MD, stand: null, ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
   id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
@@ -3891,14 +3891,44 @@ test("the PR-body dialog shows what became of each of the advisor's points, reco
     { name: 'B3.1', text: 'Three tries is too few.', words: 'The author fixed it in commit abcdef1234: five now.', standing: 'fixed' },
     { name: 'K6.1', text: '[overstated] "fully tested"', words: 'The author kept it: three runs.', standing: 'kept' },
   ];
-  p.run(`B = ${approval(briefed({ points, comment: '<!-- callboard briefing B3 -->\nOnly the second point.' }), 'The author answered its 2 points first.')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const stand = { open: 0, top: 'Nothing the advisor said is still open: 2 settled.', settled: '2 settled (1 fixed, 1 kept), 0 open' };
+  p.run(`B = ${approval(briefed({ points, stand, comment: '<!-- callboard briefing B3 -->\nOnly the second point.' }), 'The author answered its 2 points first.')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
   const text = dialog(p).text;
-  assert.match(text, /what became of each point\s*B3\.1\s*Three tries is too few\.\s*The author fixed it in commit abcdef1234: five now\.\s*K6\.1\s*\[overstated\] "fully tested"\s*The author kept it: three runs\./);
+  assert.match(text, /2 settled \(1 fixed, 1 kept\), 0 open\s*B3\.1\s*Three tries is too few\.\s*The author fixed it in commit abcdef1234: five now\.\s*K6\.1\s*\[overstated\] "fully tested"\s*The author kept it: three runs\./);
   assert.match(text, /The points the author fixed are left out: the comment is shown below the points\./);
   assert.match(text, /the comment, as Approve posts it\s*Only the second point\./);
   assert.doesNotMatch(text, /<!--/);
   assert.ok(p.sent.some((x) => x.cmd === 'briefing' && x.args[0] === 'read' && x.args.includes('K6')), JSON.stringify(p.sent));
 });
+
+for (const where of ['the PR-body dialog', 'the briefing pane']) {
+  test(`${where} says first how much of what the advisor said is open, then shows that, and folds what is settled below it`, () => {
+    const p = loadPage();
+    const points = [
+      { name: 'B3.1', text: 'Three tries is too few.', words: 'fixed in abcdef1234: five now', standing: 'fixed' },
+      { name: 'K6.1', text: '[wrong] The old limit.', words: 'open: the author says it is fixed, but not in this text: renamed', standing: 'open', on: 'on the text of Q5 at commit 1234567890, which Q7 replaced; 1 commit came after it' },
+    ];
+    const unread = [{ ref: 'K7', title: 'what it found on the text of Q5 at commit abcdef1234, which Q7 replaced; 2 commits came after it, and the author has not answered it (K7)', text: '- K7.1 [not fixed] "fully tested"' }];
+    const stand = { open: 2, top: 'Of what the advisor said, 2 open, 1 settled.', settled: '1 settled (1 fixed, 0 kept), 2 open' };
+    const b = briefed({ points, unread, stand, left: '## The bigger picture\n\nA budget per operation comes next.', comment: 'A budget per operation comes next.' });
+    p.run(`B = ${approval(b, 'x')}; ${where === 'the briefing pane' ? "runCommand(':briefing demo.1');" : "runCommand(':attention'); S.focus = 1; render(); key('a');"}`);
+    const text = dialog(p).text;
+    const at = ['Of what the advisor said, 2 open', 'A budget per operation', 'on the text of Q5 at commit 1234567890', '[wrong] The old limit.', 'what it found on the text of Q5 at commit abcdef1234', '1 settled (1 fixed, 0 kept), 2 open', 'Three tries is too few.'].map((x) => text.indexOf(x));
+    assert.ok(at.every((x, i) => x >= 0 && (!i || x > at[i - 1]!)), `${at.join(' ')}\n${text}`);
+    assert.equal(text.split('Three tries is too few').length, 2, 'once, among the settled ones');
+    const fold = () => dialog(p).all().find((e) => e.className === 'settled')! as El & { open?: boolean };
+    assert.ok(!fold().open, 'folded');
+    // A board refresh draws the dialog anew: a fold you opened stays open.
+    fold().open = true;
+    fold().fire('toggle');
+    p.run(`applyBoard(${approval(b, 'x')});`);
+    assert.ok(fold().open);
+    // The author answers the finding while the dialog is open: it is among the settled ones alone.
+    const answered = { ...b, unread: [], points: [...points, { name: 'K7.1', text: '[not fixed] "fully tested"', words: 'kept: three runs', standing: 'kept' }] };
+    p.run(`applyBoard(${approval(answered, 'x')});`);
+    assert.doesNotMatch(dialog(p).text, /has not answered it/);
+  });
+}
 
 test('a briefing that would not go on the PR is shown, and Approve names none', async () => {
   const p = loadPage();
@@ -6925,7 +6955,7 @@ test('a task in no stack has no line, no button, and no key for one in its quest
 
 test('the comment is said to leave out points about the stack, where it leaves any out', () => {
   const p = withQuestions();
-  const b = { id: 4, round: 1, commit: 'c0ffee1234', status: 'written', line: '', text: '## Where I disagree\n\n- [stack] x\n- y\n', questions: 0, bySection: [], written: '', read: true, advisor: null, nothing: false, offered: true, comment: '## Where I disagree\n\n- y\n', points: [], look: null, askable: false, unread: [], forDocs: null };
+  const b = { id: 4, round: 1, commit: 'c0ffee1234', status: 'written', line: '', text: '## Where I disagree\n\n- [stack] x\n- y\n', questions: 0, bySection: [], written: '', read: true, advisor: null, nothing: false, offered: true, comment: '## Where I disagree\n\n- y\n', points: [], look: null, askable: false, unread: [], forDocs: null, left: '- y', stand: null };
   p.run(`B.tasks = ${JSON.stringify([{ ...taskView('demo.1'), briefing: b }])}; key('a');`);
   assert.match(dialog(p).text, /The points the author fixed, and those about the stack, are left out/);
 });

@@ -67,8 +67,8 @@ import { taskLabel, titleBeyond } from './core/names.ts';
 import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
 import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
-import { keptHere, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
-import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
+import { keptHere, namedBriefing, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
+import { adviceStands, codeChange, dropPointTexts, findingsLeft, findingsText, questionBeside, heldByAdvice, passedLooks, passedText, passedTitle, pointLooks, pointsStand, pointViews, requestLook, secondRead, skipWait, textLeft, textOpen } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
 import { briefOf, flagOf, sampleTally, type SampleResult } from './core/digest.ts';
@@ -2495,11 +2495,17 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
   const look = !k || k.status === 'replaced' || !['written', 'skipped'].includes(b.status) && k.status === 'waiting' ? ''
     : k.status === 'waiting' ? " It is checking the PR's text."
       : k.status === 'clean' ? " It checked the PR's text and found nothing."
-        : k.status === 'findings' ? ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
+        : k.status === 'findings' ? !openCount(db, k) ? '' : ` It found ${plural(openCount(db, k), 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
           : ` It could not check the PR's text: ${k.reason}.`;
-  const passed = (qn ? passedLooks(db, qn) : []).map((x) => ` It also found ${plural(x.count ?? 0, 'thing')} in the text of Q${x.question_id}, which this one replaced${where === 'console' ? '' : `: ${show} K${x.id}`}.`).join('');
+  const passed = (qn ? passedLooks(db, qn) : []).map((x) => {
+    const p = passedText(db, x, qn)!;
+    return ` On ${p.on}, which this one replaced, it also found ${plural(x.count ?? 0, 'thing')}; ${p.since}${where === 'console' ? '' : `: ${show} K${x.id}`}.`;
+  }).join('');
   return first + look + stands + passed;
 }
+
+/** How many of a look's findings are open: not answered, or said to be fixed by what has not come. */
+const openCount = (db: DB, k: CheckRow): number => findingsText(db, k) ? k.count ?? 1 : pointViews(db, k.task_id).filter((v) => v.standing === 'open' && v.name.startsWith(`K${k.id}.`)).length;
 
 /**
  * The task's disagreements the developer has not read, oldest first. A later
@@ -2537,7 +2543,8 @@ export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
     const left = findingsLeft(db, k);
     if (!left) continue;
     const more = left.n - 1;
-    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : k.replaced ? `the text of Q${k.question_id}, which a later one replaced` : `the text of ${k.task_id}'s PR`}: "${left.first}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
+    const passed = k.replaced ? passedText(db, k) : null;
+    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `${passed ? `On ${passed.on}, which a later one replaced, the advisor found ${plural(left.n, 'thing')}` : `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : `the text of ${k.task_id}'s PR`}`}: "${left.first}"${more ? `, and ${more} more` : ''}.${passed ? ` ${capital(passed.since)}.` : ''}`, approved: true, closed: !!k.closed });
   }
   return out;
 }
@@ -2598,24 +2605,30 @@ export function readBriefing(db: DB, taskId: string, briefing?: number, look?: n
   return `${taskId}: your read of the briefing is recorded`;
 }
 
-/** An earlier briefing or finding of the task's that waits for the developer's read, beside what is shown: its ref, a title, and its Markdown. */
+/** An earlier briefing the developer has not read, and each finding on an earlier text that nobody answered, beside what is shown: its ref, a title, and its Markdown. What the author answered is among the points. */
 export function unreadBeside(db: DB, taskId: string, shown: readonly string[]): { ref: string; title: string; text: string }[] {
   const qn = questionBeside(db, taskId);
   const refs = new Set([...unreadAdvice(db).filter((u) => u.task === taskId).map((u) => u.ref), ...(qn?.status === 'open' ? passedLooks(db, qn).map((k) => `K${k.id}`) : [])]);
-  return [...refs].filter((ref) => !shown.includes(ref)).map((ref) => {
+  return [...refs].filter((ref) => !shown.includes(ref)).flatMap((ref) => {
     const id = Number(ref.slice(1));
     if (ref[0] === 'K') {
       const k = one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id)!;
-      return { ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${ref})`, text: k.findings! };
+      const [text, passed] = [findingsText(db, k), passedText(db, k)];
+      return text ? { ref, title: passed ? passedTitle(passed, k) : `what it found in the PR's text for Q${k.question_id}, which you have not read (${ref})`, text } : [];
     }
     const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', id)!;
     return { ref, title: `an earlier briefing you have not read (${ref}, on round ${b.round})`, text: b.text! };
   });
 }
 
+/** The earlier briefings among what unreadBeside gives, which count towards what is open. */
+export const briefingsOf = (db: DB, beside: readonly { ref: string }[]): BriefingRow[] =>
+  beside.filter((u) => u.ref[0] === 'B').map((u) => one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', Number(u.ref.slice(1)))!);
+
 /**
  * The briefing as the developer reads it, and what the advisor's look at the
- * PR's text found, after it; with ref (B<n> or K<n>), that one alone. Each
+ * PR's text found, after it: how many of its points are open first, then what
+ * is open, and last what the author settled. With ref (B<n> or K<n>), that one alone. Each
  * read is counted, and the first recorded. Another that waits for a read is
  * named, not shown. full: a briefing from when it had a depth, with the
  * addendum a short one left out.
@@ -2629,11 +2642,17 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   if (opts.ref && !b && !lookAlone) throw new Error(`${taskId} has no ${opts.ref.startsWith('B') ? 'briefing' : 'look'} ${opts.ref}`);
   const k = opts.ref ? lookAlone : taskLook(db, taskId);
   const found = k?.status === 'findings' && k.findings ? k : undefined;
-  const others = unreadBeside(db, taskId, [b ? `B${b.id}` : '', found ? `K${found.id}` : '']).map((u) => `Also waiting for you, ${u.title}: callboard briefing show ${taskId} ${u.ref}`);
+  const beside = unreadBeside(db, taskId, [b ? `B${b.id}` : '', found ? `K${found.id}` : '']);
+  const others = beside.map((u) => `Also waiting for you, ${u.title}: callboard briefing show ${taskId} ${u.ref}`);
+  const stand = opts.ref ? null : pointsStand(db, taskId, briefingsOf(db, beside));
+  const passed = found ? passedText(db, found) : null;
+  // By its own name a look shows whole, whatever became of it; beside the points, what is not among them.
+  const findings = found && (findingsText(db, found) ?? (opts.ref ? found.findings! : null));
   const look = [
-    ...(found ? ['', `${found.second ? 'What its check of the fixes found' : "What it found in the PR's text"} for Q${found.question_id} (K${found.id}):`, '', found.findings!] : []),
-    ...(opts.ref ? [] : pointLines(db, taskId)),
+    ...(findings ? ['', passed ? `${capital(passedTitle(passed, found!))}:` : `${found!.second ? 'What its check of the fixes found' : "What it found in the PR's text"} for Q${found!.question_id} (K${found!.id}):`, '', findings] : []),
+    ...(opts.ref ? [] : openLines(db, taskId)),
     ...(others.length ? ['', ...others] : []),
+    ...(opts.ref ? [] : settledLines(db, taskId, stand?.settled ?? '')),
   ];
   if (lookAlone) {
     if (!found) throw new Error(`the look K${lookAlone.id} found nothing to read`);
@@ -2647,10 +2666,11 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
     // A finding on a text that another replaced shows here as a point.
     if (!opts.ref) for (const id of pointLooks(db, taskId)) if (id !== found?.id) recordRead(db, undefined, one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id));
   }
-  if (b.deleted_at || b.status !== 'written' || !b.text) return [b.deleted_at ? `${taskId}: its briefing was deleted when the task closed` : `${taskId}: ${briefingLine(db, b)}`, ...look].join('\n');
+  if (b.deleted_at || b.status !== 'written' || !b.text) return [b.deleted_at ? `${taskId}: its briefing was deleted when the task closed` : `${taskId}: ${briefingLine(db, b)}`, ...(stand ? ['', stand.top] : []), ...look].join('\n');
   const qs = questionsOf(db, b.id);
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
   const bySection = bySectionOf(qs.map((x) => x.section));
+  const left = opts.full || opts.ref ? b.text : textOpen(db, b);
   return [
     `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
     ...[stackLine(db, taskId, `callboard stack show ${taskId}`)].filter((x) => x !== null),
@@ -2658,7 +2678,8 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
     ...(task.closed_at ? [] : [`To ask about it: callboard advisor consult briefing:${taskId} "<question>"`]),
     '',
-    opts.full ? b.text : shownText(b.text, b.depth, taskId),
+    ...(stand ? [stand.top, ''] : []),
+    opts.full ? b.text : left ? shownText(left, b.depth, taskId) : 'The author settled every point of the briefing: they are below.',
     ...look,
   ].join('\n');
 }
@@ -2687,15 +2708,24 @@ export function forDocsLine(b: BriefingRow): string {
   return `For the docs: nothing; ${b.docs_none}.`;
 }
 
-/** Each point the author was sent, with what became of it, and the comment their approval would post when it is not the whole briefing. */
-function pointLines(db: DB, taskId: string): string[] {
+const pointLines = (views: ReturnType<typeof pointViews>): string[] => views.map((v) => `- ${v.name}${v.on ? ` (${v.on})` : ''} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`);
+
+/** Each point the author was sent or answered that is still open. */
+function openLines(db: DB, taskId: string): string[] {
+  const open = pointViews(db, taskId).filter((v) => v.standing === 'open');
+  return open.length ? ['', 'Still open:', '', ...pointLines(open)] : [];
+}
+
+/** Each point the author settled, under the count of all, and the comment their approval would post when it is not the briefing as shown. */
+function settledLines(db: DB, taskId: string, count: string): string[] {
   const views = pointViews(db, taskId);
   if (!views.length) return [];
+  const settled = views.filter((v) => v.standing !== 'open');
   const b = offeredBriefing(db, taskId);
-  const text = b && b.text && publicText(textLeft(db, b)) !== b.text.trim() ? offeredText(db, b) : null;
-  return ['', 'What became of each point the author was asked to answer first:', '',
-    ...views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`),
-    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed or about the stack:`, '', text] : [])];
+  const without = !!b?.text && publicText(textLeft(db, b)) !== b.text.trim();
+  const text = b?.text && (without || textOpen(db, b) !== b.text) ? offeredText(db, b) : null;
+  return [...(settled.length ? ['', `${count}:`, '', ...pointLines(settled)] : []),
+    ...(text ? ['', `As --briefing B${b!.id} would post it${without ? ', without the points that are fixed or about the stack' : ''}:`, '', text] : [])];
 }
 
 /** callboard briefing skip: the developer calls off a briefing they do not want, its look at the PR's text with it, and a question that waits for either, or for the author's answers, comes to them now. */
@@ -3611,13 +3641,20 @@ export function approvalUnderWay(db: DB, questionId: number): boolean {
  */
 export function heldApproval(db: DB, questionId: number): { text: string; command: string } | null {
   const k = one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status = 'clean' ORDER BY id DESC LIMIT 1", questionId);
-  const text = k && one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', questionId, k.version);
-  if (!k || !text) return null;
+  const command = k && withoutCheck(db, k);
+  return command ? { text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.', command } : null;
+}
+
+/** The command that approves the edited text a check is of, as the developer did, without the check: with their comment, and the briefing they named while it may still go on the PR. Null when the text is gone. */
+function withoutCheck(db: DB, k: CheckRow): string | null {
+  const text = one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
   const ready = k.pr_ready === null ? '' : k.pr_ready ? ' --ready' : ' --draft';
-  return {
-    text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.',
-    command: `callboard answer Q${questionId} --approve${ready} --body ${shellWord(text.path)} --anyway`,
-  };
+  let briefing = '';
+  try {
+    if (k.briefing_id !== null) briefing = ` --briefing B${namedBriefing(db, k.task_id, `B${k.briefing_id}`)}`;
+  } catch { /* A later one took its place, or it was posted: naming it would refuse the approval. */ }
+  const comment = k.comment ? ` --comment=${shellWord(k.comment)}` : '';
+  return text ? `callboard answer Q${k.question_id} --approve${ready} --body ${shellWord(text.path)}${briefing}${comment} --anyway` : null;
 }
 
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
@@ -3689,28 +3726,34 @@ export function checkText(db: DB, questionId: number): string {
 /**
  * The workspace's one item while no session of its advisor can work: at a
  * usage limit, or when they do not start and Callboard no longer tries. Why,
- * what waits, until when, and what to run. Null otherwise, and while nothing waits.
+ * what waits, until when, and what to run. No PR waits for it but one whose
+ * edited text the developer approved: the item says so, with the way to send
+ * that approval without its check. Null otherwise, and while nothing waits.
  */
 export function advisorStopped(db: DB, client: string): { text: string; action: string; at: string } | null {
   const down = advisorDown(db, client);
   if (!down || (down.kind === 'start' && down.until !== null)) return null;
   const n = all(db, "SELECT 1 FROM advisor_proposals WHERE client = ? AND status = 'waiting'", client).length;
-  const waits = [...[...waitingUnits(db, client), ...(down.kind === 'limit' ? untoldUnits(db, client) : [])].map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
+  const units = [...waitingUnits(db, client), ...(down.kind === 'limit' ? untoldUnits(db, client) : [])];
+  const waits = [...units.map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
   if (!waits.length) return null;
   const list = waits.length > 1 ? `${waits.slice(0, -1).join(', ')} and ${waits.at(-1)}` : waits[0]!;
   const wait = waits.length === 1 && n < 2 ? 'waits' : 'wait';
-  const none = 'No PR waits for the advisor.';
+  const edits = units.flatMap((u) => (u.kind === 'check' && u.k.purpose === 'edit' ? [u.k] : []));
+  const none = !edits.length ? 'No PR waits for the advisor.'
+    : `Your ${edits.length > 1 ? 'approvals' : 'approval'} of ${edits.map((k) => `Q${k.question_id}`).join(', ')} ${edits.length > 1 ? 'wait for those checks' : 'waits for that check'}; no other PR waits for the advisor.`;
+  const anyway = edits.map((k) => `; to send your approval of Q${k.question_id} without the check: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file> --anyway`}`).join('');
   const restart = `callboard advisor restart --workspace ${client}`;
   if (down.kind === 'limit') {
     const limit = `The advisor of ${client} is at a usage limit: "${down.why}".`;
     const other = `to go on before that, on another harness: callboard pref set --workspace ${client} advisor.harness <harness>, then: ${restart}`;
     return down.until
-      ? { text: `${limit} It resets at ${localTime(down.until)}. Until then ${list} ${wait}. ${none}`, action: `nothing: Callboard goes on by itself at the reset; ${other}`, at: down.at }
-      : { text: `${limit} It names no reset time, so ${list} ${wait} until you have it try again. ${none}`, action: `once the limit has reset: ${restart}; ${other}`, at: down.at };
+      ? { text: `${limit} It resets at ${localTime(down.until)}. Until then ${list} ${wait}. ${none}`, action: `nothing: Callboard goes on by itself at the reset; ${other}${anyway}`, at: down.at }
+      : { text: `${limit} It names no reset time, so ${list} ${wait} until you have it try again. ${none}`, action: `once the limit has reset: ${restart}; ${other}${anyway}`, at: down.at };
   }
   return {
     text: `The advisor of ${client} does not start, ${down.n} times in a row (the last, ${down.why}), so ${list} ${wait}. ${none}`,
-    action: `once what stops it is mended: ${restart}`,
+    action: `once what stops it is mended: ${restart}${anyway}`,
     at: down.at,
   };
 }
@@ -3746,8 +3789,9 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, participant: x.advisor, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
   }
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' AND purpose = 'edit' ORDER BY id")) {
-    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || waitsWith(k.client, !!k.advisor, `K${k.id}`)) continue;
-    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
+    // While Callboard still tries to start a session the workspace has no item: an approval that waits then has its own.
+    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || (waitsWith(k.client, !!k.advisor, `K${k.id}`) && advisorStopped(db, k.client))) continue;
+    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file> --anyway`}` });
   }
   return out;
 }

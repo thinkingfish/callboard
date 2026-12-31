@@ -70,7 +70,7 @@ import { wordOf, conflictWith, dismissedUpTo, laneKey, originOf, REACHABLE, reco
 import { finishRename, RENAME_ACTION, renameLeftText, workspacesByLaneDir } from './renamemoves.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
-import { adviceOpens, adviceTakenBack, adviceWait, heldByAdvice, ingestSettle, inheritAdvice, offer } from './points.ts';
+import { adviceOpens, adviceTakenBack, adviceWait, heldByAdvice, ingestSettle, inheritAdvice, offer, unsentFindings } from './points.ts';
 import {
   ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, ingestStack, approvalUnderWay,
 } from './advisor.ts';
@@ -2170,7 +2170,7 @@ export function ensureAnswerHandoffs(c: Ctx, task: TaskRow, rounds: Round[]): vo
         P.answerPrompt(taskCtx(c.db, task), {
           id: r.lastId, qid: qn.id, question: qn.text, answer: qn.answer, kind: qn.kind,
           body: qn.kind === 'pr-body' ? ((qn.approved_doc ? one<{ path: string }>(c.db, 'SELECT path FROM documents WHERE id = ?', qn.approved_doc)?.path : null) ?? q.documents(c.db, qn.id).at(-1)?.path ?? null) : null,
-          approved: qn.approved_doc !== null, pr: prRef(c.db, q.pr(c.db, task.id), qn.id),
+          approved: qn.approved_doc !== null, findings: qn.kind === 'pr-body' ? unsentFindings(c.db, task.id) : [], pr: prRef(c.db, q.pr(c.db, task.id), qn.id),
         }), r.lastId);
       logEvent(c.db, 'handoff-created', `H${r.lastId} answer to Q${qn.id} for ${target.agent_name}`, { task: task.id, participant: target.id });
     });
@@ -2310,6 +2310,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
         ...base, id, stage: 'pr-body', journal: journalState(task.repo, measuredFrom(c.db, task, commit), commit).kind, bodyFile: prBodyPath(author.worktree, task.branch),
         pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0, approved: !placeholder }, drafting: !pr && mayDraft(c.db, task, round.n),
         renew: { question: qn.id, words: `was written for commit ${age.written.slice(0, 10)}, ${ageWords(age)}`, copy: q.documents(c.db, qn.id).at(-1)?.path ?? null },
+        findings: unsentFindings(c.db, task.id),
       }));
     }
   }
@@ -2367,7 +2368,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   createFollowUp(c, task, ctx, key, 'pr-body', author, n, commit, (t, id) => P.convergedPrompt(t, {
     ...base, id, stage: 'pr-body', journal: journal.kind, bodyFile: prBodyPath(author.worktree, task.branch), advisor: !!reading && ['queued', 'briefing'].includes(reading.status),
     pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0 }, drafting: !pr && mayDraft(c.db, task, round.n),
-    notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0,
+    notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0, findings: unsentFindings(c.db, task.id),
   }));
   return current;
 }
