@@ -30,7 +30,8 @@ function http(c: Console, method: string, path: string, body?: unknown): Promise
   const data = body === undefined ? undefined : JSON.stringify(body);
   const headers: Record<string, string> = { Host: `127.0.0.1:${c.port}`, 'X-Callboard-Token': c.token, ...(data ? { 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${c.port}` } : {}) };
   return new Promise((ok, fail) => {
-    const req = request({ host: '127.0.0.1', port: c.port, method, path, headers }, (res) => {
+    // A connection of its own: the commands between two requests hold this process past the console's keep-alive window.
+    const req = request({ agent: false, host: '127.0.0.1', port: c.port, method, path, headers }, (res) => {
       let text = '';
       res.on('data', (d) => (text += d));
       res.on('end', () => ok({ status: res.statusCode!, json: JSON.parse(text) as Record<string, unknown> }));
