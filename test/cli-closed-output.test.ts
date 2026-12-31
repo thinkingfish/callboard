@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, constants, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
-import { basicInitiative, ROOT, rows, setup, type Env } from './helpers.ts';
+import { basicInitiative, ROOT, rows, seededPair, setup, type Env } from './helpers.ts';
 
 const BIN = join(ROOT, 'bin', 'callboard');
 
@@ -36,6 +36,12 @@ function unread(e: Env, args: string[], both = false): Promise<{ status: number 
 test('a command whose reader has gone ends quietly, with its work done and its own exit status', async (t) => {
   const e = setup(t);
   const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  // A review request to list.
+  const s = seededPair(e, task);
+  s.commit('draft.md', 'draft\n');
+  s.submit();
+  e.cb('tick');
+  assert.match(e.cb('handoff', 'list', task), /H1/);
   const quiet = { status: 0, err: '' };
   const [help, status, handoffs, add, failed, both] = await Promise.all([
     unread(e, ['help']),
