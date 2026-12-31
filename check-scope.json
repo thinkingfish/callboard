@@ -70,5 +70,18 @@
       "check": "map",
       "paths": ["src/**/*.ts", "test/**/*.ts"]
     }
-  ]
+  ],
+  "advisor": {
+    "read": [
+      { "name": "the database", "paths": ["src/db.ts"] },
+      { "name": "publishing and GitHub", "paths": ["src/publish.ts", "src/core/publish.ts", "src/briefingpost.ts", "src/github.ts", "src/ghwrite.ts", "src/core/ghwrites.ts", "src/guardedwrite.ts", "src/prwatch.ts"] },
+      { "name": "permissions and lanes", "paths": ["src/lanes.ts", "src/core/lanes.ts", "src/privacy.ts", "src/core/privacy.ts", "src/delegate*.ts", "src/rejected.ts", "src/refus*.ts"] },
+      { "name": "the engine", "paths": ["src/engine.ts", "src/core/predict.ts"] }
+    ],
+    "skip": [
+      { "name": "docs", "paths": ["docs/**", "**/*.md", "LICENSE*", "NOTICE*", "AUTHORS*", "!src/**", "!test/**"] },
+      { "name": "tests", "paths": ["test/**"] },
+      { "name": "the console page", "paths": ["src/console.html", "src/board.ts"] }
+    ]
+  }
 }
