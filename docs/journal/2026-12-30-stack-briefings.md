@@ -21,6 +21,14 @@ queue and its links shipped as #221
 ([entry](2026-12-30-queue-and-stacks.md)), and tasks that build on each
 other's branches as #230 ([entry](2026-12-30-stacked-work.md)).
 
+**It is built on `callboard.258`**, which decides which changes the advisor reads
+and sends its points to the author first
+(`docs/journal/2026-12-30-advisor-routing.md` on the branch `advisor-routing`,
+read at bdb2b2a). The developer decided on 2026-12-30 that it goes first. No code
+is written here until it is on main, and this plan is then checked against what
+merged. *Point*, *batch*, *look*, and *second read* mean here what they mean
+there.
+
 In this entry, a *member* is a task of a stack, and the *overview* is the
 advisor's page about the whole stack.
 
@@ -31,16 +39,18 @@ Written before the implementation.
 1. The PR-text question of any member shows its place in the stack, and opens
    the overview in the same dialog, with the text being edited kept. Refuted
    by a page test in which either is missing or a draft is lost.
-2. No text of the overview, and nothing a briefing says about the stack,
-   reaches GitHub. Refuted by a test in which a posted comment holds either.
+2. No text of the overview, no place line, and no `[stack]` point reaches
+   GitHub. Refuted by a test in which a posted comment holds any of them.
 3. What a session is told to read whole about the other members is at most
    24 KiB, for a stack of any length. Refuted by a test with 30 members.
-4. Overviews start no session for a briefing, a rebase, or a poll. Refuted by
-   a test that counts sessions over a stack's life.
+4. No overview session starts for a rebase, a poll, or a briefing whose session
+   is still there. Refuted by a test that counts sessions over a stack's life.
 5. A task that is in no stack gets the prompts, the `case.md`, and the
    briefing it gets today. Refuted by an existing test that has to change for
    a reason other than its text.
 6. Nothing waits for an overview: no start, question, approval, or close.
+7. The stack adds one line to the question, and nothing to a briefing's limit of
+   250 words. Refuted by a test with a longer line, or a raised limit.
 
 Reported after the merge, with no target: over the first three stacks, the
 sessions each overview cost, and whether it was there at the first question.
@@ -62,12 +72,18 @@ Read on commit a2dc9b7.
 - **One change can fill a session.** The diff of #230, the task below this one,
   is 500 KB, roughly 125,000 tokens at four bytes a token. A stack's diffs
   cannot all be read in one session.
-- **A briefing has two sections and 250 words at most** since #220. "Action
-  Items", which the task's brief mentions, is one of the old sections. What
-  the developer must decide now stands in the PR's own text. An unread
-  disagreement becomes an `[advisor]` item after the approval.
-- **A posted briefing is posted whole.** `postedText` can already leave out one
-  section, for briefings in an older form.
+- **A briefing has two sections and 250 words at most** since #220, and is one
+  line when there is nothing to add. "Action Items", which the task's brief
+  mentions, is one of the old sections.
+- **Under `callboard.258`** each item of "Where I disagree" is a point. It goes
+  to the author once, and the developer sees it with the author's answer. The
+  question waits at most 15 minutes for the advisor. A task that builds on an
+  open one, or has one built on it, is read (its rule 3).
+- **Stacks fork.** Two tasks that depend on the same one both build on its branch
+  (#230). The queue draws one of them elsewhere, "in another stack".
+
+- **A posted briefing is posted whole** today. `callboard.258` stores the comment
+  with the question, and leaves out the points that count as fixed.
 - **The console shows one dialog at a time.** The PR-text dialog's editor takes
   more views beside the body (`views` in `Editor`); the code diff is one. A
   change of view keeps the drafts.
@@ -101,20 +117,31 @@ tasks forgets what merged.
 
 ### 2. The overview
 
-At most 250 words, plus 40 for each member, and one diagram. Callboard refuses
-another form, as it does for a briefing:
+At most 250 words, plus the entries of the members, and one diagram. Callboard
+refuses another form, as it does for a briefing:
 
 - `## What it is for`: the outcome, and what the design rests on.
-- `## What each PR adds`: one list item per member, `- demo.2: …`, at most 40
-  words each. Every member must have one, and no other task may.
+- `## What each PR adds`: one list item per member,
+  `- demo.2 (work on the branch below): …`, with a label of at most eight words
+  and then at most 40 words. Every member must have one, and no other task may.
+  The label is what the place line shows (section 5).
 - `## The finished design`: a diagram in a fenced block, at most 100 columns by
   40 lines, with a few sentences if it needs them. Each part of the diagram
   names the task that adds it.
 
+**Callboard draws the order**, above the advisor's diagram, from the links, so it
+is right when they change:
+
+    main
+    └─ demo.1  queue and links          merged, PR #7
+       ├─ demo.2  work on the branch below   PR #9 open    ← this PR
+       │  └─ demo.4  stack briefings         not started
+       └─ demo.3  merge order                in progress
+
 **The advisor never writes which parts exist.** That would be wrong by the next
-merge. Callboard puts the state of each member above the diagram, read when the
-page is shown: merged with its PR, PR open, in progress, not started, or
-dropped. The diagram's parts carry the same task IDs.
+merge. Callboard reads each member's state when the page is shown: merged with
+its PR, PR open, in progress, not started, or dropped. The diagram's parts carry
+the same task IDs.
 
 The diagram is text because the console has no diagram renderer, a library is
 ruled out by the zero-dependency rule, and text also shows in a terminal
@@ -127,19 +154,25 @@ ruled out by the zero-dependency rule, and text also shows in a terminal
   that PR's question. If it is late, the question says it is being written.
   A stack that formed later gets it when the second task is linked, if one
   has started, and otherwise at the first start.
-- **With each briefing:** the session that briefs a member checks the overview
-  against that change after it submits the briefing. It hands in a new version,
-  or says that the present one still holds. This costs no session.
+- **After each briefing of a member**, the session that wrote it gets one more
+  prompt: check the overview against that change. It hands in a new version, or
+  says that the present one still holds. The prompt goes out only once the batch
+  of points has closed, so it never takes time from the 15 minutes in which the
+  question waits. If the session is gone by then, the check becomes an update of
+  the kind below.
+- **Not for a change the rules skip.** Its entry stays marked (section 5) until
+  the next session that works on the overview takes it in.
 - **On its own**, when members or links change, when the brief of a member
   that has not started changes, or when a member's plan converges, since that
   decides the design. Callboard waits until nothing has changed for ten
   minutes, and writes at most one such update an hour. While a briefing of a
-  member is due or in progress, that briefing does it instead.
+  member is due or in progress, the check after it does this instead.
 - **When asked:** `callboard stack ask <task>`, or the button in the console.
 
 It goes through the advisor's pool like a briefing, behind any briefing,
-question, or check that waits. Where the `advisor` preference is off for every
-open member, none is written.
+question, or check that waits. It is not a read of a change under
+`callboard.258`: it raises no point, and does not count toward the two reads.
+Where the `advisor` preference is off for every open member, none is written.
 
 An overview needs a checkout to read. It uses the case of one member: the
 highest one with a converged change, whose branch holds those below it, or
@@ -156,8 +189,10 @@ latest to the session's case, and tells the session to work it in.
 
 - `overview.md`: the latest version, with each member's state.
 - `index.md`: for each member, its state, PR, brief, and plan, the files it
-  changes with line counts, and which of them this PR changes too. It marks
-  what the overview has not taken in yet: a new brief, plan, or commit.
+  changes with line counts, and which of them this PR changes too. The last
+  matters most for a member beside this one, whose code this branch lacks. The
+  index also marks what the overview has not taken in yet: a new brief, plan,
+  or commit.
 - `<task>/brief.md`, `plan.md` (the files its latest plan submission named, at
   that commit), and `change.patch` (its own change, from its cut to its latest
   converged commit, or the latest submitted one).
@@ -181,60 +216,81 @@ those files. So the reading for one briefing depends on what changed, not on
 the length of the stack.
 
 **Quota.** For a stack of n members whose links do not change after the first
-start: one session for the overview, and at most one for each plan. The
-briefings are the ones written today.
+start: one session for the overview, at most one for each plan, and one more turn
+for each briefing. An hourly update is added only where a link or a brief
+changed, or where a briefing's session was gone before its check. The briefings
+are those `callboard.258` starts anyway.
 
-### 5. The place in the stack
+### 5. The place in the stack: one line
 
-Callboard writes this part, from the overview's entries and the present state.
-It takes none of the advisor's words, and is right after a merge below:
+Callboard writes it, from the labels and the present state, so it takes none of
+the advisor's words and is right after a merge below:
 
-    In the stack: 2nd of 3 from the bottom.
-    Already there: demo.1 (merged, PR #7): a queue for each initiative.
-    This PR adds: a task starts from the branch below it.
-    Comes later: demo.3 (not started): the advisor explains the stack.
+    In the stack, 2 of 3: on "queue and links" (merged); adds "work on the branch below"; later "stack briefings" (not started). Overview: s
 
-- It shows at most two members before and two after, then "and 3 more".
-- Without an entry, a member shows its title. An entry that no session has
-  checked against the member's present change is marked "as planned".
-- When a stack is not one line, "already there" is what this task builds on or
-  waits for, "comes later" is what depends on it, and the rest is counted as
-  "beside it".
-- It shows above the briefing, also when the advisor has nothing to add or is
-  not done: in the PR-text dialog, the briefing pane, `callboard briefing
-  show`, and `attention`'s PR-text item, there as one line.
+- **It is one line of at most 240 characters.** It names the nearest member on
+  each side, then counts: "and 2 more". What each PR adds in full is on the
+  overview. Without a label, a member shows its title.
+- **It does not depend on the briefing.** It shows when the advisor has nothing
+  to add, is not done, or skipped the change: in the PR-text dialog, the
+  briefing pane, `callboard briefing show`, and `attention`'s PR-text item.
+- **"As planned"** follows a label that no session has checked against that
+  member's present change.
+- **It says when the overview changed** since the developer read it.
 
 In the PR-text dialog, the overview is one more view of the editor beside the
-diff, opened with `s` or from the place. Elsewhere it is a dialog of its own
+diff, opened with `s` or from the line. Elsewhere it is a dialog of its own
 with the ask box (`:stack`, or `s` on a task). In a terminal it is
 `callboard stack show <task>`. The advisor can be asked about it as
 `overview:O<n>`.
 
+**When the stack forks**, there is still one overview, for the whole tree, since
+the finished design is one. What changes:
+
+- *The order* is the tree of section 2. Two tasks on the same one are two
+  branches under it.
+- *The line* has no "2 of 3", which means nothing in a tree. It says what this PR
+  stands on, what is beside it, and what comes later on its own branch:
+
+      In the stack: on "queue and links" (PR #7); beside "merge order" (in progress); adds "work on the branch below"; later "stack briefings" (not started). Overview: s
+
+  A member is *beside* when neither depends on the other, directly or through
+  others. If the line is too long, the ones beside are counted first.
+- *After the shared one merges,* the two go into the base, in either order. They
+  still share the overview, since the merged one stays a member.
+- *Neither may count on the other's code,* which its branch lacks. A PR that does
+  is a point (section 6).
+- *A task that depends on two* is drawn under the one it builds on, with "also
+  after demo.3". While it waits to know which that is, it stands under the one
+  linked first.
+
 ### 6. When the advisor speaks up
 
-A briefing of a member may have a third section, `## In the stack`, within the
-same 250 words. It holds only two things: this PR no longer matches the
-overview, or a choice in it limits a later PR. Each item gives the claim, then
-the evidence: a file and line here, and the brief or plan there.
+Under `callboard.258` this needs no new section and no new way to the developer.
+It is a point under "Where I disagree" when a PR no longer matches the overview,
+limits a later PR, or counts on code beside it. The point starts with `[stack]`,
+and gives its evidence like any other: a file and line here, and the brief or
+plan there.
 
-- An item that leaves the developer something to decide starts with
-  `**Decide:**`. Only those are treated like a disagreement: the approval line
-  quotes the first, and one not read by the approval becomes an `[advisor]`
-  item. Any other item is only shown.
-- When the PR differs from the overview and nothing is wrong with that, the
-  advisor updates the overview and says nothing here.
-- A task in no stack may not have the section.
+- **The author gets it first,** answers `fixed` or `kept`, and the developer sees
+  it with that answer. If the choice is the developer's, as when it would change
+  what a later PR is to do, the author says so in `kept`.
+- **So the developer has something to decide only when a point is kept or still
+  open.** That is the brief's rule for Action Items.
+- **A harmless difference is no point.** The advisor updates the overview.
+- `[stack]` is refused on a task in no stack.
 
 ### 7. What goes on the public PR
 
-**Nothing of the overview, the place, or `## In the stack`** (choice 1).
+**Nothing of the overview, the place line, or a `[stack]` point** (choice 1).
 
-- `postedText` leaves the section out, and a briefing with only that section is
-  not offered for posting. The line beside Approve says what stays here.
-- In the two sections that are posted, `briefing submit` refuses the ID, branch,
-  or full title of a member that has no PR, and points to `## In the stack`. The
-  prompt gives the rule in full, since a check of names cannot find a plan
-  told in other words.
+- The comment that `callboard.258` stores with the question leaves out every
+  `[stack]` point. With nothing left, no comment is offered.
+- In what can be posted, the other points and "The bigger picture", `briefing
+  submit` refuses the ID, branch, or full title of a member that has no PR. It
+  says to make the item a `[stack]` point, or to leave the name out. The prompt
+  gives the rule in full, since a check of names cannot find a plan told in
+  other words.
 
 ### 8. What changed since the developer read it
 
@@ -244,9 +300,8 @@ read: in the console when the view shows it, and in a terminal with
 `callboard stack show`, under the rule `briefing show` uses, so an agent's read
 does not count.
 
-When a newer version exists, the place says "the overview changed since you
-read it". The page then opens with "What changed since you read it": the
-reasons, then the changed lines, old and new, by section. The full text
+When there is a newer version, the page opens with "What changed since you read
+it": the reasons, then the changed lines, old and new, by section. The full text
 follows. Changed states, such as a merge, are not a new version. Opening it
 records the read, and the changes stay shown until the page is closed.
 `callboard stack show <task> --since <version>` shows them again.
@@ -262,11 +317,11 @@ A new version raises no attention item.
 - `overview_tasks`: the members, when each joined, and the brief, plan, and
   commit that the overview has taken in.
 - `overview_versions`: the text, why, who wrote it, in which briefing, when.
-- `briefings` gains `stack` and `decides`, kept past the close like
-  `disagrees`. One new schema fixture.
-- `src/core/overview.ts`: membership, the form, the place, the changes, and the
-  index's limit, all pure. `src/overview.ts`: the rows, the triggers, and the
-  case's files. `src/advisor.ts` gets one more kind of work.
+- `advisor_points`, which `callboard.258` adds, gains whether a point is a
+  `[stack]` one. One new schema fixture.
+- `src/core/overview.ts`: membership, the form, the tree, the line, the
+  changes, and the index's limit, all pure. `src/overview.ts`: the rows, the triggers,
+  and the case's files. `src/advisor.ts` gets one more kind of work.
 - Commands: `callboard stack show | ask | skip` for the developer, and
   `callboard stack submit --from V --why "…" --file F` and
   `callboard stack same --from V` for an advisor.
@@ -276,12 +331,12 @@ briefing's is at its task's close. The journal is the lasting record.
 
 ## Choices for the developer
 
-I go on with the recommendations unless told otherwise. Each can be changed
-later without a change to stored data.
+They go to the developer in one `callboard ask` once this plan has converged,
+since an open question pauses the review.
 
 1. **What of the stack goes on the public PR.** Recommended: nothing. The
-   alternative is to post the "already there" and "this PR adds" lines, which
-   name only public work. But the PR's text says what it adds, and GitHub
+   alternative is to post what this PR stands on and what it adds, which
+   names only public work. But the PR's text says what it adds, and GitHub
    shows what it is based on.
 2. **Diagrams as text.** Recommended. An SVG drawn by the advisor would look
    better, but the console would have to clean it before showing it, and a
@@ -292,6 +347,7 @@ later without a change to stored data.
 
 ## Not in this task
 
+- No change to which changes the advisor reads, or to how points travel.
 - No review of the plans of tasks not started, and no change to their briefs.
 - No overview for a task that stands alone, or across workspaces.
 - The queue's drawing of stacks stays as it is.
@@ -303,21 +359,24 @@ implementation.
 
 - **Unit**, `test/overview.test.ts`: membership (siblings, a merged member in
   the middle, old links through closed tasks, joins, splits, another
-  workspace); the form; the place in a line and in a branched stack; the
-  changed lines; the index's limit with 30 members.
+  workspace); the form; the tree and the line, in a straight stack, a fork,
+  and a task that depends on two; the line's limit; the changed lines; the
+  index's limit with 30 members.
 - **CLI**, `test/cli-overview.test.ts`: each trigger, and no session for a
-  rebase, a poll, or a briefing; the hourly limit; `--from` refused after a
-  newer version; the case's files; the reads; the end. In
-  `test/cli-overview-briefing.test.ts`: `## In the stack` accepted and refused,
-  the names check, the `[advisor]` item only for `**Decide:**`, and the posted
-  comment.
+  rebase or a poll; the check after a briefing, sent only once the batch closed,
+  with its session there and gone; a skipped change; the hourly limit; `--from`
+  refused after a newer version; the case's files; the reads; the end. In
+  `test/cli-overview-briefing.test.ts`: `[stack]` points accepted, refused, and
+  answered by the author; the names check; and a posted comment that holds none
+  of it, also when a `[stack]` point is the only one.
 - **End to end**, `test/e2e-overview.test.ts`: a planned stack of two gets its
   overview before the first PR's question, and the first briefing's session
   hands in the second version.
-- **Page tests**: the place, the view with a draft kept, and the changes.
+- **Page tests**: the line, the view with a draft kept, and the changes.
 
-The change touches the schema and the engine's pass, so its scope is a full
-check, which CI runs. The simulator holds one task, so it cannot cover stacks.
+The test files are named again when the code starts, if `callboard.258` has moved
+what they cover. The change touches the schema and the engine's pass, so its
+scope is a full check, which CI runs. The simulator holds one task, so it cannot cover stacks.
 
 The guide's pages change with it (`advisor.md`, `publication.md`,
 `attention.md`), and so do `AGENTS.md` and `test/areas.json`.
@@ -326,8 +385,10 @@ The guide's pages change with it (`advisor.md`, `publication.md`,
 
 - **An overview written from briefs can be wrong.** "As planned" marks each
   entry until a session has checked it against the change.
-- **The advisor may skip the check of the overview** after a briefing. The mark
-  then stays, the next session's index shows the change as new, and
+- **`callboard.258` may merge in another form** than the plan read here. Sections
+  3, 6, and 7 rest on its points, its batch, and its stored comment. If one of
+  those changes, this plan is revised and reviewed again before the code.
+- **The advisor may ignore the prompt to check the overview.** The mark then stays, the next session's index shows the change as new, and
   `callboard stack ask` starts one.
 - **A plan told in other words could still be posted** in one of the two public
   sections. The developer reads the text before approving it, and the line
@@ -335,7 +396,8 @@ The guide's pages change with it (`advisor.md`, `publication.md`,
 
 ## Outcome
 
-Open: the plan is under review, and nothing is implemented.
+Open: the plan is under review. Nothing is implemented, and no code starts before
+`callboard.258` is on main.
 
 ## Appendix: Skills Invoked
 
