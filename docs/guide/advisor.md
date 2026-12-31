@@ -100,6 +100,8 @@ If a confirmed session exits on its own, Callboard moves unfinished work to a fr
 
 After four failures in a row Callboard stops trying. One **[advisor-waiting]** item for the workspace gives the last reason and lists what waits. Fix the cause. Then run `callboard advisor restart --workspace orchard`, or `callboard briefing ask harvest.1` for one of the briefings: either one starts the count again. Each failure is an `advisor-down` entry in `callboard log advisor-orchard`, with its launch ID and reason.
 
+**At a usage limit**, Callboard ends the sessions that hit it. Their work, and what comes up later, waits for the reset, and Callboard goes on by itself then. A task that closes first drops out. One **[advisor-waiting]** item names the limit, the reset time and what waits; advisor status says the same. PRs don’t wait for the advisor meanwhile. To go on sooner, set `advisor.harness` to one with quota left and run `callboard advisor restart --workspace orchard`. If the message names no reset time, run that command once the limit has reset.
+
 To call a waiting briefing off, run `callboard briefing skip harvest.1`. A newer due briefing for the task replaces it. Turning the advisor off clears it.
 
 **Restart ends the entire workspace pool and the memory-maker.** If **[tmux]** is showing, wait until it clears. Briefings in progress start over, and everything that waits goes to fresh sessions. They run on the harness, model and profile the settings name now. After you change `advisor.harness` or `advisor.model`, a session already running keeps the old one until you restart.

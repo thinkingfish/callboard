@@ -552,6 +552,29 @@ it('nor on a fix in code and text whose commit is in while its wording is not, w
   assert.match(stands(), /^changed code for it in 4\. Up to 4, 1 in 5, the rules hold/);
 });
 
+/** The advisor's account is at a usage limit until 2100: its work goes back to the queue. */
+function atLimit(w: AdviceWorld): void {
+  w.sql("INSERT INTO settings (key, value) VALUES ('advisor_down:acme', ?)", JSON.stringify({ kind: 'limit', why: 'Quota limit reached', n: 1, at: new Date(0).toISOString(), until: '2100-01-01T00:00:00.000Z', harness: 'fake' }));
+  w.sql("UPDATE briefings SET status = 'queued', advisor = NULL, launch_id = NULL WHERE status = 'briefing'");
+  w.sql("UPDATE advisor_checks SET advisor = NULL, launch_id = NULL WHERE status = 'waiting'");
+  w.sql('DELETE FROM launch_waits');
+  w.e.cb('tick');
+}
+
+it('at a usage limit the question opens at once, with no 15 minutes for a briefing that cannot come', (w) => {
+  assert.equal(w.question().status, 'waiting');
+  atLimit(w);
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('attention'), /The advisor of acme is at a usage limit: "Quota limit reached"\. It resets at 2/);
+});
+
+it('at a usage limit a look at the text does not hold the question', (w) => {
+  w.brief(null);
+  assert.equal(w.question().status, 'waiting', 'for the look');
+  atLimit(w);
+  assert.equal(w.question().status, 'open');
+});
+
 test('the advisor\'s points and the author', async (t) => {
   const w = await adviceWorld(t);
   const back = savedHome(t, w.e);

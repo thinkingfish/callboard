@@ -17,7 +17,7 @@ import { answerWords, type Carried, countsFixed, listItems, parseSettle, without
 import { firstClaim, pointsPrompt, sectionText } from './core/advisor.ts';
 import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
-import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing } from './advisor.ts';
+import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes } from './advisor.ts';
 import { commentText, saysNothing } from './briefingpost.ts';
 import { isAncestor } from './followup.ts';
 import { changedBetween, commitAt } from './scope.ts';
@@ -202,7 +202,7 @@ function firstRead(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
     look = undefined;
   }
   const from = qn.advice === 'advisor' && qn.advice_from ? qn.advice_from : now();
-  const ended = !coming && look?.status !== 'waiting';
+  const ended = !coming && !lookComes(db, look);
   if (!ended && nowMs() - Date.parse(from) < READ_WAIT_MS) {
     if (qn.advice !== 'advisor' || !qn.advice_from) set(db, qn, { advice: 'advisor', advice_from: from });
     return false;
@@ -261,7 +261,7 @@ function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const look = lookFor(db, client, qn, 1) ?? (advisorOn(db, task) ? requestLook(db, client, qn, 1) : undefined);
   if (look?.status !== 'waiting') return end(db, qn, look && look.status !== 'failed' ? 'checked' : 'unchecked');
   const from = qn.advice === 'check' && qn.advice_from ? qn.advice_from : now();
-  if (nowMs() - Date.parse(from) >= READ_WAIT_MS) return end(db, qn, 'unchecked');
+  if (!lookComes(db, look) || nowMs() - Date.parse(from) >= READ_WAIT_MS) return end(db, qn, 'unchecked');
   if (qn.advice !== 'check' || !qn.advice_from) set(db, qn, { advice: 'check', advice_from: from });
   return false;
 }

@@ -33,7 +33,7 @@ import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run, withVerdicts } from './store.ts';
-import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agySurvey, unlessStuck } from './adapters/tmux.ts';
+import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agyQuotaLimit, agySurvey, unlessStuck } from './adapters/tmux.ts';
 import { NOT_STARTED, deliverable, eventState, receiptOverdue, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { releaseCommand } from './delegate.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
@@ -64,7 +64,8 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
-import { advisorDown, clearDown, downWords } from './advisordown.ts';
+import { advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
+import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
 import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
 import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
@@ -659,6 +660,7 @@ function waitingUnits(db: DB, client: string): Unit[] {
 export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> = new Set()): void {
   const db = c.db;
   skipSurveys(c, client);
+  endAtLimit(c, client);
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
   // One put back in the queue goes once a newer round's is due, whom skip and the approval show only the latest.
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client)) {
@@ -687,6 +689,30 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
   refillStandby(c, client);
   driveMemory(c, client);
   deliverOwn(c, client);
+}
+
+/**
+ * Ends each session of the workspace's advisor, and its memory-maker, that
+ * found its account at a usage limit, and notes the limit: the work goes back
+ * to the queue and waits there, since a reset can be days away and a session
+ * holds memory. One the developer typed into stays theirs.
+ */
+function endAtLimit(c: Ctx, client: string): void {
+  const db = c.db;
+  const mm = memoryMakerOf(db, client);
+  for (const p of [...advisorsOf(db, client), ...(mm ? [mm] : [])]) {
+    const launch = q.latestLaunch(db, p.id);
+    if (!launch || !LIVE.includes(launch.status) || p.status !== 'running') continue;
+    const e = turnError(db, p, launch);
+    let says = e?.of === 'limit' ? e.error : null;
+    if (!says && p.harness === 'agy') {
+      const info = c.stuck?.() ? null : unlessStuck(() => c.adapter.inspect(launch.adapter_ref), null);
+      if (info?.alive && info.tag === p.adapter_tag && info.launchId === launch.id) says = agyQuotaLimit(info.screen);
+    }
+    if (!says) continue;
+    noteLimit(db, client, p, says, e?.of === 'limit' ? e.at : now());
+    if (!typedHold(db, p)) endAdvisorSession(c, p, launch, `its account is at a usage limit: ${says}`);
+  }
 }
 
 /** Why the work of a session goes to another: it failed to start, or Callboard ended it for other work; null for neither. */
@@ -1111,6 +1137,8 @@ function place(c: Ctx, client: string, u: Unit): void {
     return failUnit(c, u, 'the advisor was turned off for this work');
   }
   const down = advisorDown(db, client);
+  // At a limit no session can take it, one that runs or is on standby either.
+  if (down?.kind === 'limit') return noteWait(c, u, downWords(down));
   const target = serving(c, client, u.task, u.item);
   if (target) {
     if (u.kind === 'consult' || (u.kind === 'check' && u.k.second)) {
@@ -2345,12 +2373,15 @@ export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
 /** Whether a briefing is on its way: due or in progress, and not held while no session of the advisor can work. */
 export const adviceComes = (db: DB, b: BriefingRow): boolean => b.status === 'briefing' || (b.status === 'queued' && !advisorDown(db, b.client));
 
+/** Whether an answer to a look at a PR's text is on its way: it waits, and a session has it or can take it. */
+export const lookComes = (db: DB, k: CheckRow | undefined): boolean => k?.status === 'waiting' && (k.advisor !== null || !advisorDown(db, k.client));
+
 /** What the close of a merged task still gives the advisor time for: a briefing or a look on its way, for 30 minutes from when it was due. Null when there is none. */
 export function adviceToCome(db: DB, taskId: string): string | null {
   const young = (at: string) => nowMs() - Date.parse(at) < ADVICE_WAIT_MS;
   const b = latestBriefing(db, taskId);
   if (b && adviceComes(db, b) && young(b.created_at)) return `the advisor's briefing on round ${b.round}, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
-  if (waitingLooks(db, 'task_id', taskId).some((k) => young(k.requested_at) && !(k.advisor === null && advisorDown(db, k.client)))) return `the advisor's check of the PR's text, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
+  if (waitingLooks(db, 'task_id', taskId).some((k) => young(k.requested_at) && lookComes(db, k))) return `the advisor's check of the PR's text, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
   return null;
 }
 const ADVICE_WAIT_MS = 30 * 60_000;
@@ -2904,6 +2935,7 @@ export function evidenceText(db: DB, client: string): string {
  * the sessions the developer may free. Null otherwise.
  */
 export function advisorsFull(db: DB, client: string): { waiting: string[]; why: string; since: string; sessions: string[]; max: number } | null {
+  if (advisorDown(db, client)) return null; // advisorStopped says why it waits: a free session would not help.
   const units = waitingUnits(db, client).filter((u) => (unitRow(u).reason ?? '').startsWith(POOL_FULL));
   if (!units.length) return null;
   const sessions = advisorsOf(db, client).filter((p) => {
@@ -3455,20 +3487,30 @@ export function checkText(db: DB, questionId: number): string {
 }
 
 /**
- * The workspace's one item while no session of its advisor can work and
- * Callboard cannot go on by itself: why, what waits, and what to run. Null
- * otherwise, and while nothing waits.
+ * The workspace's one item while no session of its advisor can work: at a
+ * usage limit, or when they do not start and Callboard no longer tries. Why,
+ * what waits, until when, and what to run. Null otherwise, and while nothing waits.
  */
 export function advisorStopped(db: DB, client: string): { text: string; action: string; at: string } | null {
   const down = advisorDown(db, client);
-  if (!down || down.until !== null) return null;
+  if (!down || (down.kind === 'start' && down.until !== null)) return null;
   const n = all(db, "SELECT 1 FROM advisor_proposals WHERE client = ? AND status = 'waiting'", client).length;
   const waits = [...waitingUnits(db, client).map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
   if (!waits.length) return null;
   const list = waits.length > 1 ? `${waits.slice(0, -1).join(', ')} and ${waits.at(-1)}` : waits[0]!;
+  const wait = waits.length === 1 && n < 2 ? 'waits' : 'wait';
+  const none = 'No PR waits for the advisor.';
+  const restart = `callboard advisor restart --workspace ${client}`;
+  if (down.kind === 'limit') {
+    const limit = `The advisor of ${client} is at a usage limit: "${down.why}".`;
+    const other = `to go on before that, on another harness: callboard pref set --workspace ${client} advisor.harness <harness>, then: ${restart}`;
+    return down.until
+      ? { text: `${limit} It resets at ${localTime(down.until)}. Until then ${list} ${wait}. ${none}`, action: `nothing: Callboard goes on by itself at the reset; ${other}`, at: down.at }
+      : { text: `${limit} It names no reset time, so ${list} ${wait} until you have it try again. ${none}`, action: `once the limit has reset: ${restart}; ${other}`, at: down.at };
+  }
   return {
-    text: `The advisor of ${client} does not start, ${down.n} times in a row (the last, ${down.why}), so ${list} ${waits.length === 1 && n < 2 ? 'waits' : 'wait'}. No PR waits for the advisor.`,
-    action: `once what stops it is mended: callboard advisor restart --workspace ${client}`,
+    text: `The advisor of ${client} does not start, ${down.n} times in a row (the last, ${down.why}), so ${list} ${wait}. ${none}`,
+    action: `once what stops it is mended: ${restart}`,
     at: down.at,
   };
 }

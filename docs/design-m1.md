@@ -723,7 +723,10 @@ for the first idle event after that prompt.
   none starts before the pause of the shared rule is over
   (`src/core/again.ts`: 5 minutes, 30 minutes, 2 hours), its work goes back
   to the queue, and after the fourth failure in a row one
-  `[advisor-waiting]` item asks the developer. `advisor free` and
+  `[advisor-waiting]` item asks the developer. An account at a usage limit
+  holds it back the same way until the reset (`endAtLimit` in
+  `src/advisor.ts`): the sessions that hit it end, and the one item names the
+  limit, in place of `[advisor-full]` too. `advisor free` and
   `advisor restart` take the tick lock, so no pass fills the slot they free.
 - **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|before-send|after-send`,
   optionally with `CALLBOARD_CRASH_ROLE`, makes Callboard exit with status

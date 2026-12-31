@@ -173,3 +173,91 @@ test('advisor restart brings every briefing back on the harness, model, and prof
     { harness: 'claude', profile: claude, agent_name: 'claude-advisor' }, { harness: 'claude', profile: claude, agent_name: 'claude-advisor-2' },
   ]);
 });
+
+/** The advisor's session of a slot, idle at a prompt after its turn ended on this error, as src/agents.ts keeps it. */
+function hitsLimit(w: ReturnType<typeof world>, participant: string, text: string): void {
+  const l = w.launches().filter((x) => x.participant_id === participant).at(-1)!;
+  run(w.db, "UPDATE launches SET status = 'confirmed', harness_session = ? WHERE id = ?", `s${l.id}`, l.id);
+  run(w.db, "UPDATE participants SET status = 'running', state = 'idle', verified = 1, harness_session = ?, adapter_ref = ?, adapter_tag = 'tag' WHERE id = ?", `s${l.id}`, l.adapter_ref, participant);
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'turn-failed', ?, ?)",
+    `f${l.id}-${iso()}`, iso(), l.id, participant, `s${l.id}`, JSON.stringify({ turn: 't', error: text, of: 'limit' }));
+}
+
+/** "Jan 4 at 5:50 PM", this far from now, and as Callboard writes it. */
+function resetIn(hours: number): { said: string; shown: RegExp } {
+  const d = new Date(Math.ceil(nowMs() / MIN) * MIN + hours * 60 * MIN);
+  const two = (n: number) => String(n).padStart(2, '0');
+  const said = `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()} at ${d.getHours() % 12 || 12}:${two(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
+  return { said, shown: new RegExp(`${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`) };
+}
+
+test('at a usage limit the sessions end, their work and what comes up later wait for the reset, and one item for the workspace names the limit and the time', (t) => {
+  const w = world(t, 'demo.1', 'demo.2');
+  w.pref('advisor.max-sessions', '2');
+  w.pass();
+  const { said, shown } = resetIn(70);
+  hitsLimit(w, 'advisor-acme.advisor', `Quota limit reached. Your quota resets ${said}`);
+  hitsLimit(w, 'advisor-acme-2.advisor', `Quota limit reached. Your quota resets ${said}`);
+  run(w.db, "INSERT INTO advisor_proposals (client, action, because, source, proposed_by, proposed_at, status) VALUES ('acme', 'add', 'x', 'advisor', 'a', ?, 'waiting')", iso());
+  w.due('demo.3');
+  w.pass();
+  assert.deepEqual(['demo.1', 'demo.2', 'demo.3'].map((x) => w.briefing(x).status), ['queued', 'queued', 'queued']);
+  assert.equal(w.panes.size, 0, 'no session is kept for days');
+  const n = w.launches().length;
+  w.advance(3 * 60 * MIN);
+  w.pass();
+  assert.equal(w.launches().length, n);
+  const items = w.items();
+  assert.equal(items.length, 1);
+  assert.match(items[0]!.text, /^The advisor of acme is at a usage limit: "Quota limit reached\. Your quota resets .*"\. It resets at /);
+  assert.match(items[0]!.text, shown);
+  assert.match(items[0]!.text, /Until then your briefing on demo\.1, your briefing on demo\.2, your briefing on demo\.3 and 1 proposal for its memory wait\. No PR waits for the advisor\.$/);
+  assert.match(items[0]!.action, /nothing.*callboard pref set --workspace acme advisor\.harness .*callboard advisor restart --workspace acme/);
+  const status = statusLines(w.c, 'acme').join('\n');
+  assert.match(status, /the advisor is at a usage limit \("Quota limit reached/);
+  assert.match(status, shown);
+
+  // A task that closed meanwhile is called off, and the rest go on at the reset.
+  run(w.db, "UPDATE tasks SET closed_at = ? WHERE id = 'demo.3'", iso());
+  w.advance(68 * 60 * MIN);
+  w.pass();
+  assert.deepEqual(['demo.1', 'demo.2'].map((x) => w.briefing(x).status), ['briefing', 'briefing']);
+  assert.notEqual(w.briefing('demo.3').status, 'briefing');
+  assert.deepEqual(w.items(), []);
+});
+
+test('a usage limit with no reset time waits for advisor restart, and one that a session has worked past is over', (t) => {
+  const w = world(t, 'demo.1');
+  w.pass();
+  hitsLimit(w, 'advisor-acme.advisor', "You've hit your usage limit.");
+  w.pass();
+  w.advance(24 * 60 * MIN);
+  w.pass();
+  assert.equal(w.briefing('demo.1').status, 'queued');
+  assert.match(w.items()[0]!.text, /It names no reset time, so your briefing on demo\.1 waits until you have it try again\. No PR waits/);
+  assert.match(w.items()[0]!.action, /^once the limit has reset: callboard advisor restart --workspace acme/);
+  restartAdvisor(w.c, 'acme');
+  w.pass();
+  assert.equal(w.briefing('demo.1').status, 'briefing');
+  assert.deepEqual(w.items(), []);
+});
+
+test("agy's recovery menu at a quota limit counts as one, and a transcript that quotes it does not", (t) => {
+  const w = world(t, 'demo.1');
+  w.pass();
+  const { said, shown } = resetIn(70);
+  const menu = `● Reading the change\n\nQuota limit reached\n\n> 1. Wait until quota resets ${said}\n  2. Switch model\n  3. Exit\n`;
+  const l = w.launches()[0]!;
+  run(w.db, "UPDATE launches SET status = 'confirmed' WHERE id = ?", l.id);
+  run(w.db, "UPDATE participants SET status = 'running', state = 'working', harness = 'agy', adapter_ref = ?, adapter_tag = 'tag' WHERE id = ?", l.adapter_ref, l.participant_id);
+  w.pref('advisor.harness', 'agy');
+  const pane = w.panes.get(l.adapter_ref)!;
+  const rule = '─'.repeat(40);
+  pane.screen = `${menu.replaceAll(/^/gm, '  ')}\n${rule}\n>\n${rule}\n? for shortcuts`;
+  w.pass();
+  assert.equal(w.briefing('demo.1').status, 'briefing', 'quoted, above an input box');
+  pane.screen = menu;
+  w.pass();
+  assert.equal(w.briefing('demo.1').status, 'queued');
+  assert.match(w.items()[0]!.text, shown);
+});
