@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
+prs: [230]
 ---
 
 # Tasks of a stack build on each other's branches
