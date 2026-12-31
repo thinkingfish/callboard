@@ -8,7 +8,8 @@ prs: []
 # Attention lists only what asks something of its reader
 
 Callboard task `callboard.254`. Single-PR lifecycle: the branch
-`quiet-alarms` merges it. **This is the plan. No code is written yet.**
+`quiet-alarms` merges it. The plan was reviewed first and converged; all six
+parts are in. I272 was fixed before this work.
 
 ## Goal
 
@@ -45,7 +46,7 @@ Set before the work. Each has a test that fails on the code before its fix.
 ## Evidence
 
 Read in the code at `2751a14`, with the events Callboard recorded for the
-cases in the brief. The failing tests come with each fix.
+cases in the brief.
 
 - **I272, a task parked on purpose: already fixed** by #140 (`f57c328`).
   `parkedItem` returns nothing for one with no news, and
@@ -214,9 +215,52 @@ and the `own-holds` help text change with the behavior they describe. The
 simulator's `stopped-item` invariant must hold unchanged. No change to the
 database schema is expected.
 
+## Results
+
+One commit for each part. Each test failed on the code before its fix.
+
+| Part | Test | Before the fix |
+| --- | --- | --- |
+| I462, nothing owed | `test/speakers.test.ts` | a `[stopped]` item after the answer |
+| I462, the delegate | `test/speakers.test.ts`, `test/launch-waits.test.ts` | the item is the developer's, and counts as a session waiting on them |
+| I466 | `test/cli-lanes.test.ts` | "was refused 14 commands"; `pref list` refused |
+| I478 | `test/cli-park-attention.test.ts` | blocked, idle, and "external", all "5h ago", right after the resume |
+| I423 | `test/speakers.test.ts` | the message holds the session |
+| I387 | `test/engine-refusals.test.ts` | the developer's item, and nothing typed |
+
+**The idle probe (I423).** An idle session writes its record of the message
+9 ms before the prompt hook runs. In mid-turn the record is dated when the
+message was queued, and the queue lines came after the hook. Each message
+runs the hook by itself. The same block pasted by hand is recorded as
+`human`. `docs/agent-harnesses.md` has the shapes.
+
+**I387 stayed small.** A briefing never fails because its session's turn
+ended, only because the session did. So the advisor needed one more reason
+to be busy, a notice that waits. The writer also needed one for a notice it
+is still working on, since it starts its next input as soon as it is idle.
+
+## Decisions
+
+- **One record vouches for one prompt**, by its message ID. Without that, a
+  person who pastes a message the session already got would lose their hold.
+- **Callboard looks for a late record for five minutes.** After that the hold
+  is the developer's to release, as before.
+- **A refusal from a session Callboard does not know still raises the item at
+  once**, a read included. Nobody else would hear of it.
+- **A refused signal with no launch named stays the developer's.** It came
+  from a shell, not from a session that can act on it.
+- **A session still `launching` is told as well.** Codex can send a signal in
+  its first turn, before Callboard has confirmed the launch.
+- **An old test changed its expectation twice**: `[stopped]` under
+  `own-holds` was asserted to be the developer's, and a refused `status` was
+  asserted to count as the second refusal. The developer decided both.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:using-superpowers`: loaded at the session's start.
 - `superpowers:systematic-debugging`: root cause of each case before a fix.
 - `engineering-journal`: this entry.
 - `review-exchange` and `superpowers:receiving-code-review`: the review rounds.
+- `superpowers:test-driven-development`: a failing test before each fix.
+  Taking each guard out again also found a test of I387 that passed without
+  its guard.

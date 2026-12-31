@@ -28,10 +28,11 @@ const STANDING_ROLES = new Set(['advisor', 'writer']);
 
 /**
  * Whether the launch a signal names is its sender's current one. A signal
- * that names none, as from a shell, is nobody's in particular.
+ * that names none, as from a shell, is nobody's in particular. Codex may
+ * send one before Callboard has confirmed its launch, in its first turn.
  */
 const fromCurrent = (db: DB, p: ParticipantRow, launch: unknown): boolean =>
-  launch !== null && launch !== undefined && launch !== '' && q.latestLaunch(db, p.id)?.id === Number(launch) && p.status === 'running';
+  launch !== null && launch !== undefined && launch !== '' && q.latestLaunch(db, p.id)?.id === Number(launch) && ['launching', 'running'].includes(p.status);
 
 /** A refused signal's notice that has not been typed to an advisor or the writer yet: its session stays until it is. */
 export const noticeWaits = (db: DB, p: ParticipantRow): boolean =>

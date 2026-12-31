@@ -10,7 +10,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, q, run } from '../src/store.ts';
-import { reconcileLaunches, tick, type Ctx } from '../src/engine.ts';
+import { ingestSpool, reconcileLaunches, tick, type Ctx } from '../src/engine.ts';
 import { removeEndedScratch, homeTagOf, waitOf } from '../src/gate.ts';
 import { writeSpool } from '../src/spool.ts';
 import { attention } from '../src/view.ts';
@@ -398,6 +398,19 @@ test("an advisor's refused signal is told to its session once its turn ends, and
   hook(w, id, 'Stop');
   tick(w.c);
   assert.equal(items(w).length, 1);
+});
+
+test("a refusal from an advisor's first turn, before its launch is confirmed as with Codex, waits for the session too (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'advisor');
+  run(w.db, "UPDATE participants SET status = 'launching', verified = 0 WHERE id = ?", id);
+  signal('briefing', id, { task: 'demo.1', text: 'No headings at all.' });
+  ingestSpool(w.c);
+  assert.deepEqual(items(w), []);
+  run(w.db, "UPDATE participants SET status = 'running', verified = 1 WHERE id = ?", id);
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.match(w.sent.join(), /Callboard refused the briefing you sent/);
 });
 
 test("an idle advisor with a refusal's notice waiting is not replaced for other work before it reads it (I387)", (t) => {
