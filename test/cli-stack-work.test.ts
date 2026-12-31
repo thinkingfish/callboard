@@ -132,11 +132,13 @@ onTwo('a converged change below holds the push above until its author rebases, a
   assert.equal(s.there('feat/two'), pushed);
 
   const rebased = rebase(s, s.b, next, s.cut);
-  s.b.review('converged');
+  s.e.cb('tick');
   s.e.cb('tick');
   assert.equal(s.there('feat/two'), rebased);
   assert.deepEqual(s.shown(8), ['two.md']);
   assert.match(logOf(s.e, 'demo.2'), new RegExp(`pushed ${rebased.slice(0, 10)} to feat/two on origin, in place of ${pushed!.slice(0, 10)}`));
+  // No reviewer saw it: its own changes are the same, and the round that converged stands.
+  assert.match(logOf(s.e, 'demo.2'), /round 1's convergence carries over from \w+ to \w+, checked by Callboard, not by a reviewer: two\.md/);
   assert.match(logOf(s.e, 'demo.2'), /demo\.2 stands on demo\.1's branch at \w+, as GitHub shows/);
 });
 
@@ -148,7 +150,7 @@ onTwo('a forced push never replaces a commit someone else pushed, nor one that C
   const theirs = s.e.git('commit-tree', '-p', 'feat/two', '-m', 'Theirs', 'feat/two^{tree}');
   s.e.git('push', '-q', s.gh.remote, `${theirs}:refs/heads/feat/two`);
   rebase(s, s.b, next, s.cut);
-  s.b.review('converged');
+  s.e.cb('tick');
   s.e.cb('tick');
   assert.equal(s.there('feat/two'), theirs);
   assert.match(s.e.cb('attention'), new RegExp(`\\[publish\\][\\s\\S]*${theirs.slice(0, 10)}[\\s\\S]*callboard pr retry demo\\.2 --over ${theirs.slice(0, 10)}`));
@@ -175,7 +177,6 @@ onTwo('a stack merges from the bottom: the PR above moves to main, is rebased, a
   // On main, but not rebased yet: a merge now would take the work below in twice.
   assert.equal(s.gh.view(8)['isDraft'], true);
   rebase(s, s.b, squash, s.cut);
-  s.b.review('converged');
   for (let i = 0; i < 3; i++) s.e.cb('tick');
   assert.equal(s.there('feat/two'), s.e.git('rev-parse', 'feat/two'));
   assert.deepEqual(s.shown(8), ['two.md']);

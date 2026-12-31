@@ -2,7 +2,9 @@
 // itself in place of a reviewer: the close of the branch's journal entries
 // once its PR has a number, or, on a docs task, the exact edits of notes the
 // editor left in the converged round
-// (docs/journal/2026-12-29-docs-convergence.md).
+// (docs/journal/2026-12-29-docs-convergence.md), or the rebase of a task of a
+// stack onto what it is to stand on now, its own changes the same
+// (docs/journal/2026-12-30-stacked-work.md).
 // Git gives the facts here, and src/core/carry.ts judges the text. Anything
 // not recognized, and any failure to read it, refuses the commit, which is
 // then reviewed as any other.
@@ -12,8 +14,10 @@ import { closeProblem, type Note, notesProblem, readNotes } from './core/carry.t
 import type { CarryKind, Convergence } from './core/predict.ts';
 import { classify } from './core/textonly.ts';
 import { templateOfTask } from './docs.ts';
-import { changedEntries, entryPrs, isClosed, JOURNAL } from './followup.ts';
+import { changedEntries, entryPrs, isAncestor, isClosed, JOURNAL } from './followup.ts';
+import { tryMerge } from './conflicts.ts';
 import { forkPoint } from './privacy.ts';
+import { cutOf, measuredFrom, moveOf } from './stackwork.ts';
 import { unapproved } from './prwatch.ts';
 import { q, type TaskRow } from './store.ts';
 
@@ -73,12 +77,12 @@ function commitProblem(task: TaskRow, on: Convergence, o: Offered, parents: stri
 
 /** Why a commit is not the close of the branch's journal entries, or null. */
 function journalProblem(db: DB, task: TaskRow, on: Convergence, o: Offered, files: Changed[]): string | null {
-  const { repo, base } = task;
+  const { repo } = task;
   const pr = q.pr(db, task.id);
   if (!pr || pr.state !== 'OPEN') return 'the task has no open PR to close the journal with';
   if (unapproved(db, pr)) return `the title and body of PR #${pr.number} are not approved yet`;
   if (on.carried.some((s) => s.carry?.kind === 'journal')) return `round ${on.round.n}'s convergence already carried over to one journal close`;
-  const forks = [on.commit, o.commit].map((c) => forkPoint(repo, base, c));
+  const forks = [on.commit, o.commit].map((c) => forkPoint(repo, measuredFrom(db, task, c), c));
   const [mine, now] = [on.commit, o.commit].map((c, i) => (forks[i] ? changedEntries(repo, forks[i]!, c) : null));
   if (!mine || !now) return 'git could not say which entries the branch changed';
   for (const f of files) {
@@ -120,6 +124,51 @@ function notesCommitProblem(task: TaskRow, on: Convergence, files: Changed[], no
   return notesProblem(before, after, exact) && `its changes are not exactly notes of round ${on.round.n}, each in all its pairs`;
 }
 
+/** A task's own changes between two commits, as text that is the same when they are: each path's status and modes, with its added and removed lines, or its contents' names where it is not text. */
+function ownChanges(repo: string, from: string, to: string): { paths: string[]; text: string } {
+  const out = raw(repo, 'diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', from, to).toString('latin1').split('\0');
+  const paths: string[] = [];
+  let text = '';
+  for (let i = 0; i + 1 < out.length; i += 2) {
+    const [was, is, before, after, status] = out[i]!.replace(/^:/, '').split(' ');
+    const path = Buffer.from(out[i + 1]!, 'latin1').toString('utf8');
+    paths.push(path);
+    const regular = [was!, is!].every((m) => m === '000000' || m.startsWith('100'));
+    const diff = regular
+      ? raw(repo, '--literal-pathspecs', 'diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', from, to, '--', path).toString('latin1') : '';
+    // After the first hunk's header, every line of the file itself starts with + or -.
+    const hunks = diff.indexOf('\n@@ ');
+    const isText = regular && (hunks >= 0 || !/^Binary files /m.test(diff));
+    text += `${status} ${was} ${is} ${out[i + 1]}\n${isText ? diff.slice(hunks < 0 ? diff.length : hunks).split('\n').filter((l) => /^[-+\\]/.test(l)).join('\n') : `${before} ${after}`}\n`;
+  }
+  return { paths, text };
+}
+
+/** Why a commit is not the converged one rebased, unchanged, onto what its task is to stand on, or its files. */
+function rebased(db: DB, task: TaskRow, on: Convergence, o: Offered): { why: string } | { files: string[] } {
+  const { repo } = task;
+  const short = (c: string) => c.slice(0, 10);
+  if (o.plan) return { why: 'it is a plan' };
+  if (o.note.trim()) return { why: 'its --note asks for one' };
+  if (o.rebaseOf && o.rebaseOf !== on.commit) return { why: `it rebases ${short(o.rebaseOf)}, not ${short(on.commit)}, where the convergence stands` };
+  if (raw(repo, 'rev-parse', '--verify', `refs/heads/${task.branch}^{commit}`).toString('utf8').trim() !== o.commit) return { why: `it is not the tip of ${task.branch}` };
+  const { target } = moveOf(db, task.id)!;
+  const [was, now] = [cutOf(db, task, on.commit), cutOf(db, task, o.commit)];
+  if (now !== target) return { why: `it does not stand on ${short(target)}, which it was to be rebased onto` };
+  if (!was) return { why: 'git could not say where its own commits started before' };
+  const commits = (from: string, to: string) => raw(repo, 'log', '--reverse', '--format=%P%x00', `${from}..${to}`).toString('latin1');
+  if ([commits(was, on.commit), commits(now, o.commit)].some((l) => /[0-9a-f] [0-9a-f]/.test(l))) return { why: 'its commits hold a merge' };
+  const m = tryMerge(repo, now, on.commit, was);
+  if (m.kind === 'conflict') return { why: `the rebase conflicts in ${m.files.join(', ')}` };
+  if (m.kind === 'unknown') return { why: 'git could not say what the rebase alone gives' };
+  if (raw(repo, 'rev-parse', `${o.commit}^{tree}`).toString('utf8').trim() !== m.tree) return { why: 'its files are not what the rebase alone gives' };
+  const [before, after] = [ownChanges(repo, was, on.commit), ownChanges(repo, now, o.commit)];
+  if (before.text !== after.text) return { why: 'its own changes are not the same, since what is below changed the same lines or files' };
+  const messages = (from: string, to: string) => raw(repo, 'log', '--reverse', '--format=%an <%ae>%n%B%x00', `${from}..${to}`).toString('latin1');
+  if (messages(was, on.commit) !== messages(now, o.commit)) return { why: 'its commit messages are not the same' };
+  return { files: after.paths };
+}
+
 /**
  * Whether a commit submitted after a convergence keeps it. `on` is where the
  * convergence stood before the submission: null while the review has not
@@ -130,6 +179,11 @@ export function checkCarry(db: DB, task: TaskRow, on: Convergence | null, o: Off
   if (!on || o.commit === on.commit) return { carry: null, why: 'the review had not converged before it', tell: false };
   let tell = false;
   try {
+    if (moveOf(db, task.id) && (o.rebaseOf || !isAncestor(task.repo, on.commit, o.commit))) {
+      tell = true;
+      const r = rebased(db, task, on, o);
+      return 'why' in r ? { carry: null, why: r.why, tell } : { carry: 'rebase', round: on.round.n, from: on.commit, files: r.files };
+    }
     const files = changes(task.repo, on.commit, o.commit);
     if (!files.length) return { carry: null, why: 'it changes no file', tell };
     const close = files.every((f) => f.path.startsWith(`${JOURNAL}/`));

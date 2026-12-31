@@ -8,13 +8,16 @@ import { exactGit, execFileSync } from './spawn.ts';
 import { all, one, type PrRow, type TaskRow } from './store.ts';
 import { fileNames } from './core/conflicts.ts';
 
-export type MergeTry = { kind: 'clean' } | { kind: 'conflict'; files: string[] } | { kind: 'unknown' };
+export type MergeTry = { kind: 'clean'; tree: string } | { kind: 'conflict'; files: string[] } | { kind: 'unknown' };
 
-/** What merging two commits would do. */
-export function tryMerge(repo: string, ours: string, theirs: string): MergeTry {
+/**
+ * What merging two commits would do. from: the commit to take as their merge
+ * base: then it is what rebasing theirs' commits since that one onto ours gives.
+ */
+export function tryMerge(repo: string, ours: string, theirs: string, from?: string): MergeTry {
   try {
-    execFileSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ours, theirs], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
-    return { kind: 'clean' };
+    const out = execFileSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', ...(from ? [`--merge-base=${from}`] : []), ours, theirs], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+    return { kind: 'clean', tree: out.split('\0')[0]!.trim() };
   } catch (e) {
     // Status 1 is a conflict: the tree git could make, then each file that conflicts. Any other is a failure to try, as of a git older than 2.38.
     const { status, stdout } = e as { status?: number | null; stdout?: string };
