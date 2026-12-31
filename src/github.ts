@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { type DB, now, tx } from './db.ts';
 import { insideTestRoot, nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
+import { crashPoint } from './faults.ts';
 import { execFileSync } from './spawn.ts';
 import { unreachable } from './core/ghwrites.ts';
 import { progress } from './ticklock.ts';
@@ -66,7 +67,7 @@ export function letPending(e: unknown): void {
   if (e instanceof GithubPending) throw e;
 }
 
-export type WriteStep = 'push' | 'draft' | 'open' | 'body' | 'ready' | 'comment' | 'merge' | 'dispatch' | 'cancel';
+export type WriteStep = 'push' | 'draft' | 'open' | 'body' | 'ready' | 'retarget' | 'comment' | 'merge' | 'dispatch' | 'cancel';
 
 export interface CallRow {
   id: number;
@@ -465,6 +466,7 @@ export function startWrite(db: DB, w: { task: string; step: WriteStep; what: str
   const r = record(db, { key: `write|${w.task}`, task_id: w.task, step: w.step, what: w.what, ctx_json: JSON.stringify(w.ctx) });
   for (const [name, body] of Object.entries(w.files ?? {})) writeFileSync(join(dirOf(r.id), name), body);
   start(r, w.command(dirOf(r.id)));
+  crashPoint('after-write-start', w.step);
   awaitCall(r);
 }
 

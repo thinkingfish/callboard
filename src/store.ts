@@ -332,7 +332,7 @@ export interface PrRow {
 export interface PublishRow {
   id: number;
   task_id: string;
-  step: 'push' | 'draft' | 'open' | 'body' | 'ready';
+  step: 'push' | 'draft' | 'open' | 'body' | 'ready' | 'retarget';
   commit_sha: string | null;
   question_id: number | null;
   status: 'done' | 'failed';
@@ -342,6 +342,12 @@ export interface PublishRow {
   retry_at: string | null;
   /** A failed open's or edit's: what it read on GitHub before it wrote (WriteRead), for a retry to compare with. */
   before_json: string | null;
+  /** A push's: the repository (owner/name) and branch it went to, and 1 when git said that it moved the branch there. */
+  repo: string | null;
+  ref: string | null;
+  confirmed: number;
+  /** A failed push's: the commit on GitHub the developer lets Callboard replace. */
+  over_sha: string | null;
 }
 
 export interface PrivateCheckRow {

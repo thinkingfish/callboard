@@ -29,6 +29,7 @@ import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome,
 import { type BaseCommit, RUNS_AT_ONCE, stackedOn, type Tip } from './core/retest.ts';
 import { ciDecides } from './prefs.ts';
 import { ciJobs, isWatched, pollAgain, prInterval, readingDue } from './prwatch.ts';
+import { heldBelow } from './stackwork.ts';
 import { all, one, type PrRow, q, run } from './store.ts';
 
 /** The version of GitHub's API whose answer to a request names the run it started. */
@@ -54,6 +55,7 @@ export interface CiRunRow {
   base: string;
   after_task: string | null;
   after_commit: string | null;
+  after_head: string | null;
   after_tree: string | null;
   asked_by: string;
   asked_at: string;
@@ -93,8 +95,8 @@ const newId = () => `cb-${randomBytes(8).toString('hex')}`;
 const short = (sha: string) => sha.slice(0, 12);
 const byWhom = (r: Pick<CiRunRow, 'asked_by'>) => (r.asked_by === 'developer' ? 'the developer' : r.asked_by === BY_CALLBOARD ? 'Callboard' : r.asked_by);
 /** What a request tests: "<head> merged with main at <base> after demo.2's <commit>". */
-const tests = (r: Pick<CiRunRow, 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit'>) =>
-  `${short(r.head)} merged with ${r.base_ref} at ${short(r.base)}${r.after_commit ? ` after ${r.after_task}'s ${short(r.after_commit)}` : ''}`;
+const tests = (r: Pick<CiRunRow, 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit' | 'after_head'>) =>
+  `${short(r.head)} merged with ${r.base_ref} at ${short(r.base)}${r.after_head ? ` with ${r.after_task}'s ${short(r.after_commit!)} in it` : r.after_commit ? ` after ${r.after_task}'s ${short(r.after_commit)}` : ''}`;
 
 /** The task's PR, if a run can be asked for on it; throws saying why not. */
 function openPr(db: DB, taskId: string): PrRow & { head_ref: string; base_ref: string } {
@@ -117,28 +119,38 @@ export function askRun(db: DB, taskId: string, afterId: string | null, by: strin
   const pr = openPr(db, taskId);
   const first = afterId === null ? null : openPr(db, afterId);
   if (first && first.repo.toLowerCase() !== pr.repo.toLowerCase()) throw new Error(`PR #${first.number} is in ${first.repo}, and PR #${pr.number} in ${pr.repo}`);
-  if (first && first.base_ref !== pr.base_ref) throw new Error(`PR #${first.number} merges into ${first.base_ref}, and PR #${pr.number} into ${pr.base_ref}`);
+  const [task, below] = [q.task(db, taskId)!, afterId === null ? undefined : q.task(db, afterId)];
   const cwd = q.task(db, taskId)!.repo;
+  // Each branch is read once, so the request names the very commits that were checked: a push meanwhile shows as a move at the next poll.
+  const tips = new Map<string, string>();
   const tip = (branch: string) => {
-    const at = githubHead(pr.repo, branch, cwd);
+    const at = tips.get(branch) ?? githubHead(pr.repo, branch, cwd);
     if (!at) throw new Error(`${pr.repo} has no branch ${branch}`);
+    tips.set(branch, at);
     return at;
   };
-  const r = { task_id: taskId, repo: pr.repo, branch: pr.head_ref, head: tip(pr.head_ref), base_ref: pr.base_ref, base: tip(pr.base_ref), after_task: afterId, after_commit: first && tip(first.head_ref), asked_by: by };
-  const under = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE outcome IS NULL AND moot IS NULL AND task_id = ? AND repo = ? AND head = ? AND base = ? AND after_commit IS ?', taskId, r.repo, r.head, r.base, r.after_commit);
+  // A PR that builds on the other holds its commits already, so it is merged alone, with the base of them all.
+  const held = below ? heldBelow(db, task, below, (t) => tip(t.branch)) : null;
+  // What was checked is the tasks' branches, and what runs is the PRs'.
+  if (held) for (const [p, t] of [[pr, task], [first!, below!]] as const) if (p.head_ref !== t.branch) throw new Error(`PR #${p.number} is from ${p.head_ref}, not ${t.id}'s branch ${t.branch}`);
+  if (held && 'rebase' in held) throw new Error(`${pr.head_ref} does not hold ${afterId}'s ${short(tip(first!.head_ref))} yet: ${held.rebase} has to be rebased and pushed first`);
+  if (first && !held && first.base_ref !== pr.base_ref) throw new Error(`PR #${first.number} merges into ${first.base_ref}, and PR #${pr.number} into ${pr.base_ref}`);
+  const baseRef = held ? task.base : pr.base_ref;
+  const r = { task_id: taskId, repo: pr.repo, branch: pr.head_ref, head: tip(pr.head_ref), base_ref: baseRef, base: tip(baseRef), after_task: afterId, after_commit: held ? held.commit : first && tip(first.head_ref), after_head: held && tip(first!.head_ref), asked_by: by };
+  const under = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE outcome IS NULL AND moot IS NULL AND task_id = ? AND repo = ? AND head = ? AND base = ? AND after_commit IS ? AND after_head IS ?', taskId, r.repo, r.head, r.base, r.after_commit, r.after_head);
   if (under) throw new Error(`${taskId}: this run is under way already, asked for at ${under.asked_at}; callboard status shows how it stands`);
   tx(db, () => {
     ask(db, r);
     // The Check line speaks of the head and base as polled.
     pollAgain(db, 'task_id = ?', taskId);
   });
-  return `${taskId}: Callboard asks CI on its next pass to test ${tests(r)}; callboard status shows how it stands on the task's Check line`;
+  return `${taskId}: Callboard asks CI on its next pass to test ${tests(r)}${held?.without.length ? `, and without ${held.without.map(short).join(', ')}, which only Callboard checked` : ''}; callboard status shows how it stands on the task's Check line`;
 }
 
 /** Writes a request for the watcher to send. */
-export function ask(db: DB, r: Pick<CiRunRow, 'task_id' | 'repo' | 'branch' | 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit' | 'asked_by'>, repeatOf: number | null = null): void {
-  run(db, 'INSERT INTO ci_runs (request, repeat_of, task_id, repo, branch, head, base_ref, base, after_task, after_commit, asked_by, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    newId(), repeatOf, r.task_id, r.repo, r.branch, r.head, r.base_ref, r.base, r.after_task, r.after_commit, r.asked_by, now());
+export function ask(db: DB, r: Pick<CiRunRow, 'task_id' | 'repo' | 'branch' | 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit' | 'asked_by'> & { after_head?: string | null }, repeatOf: number | null = null): void {
+  run(db, 'INSERT INTO ci_runs (request, repeat_of, task_id, repo, branch, head, base_ref, base, after_task, after_commit, after_head, asked_by, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    newId(), repeatOf, r.task_id, r.repo, r.branch, r.head, r.base_ref, r.base, r.after_task, r.after_commit, r.after_head ?? null, r.asked_by, now());
 }
 
 /** One pass over the requests that have not ended, the oldest first: settles, sends, matches, reads, and cancels. */
@@ -201,11 +213,12 @@ function mootBy(db: DB, r: CiRunRow): string | null {
   if (pr) {
     if (pr.state !== 'OPEN') return `PR #${pr.number} is ${pr.state?.toLowerCase()}`;
     if (pr.head_oid !== r.head) return `${r.branch} moved`;
-    if (pr.base_oid !== r.base && !mayCount(db, r, pr)) return `${r.base_ref} moved`;
+    // Within a stack it runs on the base of them all, not on the branch the PR goes into.
+    if (r.after_head === null && pr.base_oid !== r.base && !mayCount(db, r, pr)) return `${r.base_ref} moved`;
   }
   const first = r.after_task === null ? null : polled(r.after_task);
   if (first && first.state === 'CLOSED') return `PR #${first.number} is closed`;
-  if (first && first.head_oid !== r.after_commit) return `${first.head_ref} moved`;
+  if (first && first.head_oid !== (r.after_head ?? r.after_commit)) return `${first.head_ref} moved`;
   return null;
 }
 
@@ -248,7 +261,7 @@ function send(c: Ctx, r: CiRunRow): void {
   if (n >= RUNS_AT_ONCE || writeOf(c.db, r.task_id)) return;
   // On file first: a pass that dies before the call starts leaves a request whose answer is lost, which is looked for and made again.
   run(c.db, 'UPDATE ci_runs SET sent_at = ? WHERE id = ?', now(), r.id);
-  const inputs = { base: r.base, ...(r.after_commit ? { after: r.after_commit } : {}), request: r.request };
+  const inputs = { base: r.base, ...(r.after_commit && !r.after_head ? { after: r.after_commit } : {}), request: r.request };
   startWrite(c.db, {
     task: r.task_id, step: 'dispatch', what: `asking CI to test ${tests(r)}`, ctx: { row: r.id },
     command: () => ({ file: 'gh', args: ['api', `repos/${r.repo}/actions/workflows/${ASKED_WORKFLOW_FILE}/dispatches`, '-X', 'POST', '-H', `X-GitHub-Api-Version: ${API_VERSION}`,
@@ -362,7 +375,7 @@ function readRun(c: Ctx, r: CiRunRow): void {
     // What failed, for the prompt to its author.
     return j.result === 'failed' ? { ...j, errors: errorsOf(notes) } : j;
   });
-  const o = askedOutcome(ended, notices, { head: r.head, base: r.base, after: r.after_commit });
+  const o = askedOutcome(ended, notices, { head: r.head, base: r.base, after: r.after_head ? null : r.after_commit });
   finish(c, r, o.outcome, o.outcome === 'cancelled' ? cancelledWhy(r) : o.why, { jobs, tree: o.tree });
 }
 
@@ -378,10 +391,10 @@ export interface AskedFor {
   any: boolean;
 }
 
-/** The requests that say how CI stands on the PR's head and base as polled: those on them, and each stacked one whose first merge is what the base now is. The latest first. */
+/** The requests that say how CI stands on the PR's head and base as polled: those on them, and each stacked one whose first merge is what the base now is. The latest first. One within a stack merged nothing first and is none of them. */
 function speaking(db: DB, pr: PrRow): { rows: CiRunRow[]; matches: Set<number>; stacked: CiRunRow[] } {
   if (!pr.head_oid || !pr.base_oid) return { rows: [], matches: new Set(), stacked: [] };
-  const of = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? ORDER BY id DESC', pr.task_id, pr.repo, pr.head_oid);
+  const of = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND after_head IS NULL ORDER BY id DESC', pr.task_id, pr.repo, pr.head_oid);
   const is = of.some((r) => r.after_commit !== null && r.base !== pr.base_oid) ? tipIs(db, pr.repo, pr.base_oid) : null;
   const matches = new Set(of.filter((r) => r.after_commit !== null && r.base !== pr.base_oid && r.base_ref === pr.base_ref && stackedOn({ base: r.base, tree: r.after_tree, outcome: r.outcome }, is) === 'match').map((r) => r.id));
   return {
@@ -407,11 +420,13 @@ export function askedFor(db: DB, pr: PrRow): AskedFor {
   const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, {
     run: last.run, at: last.sent_at ?? last.asked_at, attempt: last.attempt !== null && last.attempt_at ? { n: last.attempt, at: last.attempt_at } : null,
   });
+  // One within its stack ran on another base than the PR's.
+  const within = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND after_head IS NOT NULL ORDER BY id DESC LIMIT 1', pr.task_id, pr.repo, pr.head_oid);
   // One Callboard asked for itself that came to nothing leaves the lead nothing to do: the ordinary run covers the PR.
   const told = stacked.find((r) => r.asked_by !== BY_CALLBOARD || r.outcome === null || r.outcome === 'passed' || r.outcome === 'failed');
-  const also = [rows[0]?.outcome === 'refused' ? rows[0] : undefined, told];
+  const also = [rows[0]?.outcome === 'refused' ? rows[0] : undefined, told, within];
   const see = (r: CiRunRow) => view(db, r, matches.has(r.id));
-  return { decides: last && !later ? see(last) : null, also: also.filter((r) => r !== undefined).map(see), any: rows.length > 0 || stacked.length > 0 };
+  return { decides: last && !later ? see(last) : null, also: also.filter((r) => r !== undefined).map(see), any: rows.length > 0 || stacked.length > 0 || !!within };
 }
 
 /** The latest request on the PR's head and base that never became a run, where nothing else says how CI stands on them. */
@@ -445,7 +460,7 @@ export function underWay(db: DB, pr: PrRow): AskedRun | null {
 function view(db: DB, r: CiRunRow, matches: boolean): AskedRun {
   return {
     task: r.task_id, run: r.run, outcome: r.outcome, why: r.why, after: r.after_commit, afterTask: r.after_task, afterPr: r.after_task === null ? null : q.pr(db, r.after_task)?.number ?? null,
-    ...(matches ? { matches } : {}), askedAt: r.asked_at, sentAt: r.sent_at, error: r.error,
+    ...(matches ? { matches } : {}), ...(r.after_head ? { within: { baseRef: r.base_ref, base: r.base } } : {}), askedAt: r.asked_at, sentAt: r.sent_at, error: r.error,
     jobs: r.jobs_json ? (JSON.parse(r.jobs_json) as CiJob[]) : [],
   };
 }

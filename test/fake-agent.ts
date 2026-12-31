@@ -425,6 +425,8 @@ function sh(cmd: string, args: string[], input?: string): Promise<string> {
 function sub(s: string, round: number | null, prompt = ''): string {
   return s.replaceAll('{round}', String(round ?? '')).replaceAll('{agent}', agentName).replaceAll('{task}', taskId)
     .replaceAll('{taskn}', taskId.split('.').pop() ?? '')
+    // What a stacked task's author is asked to rebase onto, and the commit its own changes start from.
+    .replaceAll('{onto}', /git rebase (--onto \w+ \w+)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '')
     // The advisor's question an author is asked to answer, and where the advisor drafts its briefing.
     .replaceAll('{aq}', /question (A\d+)/.exec(prompt)?.[1] ?? '')
@@ -508,7 +510,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('resetSoft' in x) {
       await sh('git', ['reset', '-q', '--soft', x.resetSoft]);
     } else if ('rebaseOnto' in x) {
-      await sh('git', ['rebase', '-q', x.rebaseOnto]);
+      await sh('git', ['rebase', '-q', ...sub(x.rebaseOnto, replyRound, prompt).split(' ')]);
       log.push(`$ git rebase ${x.rebaseOnto} → ${await sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('mergeFrom' in x) {
       await sh('git', ['merge', '-q', '--no-ff', '--no-edit', x.mergeFrom]);

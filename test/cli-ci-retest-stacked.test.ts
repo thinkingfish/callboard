@@ -4,7 +4,7 @@
 // GitHub refuses to start runs, and that nothing changes without the setting.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { advance } from './helpers.ts';
+import { advance, clockNow } from './helpers.ts';
 import { type Case, type Home, MIN, asked, checkLine, ciItems, draft, end, mainMoves, mergedTree, on, own, prompts, squash, ticks, runReady, inDb } from './ci-retest-home.ts';
 
 const cases: Case[] = [];
@@ -193,6 +193,32 @@ onReady('with check.full unset, GitHub is asked for nothing more than before, an
   assert.deepEqual(asked(gh), []);
   assert.deepEqual(ciItems(e), []);
   assert.doesNotMatch(checkLine(e, 1), /by itself/);
+});
+
+/** A run of demo.1's within its stack (test/cli-stack-ci.test.ts has one asked for): on main alone, as its branch holds demo.2's commits. */
+function within(h: Home, outcome: 'passed' | null): void {
+  const at = new Date(clockNow(h.e)).toISOString();
+  inDb(h.e, `INSERT INTO ci_runs (request, task_id, repo, branch, head, base_ref, base, after_task, after_commit, after_head, asked_by, asked_at, sent_at, run, outcome, jobs_json, ended_at, due_at)
+    VALUES ('cb-within', 'demo.1', 'acme/demo', 'feat/demo', '${h.heads[1]!}', 'main', '${h.main}', 'demo.2', '${h.heads[2]!}', '${h.heads[2]!}', 'developer', '${at}', '${at}', '900',
+      ${outcome === null ? 'NULL, NULL, NULL' : `'${outcome}', '[]', '${at}'`}, '${new Date(clockNow(h.e) + 60 * MIN).toISOString()}')`);
+}
+
+onReady('a run within a stack that goes on when main moves holds up no ordinary run', (h) => {
+  draft(h, 2, 3);
+  within(h, null);
+  const moved = mainMoves(h);
+  ticks(h.e);
+  assert.deepEqual(asked(h.gh), [on('demo', moved)]);
+  assert.equal(h.gh.calls().filter((c) => /git\/commits\//.test(c)).length, 0, 'what the new commit is matters to no run');
+});
+
+onReady('a run within a stack on the main the PR merges into is told once, and decides nothing', (h) => {
+  draft(h, 2, 3);
+  within(h, 'passed');
+  ticks(h.e);
+  const said = checkLine(h.e, 1);
+  assert.equal(said.match(/run 900/g)?.length, 1, said);
+  assert.match(said, /with PR #2's \w{12} in it .*does not stand in for the check before merging/);
 });
 
 test('where CI runs the full check and the first PR merges, or GitHub refuses a run', (t) => runReady(t, cases));

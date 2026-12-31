@@ -6,6 +6,7 @@
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
+import { stackHold } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { holdingQuestions, releaseHold, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { notReadyReason, readyItem } from './queue.ts';
@@ -757,6 +758,9 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       for (const id of tasks) {
         const s = prediction(id);
         if (!s) return { refuse: `${cmd}: ${id} is not an open task whose thread Callboard can read` };
+        const pr = q.pr(db, id);
+        const below = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(db, q.task(db, id)!) : null;
+        if (below && mine('converged', id)) return { refuse: `${cmd}: ${id} is not done: its PR #${pr!.number} ${below.replace(/^it /, '')}` };
         if (s.p.next === 'converged' && mine('converged', id)) continue;
         // cleanup closes an ended task only while attention lists its sessions as sitting idle.
         if (cmd === 'close' && (s.p.next === 'converged' || s.p.next === 'finished') && mine('cleanup', id)

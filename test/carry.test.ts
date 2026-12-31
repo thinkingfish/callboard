@@ -357,3 +357,96 @@ test('which notes a commit took is read from the bytes: each whole, none overlap
   assert.equal(took({ f: text }, { f: text.replace('<7>', '<7><7>') }, ...many), null);
   assert.ok(took({ f: text }, { f: `${text}!` }, ...many));
 });
+
+/** demo.1 stacked on demo.2's branch `low`, at its first commit, with a commit of its own that the review converged on; below moves with low(). */
+function stacked(t: TestContext): World & { cut: string; low: (change: () => void) => string; rebase: () => string } {
+  const w = world(t);
+  const { db, git, write, repo } = w;
+  git('checkout', '-q', '-b', 'low', 'main');
+  write('run.sh', 'echo\n');
+  write('list.txt', 'a\nb\nc\nd\ne\nf\ng\nh\n');
+  const cut = w.commit();
+  git('checkout', '-q', '-B', 'feat');
+  write('list.txt', 'a\nb\nc\nd\ne\nf\ng\nmine\n');
+  chmodSync(join(repo, 'run.sh'), 0o755);
+  const tip = w.commit();
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('demo.2', 'demo', ?, 'low', 'main', 'L', '2026-12-01T09:00:00.000Z')", repo);
+  const move = (target: string) => run(db, "INSERT INTO stack_moves (task_id, on_task, target, at) VALUES ('demo.1', 'demo.2', ?, '2026-12-01T09:00:00.000Z')", target);
+  move(cut);
+  let to = cut;
+  return {
+    ...w, cut, tip, on: at(tip),
+    low(change) {
+      git('checkout', '-q', 'low');
+      change();
+      to = w.commit();
+      move(to);
+      git('checkout', '-q', 'feat');
+      return to;
+    },
+    rebase() {
+      git('rebase', '-q', '--onto', to, cut);
+      return git('rev-parse', 'HEAD');
+    },
+  };
+}
+
+test('a clean rebase onto the commit asked for, with its own changes the same, keeps the convergence', (t) => {
+  const w = stacked(t);
+  w.low(() => w.write('list.txt', 'A\nb\nc\nd\ne\nf\ng\nh\n'));
+  const c = w.rebase();
+  assert.deepEqual(check(w, c, { rebaseOf: w.tip }), { carry: 'rebase', round: 3, from: w.tip, files: ['list.txt', 'run.sh'] });
+  assert.equal(check(w, c).carry, 'rebase', 'without --rebase-of too');
+});
+
+test('a rebase is reviewed when anything but what it stands on changed', (t) => {
+  const w = stacked(t);
+  const next = w.low(() => w.write('list.txt', 'A\nb\nc\nd\ne\nf\ng\nh\n'));
+  const c = w.rebase();
+  const again = (change: () => void) => {
+    w.git('reset', '-q', '--hard', c);
+    change();
+    return w.git('rev-parse', 'HEAD');
+  };
+  const as = { rebaseOf: w.tip };
+  refused(w, again(() => {
+    w.write('more.txt', 'more\n');
+    w.git('add', '-A');
+    w.git('commit', '-q', '--amend', '--no-edit');
+  }), /its files are not what the rebase alone gives/, as);
+  refused(w, again(() => void w.git('commit', '-q', '--amend', '-m', 'Another message')), /its commit messages are not the same/, as);
+  refused(w, c, /its --note asks for one/, { ...as, note: 'look' });
+  refused(w, c, /it rebases \w+, not \w+, where the convergence stands/, { rebaseOf: next });
+  refused(w, c, /it is a plan/, { ...as, plan: true });
+  // Onto another commit than the one asked for.
+  w.git('reset', '-q', '--hard', c);
+  w.low(() => w.write('other.txt', 'x\n'));
+  refused(w, c, /it does not stand on \w+, which it was to be rebased onto/, as);
+});
+
+test('a rebase with a conflict is reviewed, however it was resolved', (t) => {
+  const w = stacked(t);
+  const to = w.low(() => w.write('list.txt', 'a\nb\nc\nd\ne\nf\ng\ntheirs\n'));
+  assert.throws(() => w.rebase());
+  w.write('list.txt', 'a\nb\nc\nd\ne\nf\ng\nmine\n');
+  w.git('add', '-A');
+  w.git('-c', 'core.editor=true', 'rebase', '--continue');
+  assert.equal(w.git('merge-base', 'HEAD', 'low'), to);
+  refused(w, w.git('rev-parse', 'HEAD'), /conflicts/, { rebaseOf: w.tip });
+});
+
+test("a clean rebase that changes the task's own diff is reviewed: a line, or only a mode, that the task below took over", (t) => {
+  for (const take of ['line', 'mode'] as const) {
+    const w = stacked(t);
+    w.low(() => (take === 'mode' ? chmodSync(join(w.repo, 'run.sh'), 0o755) : w.write('list.txt', 'a\nb\nc\nd\ne\nf\ng\nmine\n')));
+    refused(w, w.rebase(), /its own changes are not the same/, { rebaseOf: w.tip });
+  }
+});
+
+test('a rebase of a task that was never stacked is reviewed', (t) => {
+  const w = stacked(t);
+  w.low(() => w.write('other.txt', 'x\n'));
+  const c = w.rebase();
+  run(w.db, 'DELETE FROM stack_moves');
+  assert.equal(check(w, c, { rebaseOf: w.tip }).carry, null);
+});
