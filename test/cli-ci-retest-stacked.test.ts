@@ -1,0 +1,138 @@
+// Where CI runs the full check, Callboard has CI test the second PR ahead of
+// the first one's merge (src/retest.ts): when that result counts on the new
+// main, and when an ordinary run starts instead. Also what follows when
+// GitHub refuses to start runs, and that nothing changes without the setting.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { advance } from './helpers.ts';
+import { type Case, type Home, MIN, asked, checkLine, ciItems, draft, end, mainMoves, mergedTree, on, own, prompts, squash, ticks, runReady } from './ci-retest-home.ts';
+
+const cases: Case[] = [];
+/** A case that starts with three PRs, #1, #2 and #3, ready to merge in that order (runReady). */
+const onReady = (name: string, fn: (h: Home) => void | Promise<void>) => cases.push({ name, fn });
+
+for (const when of ['before', 'after'] as const) {
+  onReady(`the first PR merges and the stacked run ends ${when} that: its result counts for the second on the new main, with no other run for it`, (h) => {
+    const { e, gh, main, heads } = h;
+    draft(h, 3);
+    ticks(e);
+    assert.deepEqual(asked(gh), [on('two', main, heads[1])]);
+    const tree = mergedTree(h, 1, main);
+    if (when === 'before') { end(h, 0, 'passed', { tree }); ticks(e); }
+    const moved = squash(h, 1, main);
+    ticks(e);
+    if (when === 'after') {
+      assert.equal(gh.calls().filter((c) => /\/cancel /.test(c)).length, 0, 'not cancelled');
+      assert.equal(gh.asked().length, 1, 'and nothing beside it');
+      end(h, 0, 'passed', { tree });
+    }
+    ticks(e, 4);
+    assert.match(checkLine(e, 2), new RegExp(`CI passed on it merged with main at ${moved.slice(0, 12)} \\(run 9501, .*so it stands in for the check before merging if both still hold when you merge: .* must show ${moved}\\.`));
+    assert.equal(gh.asked().length, 1);
+    assert.equal(gh.calls().filter((c) => c.includes(`git/commits/${moved}`)).length, 1, 'main\'s commit is read once');
+    // The next move is another base: the ordinary retest.
+    const next = mainMoves(h, moved, moved + '^{tree}');
+    ticks(e);
+    assert.deepEqual(asked(gh).slice(1), [on('two', next)]);
+  });
+}
+
+onReady('a stacked result that matches and failed goes to the author', (h) => {
+  const { e, main } = h;
+  draft(h, 3);
+  ticks(e);
+  end(h, 0, 'failed', { tree: mergedTree(h, 1, main) });
+  ticks(e);
+  assert.equal(prompts(e, 'demo.2').length, 0, 'a note for the lead until the first merges');
+  assert.match(checkLine(e, 2), /CI failed on it merged with main at [0-9a-f]{12} after PR #1's/);
+  assert.deepEqual(ciItems(e), []);
+  const moved = squash(h, 1, main);
+  ticks(e);
+  assert.equal(prompts(e, 'demo.2').length, 1);
+  assert.match(prompts(e, 'demo.2')[0]!.prompt, new RegExp(`main moved to ${moved}`));
+  assert.equal(h.gh.asked().length, 1);
+});
+
+onReady('a stacked pass does not count when main has another tree, another commit first, or cannot be read: one ordinary run starts', (h) => {
+  const { e, gh, main } = h;
+  draft(h, 3);
+  ticks(e);
+  end(h, 0, 'passed', { tree: 'e'.repeat(40) });
+  ticks(e);
+  gh.failCommit('gh: Server Error (HTTP 502)');
+  const moved = squash(h, 1, main);
+  ticks(e, 1);
+  assert.equal(gh.asked().length, 1, 'it waits for what main is');
+  assert.doesNotMatch(checkLine(e, 2), /so it stands in/);
+  for (let i = 0; i < 4; i++) { advance(e, 3 * MIN); e.cb('tick'); }
+  assert.deepEqual(asked(gh).slice(1), [on('two', moved)], 'after three reads that failed');
+  assert.equal(gh.calls().filter((c) => c.includes('git/commits/')).length, 3);
+  gh.failCommit(null);
+  const next = mainMoves(h, moved, `${moved}^{tree}`);
+  ticks(e, 4);
+  assert.deepEqual(asked(gh).slice(2), [on('two', next)], 'its parent is not the base tested');
+  assert.doesNotMatch(checkLine(e, 2), /so it stands in/);
+});
+
+onReady('a PR whose test on this main failed no longer holds the first place', (h) => {
+  const { e, gh, heads } = h;
+  const moved = mainMoves(h);
+  ticks(e);
+  end(h, 0, 'failed');
+  end(h, 1);
+  ticks(e);
+  assert.deepEqual(asked(gh).slice(2), [on('two', moved), on('three', moved, heads[2])]);
+});
+
+onReady('GitHub refuses two requests: one item for the repository and no more requests; a run on demand for one leaves the other an item of its own', (h) => {
+  const { e, gh } = h;
+  gh.failDispatch("gh: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)");
+  draft(h, 3);
+  ticks(e, 1); // The stacked run is refused too.
+  mainMoves(h);
+  const calls = () => gh.calls().filter((c) => /\/dispatches /.test(c)).length;
+  for (let i = 0; i < 6; i++) { e.cb('tick'); advance(e, 3 * MIN); }
+  const n = calls();
+  for (let i = 0; i < 6; i++) { mainMoves(h); e.cb('tick'); advance(e, 3 * MIN); }
+  assert.equal(calls(), n, 'none by itself, whatever main does');
+  assert.equal(ciItems(e).length, 1);
+  assert.match(ciItems(e)[0]!, /GitHub refused to start a run of CI in acme\/demo[\s\S]*HTTP 422[\s\S]*PR #1, PR #2[\s\S]*callboard ci run demo\.1/);
+  gh.failDispatch(null);
+  e.cb('ci', 'run', 'demo.1');
+  ticks(e, 4);
+  assert.ok(asked(gh).length >= 2, 'it starts them again');
+});
+
+onReady('a request refused beside one that started keeps an item of its own until it has a result', (h) => {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  gh.failDispatch('gh: API rate limit exceeded (HTTP 403)');
+  mainMoves(h);
+  ticks(e);
+  gh.failDispatch(null);
+  gh.set(2, { isDraft: false });
+  own(h, 2, { base: h.main });
+  e.cb('ci', 'run', 'demo.2');
+  ticks(e, 4);
+  const items = ciItems(e);
+  assert.equal(items.length, 1);
+  assert.match(items[0]!, /GitHub refused to start the run of CI on PR #1[\s\S]*HTTP 403[\s\S]*callboard ci run demo\.1/);
+  assert.equal(asked(gh).filter((x) => x.startsWith('demo ')).length, 0, 'and is not asked for again by itself');
+  e.cb('ci', 'run', 'demo.1');
+  ticks(e, 2);
+  assert.deepEqual(ciItems(e), []);
+});
+
+onReady('with check.full unset, GitHub is asked for nothing more than before, and nothing is said', (h) => {
+  const { e, gh } = h;
+  e.cb('pref', 'unset', '--repo', e.repo, 'check.full');
+  mainMoves(h);
+  const n = gh.calls().length;
+  ticks(e);
+  assert.deepEqual(gh.calls().slice(n).filter((c) => !/^pr view |git\/ref\/heads\/main|^api user/.test(c)), []);
+  assert.deepEqual(asked(gh), []);
+  assert.deepEqual(ciItems(e), []);
+  assert.doesNotMatch(checkLine(e, 1), /by itself/);
+});
+
+test('where CI runs the full check and the first PR merges, or GitHub refuses a run', (t) => runReady(t, cases));

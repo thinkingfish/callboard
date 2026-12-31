@@ -432,7 +432,7 @@ CREATE TABLE IF NOT EXISTS ci_runs (
   after_task   TEXT,                  -- a stacked run: the task whose PR's head goes into the base first
   after_commit TEXT,
   after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
-  asked_by     TEXT NOT NULL,         -- developer, or the delegate
+  asked_by     TEXT NOT NULL,         -- developer, the delegate, or callboard for one a pass asked for by itself
   asked_at     TEXT NOT NULL,
   sent_at      TEXT,
   run          TEXT,                  -- the Actions run
@@ -448,6 +448,18 @@ CREATE TABLE IF NOT EXISTS ci_runs (
   due_at       TEXT,                  -- no read before this
   error        TEXT,                  -- the last failure to read it, until a read succeeds
   error_at     TEXT                   -- when reads began to fail
+);
+
+-- What the tip of a base branch on GitHub is, read once for each tip that a
+-- stacked run may have tested ahead (src/cirun.ts, readTip).
+CREATE TABLE IF NOT EXISTS base_commits (
+  repo         TEXT NOT NULL,     -- owner/name on GitHub, lowercased
+  commit_sha   TEXT NOT NULL,
+  parents_json TEXT,              -- its parents' ids; NULL: not read
+  tree         TEXT,
+  tries        INTEGER NOT NULL DEFAULT 0,  -- reads that failed
+  due_at       TEXT,              -- no read before this
+  PRIMARY KEY (repo, commit_sha)
 );
 
 -- Each PR Callboard opened as a draft before the developer approved its title

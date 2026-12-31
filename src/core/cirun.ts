@@ -111,6 +111,7 @@ export function askedOutcome(ended: EndedRun, notices: Map<string, AskedNotice |
   const as = (outcome: AskedOutcome, why: string | null, tree: string | null = null) => ({ outcome, why, tree });
   const { jobs, conclusion } = ended;
   const named = (j: ActionsJob) => notices.get(j.id) ?? null;
+  const trees = new Set(jobs.map((j) => named(j)?.tree ?? null));
   const other = jobs.find((j) => {
     const n = named(j);
     return n && (n.head !== asked.head || n.base !== asked.base || n.after !== asked.after);
@@ -118,7 +119,8 @@ export function askedOutcome(ended: EndedRun, notices: Map<string, AskedNotice |
   if (other) return as('unreadable', `checked other commits than those asked for (${other.name})`);
   if (conclusion === 'cancelled') return as('cancelled', 'was cancelled');
   if (ended.ambiguous !== undefined) return as('unreadable', `was run again in part, and which of its jobs named ${ended.ambiguous} count is unclear`);
-  if (jobs.some((j) => j.result === 'failed')) return as('failed', null);
+  // A stacked run's failure counts on the base's new tip as its pass does, once every job names the tree.
+  if (jobs.some((j) => j.result === 'failed')) return as('failed', null, trees.size === 1 ? [...trees][0]! : null);
   if (conclusion !== 'success') return as('unreadable', conclusion === 'failure' ? 'ended in failure, but no failed job of it is named' : `ended ${conclusion}`);
   const not = jobs.find((j) => j.result !== 'passed');
   if (not) return as('unreadable', `ended in success, but ${not.name} ended ${not.result}`);
@@ -126,7 +128,6 @@ export function askedOutcome(ended: EndedRun, notices: Map<string, AskedNotice |
   if (silent) return as('unreadable', `passed, but ${silent.name} names no commits it checked`);
   const parts = partsProblem(jobs);
   if (parts) return as('unreadable', `passed, but ${parts}`);
-  const trees = new Set(jobs.map((j) => named(j)!.tree));
   if (trees.size !== 1) return as('unreadable', 'passed, but its jobs name different trees');
   return as('passed', null, [...trees][0]!);
 }
@@ -156,8 +157,11 @@ export interface AskedRun {
   outcome: AskedOutcome | null;
   why: string | null;
   after: string | null;
-  /** The task whose PR's head `after` was. */
+  /** The task whose PR's head `after` was, and that PR's number. */
   afterTask: string | null;
+  afterPr: number | null;
+  /** A stacked run whose first merge is what the base's tip now is (stackedOn): its result is one on that tip. */
+  matches?: boolean;
   askedAt: string;
   sentAt: string | null;
   /** gh's error while the run could not be read as last tried. */
@@ -165,14 +169,15 @@ export interface AskedRun {
   jobs: ActionsJob[];
 }
 
-/** What the Check line says of a request: only a pass that is not stacked stands in for the check before merging. */
+/** What the Check line says of a request: only a pass that is not stacked, or whose first merge is what the base now is, stands in for the check before merging. */
 export function askedSentence(r: AskedRun, t: CiTarget): string {
-  const on = `it merged with ${t.baseRef} at ${t.base.slice(0, 12)}${r.after ? ` after ${r.afterTask}'s ${r.after.slice(0, 12)}` : ''}`;
+  const after = r.after ? ` after ${r.afterPr === null ? 'another PR' : `PR #${r.afterPr}`}'s ${r.after.slice(0, 12)}` : '';
+  const on = `it merged with ${t.baseRef} at ${t.base.slice(0, 12)}${r.after && !r.matches ? after : ''}`;
   const asked = `asked for at ${r.askedAt}`;
-  const what = r.run === null ? '' : ` (run ${r.run}, ${asked}${r.jobs.length ? `: ${eachJob(r.jobs)}` : ''})`;
+  const what = r.run === null ? '' : ` (run ${r.run}, ${asked}${r.matches ? `, which tested it${after} before that merged` : ''}${r.jobs.length ? `: ${eachJob(r.jobs)}` : ''})`;
   switch (r.outcome) {
     case 'passed':
-      return r.after ? `CI passed on ${on}${what}, which does not stand in for the check before merging.` : `CI passed on ${on}${what}, ${standsInIf(t)}`;
+      return r.after && !r.matches ? `CI passed on ${on}${what}, which does not stand in for the check before merging.` : `CI passed on ${on}${what}, ${standsInIf(t)}`;
     case 'failed':
       return `CI failed on ${on}${what}; gh run view ${r.run} --repo ${t.repo} --log-failed shows why.`;
     case 'refused':

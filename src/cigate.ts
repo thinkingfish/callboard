@@ -5,13 +5,15 @@ import { type CiTasks, commonGitDir, readCiTasks, standingOf, writeCiTasks } fro
 import { nowMs } from './clock.ts';
 import { getSetting, setSetting, type DB } from './db.ts';
 import { chainForTask, ciDecides } from './prefs.ts';
-import { type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
+import { type CiJob, type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
 import { duration } from './core/check.ts';
-import { askedFor } from './cirun.ts';
+import { askedFor, askedPass, refusal, underWay, unmade } from './cirun.ts';
+import type { AskedRun } from './core/cirun.ts';
 import { hasCommits, isAncestor } from './followup.ts';
 import type { Convergence } from './core/predict.ts';
 import { factsOf } from './policy.ts';
-import { ciJobs, ciPassed, failingChecks } from './prwatch.ts';
+import { ciJobs, ciPassed, failingChecks, unapproved } from './prwatch.ts';
+import { deferring } from './park.ts';
 import { approvedBody, mayDraft, publishProblem } from './publish.ts';
 import { placeOf } from './repository.ts';
 import { needView, standingWith } from './scope.ts';
@@ -20,10 +22,29 @@ import { all, one, q, type PrRow, type TaskRow } from './store.ts';
 /** The git directories a pass last listed tasks in, so a list no task needs any more is taken away. */
 const LISTED = 'ci_tasks_listed';
 
-/** Where CI runs the task's full check, the commit it last passed on in full, which a journal's close builds on; else null. */
+/**
+ * Where CI runs the task's full check, the commit it last passed on in full,
+ * which a journal's close builds on; else null. A pass of a run asked for
+ * counts as one of the PR's own: of two, that on the base as polled, else the
+ * later run's.
+ */
 export function ciPassFor(db: DB, task: TaskRow): CiPass | null {
   const pr = q.pr(db, task.id);
-  return pr && ciDecides(db, task) ? ciPassed(pr) : null;
+  if (!pr || !ciDecides(db, task)) return null;
+  const [own, asked] = [ciPassed(pr), askedPass(db, pr)];
+  if (!own || !asked) return own ?? asked;
+  const current = [own, asked].filter((p) => p.base === pr.base_oid);
+  return current.length === 1 ? current[0]! : Number(asked.run) > Number(own.run) ? asked : own;
+}
+
+/** Whether runs asked for speak for CI to the task's author and to attention: where CI runs the full check, once the PR carries the text the developer approved. Before that the PR's own run alone does (ciHold). */
+export function appliesAsked(db: DB, task: TaskRow, pr: PrRow): boolean {
+  return ciDecides(db, task) && !unapproved(db, pr) && approvedBody(db, task.id) !== undefined;
+}
+
+/** Whether Callboard prompts the task's author and has CI test its PR again by itself: delivery is on. */
+export function delivers(db: DB, task: TaskRow): boolean {
+  return q.initiative(db, task.initiative_id)?.delivery === 1;
 }
 
 /**
@@ -74,6 +95,7 @@ export function ciHold(db: DB, task: TaskRow, on: Convergence): CiHold | null {
   if (approved ? !onIt : !mayDraft(db, task, on.round.n)) return null;
   const verdict: CiVerdict = pr && onIt ? ciVerdict(ciJobs(pr), on.commit) : { kind: 'none' };
   if (verdict.kind === 'passed') return null;
+  if (approved && askedFor(db, pr!).decides?.outcome === 'passed') return null;
   if (approved && mergesItself(db, task)) {
     // Nobody but CI, or a full check on the current base, lets that merge go (mergeLacks), whatever a lead could go by.
     if (!mergeLacks(db, task, pr!)) return null;
@@ -99,23 +121,41 @@ export interface FailedCheck {
   errors?: string[];
 }
 
+/** What the prompt about failed checks tells: which failed, and, for a run on a base that moved since the author's push, that base. */
+export interface FailedChecks {
+  key: string;
+  failing: FailedCheck[];
+  base?: { ref: string; commit: string };
+}
+
 /**
  * The failed checks of a PR's head its author is to be told of, and the key
  * they are told under, once each: null when there are none. Where CI runs
  * the full check its verdict decides, not the PR's own list, which can lack
  * a failed job; its failure is told once its run is over, and again when it
- * is run again and fails again. Another workflow's failure is told as it is
- * anywhere else.
+ * is run again and fails again. A failure of a run asked for on the PR's
+ * base as polled is told once for each head and base, unless the PR
+ * conflicts with that base, which its own prompt tells; a pass there
+ * outweighs what the PR's own run said. Another workflow's failure is told as
+ * it is anywhere else.
  */
-export function failedChecks(db: DB, task: TaskRow, pr: PrRow): { key: string; failing: FailedCheck[] } | null {
+export function failedChecks(db: DB, task: TaskRow, pr: PrRow): FailedChecks | null {
   const listed = pr.checks === 'failing' ? failingChecks(pr) : [];
   const key = `checks:${pr.head_oid}`;
   if (!ciDecides(db, task)) return listed.length ? { key, failing: listed } : null;
   const jobs = ciJobs(pr);
   const runs = new Set(jobs.map((j) => j.run));
   const others = listed.filter((f) => !f.run || !runs.has(f.run));
+  const asked = appliesAsked(db, task, pr) ? askedFor(db, pr).decides : null;
+  if (asked?.outcome === 'failed') {
+    // Until GitHub says the PR merges cleanly, the failure may be the conflict's.
+    if (pr.mergeable === 'MERGEABLE') {
+      const failed = asked.jobs.filter((j) => j.result === 'failed').map((j: CiJob) => ({ name: j.name, run: j.run, errors: j.errors ?? [] }));
+      return { key: `${key}:${pr.base_oid}`, failing: [...failed, ...others], base: { ref: pr.base_ref!, commit: pr.base_oid! } };
+    }
+  }
   const v = ciVerdict(jobs, pr.head_oid!);
-  if (v.kind === 'failed') return { key: `${key}:${Math.max(...jobs.filter((j) => j.result === 'failed').map((j) => Number(j.id)))}`, failing: [...v.failed, ...others] };
+  if (v.kind === 'failed' && asked?.outcome !== 'passed') return { key: `${key}:${Math.max(...jobs.filter((j) => j.result === 'failed').map((j) => Number(j.id)))}`, failing: [...v.failed, ...others] };
   return others.length ? { key, failing: others } : null;
 }
 
@@ -131,6 +171,55 @@ function onGithubSince(db: DB, task: TaskRow, on: Convergence): string {
   return at ?? one<{ seen_at: string }>(db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, on.round.n)?.seen_at ?? on.round.written;
 }
 
+/** Whether a run under way since then has gone on for long enough to say so, and its usual time, where known. */
+function overlong(db: DB, task: TaskRow, began: string): { usual: number | null } | null {
+  const ms = nowMs() - Date.parse(began);
+  if (ms < RUN_MS) return null;
+  const client = chainForTask(db, task).client!;
+  const usual = factsOf(db, client, placeOf(db, client, task.repo).scope).ci?.ms ?? null;
+  return ms < 3 * (usual ?? 0) ? null : { usual };
+}
+
+const hasRun = (began: string, usual: number | null) => `has run for ${duration(nowMs() - Date.parse(began))}${usual === null ? '' : `, where it usually takes ${duration(usual)}`}`;
+
+/**
+ * What the developer must see to about the runs asked for on an approved PR
+ * whose head is the converged commit, for attention's [ci] item: one that
+ * ended with neither a pass nor a failure, that GitHub refused, or that goes
+ * on far too long. undefined where none was asked for on its base as polled,
+ * and what the PR's own run says stands. A refusal is told once for the
+ * repository while Callboard asks for nothing there (refusedItem in
+ * src/retest.ts), and a failure goes to the author.
+ */
+function askedTrouble(db: DB, task: TaskRow, on: Convergence, pr: PrRow): Trouble | null | undefined {
+  if (pr.state !== 'OPEN' || pr.head_oid !== on.commit || !appliesAsked(db, task, pr)) return undefined;
+  const { decides } = askedFor(db, pr);
+  const long = underWay(db, pr);
+  const over = long && overlong(db, task, long.sentAt!);
+  const at = `PR #${pr.number} merged with ${pr.base_ref} at ${pr.base_oid?.slice(0, 12)}`;
+  const again = `ask again: callboard ci run ${task.id}`;
+  const item = (r: AskedRun, state: string, since: string, text: string, action: string): Trouble => ({ key: `ci:${task.id}:${on.commit.slice(0, 10)}:asked:${r.run ?? r.askedAt}:${state}`, at: since, text: `${text}; the merge waits for it.`, action });
+  const look = (run: string) => `look at it: gh run view ${run} --repo ${pr.repo}, then `;
+  if (long && over) return item(long, 'running', long.sentAt!, `CI's run ${long.run}, asked for on ${at}, ${hasRun(long.sentAt!, over.usual)}`, `${look(long.run!)}cancel it there (gh run cancel ${long.run} --repo ${pr.repo}) and ${again}`);
+  const r = decides ?? unmade(db, pr);
+  if (!r) return undefined;
+  // What lets the merge go anyway: the PR's own later run, or a full check here on this base.
+  if (r.outcome === null || r.outcome === 'passed' || !mergeLacks(db, task, pr)) return null;
+  // Its author's to fix first, whatever the run said.
+  if (pr.mergeable === 'CONFLICTING') {
+    return delivers(db, task) ? null : item(r, 'conflict', r.askedAt, `PR #${pr.number} conflicts with ${pr.base_ref}, which its run of CI there ${r.outcome === 'failed' ? 'failed on' : 'cannot get past'}. Delivery is off for ${task.initiative_id}, so Callboard does not prompt the author to fix it`, `turn it on: callboard delivery on ${task.initiative_id}`);
+  }
+  if (r.outcome === 'failed') {
+    if (delivers(db, task)) return null;
+    return item(r, 'failed', r.askedAt, `CI's run ${r.run} failed on ${at}. Delivery is off for ${task.initiative_id}, so Callboard does not prompt the author to fix it`, `turn it on: callboard delivery on ${task.initiative_id}; or, once it is fixed, ${again}`);
+  }
+  if (r.outcome === 'refused') return refusal(db, pr.repo) ? null : item(r, 'refused', r.askedAt, `GitHub refused to start the run of CI on ${at}: ${r.why?.replace(/\.$/, '')}`, again);
+  return item(r, r.outcome, r.askedAt, `The run of CI asked for on ${at}${r.run ? ` (run ${r.run})` : ''} ${r.why}`, `${r.run ? look(r.run) : ''}${again}`);
+}
+
+/** An item of attention's, without its kind. */
+type Trouble = { key: string; at: string; text: string; action: string };
+
 /**
  * What the developer must see to while a converged commit waits on CI, for
  * attention's [ci] item: CI did not start, runs far longer than usual, ended
@@ -139,7 +228,10 @@ function onGithubSince(db: DB, task: TaskRow, on: Convergence): string {
  * goes to the author (with delivery off no prompt does, so it is told here),
  * and a push or draft that failed is a [publish] item.
  */
-export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string; at: string; text: string; action: string } | null {
+export function ciTrouble(db: DB, task: TaskRow, on: Convergence): Trouble | null {
+  const polled = q.pr(db, task.id);
+  const asked = polled && askedTrouble(db, task, on, polled);
+  if (asked !== undefined) return asked;
   const hold = ciHold(db, task, on);
   if (!hold || publishProblem(db, task)) return null;
   const { verdict: v, pr } = hold;
@@ -177,11 +269,8 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
   const look = `look at it: gh run view ${v.run} --repo ${pr!.repo}, then run it again (gh run rerun ${v.run} --repo ${pr!.repo}) or fix what stopped it`;
   if (v.kind === 'unclear') return item(`unclear:${v.run}`, since, `CI's ${v.why}, on ${what}`, look);
   const began = v.startedAt ?? since;
-  if (for_(began) < RUN_MS) return null;
-  const client = chainForTask(db, task).client!;
-  const usual = factsOf(db, client, placeOf(db, client, task.repo).scope).ci?.ms ?? null;
-  if (for_(began) < 3 * (usual ?? 0)) return null;
-  return item(`running:${v.run}`, began, `CI's run ${v.run} on ${what}, has run for ${duration(for_(began))}${usual === null ? '' : `, where it usually takes ${duration(usual)}`}`, look);
+  const over = overlong(db, task, began);
+  return over && item(`running:${v.run}`, began, `CI's run ${v.run} on ${what}, ${hasRun(began, over.usual)}`, look);
 }
 
 /**
@@ -190,9 +279,11 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): { key: string
  * head merged with its base as polled, or a full check of a head that
  * contains that base is recorded here. A run asked for (callboard ci run)
  * speaks for CI when it is the latest on that head and base. That only a journal changed since a
- * pass spares a lead the wait, never this. moved: CI passed on the head, but
- * on another base, or the latest run asked for did not pass, so nothing
- * more is coming and the developer decides.
+ * pass spares a lead the wait, never this. moved: nothing more is coming, so
+ * the developer decides: CI passed on the head, but on another base, or the
+ * latest run asked for came to nothing, and Callboard asks for no other by
+ * itself, since delivery is off, the task is parked, or GitHub refused one. Else a retest is
+ * coming (src/retest.ts), or the author or attention's [ci] item has it.
  */
 export function mergeLacks(db: DB, task: TaskRow, pr: PrRow): { why: string; moved: boolean; fix?: string } | null {
   if (!ciDecides(db, task)) return null;
@@ -202,15 +293,19 @@ export function mergeLacks(db: DB, task: TaskRow, pr: PrRow): { why: string; mov
   if (asked ? asked.outcome === 'passed' : v.kind === 'passed' && v.pass.base === pr.base_oid) return null;
   if (pr.base_oid && standingOf(task.repo, head).kind === 'passed' && isAncestor(task.repo, pr.base_oid, head)) return null;
   if (asked?.outcome === null) return { why: `the run of CI asked for on PR #${pr.number} at ${asked.askedAt} has not ended`, moved: false };
-  if (asked) {
+  const auto = delivers(db, task) && !deferring(task) && !refusal(db, pr.repo);
+  const none = asked ? null : unmade(db, pr);
+  const said = asked ?? none;
+  if (said) {
+    const why = said.outcome === 'refused' ? `GitHub refused to start the run of CI on PR #${pr.number}: ${said.why}` : `the run of CI asked for on PR #${pr.number} at ${said.askedAt} ${said.outcome === 'failed' ? 'failed' : said.why}`;
     return {
-      why: `the run of CI asked for on PR #${pr.number} at ${asked.askedAt} ${asked.outcome === 'failed' ? 'failed' : asked.why}`, moved: true,
-      fix: `${asked.run ? `see gh run view ${asked.run} --repo ${pr.repo}, then ` : ''}ask again: callboard ci run ${task.id}; or have the author fix it and submit, which CI then runs on`,
+      why, moved: !auto || said.outcome === 'refused',
+      fix: `${said.run ? `see gh run view ${said.run} --repo ${pr.repo}, then ` : ''}ask again: callboard ci run ${task.id}; or have the author fix it and submit, which CI then runs on`,
     };
   }
   if (v.kind !== 'passed') return { why: `CI, which runs the full check here, has not passed on PR #${pr.number}'s head`, moved: false };
   return {
-    why: `CI passed on PR #${pr.number} merged with ${pr.base_ref} at ${v.pass.base.slice(0, 12)}, and ${pr.base_ref} is at ${pr.base_oid?.slice(0, 12) ?? 'an unknown commit'} now`, moved: true,
+    why: `CI passed on PR #${pr.number} merged with ${pr.base_ref} at ${v.pass.base.slice(0, 12)}, and ${pr.base_ref} is at ${pr.base_oid?.slice(0, 12) ?? 'an unknown commit'} now${auto ? ', which Callboard has CI test by itself' : ''}`, moved: !auto,
     fix: `check it on ${pr.base_ref} as it is now: callboard ci run ${task.id}, where the workflow takes it; or merge ${pr.base_ref} into ${task.branch} and have the author submit it, which CI then runs on; or run callboard check --task ${task.id} on that merge and merge the PR yourself: gh pr merge ${pr.url} --squash --match-head-commit ${head}`,
   };
 }
