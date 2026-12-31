@@ -6717,7 +6717,7 @@ const stackAnswer = (o: Record<string, unknown> = {}) => ({
   },
 });
 const stacked = (o: { answer?: unknown; changed?: boolean; version?: number | null } = {}): Page => {
-  const p = loadPage({ fetch: (url) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/stack') ? o.answer ?? stackAnswer() : { ok: false }) }) });
+  const p = loadPage({ fetch: (url) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/stack') ? (typeof o.answer === 'function' ? o.answer() : o.answer ?? stackAnswer()) : { ok: false }) }) });
   const tasks = [{ ...taskView('demo.1'), stack: { id: 'O1', place: `In the stack, 1 of 2: adds "queue"; later "branch" (not started). Overview${o.changed ? ', changed since you read it' : ''}: s`, version: o.version === undefined ? 2 : o.version, changed: !!o.changed } }, taskView('demo.3')];
   p.run(`B = ${JSON.stringify({ ...QBOARD, tasks })}; runCommand(':attention'); S.focus = 1; render();`);
   return p;
@@ -6826,6 +6826,44 @@ test("the briefing pane says the task's place in its stack, with a briefing or w
   assert.match(stackEl(p).text, /Work starts early\./);
   p.run("closeDialog(); runCommand(':briefing demo.3');");
   assert.doesNotMatch(dialog(p).text, /In the stack/);
+});
+
+/** The board as it is after a pass: demo.1's stack note changed in these fields. */
+const passed = (p: Page, o: Record<string, unknown>) => p.run(`Object.assign(B.tasks[0].stack, ${JSON.stringify(o)}); DLG.refreshAdvice();`);
+
+test('shown again after a merge, the overview has the order as it stands, and still what changed since you read it', async () => {
+  const changed = { since: 1, whys: ['demo.2 dropped its own queue.'], changes: [], svg: null, drawn: false };
+  let served = stackAnswer({ changed });
+  const p = stacked({ changed: true, answer: () => served });
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  keydown(p, 's', dialog(p).children[0]!);
+  // Read by now, so the console no longer says what changed.
+  served = stackAnswer({ order: ['main', '└─ demo.1  queue   merged, PR #7   ← this PR'], changed: null });
+  passed(p, { state: 'merged' });
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /merged, PR #7/);
+  assert.doesNotMatch(stackEl(p).text, /PR #7 open/);
+  assert.match(stackEl(p).text, /demo\.2 dropped its own queue\./);
+  assert.equal(p.sent.filter((x) => x.cmd === 'stack').length, 1, 'one read of one version');
+});
+
+test('another overview that took the place of the one shown is read, and asked about, though its version is the same', async () => {
+  let served = stackAnswer();
+  const p = stacked({ answer: () => served });
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  type(areas(p)[0]!, 'why two?');
+  served = stackAnswer({ id: 'O2', text: '## What it is for\n\nBoth stacks are one.\n' });
+  passed(p, { id: 'O2' });
+  await settle();
+  assert.match(stackEl(p).text, /Both stacks are one\./);
+  assert.doesNotMatch(stackEl(p).text, /Work starts early/);
+  assert.deepEqual(p.sent.filter((x) => x.cmd === 'stack').map((x) => x.args), [['read', 'demo.1', '2'], ['read', 'demo.1', '2']]);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O2');
+  assert.equal(areas(p)[0]!.value, 'why two?', 'what you were writing is kept');
 });
 
 test('a task in no stack has no line, no button, and no key for one in its question', () => {

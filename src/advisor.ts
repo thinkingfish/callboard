@@ -1148,9 +1148,14 @@ function place(c: Ctx, client: string, u: Unit): void {
   // The check of an overview after a briefing is for the session that read the change, and for no other.
   if (u.kind === 'overview' && u.o.why === 'briefing' && target?.id !== latestBriefing(db, u.task)?.advisor) return takeBack(db, u.o, 'the session that read the change is gone', false);
   if (target) {
-    if (u.kind !== 'overview' && (u.kind === 'briefing' || staleCase(c, target, task)) && givesWay(c, target)) {
-      giveWay(c, target, u);
-      return startFresh(c, client, slotOf(client, target), u, task);
+    const given = u.kind === 'overview' ? [] : givenOverviews(db, 'advisor', target.id);
+    if (given.length) {
+      // Told of the overview, its session works on it and would take this up only after: a fresh one starts at once.
+      // Not told yet, it keeps its case, and the overview goes behind this, whatever else the session has to do first.
+      const told = given.some((o) => !one(db, "SELECT 1 FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status = 'pending'", `overview:O${o.id}`));
+      const alone = givesWay(c, target);
+      if (alone || !told) giveWay(c, target, u);
+      if (alone && (told || u.kind === 'briefing')) return startFresh(c, client, slotOf(client, target), u, task);
     }
     if (u.kind === 'consult' || (u.kind === 'check' && u.k.second) || (u.kind === 'overview' && u.o.why !== 'briefing')) {
       const why = staleCase(c, target, task) && (writing(db, target) ?? (waitOf(db, target.id) ? null : busyReason(c, target) ?? (deliverable(c, target).ok ? null : deliverable(c, target).why)));

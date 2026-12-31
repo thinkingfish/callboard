@@ -16,9 +16,9 @@ const WRITE = {
 };
 const KEEP = { match: 'Check the overview O\\d+ of the stack', do: [{ cb: ['stack', 'same', '--from', '{reading}'] }] };
 
-function plannedStack(e: Env, standby: '0' | '1'): void {
+function plannedStack(e: Env, standby: '0' | '1', rules: unknown[] = [WRITE, KEEP]): void {
   const prof = e.profile('acme');
-  writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify([WRITE, KEEP]));
+  writeFileSync(join(prof, 'advisor.script.json'), JSON.stringify(rules));
   basicInitiative(e, { profileDir: prof });
   e.cb('pref', 'set', '--workspace', 'acme', 'advisor.harness', 'fake');
   e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', standby);
@@ -56,4 +56,20 @@ test('a session on standby takes the overview, with none started for it', async 
   await e.tickUntil('the overview written', () => versions(e).length === 1);
   assert.equal(versions(e)[0]!.written_by, waiting);
   assert.equal(launches(e).filter((p) => p === waiting).length, 1);
+});
+
+test("a question on the task an overview's session reads is answered while that session is still at the overview", async (t) => {
+  const e = setup(t);
+  // The gate never opens: whatever waited for the overview would wait for good.
+  plannedStack(e, '0', [
+    { match: 'Write the overview O\\d+ of the stack', do: [{ gate: 'never' }] },
+    { match: 'about the brief of task demo\\.1|\\(question C1\\)', do: [{ cb: ['advisor', 'reply', 'C1', 'Because the plan says so.'] }] },
+  ]);
+  e.cb('tick');
+  advance(e, 11 * 60_000);
+  await e.tickUntil("the session at the overview", () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-overview' AND status = 'sent'").length === 1);
+  e.cb('advisor', 'consult', 'brief:demo.1', 'Why?');
+  await e.tickUntil('the answer', () => rows(e, "SELECT 1 FROM advisor_consults WHERE status = 'answered'").length === 1);
+  assert.equal(versions(e).length, 0);
+  assert.equal(launches(e).length >= 2, true, 'a fresh session took the question');
 });

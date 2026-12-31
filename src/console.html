@@ -3838,17 +3838,20 @@ function codeDiffView(qn) {
 /**
  * The overview of the stack a task is in, from GET /api/stack: what changed
  * since you read it, the order of the PRs as they stand, and the page the
- * advisor keeps. Asked for when it first shows, and again once the board has a
- * later version; showing a version is your read of it. The advisor's drawing
+ * advisor keeps. Asked for when it first shows, and again once the board has
+ * another version, another overview in its place, or another order or state of
+ * the PRs; showing a version is your read of it. The advisor's drawing
  * is an image, in which nothing runs or loads: it is never part of the page.
  */
 function stackOverview(id) {
   const el = h('div', { class: 'stack-view', hidden: true, tabindex: '0', 'aria-label': `The overview of ${id}'s stack` });
-  // What is shown, by its version; undefined before the first answer, or after one that failed.
+  // What is shown, as the board had it when it was asked for; undefined before the first answer, or after one that failed.
   let shown;
+  // What changed in the version shown, which the console says only until your read of it is recorded.
+  let changed = null;
   let asking = false;
   let read = null;
-  const now = () => ((task(id) || {}).stack || {}).version;
+  const now = () => { const s = (task(id) || {}).stack; return s ? [s.id, s.version, s.state].join(' ') : undefined; };
   const drawing = (svg, alt) => {
     const img = h('img', { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, alt });
     const box = h('div', { class: 'drawing' }, img);
@@ -3868,6 +3871,7 @@ function stackOverview(id) {
   const draw = async (again) => {
     if (asking || (!again && shown !== undefined && (now() === undefined || shown === now()))) return;
     asking = true;
+    const asked = now();
     if (shown === undefined) el.replaceChildren(h('div', { class: 'dim' }, 'Reading the overview…'));
     const r = await getJson(`/api/stack?task=${encodeURIComponent(id)}`);
     asking = false;
@@ -3877,10 +3881,14 @@ function stackOverview(id) {
       return;
     }
     const s = r.stack;
-    shown = s.version;
-    el.replaceChildren(...body(s));
-    if (s.version !== null && s.version !== read) runAction('stack', ['read', id, String(s.version)]);
-    read = s.version;
+    const which = `${s.id} ${s.version}`;
+    if (s.changed || which !== read) changed = s.changed;
+    shown = asked || '';
+    el.replaceChildren(...body({ ...s, changed }));
+    if (s.version !== null && which !== read) runAction('stack', ['read', id, String(s.version)]);
+    read = which;
+    // The board moved on while this was read.
+    if (now() !== undefined && now() !== asked) draw();
   };
   return { el, draw };
 }
@@ -3892,7 +3900,8 @@ function openStack(id) {
   if (!t.stack) return say(`${id} is in no stack: it waits for no other task, and none waits for it`, 'dim');
   const view = stackOverview(id);
   view.el.hidden = false;
-  const panel = askPanel(`overview:${t.stack.id}`);
+  const oid = t.stack.id;
+  const panel = askPanel(`overview:${oid}`);
   const err = h('div', { class: 'err bad', role: 'alert' });
   const ask = h('button', { type: 'button', onclick: async () => {
     ask.disabled = true;
@@ -3903,8 +3912,21 @@ function openStack(id) {
     else view.draw(true);
   } }, 'Ask for an update');
   const place = h('div', { class: 'detail' });
-  const d = { kind: 'stack', again: ['stack', id], ws: taskWs(id), task: id, el: null, keep: () => {}, busy: false };
-  d.refreshAdvice = () => { place.textContent = ((task(id) || t).stack || t.stack).place.replace(/ [^.]*: s$/, ''); panel.refresh(); view.draw(); };
+  const d = { kind: 'stack', again: ['stack', id], ws: taskWs(id), task: id, el: null, asks: panel, keep: () => {}, busy: false };
+  d.refreshAdvice = () => {
+    // A link joined the stack to another: its overview is the one to read and ask about now, with the question you were writing.
+    const { stack } = task(id) || t;
+    if (stack && stack.id !== oid) {
+      const text = panel.box.value();
+      panel.box.dropDraft();
+      const next = openStack(id);
+      if (text.trim()) next.asks.box.set(text);
+      return;
+    }
+    place.textContent = (stack || t.stack).place.replace(/ [^.]*: s$/, '');
+    panel.refresh();
+    view.draw();
+  };
   d.keys = (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
     return false;

@@ -505,12 +505,12 @@ export function stackPoints(briefing: string): number[] {
 /** A briefing without its points about the stack. */
 export const withoutStackPoints = (briefing: string): string => withoutPoints(briefing, stackPoints(briefing));
 
-/** What of a briefing's text that can go on the PR names a member with no PR of its own: its ID, its branch, or its full title. */
-export function namesHeld(briefing: string, members: readonly { id: string; branch: string; title: string }[]): string[] {
+/** What of a briefing's text that can go on the PR names a member with no PR of its own: its ID, its branch, its full title, or the short name the developer gave it. One word counts too: a common one costs its advisor another word, a name let through stays public. */
+export function namesHeld(briefing: string, members: readonly { id: string; branch: string; title: string; name?: string }[]): string[] {
   const text = withoutStackPoints(briefing).replace(/\s+/g, ' ');
   const literal = (s: string) => s.replace(/\s+/g, ' ').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const has = (name: string, flags = '') => !!name.trim() && new RegExp(`(?<![\\w./-])${literal(name)}(?![\\w/-]|\\.\\w)`, `u${flags}`).test(text);
-  return members.flatMap((m) => [...(has(m.id) ? [m.id] : []), ...(has(m.branch) ? [m.branch] : []), ...(m.title.trim().includes(' ') && has(m.title, 'i') ? [m.title] : [])]);
+  return members.flatMap((m) => [...(has(m.id) ? [m.id] : []), ...(has(m.branch) ? [m.branch] : []), ...[...new Set([m.title, m.name ?? ''])].filter((x) => has(x, 'i'))]);
 }
 
 // ---------------------------------------------------------------- what a session reads whole
@@ -521,6 +521,8 @@ export const INDEX_LIMIT = 24 * 1024;
 const LEFT_OUT_ROOM = 1000;
 const BRIEF_CHARS = 1200;
 const FILES_SHOWN = 30;
+/** The most one list of files takes, in bytes. With the other limits, one item always fits beside the start of the index, so every reading takes something in. */
+const FILES_BYTES = 1500;
 /** The nearest members whose items come first. */
 const NEAREST = 6;
 
@@ -544,10 +546,15 @@ export interface IndexMember {
   dir: string;
 }
 
-/** stack/index.md, at most INDEX_LIMIT bytes, and the members it shows whole: only those count as read. */
+/**
+ * stack/index.md, at most INDEX_LIMIT bytes, and the members it shows whole:
+ * only those count as read. newFirst: for a session that works on the
+ * overview, which reads what is new before what is near, so that one reading
+ * after another gets through a stack of any size.
+ */
 export function stackIndex(a: {
   me: string; place: string; purpose: string; design: string; members: readonly IndexMember[]; diagram: string | null; svg: { path: string; bytes: number } | null;
-  overviewFile: string; membersFile: string; dir: string;
+  overviewFile: string; membersFile: string; dir: string; newFirst?: boolean;
 }): { text: string; shown: Set<string> } {
   const mine = a.members.find((m) => m.id === a.me)!;
   const others = a.members.filter((m) => m.id !== a.me).sort((x, y) => x.distance - y.distance);
@@ -566,7 +573,8 @@ export function stackIndex(a: {
     return true;
   };
   add('## The members near it, and those with something new\n');
-  const first = [...others.slice(0, NEAREST), ...others.slice(NEAREST).filter((m) => m.fresh)];
+  const near = others.slice(0, NEAREST);
+  const first = a.newFirst ? [...others.filter((m) => m.fresh), ...near.filter((m) => !m.fresh)] : [...near, ...others.slice(NEAREST).filter((m) => m.fresh)];
   for (const m of first) if (add(item(m))) shown.add(m.id);
   const drawing = a.diagram ? `## The finished design\n\n${a.design ? `${a.design}\n\n` : ''}\`\`\`\n${a.diagram}\n\`\`\`\n`
     : a.svg ? `## The finished design\n\n${a.design ? `${a.design}\n\n` : ''}Drawn in ${a.svg.path} (${a.svg.bytes} bytes): open it only to change it.\n` : null;
@@ -589,12 +597,24 @@ const head = (m: IndexMember) => [
   ...(m.fresh ? [`NEW since the overview: ${m.fresh}.`] : []),
 ].join('\n');
 
+/** The first of a list of files, as many as its room holds, and how many more there are. */
+function someFiles(files: readonly string[]): string {
+  const some: string[] = [];
+  let used = 0;
+  for (const f of files.slice(0, FILES_SHOWN)) {
+    used += Buffer.byteLength(f) + 2;
+    if (used > FILES_BYTES) break;
+    some.push(f);
+  }
+  const more = files.length - some.length;
+  return some.length ? `${some.join(', ')}${more ? `, and ${more} more` : ''}` : `${files.length} with long paths`;
+}
+
 function item(m: IndexMember): string {
-  const more = m.files.length - FILES_SHOWN;
   return [
     head(m),
-    ...(m.both.length ? [`Files that this PR changes too: ${m.both.slice(0, FILES_SHOWN).join(', ')}${m.both.length > FILES_SHOWN ? `, and ${m.both.length - FILES_SHOWN} more` : ''}.`] : []),
-    ...(m.files.length ? [`It changes: ${m.files.slice(0, FILES_SHOWN).join(', ')}${more > 0 ? `, and ${more} more` : ''}.`] : []),
+    ...(m.both.length ? [`Files that this PR changes too: ${someFiles(m.both)}.`] : []),
+    ...(m.files.length ? [`It changes: ${someFiles(m.files)}.`] : []),
     `Its brief${[...m.brief].length > BRIEF_CHARS ? `, the start of it (whole: ${m.dir}/brief.md)` : ''}:`,
     ...clip(m.brief.trim() || '(no brief)', BRIEF_CHARS).split('\n').map((l) => `> ${l}`.trimEnd()),
     '',

@@ -236,6 +236,14 @@ test('a member with no PR is named by its ID, its branch, or its full title, out
   assert.deepEqual(namesHeld('## Where I disagree\n- [stack] It limits demo.3.', held), []);
 });
 
+test('a title of one word, and the short name the developer gave, are held as a full title is', () => {
+  const b = (s: string) => namesHeld(`## The bigger picture\n${s}`, [{ id: 'demo.3', branch: 'feat/three', title: 'Moonbridge', name: 'far side' }]);
+  assert.deepEqual(b('This prepares Moonbridge.'), ['Moonbridge']);
+  assert.deepEqual(b('This prepares moonbridge.'), ['Moonbridge']);
+  assert.deepEqual(b('This prepares Moonbridges.'), []);
+  assert.deepEqual(b('This reaches the far side.'), ['far side']);
+});
+
 // ------------------------------------------------------------ the index
 
 const im = (i: number, o: Partial<IndexMember> = {}): IndexMember => ({
@@ -269,6 +277,24 @@ test('the index of 100 members is at most 24 KiB, with the purpose, this PR\'s e
   assert.match(r.text, /\/case\/stack\/overview\.md/);
   assert.match(r.text, /\/case\/stack\/members\.md/);
   assert.ok(!r.shown.has('demo.1') && r.shown.has('demo.99'));
+});
+
+test('an item too large for the index is shown smaller, so a reading always takes something in, what is new before what is near', () => {
+  // The worst one can be: long paths, and four bytes a character everywhere.
+  const huge = { files: Array.from({ length: 30 }, (_, i) => `src/${'d'.repeat(900)}/${i}.ts +1 -1`), both: Array.from({ length: 30 }, (_, i) => `src/${'d'.repeat(900)}/${i}.ts`), brief: '😀'.repeat(4000), label: '😀'.repeat(80), entry: '😀'.repeat(300) };
+  const one = index([im(50, huge), im(51, { ...huge, fresh: 'its brief' })], { purpose: '😀'.repeat(1200) });
+  assert.ok(bytes(one.text) <= INDEX_LIMIT, `${bytes(one.text)}`);
+  assert.ok(one.shown.has('demo.51'));
+  assert.match(one.text, /and \d+ more/);
+  // Read over and over, taking in what each reading shows: every member gets its turn.
+  const left = new Set(Array.from({ length: 12 }, (_, i) => `demo.${i + 51}`));
+  for (let n = 0; left.size; n++) {
+    const members = [im(50), ...Array.from({ length: 12 }, (_, i) => im(i + 51, { ...huge, fresh: left.has(`demo.${i + 51}`) ? 'its brief' : null }))];
+    const r = stackIndex({ me: 'demo.50', place: '', purpose: '😀'.repeat(1200), design: '', members, diagram: null, svg: null, overviewFile: '/o', membersFile: '/m', dir: '/d', newFirst: true });
+    const before = left.size;
+    for (const id of r.shown) left.delete(id);
+    assert.ok(left.size < before, `reading ${n + 1} took nothing in`);
+  }
 });
 
 const LINE = [m('demo.1', null), m('demo.2', 'demo.1'), m('demo.3', 'demo.2')];

@@ -353,7 +353,7 @@ function freshOf(db: DB, m: MemberRow, written: boolean): string | null {
  * behind it the overview, every member, and each one's brief, plan, and change.
  * Returns what the index holds of each member; null for a task in no stack.
  */
-export function writeStack(db: DB, taskId: string, caseDir: string): { o: OverviewRow; given: Given[] } | null {
+export function writeStack(db: DB, taskId: string, caseDir: string, newFirst = false): { o: OverviewRow; given: Given[] } | null {
   const o = overviewOf(db, taskId);
   if (!o) return null;
   const dir = join(caseDir, 'stack');
@@ -386,18 +386,21 @@ export function writeStack(db: DB, taskId: string, caseDir: string): { o: Overvi
   writeFileSync(membersFile, `${index.map((m) => `- ${m.id} (${m.label}): ${m.state}${m.fresh ? `; NEW since the overview: ${m.fresh}` : ''}`).join('\n')}\n`);
   const { text, shown } = stackIndex({
     me: taskId, place: placeLine({ members, me: taskId, open: null, written: !!v, changed: false }), purpose: page?.purpose ?? '', design: page?.design ?? '', members: index, diagram: page?.diagram ?? null,
-    svg: v?.svg ? { path: join(dir, 'design.svg'), bytes: Buffer.byteLength(v.svg) } : null, overviewFile, membersFile, dir,
+    svg: v?.svg ? { path: join(dir, 'design.svg'), bytes: Buffer.byteLength(v.svg) } : null, overviewFile, membersFile, dir, newFirst,
   });
   writeFileSync(join(dir, 'index.md'), text);
   return { o, given: rows.map((m) => ({ id: m.task_id, brief: briefOf(db, m.task_id), plan: m.plan_id, change: m.change_id, whole: shown.has(m.task_id) })) };
 }
+
+/** How a submission's input in the repository is kept (src/engine.ts): "plan.md at <commit> (git show <commit>:plan.md)". */
+const INPUT = /^(.+) at ([0-9a-f]+) \(git show \2:\1\)$/;
 
 function writeMember(db: DB, t: TaskRow, m: MemberRow, dir: string): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'brief.md'), `${t.brief.trim() || '(no brief)'}\n`);
   const plan = m.plan_id === null ? undefined : one<{ commit_sha: string; inputs_json: string }>(db, 'SELECT commit_sha, inputs_json FROM submissions WHERE id = ?', m.plan_id);
   if (plan) {
-    const files = (JSON.parse(plan.inputs_json) as string[]).map((f) => (f.startsWith('/') ? relative(worktreeOf(db, t), f) : f));
+    const files = (JSON.parse(plan.inputs_json) as string[]).map((f) => INPUT.exec(f)?.[1] ?? (f.startsWith('/') ? relative(worktreeOf(db, t), f) : f));
     writeFileSync(join(dir, 'plan.md'), `${files.map((f) => {
       try {
         return `<!-- ${f} at ${plan.commit_sha.slice(0, 10)} -->\n\n${git(t.repo, 'show', `${plan.commit_sha}:${f}`)}`;
@@ -442,7 +445,7 @@ function distances(members: readonly StackMember[], from: string): Map<string, n
 
 /** Writes the stack's files anew for the session that has the update, and keeps what they hold: V<n>, and the version it starts from. */
 export function takeReading(db: DB, taskId: string, caseDir: string, participant: string): { reading: number; version: number; o: OverviewRow; svg: boolean } {
-  const w = writeStack(db, taskId, caseDir);
+  const w = writeStack(db, taskId, caseDir, true);
   if (!w) throw new Error(`${taskId} is in no stack any more`);
   const v = latest(db, w.o.id);
   const r = run(db, 'INSERT INTO overview_readings (overview_id, version, participant, links, members, at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -463,9 +466,16 @@ export function answerProblem(db: DB, participant: string | undefined, ref: stri
   if (o.work !== 'given' || o.advisor !== p.id) return `the overview O${o.id} is not waiting for you: you handed it in, or it was called off`;
   // Told in the pass, with a new reading to work from.
   if (outdated(db, o, r)) return null;
-  if (!handed) return r.version ? null : 'there is no overview yet to keep: hand one in with callboard stack submit';
+  const ids = (JSON.parse(r.members) as Given[]).map((m) => m.id);
+  if (!handed) {
+    // The version kept answers for the reading's members as a new one would: one that lacks a task that joined does not hold.
+    const v = latest(db, o.id);
+    if (!v?.text) return 'there is no overview yet to keep: hand one in with callboard stack submit';
+    const lacks = overviewProblems(v.text, ids, v.svg);
+    return lacks.length ? `version ${v.n} does not fit the stack any more: ${lacks.join(' ')} Hand in a new one with callboard stack submit` : null;
+  }
   if (!handed.why.trim() || handed.why.length > WHY_LIMIT || handed.why.trim().includes('\n')) return `--why is one sentence, at most ${WHY_LIMIT} characters: what changed in the overview, and why`;
-  const problems = overviewProblems(handed.text, (JSON.parse(r.members) as Given[]).map((m) => m.id), handed.svg);
+  const problems = overviewProblems(handed.text, ids, handed.svg);
   return problems.length ? problems.join(' ') : null;
 }
 
@@ -561,9 +571,10 @@ export function stackLine(db: DB, taskId: string, open: string): string | null {
 }
 
 /** The same for the console, whose key s opens the overview beside the question; with the version and whether it changed since the developer read it. */
-export function stackNote(db: DB, taskId: string): { id: string; place: string; version: number | null; changed: boolean } | null {
+export function stackNote(db: DB, taskId: string): { id: string; place: string; version: number | null; changed: boolean; state: string } | null {
   const o = overviewOf(db, taskId);
-  return o ? { id: `O${o.id}`, place: stackLine(db, taskId, 's')!, version: latest(db, o.id)?.n ?? null, changed: unreadChange(db, o) } : null;
+  // state: the order as it stands and how an update stands, as a hash, so a page that shows them knows when to read them again.
+  return o ? { state: hash(JSON.stringify([orderTree(stackMembers(db, o), taskId), o.work, o.reason])), id: `O${o.id}`, place: stackLine(db, taskId, 's')!, version: latest(db, o.id)?.n ?? null, changed: unreadChange(db, o) } : null;
 }
 
 /** How an update of the overview stands; null when none is under way. */
@@ -712,7 +723,7 @@ export function stackProblem(db: DB, taskId: string, text: string): string | nul
 }
 
 /** The members of a task's stack that have no PR of their own, besides the task: their names stay off GitHub. */
-function membersHeld(db: DB, taskId: string): { id: string; branch: string; title: string }[] {
+function membersHeld(db: DB, taskId: string): { id: string; branch: string; title: string; name: string }[] {
   const o = overviewOf(db, taskId);
-  return o ? rowsOf(db, o.id).filter((m) => m.task_id !== taskId && !q.pr(db, m.task_id)).flatMap((m) => q.task(db, m.task_id) ?? []).map((t) => ({ id: t.id, branch: t.branch, title: t.title })) : [];
+  return o ? rowsOf(db, o.id).filter((m) => m.task_id !== taskId && !q.pr(db, m.task_id)).flatMap((m) => q.task(db, m.task_id) ?? []).map((t) => ({ id: t.id, branch: t.branch, title: t.title, name: t.name })) : [];
 }

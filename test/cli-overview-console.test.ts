@@ -51,9 +51,9 @@ test('the console serves the overview of a task of its workspace, and a version 
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/alone', '--title', 'Alone', '--brief', 'x');
 
   const c = await startConsole(e, '--workspace', 'acme');
-  const board = (await http(c, 'GET', '/api/board')).json as { tasks: { id: string; stack: { id: string; place: string; version: number | null; changed: boolean } | null }[] };
+  const board = (await http(c, 'GET', '/api/board')).json as { tasks: { id: string; stack: { id: string; place: string; version: number | null; changed: boolean; state: string } | null }[] };
   const of = (id: string) => board.tasks.find((x) => x.id === id)!.stack;
-  assert.deepEqual({ ...of('demo.2')!, place: '' }, { id: 'O1', place: '', version: 1, changed: false });
+  assert.deepEqual({ ...of('demo.2')!, place: '', state: '' }, { id: 'O1', place: '', state: '', version: 1, changed: false });
   assert.match(of('demo.2')!.place, /^In the stack, 2 of 2: on "part 1" \(not started\); adds "part 2"\. Overview: s$/);
   assert.equal(of('demo.3'), null);
 

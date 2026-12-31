@@ -140,6 +140,33 @@ test('a briefing whose public part names a task with no PR yet is refused, and o
   assert.equal(submit(points(STACK, OTHER)).status, 0);
 });
 
+test('a one-word title of a task with no PR never reaches the comment', (t) => {
+  const w = overviewWorld(t, 2);
+  w.e.cb('task', 'title', 'demo.2', 'Moonbridge');
+  const s = w.converge(1, 'retry.ts', 'one\n');
+  w.tick();
+  const b = rows<{ id: number; advisor: string }>(w.e, "SELECT id, advisor FROM briefings WHERE task_id = 'demo.1'")[0]!;
+  const file = join(w.e.dir, 'briefing.md');
+  writeFileSync(file, '## The bigger picture\n\nThis prepares Moonbridge.\n');
+  const r = w.e.cbRaw({ CALLBOARD_PARTICIPANT: b.advisor }, 'briefing', 'submit', '--task', 'demo.1', '--file', file);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /names Moonbridge, which has no PR yet/);
+  brief(w, 'demo.1', '## Where I disagree\n\n- [stack] This prepares Moonbridge.\n\n## The bigger picture\n\nLater work can retry.\n');
+  const qn = s.askPrBody('## TL;DR\nRetries.\n').id;
+  look(w, null);
+  settle(w, `B${b.id}.1 kept: it does`);
+  assert.equal(status(w, qn), 'open');
+  const shown = w.e.cb('briefing', 'show', 'demo.1');
+  const offered = shown.slice(shown.indexOf('would post it'));
+  assert.match(offered, /Later work can retry/);
+  assert.doesNotMatch(offered, /Moonbridge/);
+  w.e.cb('answer', `Q${qn}`, '--approve', '--briefing', `B${b.id}`);
+  w.tick();
+  w.tick();
+  assert.match(comments(w), /Later work can retry/);
+  assert.doesNotMatch(comments(w), /Moonbridge/);
+});
+
 test('a task in no stack has no point about one', (t) => {
   const w = overviewWorld(t, 1);
   w.converge(1, 'retry.ts', 'one\n');

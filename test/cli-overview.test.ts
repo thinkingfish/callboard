@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, rows } from './helpers.ts';
+import { rebase } from './stack.ts';
 import { SVG, brief, linkOf, overviewWorld, page } from './overviews.ts';
 
 const TWO = ['demo.1', 'demo.2'];
@@ -138,6 +139,90 @@ test('only what a session was given counts as taken in: a commit, a brief, or a 
   assert.equal(w.given().own, before + 1, 'and then nothing is');
 });
 
+test('a plan that converges while a session has the overview stays to be taken in', (t) => {
+  const w = overviewWorld(t, 2);
+  const s = w.start(1);
+  s.commit('plan.md', 'The first plan.\n');
+  s.submit({ plan: true, inputs: ['plan.md'] });
+  s.review('converged');
+  w.tick();
+  assert.equal(w.overview()!.work, 'given');
+  assert.match(w.file('demo.1/plan.md'), /The first plan/);
+  s.commit('plan.md', 'The second plan.\n');
+  s.submit({ plan: true, inputs: ['plan.md'] });
+  s.review('converged');
+  assert.equal(w.submit(page(TWO)).status, 0);
+  const own = w.given().own;
+  w.later(61);
+  assert.equal(w.given().own, own + 1, 'the second plan is still to be taken in');
+  assert.match(w.file('index.md'), /NEW since the overview: its plan/);
+  assert.match(w.file('demo.1/plan.md'), /The second plan/);
+  w.same();
+  w.later(61);
+  w.later(61);
+  assert.equal(w.given().own, own + 1);
+});
+
+test('an overview that lacks a member cannot be kept: a task that joined needs its entry', (t) => {
+  const w = overviewWorld(t, 2);
+  w.written(TWO);
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/three', '--title', 'Third', '--brief', 'x', '--after', 'demo.2');
+  w.later(61);
+  w.later(11);
+  assert.equal(w.overview()!.work, 'given');
+  const kept = w.same();
+  assert.notEqual(kept.status, 0);
+  assert.match(kept.out, /there is no item for demo\.3[\s\S]*callboard stack submit/);
+  assert.equal(w.overview()!.work, 'given', 'its session still has it');
+  assert.equal(w.submit(page([...TWO, 'demo.3']), { why: 'demo.3 joined.' }).status, 0);
+  w.e.cb('stack', 'ask', 'demo.1');
+  w.tick();
+  assert.equal(w.same().status, 0, 'one that has them all can');
+});
+
+test('a member too large for the index is taken in all the same, and no session starts for it again', (t) => {
+  const w = overviewWorld(t, 2);
+  const s = w.start(2);
+  for (let i = 0; i < 30; i++) s.commit(`${Array(4).fill('d'.repeat(200)).join('/')}/${i}.txt`, `${i}\n`);
+  s.submit(); // Not converged, so a session reads demo.1's case.
+  w.written(TWO);
+  const own = w.given().own;
+  for (let i = 0; i < 4; i++) w.later(61);
+  assert.equal(w.given().own, own);
+  assert.doesNotMatch(w.e.cb('stack', 'show', 'demo.1'), /as planned/);
+});
+
+for (const kind of ['question', 'look'] as const) {
+  test(`a ${kind} on the task whose case an overview's session reads does not wait for the overview`, (t) => {
+    const w = overviewWorld(t, 2);
+    w.e.cb('pref', 'set', '--workspace', 'acme', 'advisor.max-sessions', '1');
+    const s = w.converge(1, 'one.txt', 'one\n');
+    w.sql("UPDATE briefings SET status = 'skipped', advisor = NULL");
+    w.sql('DELETE FROM advisor_sessions');
+    w.sql("UPDATE overviews SET work = 'due', why = 'changed', advisor = NULL, due_at = created_at");
+    w.tick();
+    assert.equal(w.overview()!.case_task, 'demo.1');
+    assert.equal(w.overview()!.work, 'given');
+    // Its session has the prompt, and works on it.
+    w.sql("UPDATE handoffs SET status = 'sent' WHERE kind = 'advisor-overview'");
+    const at = () => rows<{ item: string }>(w.e, 'SELECT item FROM advisor_sessions')[0]!.item;
+    assert.match(at(), /^overview:/);
+    if (kind === 'question') w.e.cb('advisor', 'consult', 'brief:demo.1', 'Why?');
+    else s.askPrBody('## TL;DR\nIt is 40% faster.\n'); // A figure: a skipped change's text gets a look.
+    w.tick();
+    if (kind === 'question') assert.equal(w.overview()!.work, 'due', 'the overview waits'); // Asking for the text ran a pass already.
+    assert.match(at(), kind === 'question' ? /^brief:demo\.1$/ : /^pr-body:/, 'a fresh session, not the busy one');
+    // The overview goes behind that, and then behind the next question too.
+    w.tick();
+    assert.equal(w.overview()!.work, 'given');
+    w.e.cb('advisor', 'consult', 'brief:demo.1', 'And why now?');
+    w.tick();
+    w.tick();
+    const waiting = rows<{ kind: string }>(w.e, "SELECT kind FROM handoffs WHERE to_participant LIKE 'advisor-%' AND status = 'pending' ORDER BY id").map((h) => h.kind);
+    assert.deepEqual(waiting, [kind === 'question' ? 'advisor-consult' : 'advisor-check', 'advisor-consult', 'advisor-overview']);
+  });
+}
+
 test('after a briefing of a member, its session checks the overview, once the points are closed', (t) => {
   const w = overviewWorld(t, 2);
   const s = w.converge(1, 'one.txt', 'one\n');
@@ -177,13 +262,38 @@ test('a briefing whose session is gone by then makes an update due, under the ho
   assert.deepEqual(w.given(), { own: own + 1, after: 0 });
 });
 
-test('no session starts for a rebase, a poll, or time alone', (t) => {
+test('no session starts for a clean rebase, a poll, or time alone, and the rebased change is still the one checked', (t) => {
   const w = overviewWorld(t, 2);
-  w.converge(1, 'one.txt', 'one\n');
+  const a = w.converge(1, 'one.txt', 'one\n');
+  const cut = w.e.git('rev-parse', a.branch);
+  w.gh.createNumber(8);
+  const b = w.converge(2, 'two.txt', 'two\n');
   w.written(TWO);
-  const said = w.given();
+  w.e.cb('stack', 'ask', 'demo.2');
+  w.tick();
+  w.same();
+  assert.doesNotMatch(w.e.cb('stack', 'show', 'demo.2'), /as planned/);
+  const seen = () => rows<{ commit_sha: string; change_id: string }>(w.e, "SELECT commit_sha, change_id FROM overview_tasks WHERE task_id = 'demo.2'")[0]!;
+  const before = { ...seen(), given: w.given().own };
+  assert.equal(before.commit_sha, w.e.git('rev-parse', b.branch));
+
+  // demo.1 changes above the lines demo.2 has, so demo.2 stands elsewhere and says the same.
+  a.commit('one.txt', 'one, again\n');
+  a.submit();
+  a.review('converged');
+  w.sql("UPDATE overview_tasks SET taken_change = change_id WHERE task_id = 'demo.1'");
+  const to = rebase(w, b, a.branch, cut);
+  b.review('converged');
+  w.tick();
+  assert.notEqual(to, before.commit_sha);
+  assert.equal(seen().commit_sha, to, 'the new commit was read');
+  assert.equal(seen().change_id, before.change_id);
+  const shown = w.e.cb('stack', 'show', 'demo.2');
+  assert.doesNotMatch(shown.split('\n').find((l) => l.includes('- demo.2 ('))!, /as planned/);
+  w.sql('UPDATE overview_tasks SET owes = 0');
+  w.sql('UPDATE overview_tasks SET briefing_id = 1000000');
   for (let i = 0; i < 4; i++) w.later(61);
-  assert.deepEqual(w.given(), said);
+  assert.equal(w.given().own, before.given);
 });
 
 test('two overviews that a link joins go on as the older one, and an answer for the other is asked for again', (t) => {
