@@ -591,6 +591,15 @@ The names check missed a branch written as Git writes it, such as
 fault: where the task that moved had joined first, its old neighbors came with it
 for a pass.
 
+**Round 10** found two like it, with closed tasks: one that another stack took came
+along with a replaced overview, and two new stacks on one closed task became two
+overviews for a pass. My check over random stacks had missed both. Its number
+generator lost precision in JavaScript, so its 5.3 million passes were likely few
+different ones. The rule is now in two steps: the stacks are worked out whole, and
+then each is given to an overview. A sound random check is part of
+`test/overview.test.ts`. On the old rule it failed at its fifth seed, with a third form of
+the fault.
+
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own

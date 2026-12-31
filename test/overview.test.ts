@@ -60,6 +60,66 @@ test('a task moved from one stack to another between two passes is in the one it
     { keep: [{ id: 1, members: ['a', 'b', 'c'], replaced: [] }, { id: 2, members: ['d', 'e'], replaced: [] }], end: [] });
 });
 
+/** What the next pass knows: the overviews kept, the new ones numbered after them. */
+const nextKnown = (r: ReturnType<typeof membership>, from = 100) => r.keep.map((k, i) => ({ id: k.id ?? from + i, members: k.members })).sort((x, y) => x.id - y.id);
+
+test('a closed member that another stack took does not come along with the overview that is replaced', () => {
+  const tasks = [...open('a', 'b', 'c', 'd', 'y'), ...closed('x')];
+  const links = [link('b', 'a'), link('d', 'c'), link('b', 'x'), link('y', 'd')];
+  const [ab, cd] = [['a', 'b'], ['c', 'd']];
+  for (const [first, second] of [[ab, cd], [cd, ab]]) {
+    const r = membership(tasks, links, [{ id: 1, members: first! }, { id: 2, members: second! }, { id: 3, members: ['x', 'y'] }]);
+    assert.deepEqual(r.keep.map((k) => [k.id, [...k.members].sort().join('')]).sort(), first === ab ? [[1, 'abx'], [2, 'cdy']] : [[1, 'cdy'], [2, 'abx']]);
+    assert.deepEqual(r.keep.find((k) => k.members.includes('y'))!.replaced, [3]);
+    assert.deepEqual(membership(tasks, links, nextKnown(r)).keep.map((k) => k.members), nextKnown(r).map((k) => k.members), 'and it stays so');
+  }
+});
+
+test('two new stacks on one closed task are one stack from the start', () => {
+  const r = membership([...open('a', 'b', 'c', 'd'), ...closed('x')], [link('b', 'a'), link('d', 'c'), link('a', 'x'), link('c', 'x')], []);
+  assert.deepEqual(r, { keep: [{ id: null, members: ['x', 'a', 'b', 'c', 'd'], replaced: [] }], end: [] });
+  // And one new on a closed task that an overview's member is linked to joins that overview.
+  const s = membership([...open('a', 'b', 'c', 'd'), ...closed('x')], [link('b', 'a'), link('d', 'c'), link('a', 'x'), link('c', 'x')], [{ id: 1, members: ['a', 'b'] }]);
+  assert.deepEqual(s.keep.map((k) => [k.id, [...k.members].sort().join('')]), [[1, 'abcdx']]);
+});
+
+test('over random stacks a task is in one overview, each overview has one fate, linked open tasks are together, and one pass settles it', () => {
+  // mulberry32: whole over 32 bits, so no seed falls into a short cycle.
+  const random = (seed: number) => (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const sorted = (ks: readonly { members: readonly string[] }[]) => ks.map((k) => [...k.members].sort().join('')).sort();
+  for (let seed = 1; seed <= 6000; seed++) {
+    const rnd = random(seed);
+    const ids = 'abcdefgh'.slice(0, 4 + rnd(5)).split('');
+    const isOpen = new Map(ids.map((id) => [id, rnd(4) > 0]));
+    let links: ReturnType<typeof link>[] = [];
+    let known: { id: number; members: string[] }[] = [];
+    for (let pass = 0; pass < 5; pass++) {
+      for (let k = pass ? 1 + rnd(4) : ids.length; k; k--) {
+        const [a, b] = [ids[rnd(ids.length)]!, ids[rnd(ids.length)]!];
+        const what = pass ? rnd(5) : 0;
+        if (what < 2 && a !== b) links.push(a > b ? link(a, b) : link(b, a));
+        else if (what < 4) links = links.filter((_, i) => i !== k);
+        else isOpen.set(a, !isOpen.get(a));
+      }
+      const tasks = ids.map((id) => ({ id, open: isOpen.get(id)! }));
+      const r = membership(tasks, links, known);
+      const at = `seed ${seed}, pass ${pass}: ${JSON.stringify({ closed: ids.filter((id) => !isOpen.get(id)), links: links.map((l) => `${l.task}>${l.after}`), known, r })}`;
+      const all = r.keep.flatMap((k) => k.members);
+      assert.equal(new Set(all).size, all.length, `a task in two, ${at}`);
+      for (const k of known) assert.equal(r.keep.filter((x) => x.id === k.id || x.replaced.includes(k.id)).length + Number(r.end.includes(k.id)), 1, `fates of ${k.id}, ${at}`);
+      for (const l of links) if (isOpen.get(l.task) && isOpen.get(l.after)) assert.ok(r.keep.some((k) => k.members.includes(l.task) && k.members.includes(l.after)), `${l.task} and ${l.after} apart, ${at}`);
+      known = nextKnown(r, 100 * (pass + 1));
+      const again = membership(tasks, links, known);
+      assert.deepEqual([sorted(again.keep), again.end], [sorted(known), []], `not settled, ${at}`);
+    }
+  }
+});
+
 test('an overview ends with its last open member, or when one task is left alone; one open member on closed ones keeps it', () => {
   assert.deepEqual(membership(closed('a', 'b'), [link('b', 'a')], [{ id: 1, members: ['a', 'b'] }]), { keep: [], end: [1] });
   assert.deepEqual(membership(open('a', 'b'), [], [{ id: 1, members: ['a', 'b'] }]), { keep: [], end: [1] });

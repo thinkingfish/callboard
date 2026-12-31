@@ -33,42 +33,56 @@ export interface Kept {
  * oldest first. Links join open tasks, directly or through others, and
  * through members that closed. A closed task joins only as a new overview is
  * made, by a direct link of an open member, and no link is followed through
- * it: old links between closed tasks would join most of a workspace.
+ * it to a closed task that is no member: old links between closed tasks would
+ * join most of a workspace. Each stack is worked out whole before an overview
+ * takes it, so a task is in one, and the next pass finds nothing to change.
  */
 export function membership(tasks: readonly Node[], links: readonly Joined[], known: readonly { id: number; members: readonly string[] }[]): { keep: Kept[]; end: number[] } {
   const there = new Map(tasks.map((t) => [t.id, t.open]));
+  const isOpen = (id: string) => there.get(id) === true;
   const has = known.map((k) => ({ id: k.id, members: k.members.filter((m) => there.has(m)) }));
   const inOne = new Set(has.flatMap((k) => k.members));
-  const nodes = tasks.filter((t) => t.open || inOne.has(t.id)).map((t) => t.id);
-  const partOf = new Map(nodes.map((id) => [id, id]));
+  // The closed tasks that new overviews bring in. Each may join what stood apart, so the stacks are worked out again with them.
+  const under = new Set<string>();
+  for (;;) {
+    const parts = joined(tasks.filter((t) => t.open || inOne.has(t.id) || under.has(t.id)).map((t) => t.id), links);
+    const { keep, end } = given(parts, has, isOpen);
+    const taken = new Set(keep.flatMap((k) => k.members));
+    const fresh = parts.filter((part) => !part.some((m) => taken.has(m)) && part.filter(isOpen).length > 1);
+    const more = links.filter((l) => isOpen(l.task) && there.get(l.after) === false && !inOne.has(l.after) && !under.has(l.after) && fresh.some((part) => part.includes(l.task)));
+    if (!more.length) return { keep: [...keep, ...fresh.map((part) => ({ id: null, members: [...part.filter((m) => under.has(m)), ...part.filter((m) => !under.has(m))], replaced: [] }))], end };
+    for (const l of more) under.add(l.after);
+  }
+}
+
+/** The stacks that links make of these tasks, each in the tasks' order; a task alone is one of its own. */
+function joined(ids: readonly string[], links: readonly Joined[]): string[][] {
+  const partOf = new Map(ids.map((id) => [id, id]));
   const root = (id: string): string => (partOf.get(id) === id ? id : root(partOf.get(id)!));
   for (const l of links) if (partOf.has(l.task) && partOf.has(l.after)) partOf.set(root(l.task), root(l.after));
   const parts = new Map<string, string[]>();
-  for (const id of nodes) parts.set(root(id), [...(parts.get(root(id)) ?? []), id]);
-  const isOpen = (id: string) => there.get(id) === true;
+  for (const id of ids) parts.set(root(id), [...(parts.get(root(id)) ?? []), id]);
+  return [...parts.values()];
+}
 
+/** Which overview goes on with which stack, the oldest first, and which end. */
+function given(parts: readonly string[][], has: readonly { id: number; members: readonly string[] }[], isOpen: (id: string) => boolean): { keep: Kept[]; end: number[] } {
+  const partOf = new Map(parts.flatMap((part) => part.map((id) => [id, part] as const)));
   const keep: Kept[] = [];
   const end: number[] = [];
   const taken = new Set<string>();
   const replaced = new Set<number>();
-  for (const was of has) {
-    if (replaced.has(was.id)) continue; // An older one took its place.
-    // One that an older overview took only some members of, as they moved there, goes on with the others.
-    const k = { id: was.id, members: was.members.filter((m) => !taken.has(m)) };
-    // Of a stack that split, the part with the open member that joined first.
-    const first = k.members.find(isOpen);
-    if (first === undefined) {
-      end.push(k.id);
-      continue;
-    }
-    const part = parts.get(root(first))!;
-    // A closed member that nothing links any more stays with what is left of its stack.
-    const stray = k.members.filter((m) => !isOpen(m) && !part.includes(m) && !parts.get(root(m))!.some(isOpen));
-    // The others whose stack came here whole. One that only some members left keeps its own overview.
-    const others = has.filter((o) => o.id !== k.id && !end.includes(o.id) && !keep.some((x) => x.id === o.id) && o.members.some(isOpen) && o.members.filter(isOpen).every((m) => part.includes(m)));
-    const mine = [...k.members.filter((m) => part.includes(m) || stray.includes(m)), ...others.flatMap((o) => o.members)];
-    const members = [...new Set([...mine, ...part])];
-    if (members.length < 2) {
+  // A closed member that nothing links to open work any more stays with what is left of its stack.
+  const stray = (m: string) => !taken.has(m) && !partOf.get(m)!.some(isOpen);
+  for (const [i, k] of has.entries()) {
+    if (replaced.has(k.id)) continue; // An older one took its place.
+    // Of a stack that split, or that an older overview took some members of, the part with the open member that joined first.
+    const first = k.members.find((m) => isOpen(m) && !taken.has(m));
+    const part = first === undefined ? [] : partOf.get(first)!;
+    // The others whose open members are all here.
+    const others = first === undefined ? [] : has.slice(i + 1).filter((o) => !replaced.has(o.id) && o.members.some(isOpen) && o.members.filter(isOpen).every((m) => part.includes(m)));
+    const members = [...new Set([...[k, ...others].flatMap((o) => o.members.filter((m) => part.includes(m) || stray(m))), ...part])];
+    if (first === undefined || members.length < 2) {
       end.push(k.id);
       continue;
     }
@@ -76,13 +90,7 @@ export function membership(tasks: readonly Node[], links: readonly Joined[], kno
     for (const o of others) replaced.add(o.id);
     keep.push({ id: k.id, members, replaced: others.map((o) => o.id) });
   }
-  for (const part of parts.values()) {
-    if (part.some((m) => taken.has(m)) || part.filter(isOpen).length < 2) continue;
-    const under = [...new Set(links.filter((l) => part.includes(l.task) && isOpen(l.task) && there.get(l.after) === false && !inOne.has(l.after)).map((l) => l.after))];
-    keep.push({ id: null, members: [...under, ...part], replaced: [] });
-  }
-  const gone = keep.flatMap((k) => k.replaced);
-  return { keep, end: end.filter((id) => !gone.includes(id)) };
+  return { keep, end };
 }
 
 // ---------------------------------------------------------------- its form
