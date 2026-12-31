@@ -173,8 +173,9 @@ developer.
    - `B459.2 fixed in <commit> and text: <how>`, when it takes both;
    - `B459.3 kept: <why>`.
 
-   An answer that leaves a point out is refused. The prompt tells them to check each point in the code first, to change code only
-   for a fault that someone would meet, and to propose the rest as an idea.
+   An answer that leaves a point out is refused. The prompt tells
+   them to check each point in the code first, to change code only for a fault
+   that someone would meet, and to propose the rest as an idea.
 6. What happens then depends on the answers:
    - **All kept:** the question opens, with both sides of each point.
    - **Only the text changed:** the author asks again with the new text, which
@@ -221,7 +222,7 @@ figure, needs no briefing: a session gets the change's case and then the text.
 
 | | Holds the question | Goes along with it |
 |---|---|---|
-| Points in the batch | until the author has answered each | then shown with the answer |
+| Points in the batch | until each is answered, and each claimed fix is carried | then shown with the answer |
 | Points of the second read | no | yes |
 | Anything after the batch closed | no | yes, or as an `[advisor]` item once approved |
 | The bigger picture | no | yes |
