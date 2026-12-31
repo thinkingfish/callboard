@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-31
 updated: 2026-12-31
-prs: []
+prs: [242]
 ---
 
 # Change a schedule in place, and give a run its whole last report
