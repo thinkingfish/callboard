@@ -16,7 +16,26 @@ for: ["newcomer", "operator"]
 
    A new task goes to the end of its initiative’s queue. `callboard status` shows the order and names the next task to start. To change it, run `callboard task move harvest.3 first`, or `last`, `before harvest.2` or `behind harvest.2`.
 
-   If a task needs another task’s work, link them with `callboard task after harvest.3 harvest.2`. Linked tasks are drawn as a stack, which merges from the bottom up and moves in the queue as one. If you only want a task done later, move it and leave out the link. To replace an existing link with a place in the queue, run `callboard task later` for the list, then the `callboard task later` command it gives for that task. A link to a task in another initiative has no place to become. For it the list gives `callboard task after harvest.3 --clear orchard.1`, which removes the link and keeps no order between the two. After either command, a task that waits for nothing else can start at once, even before the other. To keep it back, run `callboard task hold harvest.3`.
+   If a task needs another task’s work, link them with `callboard task after harvest.3 harvest.2`. Linked tasks are drawn as a stack, which merges from the bottom up and moves in the queue as one. The upper task can start [before the lower one merges](#build-on-a-task-that-has-not-merged). If you only want a task done later, move it and leave out the link. To replace an existing link with a place in the queue, run `callboard task later` for the list, then the `callboard task later` command it gives for that task. A link to a task in another initiative has no place to become. For it the list gives `callboard task after harvest.3 --clear orchard.1`, which removes the link and keeps no order between the two. After either command, a task that waits for nothing else can start at once, even before the other. To keep it back, run `callboard task hold harvest.3`.
 4. Read the linked tasks in `callboard idea show I1`. When their results satisfy the idea, mark it done with `callboard idea done I1`. A merged task alone leaves the idea open.
 
 Source evidence · [callboard@17ba149:src/cli.ts:263](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L263) · [callboard@17ba149:src/cli.ts:1490](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L1490) · [callboard@17ba149:src/ideas.ts:318](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/ideas.ts#L318) · [callboard@17ba149:src/ideas.ts:393](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/ideas.ts#L393)
+
+## Build on a task that has not merged
+
+Say `harvest.3` waits for `harvest.2`, in the same repository and with the same base branch. It becomes **[ready]** once the PR of `harvest.2` is open, draft or not. With [early publication](workspace.md#steps) off, it becomes ready once the review of `harvest.2` converges.
+
+`harvest.3` starts from the branch of `harvest.2`, at the commit its reviewer converged on. Its PR goes into that branch, so it shows only its own changes. A task that waits for a solo task, a task in another repository or a task with another base still waits for the merge and starts from its own base.
+
+**When `harvest.2` changes**, Callboard waits until that change converges. Then it asks the author of `harvest.3` for a rebase, with the commands to run. If the rebase is clean and leaves the task’s own changes the same, its review still counts and only the tests run again. Otherwise the reviewer checks it. Callboard then pushes the rebased branch over the commit it had pushed before.
+
+**Merge from the bottom up.** An upper PR stays a draft, and the **Check** line says which PR it waits for. When the lower PR merges, Callboard sets the upper one to merge into the base branch and asks its author for one more rebase. After that is pushed, the PR is marked ready if you had approved it as ready. A text you approved still stands. If the task’s own changes differ since then, **[converged]** names the files.
+
+**Don’t delete the lower branch** on GitHub while a PR still goes into it. Closing the lower task says so when one does.
+
+- **If a [publish] item says the branch on GitHub is at a commit Callboard did not push**, look at that commit first. To let the rebased branch replace it, run the `callboard pr retry harvest.3 --over COMMIT` it gives. This allows that one commit to be replaced and no other.
+- **If you see [stack]**, a lower task was parked, closed without a merge or sent back to a new plan, or its PR was closed. The upper author has been told and keeps working. To go on without the lower task, run `callboard task after harvest.3 --clear harvest.2`. To keep it, resume or reopen the lower task.
+- **To link a task that is already running**, use the same `callboard task after` command. Its author is asked to rebase onto the lower branch. If its PR is already marked ready, Callboard refuses the link and gives the `gh pr ready --undo` command to run first.
+- **To test an upper PR on the base branch as it is now**, run `callboard ci run harvest.3 --after harvest.2`. The result is for information. You can’t merge on it.
+
+Keep the tasks of a stack to different files where you can. If a lower task edits code that an upper one moves, every rebase needs a review.

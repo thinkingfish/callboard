@@ -105,7 +105,12 @@ export function toStart(db: DB, taskId: string, client?: string): { on: string |
   const shown = waited(db, taskId, client);
   const merges = shown.filter((_, i) => s.waits.includes(all[i]!.id) && all[i]!.id !== s.on);
   const on = s.on !== null && s.waits.includes(s.on) ? s.on : null;
-  return { on: s.on, waits: [on && `for ${outText(db, on)}`, merges.length && `for ${names(merges)} to close or merge`].filter(Boolean).join(', and ') };
+  // Of this workspace's tasks alone: another's are not named here, nor where they are.
+  const elsewhere = (ws: typeof merges) => {
+    const mine = ws.map((w) => (w.id ? q.task(db, w.id) : undefined));
+    return mine.length && mine.every((x) => x && x.repo !== task.repo) ? `, since ${mine.length > 1 ? 'they are' : 'it is'} in another repository` : '';
+  };
+  return { on: s.on, waits: [on && `for ${outText(db, on)}`, merges.length && `for ${names(merges)} to close or merge${elsewhere(merges)}`].filter(Boolean).join(', and ') };
 }
 
 /** Whether the developer holds a task back: it is not [ready] until released. */

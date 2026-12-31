@@ -36,7 +36,7 @@ test('a task whose lower neighbor is in another repository waits for its merge a
   s.e.cb('task', 'add', 'demo', '--repo', other, '--branch', 'feat/two', '--title', 'Task 2', '--brief', 'Go on.', '--after', 'demo.1');
   s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
   assert.ok(!s.ready().includes('demo.2'));
-  assert.match(s.e.cb('status', 'demo.2'), /waits for demo\.1 to close or merge/);
+  assert.match(s.e.cb('status', 'demo.2'), /waits for demo\.1 to close or merge, since it is in another repository/);
   merge(s, 7, 'feat/demo');
   s.e.cb('tick');
   s.e.cb('tick');

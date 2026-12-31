@@ -384,7 +384,9 @@ text. Change it here, not in a harness-specific copy.
   `test/publish-pass.test.ts` checks when a pass reads each thing, and that an
   open goes where its check looked.
 - `src/publish.ts` reads those facts and does what it says: what Callboard publishes once the developer approves
-  a PR body: each converged commit pushed (never forced), the PR opened, a
+  a PR body: each converged commit pushed (forced only for a
+  stacked task, after a rebase Callboard asked for, over the commit it is known
+  to have pushed or one the developer named), the PR opened, a
   newly approved body set on it, the PR marked ready, failures and an edited
   body raised to the developer; and, where `pr.draft-at-convergence` is on, a
   draft with placeholder text opened at convergence, before any approval
@@ -398,8 +400,9 @@ text. Change it here, not in a harness-specific copy.
   one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
   function (`test/cli-gh-here.test.ts` holds both to the same answers).
 - `src/carry.ts` is the check that keeps a review's convergence on one more
-  commit in place of a reviewer: the journal's close or, on a docs task, the
-  editor's notes from the converged round, word for word. It reads git, and
+  commit in place of a reviewer: the journal's close; on a docs task, the
+  editor's notes from the converged round, word for word; or, in a stack, a
+  clean rebase that leaves the task's own changes the same. It reads git, and
   `src/core/carry.ts` judges the text. The submission's row records it
   (`carry`), and `settleCarries` in `src/core/predict.ts` says whether it
   still counts. What it cannot read, it refuses, and the commit is reviewed.
@@ -573,6 +576,17 @@ text. Change it here, not in a harness-specific copy.
   tasks that have not started, and moving one; `src/core/stacks.ts` its pure
   rules: which linked tasks make a stack, the order the views show, and
   where a move or a wait turned into a place puts a task.
+- `src/stackwork.ts` holds what a stacked task builds on: the branch below, the
+  commit of it to stand on, each move from one to another (`stack_moves`), the
+  commit its own changes start from (its cut), the rebase it owes, and why its
+  PR waits. Anything that measures a task's change asks `measuredFrom`, not
+  `task.base`. `src/core/stackwork.ts` holds the pure rules, and `src/cut.ts`
+  the cut for a check or `submit` in a sandbox, from the list a pass keeps
+  beside the recorded checks (`stacks.json`). `src/stacktrouble.ts` tells those
+  above, the developer, and delegates of a task below that is parked,
+  abandoned, or rethought (`[stack]`). `test/stack.ts` and
+  `test/stack-three.ts` set a stack up for the tests
+  (`test/cli-stack-*.test.ts`).
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard), and to an initiative's name and goal;
