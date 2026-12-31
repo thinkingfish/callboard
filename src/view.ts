@@ -1197,8 +1197,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     });
   }
   // Signals Callboard refused that no session will act on; the rest their senders are told of (src/rejected.ts).
-  for (const r of rejectionsToSee(c.db, client)) {
-    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.text, action: `callboard signal dismiss ${r.id}` });
+  for (const r of rejectionsToSee(c.db, client, c.session)) {
+    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.text,
+      // Its number would tell a session how many refusals were recorded before it.
+      action: c.session ? 'the developer dismisses it: callboard signal dismiss' : `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
   // the rest, and converged, finished, and no-go tasks last: they are news, not

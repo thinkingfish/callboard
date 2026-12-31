@@ -9,8 +9,8 @@ import { appendFileSync, copyFileSync, mkdirSync, readFileSync, symlinkSync, wri
 import { dirname, join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
-import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
-import { deliverable, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { all, one, run, q, type HandoffRow, type ParticipantRow } from '../src/store.ts';
+import { deliverable, deliveryEvidence, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
@@ -516,6 +516,11 @@ test('a stopped session of a task under own-holds is its delegate\'s, with what 
   assert.match(command, /callboard say demo\.1\.author --as claude-lead "<answer>"/);
   assert.match(command, /callboard note demo\.1 "<what it waits for>" --until <time> --as claude-lead/);
   assert.match(command, /callboard ask --as claude-lead "<question>"/);
+  // One that runs in a session Callboard launched asks on that session's own task: ask --as is refused there.
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('demo.2', 'demo', '/r', 'feat/lead', '2026-01-01')");
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.2.author', 'demo.2', 'author', 'claude', '/r', 'claude-lead', '/p/claude', 'running')");
+  assert.match(stopped(w)[0]!.delegated!.command, /callboard ask --task demo\.2 "<question>"$/);
+  run(w.db, "DELETE FROM participants WHERE id = 'demo.2.author'");
 
   // Told to wait: the delegate's status holds it, for as long as it says.
   addNote(w.db, 'demo.1', 'claude-lead', 'waits for the merge of PR #7', new Date(nowMs() + 120 * 60_000).toISOString());
@@ -637,6 +642,15 @@ test('an answer still owes a signal while the converged branch\'s journal entry 
   const w = world(t);
   answered(w);
   atRest(w, 'status: open\nprs: []');
+  assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
+  assert.equal(stopped(w).length, 1);
+});
+
+test('an answer still owes a signal when Callboard cannot read which journal entries the branch changed (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  const { git } = atRest(w, 'status: open\nprs: []');
+  git('branch', '-D', 'main');
   assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
   assert.equal(stopped(w).length, 1);
 });
@@ -960,6 +974,14 @@ test('no session is called stopped while tmux does not answer: what it waits on 
  * record), in mid-turn (a queued_command attachment), and with the same text
  * pasted by hand (docs/agent-harnesses.md).
  */
+/** What Claude Code writes of a message it queued at one time and took in mid-turn at another. */
+function queued(append: (r: object) => void, text: string, origin: object, at: number, taken: number): void {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  append({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(at), content: text });
+  append({ type: 'queue-operation', operation: 'remove', timestamp: iso(taken), content: text });
+  append({ type: 'attachment', timestamp: iso(at), attachment: { type: 'queued_command', prompt: text, commandMode: 'prompt', origin, isMeta: true } });
+}
+
 function claudeWorld(t: Cleanup) {
   const w = world(t);
   const profile = join(tempDir(t), 'claude');
@@ -976,9 +998,7 @@ function claudeWorld(t: Cleanup) {
   return {
     ...w, block,
     /** Claude Code's record of a peer's message: as an idle session writes it, or one taken in mid-turn. */
-    record: (text: string, midTurn = false) => append(midTurn
-      ? { type: 'attachment', timestamp: at(), attachment: { type: 'queued_command', prompt: block(text), commandMode: 'prompt', origin: origin(), isMeta: true } }
-      : { type: 'user', timestamp: at(), isMeta: true, promptSource: 'system', origin: origin(), message: { role: 'user', content: `Another Claude session sent a message:\n${block(text)}\n\nThis came from another Claude session, not typed by your user.` } }),
+    record: (text: string, midTurn = false) => (midTurn ? queued(append, block(text), origin(), nowMs(), nowMs()) : append({ type: 'user', timestamp: at(), isMeta: true, promptSource: 'system', origin: origin(), message: { role: 'user', content: `Another Claude session sent a message:\n${block(text)}\n\nThis came from another Claude session, not typed by your user.` } })),
     recordTyped: (text: string) => append({ type: 'user', timestamp: at(), promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }),
     /** The session takes a prompt, and ends its turn a second later. */
     prompt: (text: string) => {
@@ -1049,7 +1069,7 @@ test('a peer\'s message whose record comes late is held first, then let go; what
   const late = (x: typeof w, to: number) => {
     // Its timestamp is when it was queued, before the prompt hook ran.
     const f = one<{ p: string }>(x.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
-    appendFileSync(f, `${JSON.stringify({ type: 'attachment', timestamp: new Date(to - 5000).toISOString(), attachment: { type: 'queued_command', prompt: x.block(text), origin: { kind: 'peer', msg_id: 'late-1', name: 'other task' } } })}\n`);
+    queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), x.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task' }, to - 60_000, to);
   };
   late(w, sentAt);
   tick(w.c);
@@ -1122,4 +1142,74 @@ test('a peer\'s message is activity, not a speaker: it revives no obligation the
   const item = stopped(w)[0]!;
   assert.match(item.text, /after Callboard's briefing, with no submission/);
   assert.ok(Date.parse(item.at!) > at);
+});
+
+test('a record vouches only for the prompt it was written for: an older one left unused, or a person\'s own record beside it, holds (I423)', (t) => {
+  const text = 'The base moved.';
+  // The message's hook was lost; much later the developer pastes the same block.
+  for (const midTurn of [false, true]) {
+    const w = claudeWorld(t);
+    w.record(text, midTurn);
+    minutes(w, 20);
+    w.recordTyped(w.block(text));
+    w.prompt(w.block(text));
+    tick(w.c);
+    assert.ok(w.held(), midTurn ? 'in mid-turn' : 'idle');
+  }
+  // The record came after Callboard stopped looking, and the hold was released by hand.
+  let w = claudeWorld(t);
+  w.prompt(w.block(text));
+  const taken = nowMs();
+  tick(w.c);
+  minutes(w, 6);
+  releaseHold(w.db, author(w.db));
+  const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+  queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task' }, taken - 60_000, taken);
+  w.prompt(w.block(text));
+  tick(w.c);
+  assert.ok(w.held());
+  // Both within seconds: which one the prompt was cannot be told.
+  w = claudeWorld(t);
+  w.record(text);
+  w.recordTyped(w.block(text));
+  w.prompt(w.block(text));
+  tick(w.c);
+  assert.ok(w.held());
+});
+
+test("a Callboard marker quoted in another session's message is text: it is neither Callboard's prompt nor a receipt, whoever sent the block (I423)", (t) => {
+  const quoting = 'Your briefing began [callboard launch L1], and H9 was [callboard handoff H9].';
+  // Pasted by a person: it holds, as their typing does.
+  let w = claudeWorld(t);
+  w.recordTyped(w.block(quoting));
+  w.prompt(w.block(quoting));
+  tick(w.c);
+  assert.ok(w.held());
+  for (const late of [false, true]) {
+    w = claudeWorld(t);
+    w.prompt(BRIEFING);
+    w.prompt('Leave it, I will finish this.');
+    tick(w.c);
+    releaseHold(w.db, author(w.db));
+    minutes(w, 1);
+    if (!late) w.record(quoting);
+    w.prompt(w.block(quoting));
+    const taken = nowMs();
+    tick(w.c);
+    if (late) {
+      assert.ok(w.held(), 'no record yet');
+      const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+      queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(quoting), { kind: 'peer', msg_id: 'late-1', name: 'other task' }, taken - 60_000, taken);
+      tick(w.c);
+    }
+    assert.equal(w.held(), null);
+    minutes(w, 5);
+    assert.deepEqual(stopped(w), [], 'the developer took it over; the quote briefs nobody');
+    // Nor does the transcript's copy say that H9 arrived.
+    run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, launch_id) VALUES (9, 'demo.1', 'x:9', 'signal-rejected', 'demo.1.author', 'feat/demo', 0, '', 'uncertain', '2026-01-01', 1)");
+    const h = one<HandoffRow>(w.db, 'SELECT * FROM handoffs WHERE id = 9')!;
+    assert.equal(deliveryEvidence(w.c, h, author(w.db), []), null);
+    w.recordTyped('[callboard handoff H9] Callboard refused it.');
+    assert.match(deliveryEvidence(w.c, h, author(w.db), [])!, /^received: /);
+  }
 });

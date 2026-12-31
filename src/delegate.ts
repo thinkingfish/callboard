@@ -388,6 +388,18 @@ export function nearStaleMinutes(limit: number): number {
   return Math.min(5, Math.max(1, Math.floor(limit / 3)));
 }
 
+/**
+ * How a delegate asks the developer: with --as from the developer's shell; a
+ * session Callboard launched asks on its own task, and ask --as is refused
+ * there. Several sessions of one name each know their own.
+ */
+function askAs(db: DB, i: AttentionItem, agent: string): string {
+  const own = all<{ task_id: string }>(db, `SELECT DISTINCT p.task_id FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives n ON n.id = t.initiative_id
+    WHERE p.agent_name = ? AND p.status IN ('launching', 'running') AND t.closed_at IS NULL
+      AND n.client = (SELECT n2.client FROM tasks t2 JOIN initiatives n2 ON n2.id = t2.initiative_id WHERE t2.id = ?)`, agent, i.task);
+  return own.length === 0 ? `--as ${agent}` : own.length === 1 ? `--task ${own[0]!.task_id}` : '--task <your own task>';
+}
+
 /** The Callboard command a delegate runs for an item it holds, as the delegate would type it. */
 export function delegateCommand(db: DB, i: AttentionItem, agent: string): string {
   const as = `--as ${agent}`;
@@ -402,7 +414,7 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       return `callboard release ${i.key.split(':')[1]} ${as}`;
     case 'stopped':
       return `${i.read}, then answer it: callboard say ${i.participant} ${as} "<answer>"; or, if it waits on purpose, say on what: callboard note ${i.task} "<what it waits for>" --until <time> ${as}; `
-        + `a question only the developer can answer: callboard ask ${as} "<question>"`;
+        + `a question only the developer can answer: callboard ask ${askAs(db, i, agent)} "<question>"`;
     case 'launch-failed': {
       const l = launchOfItem(db, i);
       return l ? `callboard retry ${l.participant_id} ${as}` : i.action;

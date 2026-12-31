@@ -349,9 +349,8 @@ test('refusals are logged, and repeated ones from one session raise an attention
   assert.ok(shown, e.cb('attention'));
   assert.match(e.cb('attention', '--workspace', 'iop'), item);
   assert.doesNotMatch(e.cb('attention', '--workspace', 'customer'), /was refused/);
-  // The session itself sees its own workspace's item; another workspace's session does not.
-  assert.match(e.cbRaw(IOP, 'attention').out, /was refused/);
-  assert.doesNotMatch(e.cbRaw(CUST, 'attention').out, /was refused|iopwork/);
+  // The session's own view leaves the outside read out, and one refused change is not enough.
+  assert.doesNotMatch(e.cbRaw(IOP, 'attention').out, /was refused/);
   // Dismissed, it stays down until the session is refused repeatedly again.
   e.cb('signal', 'dismiss', shown[1]!);
   assert.equal(e.cbRaw(IOP, 'tick').status, 2);
@@ -360,6 +359,59 @@ test('refusals are logged, and repeated ones from one session raise an attention
   assert.equal(e.cbRaw(IOP, 'cap', 'iopwork.1', '3').status, 2);
   e.cb('tick');
   assert.match(e.cb('attention'), /fake-author \(author on iopwork\.1\) was refused 2 commands that a session cannot run: callboard tick, callboard cap\./);
+  // The session itself sees that one, its own workspace's; another workspace's session does not.
+  assert.match(e.cbRaw(IOP, 'attention').out, /was refused/);
+  assert.doesNotMatch(e.cbRaw(CUST, 'attention').out, /was refused|iopwork/);
+});
+
+test('a session cannot tell from its attention whether a name it was refused exists elsewhere; the developer sees the tries (I466)', (t) => {
+  const seen = (outside: string) => {
+    const { e } = twoWorkspaces(t);
+    const views: string[] = [];
+    const look = () => {
+      e.cb('tick');
+      views.push(e.cbRaw(IOP, 'attention').out, e.cbRaw(IOP, 'attention', '--workspace', 'iop').out);
+    };
+    for (let i = 0; i < 2; i++) assert.equal(e.cbRaw(IOP, 'status', outside).status, 2);
+    look();
+    const yours = [e.cb('attention'), e.cb('attention', '--workspace', 'iop')];
+    // Mixed with refused changes, which the session's view does count.
+    assert.equal(e.cbRaw(IOP, 'tick').status, 2);
+    look();
+    assert.equal(e.cbRaw(IOP, 'cap', 'iopwork.1', '3').status, 2);
+    look();
+    yours.push(e.cb('attention'));
+    return { views: views.map((v) => v.replace(/ · (just now|\d+ ?\w+ ago)/g, '')), yours };
+  };
+  const there = seen('custwork.1');
+  const nowhere = seen('nosuch.1');
+  assert.deepEqual(there.views, nowhere.views);
+  assert.match(there.views.at(-1)!, /was refused 2 commands that a session cannot run: callboard tick, callboard cap\./);
+  for (const y of there.yours.slice(0, 2)) assert.match(y, /was refused 2 commands that a session cannot run: callboard status\./);
+  assert.match(there.yours[2]!, /was refused 4 commands that a session cannot run: callboard status, callboard tick, callboard cap\./);
+  assert.equal(there.yours[2]!.match(/was refused/g)!.length, 1, 'one item, not one for each view');
+  assert.doesNotMatch(nowhere.yours[0]!, /was refused/);
+});
+
+test('a refused read counts by what its arguments name, not by any word in it (I466)', (t) => {
+  const { e, custProfile } = twoWorkspaces(t);
+  // Names that other words of a command could be taken for.
+  for (const w of ['show', 'Team West']) e.cb('workspace', 'set', w, '--fake', custProfile);
+  e.cb('initiative', 'add', '3', '--workspace', 'customer', '--name', 'Three', '--goal', 'g');
+  const twice = (r: string[]) => {
+    for (let i = 0; i < 2; i++) assert.equal(e.cbRaw(IOP, ...r).status, 2, r.join(' '));
+    e.cb('tick');
+    return /was refused 2 commands[^]*?callboard signal dismiss (\d+)/.exec(e.cb('attention'))?.[1];
+  };
+  for (const r of [['config', 'show'], ['handoff', 'show', '3'], ['log', '-n', '3', 'iopwork.1'], ['log', 'show'], ['workspace', 'list', '--initiative', 'show'], ['report', 'show', 'iopwork.1', '--raw']]) {
+    assert.equal(twice(r), undefined, r.join(' '));
+  }
+  for (const r of [['status', '--workspace', 'Team West'], ['status', '--workspace=Team West'], ['lanes', 'show', 'Team West'], ['log', '-n', '3', '3'], ['handoff', 'list', 'custwork.1']]) {
+    const id = twice(r);
+    assert.ok(id, r.join(' '));
+    e.cb('signal', 'dismiss', id);
+    advance(e, 1000);
+  }
 });
 
 test('a refused read of its own workspace, or a general one, is logged and raises no item, however often: refused changes count (I466)', (t) => {

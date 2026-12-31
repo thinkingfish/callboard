@@ -672,7 +672,8 @@ function checkWorking(c: Ctx, i: InputRow): void {
   // Its turn ended with no decision and nothing asked of the developer: say so, and leave the session for them.
   const ev = eventState(db, p);
   const asked = one(db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'open'", p.task_id);
-  const why = ev.state === 'idle' && !asked && i.started_at && (ev.at ?? '') > i.started_at
+  // Not while it is still to be told that Callboard refused its decision: it gets another turn for that.
+  const why = ev.state === 'idle' && !asked && !noticeWaits(db, p) && i.started_at && (ev.at ?? '') > i.started_at
     ? `it ended its turn without deciding; read it (attach) and tell it to decide, or start it over: callboard writer restart --workspace ${i.client}`
     : null;
   if ((i.reason ?? null) !== why) run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', why, i.id);

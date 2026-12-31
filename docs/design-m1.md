@@ -392,8 +392,12 @@ as one `<cross-session-message …>` block. The block alone proves nothing,
 since anyone can paste it, so the hook sends its hash and still reports it
 as typed. Ingest looks for Claude Code's own record in the session's
 transcript, inside its profile: the same text with `origin.kind: "peer"`,
-where a typed or pasted prompt has `human` (`peerRecords`). Each record
-vouches for one prompt, by its `msg_id`. With a record, nothing is held,
+where a typed or pasted prompt has `human` (`peerRecords`). The record must
+be of that very prompt: written within 10 s of the hook, or, for a message
+that waited in the queue, taken from it then. Each vouches for one prompt,
+by its `msg_id`, and a person's record of the same text at that time leaves
+the hold. A Callboard marker quoted in such a block is text: it makes the
+prompt neither Callboard's nor a receipt. With a record, nothing is held,
 and the log says who sent the message (`peer-message`). A session that
 takes a message in mid-turn writes its record just after the hook, so
 the prompt holds as typing does until a pass within five minutes finds the
@@ -1377,8 +1381,11 @@ checks them:
   counts toward nothing: a developer command that only reads (`reads` in
   `LANES`), or a command alone that prints its usage. One that names another
   workspace, or an initiative, task, or session of one, is a try at a
-  boundary the developer set, and counts (`namesOutside` in `src/engine.ts`;
-  the CLI sends the names the command gave). After two refusals from one
+  boundary the developer set, is logged as `read-outside`, and counts
+  (`namesOutside` in `src/engine.ts`; the CLI sends what each argument
+  names, by the lane table's `names`). Whether such a name exists is not
+  the session's to learn, so views a session runs show an item of their own,
+  made as if those reads had never been. After two refusals from one
   session, attention shows a `[signal-rejected]` item under that
   session's initiative and task, so `--workspace` for that workspace shows it
   too. `callboard signal dismiss` clears the item, and two more refusals
@@ -2502,7 +2509,7 @@ kept in `rejected_signals` with its workspace, its task, and its sender.
 - **An advisor and the writer are told too,** but only the session that sent
   the signal, by the launch it named: a later session of theirs is on other
   work. While the notice waits, that session is not replaced or given other
-  work. Once the session is gone, the notice is cancelled and the item is the
+  work, and a writer that ended its turn is not listed as undecided. Once the session is gone, the notice is cancelled and the item is the
   developer's (`dropStaleNotices`). The memory-maker is told with its next
   batch.
 - **It is listed under its task,** and in a view narrowed to its workspace.

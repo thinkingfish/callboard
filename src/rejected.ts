@@ -126,13 +126,25 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
 
 export interface Rejection { id: number; at: string; ini_name: string | null; task_id: string | null; text: string }
 
+/** The keys a session's refused commands are kept under: the developer's item, and the one the session's own views show, which leaves out its tries at another workspace's work. */
+export const laneKey = (participant: string): string => `lane:${participant}`;
+export const sessionLaneKey = (participant: string): string => `lane-own:${participant}`;
+
+/** Dismisses a refused signal; of a session's refused commands, both the developer's item and the session's. */
+export function dismissRejection(db: DB, id: number): void {
+  run(db, `UPDATE rejected_signals SET dismissed = 1 WHERE id = ?1 OR (participant_id IS NOT NULL
+    AND spool_name IN ('lane:' || participant_id, 'lane-own:' || participant_id)
+    AND participant_id = (SELECT participant_id FROM rejected_signals WHERE id = ?1 AND spool_name IN ('lane:' || participant_id, 'lane-own:' || participant_id)))`, id);
+}
+
 /**
  * The refused signals the developer has to see, oldest first: not one its
  * sender has been told of, or is about to be, unless it had been told the
  * same before and sent it again. For one workspace, its own only, with
- * nothing in them of another's.
+ * nothing in them of another's. A session's views show its refused commands
+ * without its tries at another workspace's work.
  */
-export function rejectionsToSee(db: DB, client?: string): Rejection[] {
+export function rejectionsToSee(db: DB, client?: string, session = false): Rejection[] {
   // Rows from before they kept their sender: a lane refusal's key names it.
   return all<{ id: number; at: string; reason: string; told: string | null; ini_name: string | null; task_id: string | null; client: string | null }>(db,
     `SELECT r.id, r.at, r.reason, r.told, i.name AS ini_name, t.id AS task_id, COALESCE(r.client, i.client) AS client FROM rejected_signals r
@@ -141,7 +153,7 @@ export function rejectionsToSee(db: DB, client?: string): Rejection[] {
      LEFT JOIN initiatives i ON i.id = t.initiative_id
      LEFT JOIN handoffs h ON h.id = r.handoff_id
      LEFT JOIN participants s ON s.id = r.participant_id
-     WHERE r.dismissed = 0 AND NOT (
+     WHERE r.dismissed = 0 AND r.spool_name NOT GLOB '${session ? 'lane' : 'lane-own'}:*' AND NOT (
        h.id IS NOT NULL
        AND (h.status IN ('sending', 'uncertain', 'sent') OR (h.status = 'pending' AND i.delivery = 1 AND s.status IN (${REACHABLE.map((x) => `'${x}'`).join(', ')})))
        AND NOT EXISTS (SELECT 1 FROM rejected_signals e JOIN handoffs eh ON eh.id = e.handoff_id

@@ -93,7 +93,9 @@ import {
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
   ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, briefingProblems, isMemoryKind, parseFindings,
+  parseItem,
 } from './core/advisor.ts';
+import { dismissRejection } from './rejected.ts';
 import { prTextProblems } from './core/prtext.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
@@ -862,6 +864,7 @@ function ctx(db: DB): Ctx {
       return given ?? adapter();
     },
     out: (l) => process.stdout.write(`${l}\n`),
+    session: !!process.env['CALLBOARD_PARTICIPANT'],
   };
 }
 
@@ -1169,6 +1172,8 @@ export interface LaneSpec {
   lane: Lane;
   /** A developer command that only reads: refused to a session all the same, but its refusal is logged and never counts toward an attention item. */
   reads?: true;
+  /** For a read: what its first argument names, a workspace, an item (brief:<task>), or the ID of a task, session, or initiative; left out when it names none of these. */
+  names?: 'id' | 'workspace' | 'item';
   /**
    * For a read. Left out, which is the default: the command runs with
    * --workspace <the agent's workspace>, and a --workspace naming another is refused,
@@ -1213,7 +1218,7 @@ export const LANES: Record<string, LaneEntry> = {
   template: { subs: { list: { lane: 'read', scope: 'none' } }, other: DEV },
   pref: { subs: { show: { lane: 'read', scope: prefShowScope } }, other: DEV },
   config: { subs: { show: DEV_READ }, other: DEV },
-  plan: { subs: { show: DEV_READ }, other: DEV },
+  plan: { subs: { show: { ...DEV_READ, names: 'id' } }, other: DEV },
   start: DEV,
   retry: DEV,
   resources: { lane: 'read', scope: ownViewScope },
@@ -1235,26 +1240,26 @@ export const LANES: Record<string, LaneEntry> = {
   close: DEV,
   reopen: DEV,
   // park show prints a task's handoff notes: its own workspace's only. park and resume are the developer's, or a park delegate's.
-  park: { subs: { show: { lane: 'read', scope: parkShowScope } }, other: DEV },
+  park: { subs: { show: { lane: 'read', scope: parkShowScope, names: 'id' } }, other: DEV },
   resume: DEV,
   'handoff-note': SIGNAL,
-  handoff: { subs: { show: DEV_READ, list: DEV_READ }, other: DEV },
+  handoff: { subs: { show: DEV_READ, list: { ...DEV_READ, names: 'id' } }, other: DEV },
   signal: DEV,
-  status: { lane: 'read', scope: statusScope },
+  status: { lane: 'read', scope: statusScope, names: 'id' },
   agents: READ,
   usage: READ,
   console: DEV,
   attention: READ,
   probe: DEV,
-  log: DEV_READ,
-  report: { subs: { show: DEV_READ }, other: DEV },
-  relay: { subs: { show: DEV_READ }, other: DEV },
+  log: { ...DEV_READ, names: 'id' },
+  report: { subs: { show: { ...DEV_READ, names: 'id' } }, other: DEV },
+  relay: { subs: { show: { ...DEV_READ, names: 'id' } }, other: DEV },
   // A message to another task's session: send is a session's signal, list reads its own workspace's; deliver and decline are the developer's.
   message: { subs: { send: SIGNAL, list: READ }, other: DEV },
   // The old names of relay show and relay done; the review commands it also held are gone.
   shadow: DEV,
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
-  docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
+  docs: { subs: { show: { lane: 'read', scope: ownTaskScope, names: 'id' } }, other: DEV },
   // delegate handoff is a delegate's own, as is the rest of its record: instruction and worknote. delegateSelf lets an agent
   // that holds a delegation run them for itself in its workspace; any other session is refused, the lists included.
   delegate: { subs: { list: DEV_READ }, other: DEV },
@@ -1279,20 +1284,20 @@ export const LANES: Record<string, LaneEntry> = {
   // An agent reads its own workspace's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
   // Every workspace's lane: what it binds is the developer's to see, and to try.
-  lanes: { subs: { show: DEV_READ }, other: DEV },
+  lanes: { subs: { show: { ...DEV_READ, names: 'workspace' } }, other: DEV },
   // The advisor's status and memory are its workspace's to read; ask and propose are the advisor's signals, answer the author's;
   // remember, forget, and decline are the memory-maker's. advisor item prints what the developer reads, for the advisor answering
   // about it: its own workspace's only. reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
   advisor: {
     subs: {
-      status: READ, memory: READ, item: { lane: 'read', scope: itemScope }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
+      status: READ, memory: READ, item: { lane: 'read', scope: itemScope, names: 'item' }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
       remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL,
       briefings: DEV_READ, consults: DEV_READ,
     },
     other: DEV,
   },
   // A briefing is the developer's to read and to ask for; only the advisor submits one, and its note for the docs.
-  briefing: { subs: { submit: SIGNAL, docs: SIGNAL, show: DEV_READ }, other: DEV },
+  briefing: { subs: { submit: SIGNAL, docs: SIGNAL, show: { ...DEV_READ, names: 'id' } }, other: DEV },
   // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
   digest: { subs: { show: DEV_READ, list: DEV_READ }, other: DEV },
   // The writer's status and memory are its workspace's to read; task, close, remember, and forget are its signals.
@@ -1366,10 +1371,22 @@ function onlyReads(argv: string[]): boolean {
   return laneOf(argv)?.spec.reads === true || (argv.length === 1 && !ACTS_ALONE.has(argv[0]!));
 }
 
-/** The words of a command that could name a task, a session, an initiative, or a workspace, the values in --flag=V, brief:T, and task=T among them. */
-function namesIn(argv: string[]): string[] {
-  const words = argv.slice(1).flatMap((a) => a.split(/[=:,]/)).filter((w) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(w));
-  return [...new Set(words)].slice(0, 50);
+/** The flags a refused read may carry that take a value; of these, the ones that name something. */
+const NAMING_FLAGS = { workspace: 'workspace', initiative: 'id', for: 'id', task: 'id' } as const;
+const READ_FLAGS = { ...Object.fromEntries(Object.keys(NAMING_FLAGS).map((f) => [f, { type: 'string', multiple: true }])), as: { type: 'string' }, repo: { type: 'string' }, n: { type: 'string', short: 'n' } } as NonNullable<ParseArgsConfig['options']>;
+
+/** What a refused read named, by its arguments: workspaces, and the IDs of initiatives, tasks, or sessions. */
+function namesIn(argv: string[]): { kind: 'workspace' | 'id'; name: string }[] {
+  const found = laneOf(argv);
+  if (!found) return [];
+  const a = parseArgs({ args: argv.slice(found.words), options: READ_FLAGS, allowPositionals: true, strict: false });
+  const out: { kind: 'workspace' | 'id'; name: unknown }[] = Object.entries(NAMING_FLAGS).flatMap(([f, kind]) => [a.values[f] ?? []].flat().map((name) => ({ kind, name })));
+  const names = found.spec.names;
+  if (names === 'item') {
+    const item = parseItem(a.positionals[0] ?? '');
+    if (item?.kind === 'brief' || item?.kind === 'briefing') out.push({ kind: 'id', name: item.id });
+  } else if (names) out.push({ kind: names, name: a.positionals[0] });
+  return out.filter((x): x is { kind: 'workspace' | 'id'; name: string } => typeof x.name === 'string' && x.name !== '').slice(0, 20);
 }
 
 /** The command as a refusal names it: the command, and its subcommand when the next word is one. */
@@ -1530,7 +1547,7 @@ function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): ne
   try {
     writeSpool('refused', {
       participant: who.participant, task: who.task, launch: who.launch, lane: read ? 'read' : lane,
-      // The command words only, never the text an agent passed with them; of a read, also what could name a task or a workspace.
+      // The command words only, never the text an agent passed with them; of a read, also what it named.
       command: commandWords(argv).slice(0, 80), reason, ...(read ? { names: namesIn(argv) } : {}),
     });
   } catch {
@@ -4609,7 +4626,7 @@ function dispatch(argv: string[], given: CliIo): void {
     }
     case 'signal': {
       if (rest[0] !== 'dismiss') die('usage: signal dismiss <id>');
-      run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', Number(rest[1]));
+      dismissRejection(db, Number(rest[1]));
       say('dismissed');
       return;
     }

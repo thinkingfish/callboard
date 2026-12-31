@@ -452,6 +452,25 @@ test('a refusal is told only to the session that sent it: after a restart, or wi
   assert.equal(items(w).length, 1);
 });
 
+test("a writer's refused decision asks nothing of the developer while the writer is told and corrects it; a turn that then decides nothing does (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'writer');
+  // Not long at it, or it would be listed for that.
+  run(w.db, "UPDATE writer_inputs SET started_at = ? WHERE status = 'working'", new Date(nowMs() - 1000).toISOString());
+  const about = () => attention(w.c).filter((i) => i.kind.startsWith('writer') || i.kind === 'signal-rejected').map((i) => i.kind);
+  signal('writer-close', id, { input: 'W9', because: 'nothing to change' });
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.match(w.sent.join(), /Callboard refused the reason to close the input you sent/);
+  assert.deepEqual(about(), []);
+  hook(w, id, 'UserPromptSubmit');
+  tick(w.c);
+  assert.deepEqual(about(), []);
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.deepEqual(about(), ['writer-waiting']);
+});
+
 test("the writer's refused signal is told to its session, which the next input does not replace before it has read it (I387)", (t) => {
   const w = world(t);
   const id = standing(w, 'writer');

@@ -242,8 +242,18 @@ is still working on, since it starts its next input as soon as it is idle.
 
 ## Decisions
 
-- **The CLI sends the names a refused read gave, and the pass decides whose
-  they are.** A session in a lane has no database to look them up in. A name
+- **A session's own views never count its tries at another workspace.** The
+  implementation's review found that the item told a session whether a name
+  existed elsewhere. The developer's item counts those reads, and a second
+  one, made without them, is what a session sees.
+- **A message's record must be of that very prompt.** The review found that
+  an old record nothing had used could vouch for a later paste. The time the
+  session took the message now has to match the hook, and a person's record
+  beside it keeps the hold.
+- **What another session's message quotes is text.** A Callboard marker in it
+  made the message Callboard's own prompt.
+- **The CLI sends what a refused read's arguments name, and the pass decides
+  whose they are.** A session in a lane has no database to look them up in. A name
   nobody has counts for nothing, and neither does a bare record number, such
   as `handoff show 3`: it names no task, initiative, or workspace.
 - **One record vouches for one prompt**, by its message ID. Without that, a

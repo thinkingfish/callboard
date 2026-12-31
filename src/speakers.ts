@@ -23,7 +23,7 @@ import { claimTyping, holdCausedBy } from './delegate.ts';
 import { type Procs, idleBackground } from './background.ts';
 import { failedChecks } from './cigate.ts';
 import { commitAt } from './conflicts.ts';
-import { journalState } from './followup.ts';
+import { journalState, type JournalState } from './followup.ts';
 import { unapproved } from './prwatch.ts';
 
 /** Who gave a session a prompt. */
@@ -147,6 +147,8 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
 const isAnswer = (db: DB, s: Speaker): boolean => s.who === 'callboard' && s.kind === 'handoff'
   && one<{ kind: string }>(db, 'SELECT kind FROM handoffs WHERE id = ?', s.id)?.kind === 'answer';
 
+const journalDone = (j: JournalState): boolean => j.kind !== 'open' && !(j.kind === 'no-entry' && j.unread);
+
 /**
  * Whether nothing is left for the author of a pair task to do, so an answer
  * it got asks for no signal: the review converged and the branch is still at
@@ -162,7 +164,7 @@ function atRest(c: Ctx, p: ParticipantRow): boolean {
   try {
     const on = taskSnapshot(c, task).prediction;
     return on.next === 'converged' && commitAt(task.repo, `refs/heads/${task.branch}`) === on.commit
-      && journalState(task.repo, task.base, on.commit, pr.number).kind !== 'open' && !failedChecks(c.db, task, pr);
+      && journalDone(journalState(task.repo, task.base, on.commit, pr.number)) && !failedChecks(c.db, task, pr);
   } catch {
     return false;
   }
