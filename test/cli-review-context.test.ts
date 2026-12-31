@@ -353,6 +353,56 @@ test('a submission of the same commit that adds only inputs, or whose note the r
   assert.equal(requests(e).filter((r) => r.status === 'pending').length, 0);
 });
 
+for (const [how, covered] of [["an earlier commit's request", false], ['the request itself, for an earlier commit it covers', true]] as const) {
+  test(`a late note reaches the reviewer though ${how} had the same words (I509)`, (t) => {
+    const e = setup(t);
+    const s = seededPair(e);
+    const same = 'npm test passed';
+    s.commit('draft.md', 'draft v1\n');
+    s.submit({ note: same });
+    if (!covered) s.review('findings');
+    if (!covered) deliver(e);
+    const fixed = s.commit('draft.md', 'draft v2\n');
+    if (covered) s.submit();
+    else s.reply('1. fixed');
+    e.cb('tick');
+    deliver(e);
+    const sent = requests(e).at(-1)!;
+    assert.deepEqual([sent.commit_sha, sent.prompt.includes(same)], [fixed, covered]);
+    s.submit({ note: same });
+    e.cb('tick');
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    const r = requests(e).at(-1)!;
+    assert.deepEqual([r.kind, r.status], ['re-review', 'pending']);
+    assert.ok(r.prompt.includes(`The author submitted commit ${fixed}.\nAuthor's note: ${same}\n`), r.prompt);
+    assert.ok(!authorKinds(e).includes('pr-body'), 'the convergence waits for a verdict that knows of the note');
+    const asked = requests(e).length;
+    answeredOnlyByItsOwnVerdict(e, s, fixed);
+    assert.equal(requests(e).length, asked, 'asked once');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+test('a re-review request not sent yet takes in the note of its own commit though it carries the same words for an earlier one (I509)', (t) => {
+  const e = setup(t);
+  const { s } = secondRevision(e);
+  s.submit({ note: 'npm test passed' });
+  const last = s.commit('draft.md', 'draft v3\n');
+  s.reply('1. fixed');
+  const before = requests(e);
+  assert.deepEqual([before.at(-1)!.status, before.at(-1)!.commit_sha], ['pending', last]);
+  s.submit({ note: 'npm test passed' });
+  e.cb('tick');
+  const after = requests(e);
+  assert.equal(after.length, before.length, 'no second request');
+  assert.ok(after.at(-1)!.prompt.includes(`The author submitted commit ${last}.\nAuthor's note: npm test passed\n`), after.at(-1)!.prompt);
+  const updated = () => rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-updated'").length;
+  const once = updated();
+  e.cb('tick');
+  assert.equal(updated(), once, 'taken in once');
+});
+
 for (const [last, o] of [['only inputs', { inputs: ['draft.md'] }], ['a note the reviewer was sent', { note: 'In time' }]] as const) {
   test(`a note the reviewer was not sent still reaches it when ${last} came after it, all at the same commit (I406)`, (t) => {
     const e = setup(t);

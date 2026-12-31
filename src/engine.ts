@@ -1798,7 +1798,7 @@ export function taskSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   return value;
 }
 
-/** Whether the reviewer was sent a submission's note before then, or it has none. Inputs alone are files of a commit the reviewer read anyway: they ask for no second verdict. */
+/** Whether the reviewer was sent a submission's note, as one on its commit, before then, or it has none. Inputs alone are files of a commit the reviewer read anyway: they ask for no second verdict. */
 function toldBefore(c: Ctx, task: TaskRow, s: SubmissionRef, before: string | undefined): boolean {
   const [sub] = submittedOf(c, [s]);
   return !sub!.note || q.sentPrompts(c.db, task.id, before).some((prompt) => P.carriesSubmission(prompt, { ...sub!, inputs: [] }));

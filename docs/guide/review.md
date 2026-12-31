@@ -56,7 +56,7 @@ for: ["operator"]
 
    If the last covered submission was a plan and the newest uncovered one is code, look for `The implementation of the plan is now under review`. Review the code and tests too. Convergence then signs off on the change.
 
-   **Send essentials up front.** Adding context at the same commit can update a pending request in place. After delivery, an added note waits for the next request: the one that follows findings or, if the reviewer converges on that commit without having been sent the note, one more request for the same commit. That request says `You converged on this commit in round N, before this reached you`, and the convergence counts once the reviewer signs again. Added inputs or `--rebase-of` alone trigger none.
+   **Send essentials up front.** Adding context at the same commit can update a pending request in place. After delivery, an added note waits for the next request: the one that follows findings or, if the reviewer converges on that commit without having been sent the note, one more request for the same commit. That request says `You converged on this commit in round N, before this reached you`, and the convergence counts once the reviewer signs again. The same words sent earlier for another commit don’t count as sent for this one. Added inputs or `--rebase-of` alone trigger none.
 
    **Pending rebase example.** Your reply points to the rebased tip. While its re-review is still pending, submit that same commit with `--rebase-of OLD`, replacing OLD with the previous tip. The request can now name that tip for comparison. Each request names every rebase among the submissions it covers, with a range-diff command when Callboard can compute it, also when the author’s round or a catch-up came after the rebase.
 
