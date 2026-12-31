@@ -12,7 +12,7 @@ If you need filesystem isolation, enable the workspace lane before launching any
 
 ## Steps
 
-1. On a Linux host with bubblewrap, inspect `callboard lanes show orchard`. Read each bound path and its read/write mode. A shared profile can expose other work in that profile. Bind dedicated accounts before putting separate workspaces in lanes. The optional read-only stripped sources mount contains only copies from the installed checkout. Host copies can span checkouts and a daily sweep removes copies older than 30 days.
+1. On a Linux host with bubblewrap, inspect `callboard lanes show orchard`. Read each bound path and its read/write mode. A shared profile can expose other work in that profile. Bind dedicated accounts before putting separate workspaces in lanes. The optional read-only stripped sources mount holds copies of Callboard’s own source files with the types removed. It contains only copies from the installed checkout. The host’s separate store can span checkouts, and a daily sweep there removes copies older than 30 days.
 2. **If a session must publish directly**, give it credentials dedicated to this workspace. By default a lane omits your SSH directory, GitHub CLI configuration and Git credential helper. A pair whose PR Callboard publishes can leave them out.
 
    For an SSH remote, suppose `$HOME/.ssh-orchard` holds a dedicated key named `id_ed25519` and a `known_hosts` file with the server’s verified host key. The example also assumes a dedicated GitHub CLI configuration in `$HOME/.gh-orchard`. Bind just those directories and tell the lane where to find the GitHub configuration. If you already set either preference, include its existing entries in the replacement value too.

@@ -37,7 +37,7 @@ for: ["operator"]
 
    Even with recent passes in Health, check Attention for **[tmux]** and follow the [`list-sessions` check](attention.md). If tmux times out before the watcher reaches schedules, that pass queues no due runs and does no automatic merge processing. A later pass that reaches schedules checks again. By default it queues only the latest missed run unless a previous run is still open. With `--catch-up all`, it queues each missed run in turn, waiting for the previous task to close. Check the **Runs** line in `callboard schedule show weekly --workspace orchard` to see which setting applies. A merge can wait without a **[schedule-merge]** alert.
 
-   Check the PR on GitHub. Callboard waits while GitHub is still deciding whether the PR can merge. The default PR polling interval is two minutes (`pr-poll`). If several passes change nothing, you can review and merge the PR yourself.
+   Check the PR on GitHub. Callboard waits while GitHub is still deciding whether the PR can merge. The default PR polling interval is two minutes (`pr-poll`). If several passes change nothing, rule out every hold above before merging by hand. Confirm the PR body is approved, the PR is out of draft and every lower PR in the stack has merged. Check that the journal entry is closed and all required checks have passed on the current head and target. Only then review and merge the PR yourself.
 
    After a successful merge, Callboard waits for GitHub to show that head as merged before closing the task. If the log says the merge was interrupted, the process ended without reporting a result. Callboard reads the PR first. A merged PR can proceed to close. If the PR is still open and eligible, Callboard can try the same head again.
 

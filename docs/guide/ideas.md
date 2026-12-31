@@ -2,7 +2,7 @@
 id: "ideas"
 kind: "core"
 requires: ["first-pair"]
-teaches: ["idea add", "idea list", "idea show", "idea accept", "idea queue", "idea answer", "idea done", "idea drop", "task move", "task after", "task later", "task hold", "status"]
+teaches: ["idea add", "idea list", "idea show", "idea accept", "idea queue", "idea answer", "idea done", "idea drop", "task move", "task after", "task later", "task hold", "task unhold", "status"]
 for: ["newcomer", "operator"]
 ---
 
@@ -16,7 +16,9 @@ for: ["newcomer", "operator"]
 
    A new task goes to the end of its initiative’s queue. `callboard status` shows the order and names the next task to start. To change it, run `callboard task move harvest.3 first`, or `last`, `before harvest.2` or `behind harvest.2`. Read **next to start** for the eligible choice. A held, started or blocked task can be passed over. A session waiting for launch has a separate line. Moving the task changes initiative order alone.
 
-   If a task needs another task’s work, link them with `callboard task after harvest.3 harvest.2`. A chain in the initiative appears as a stack, which merges from the bottom up and moves in the queue as one. Look for other dependencies alongside it. The upper task can start [before the lower one merges](#build-on-a-task-that-has-not-merged). If you only want a task done later, move it and leave out the link.
+   If a task needs another task’s work, link them with `callboard task after harvest.3 harvest.2`. A chain in the initiative appears as a stack, which merges from the bottom up and moves in the queue as one. Look for other dependencies alongside it. The upper task can start [before the lower one merges](#build-on-a-task-that-has-not-merged). If you only prefer a later place in the queue, move the task and leave out the link.
+
+   To wait for another task in the same repository without building on its branch, hold the queued task with `callboard task hold harvest.3`. Using `task after` would create a stack. When the other task finishes, release the hold yourself with `callboard task unhold harvest.3`.
 
    **After an upgrade**, list old waits with `callboard task later`. Keep real dependencies. Hold the task **before** removing any wait if it mustn’t start yet (`callboard task hold harvest.3`). For example, to turn only its wait for harvest.2 into queue order, run `callboard task later harvest.3 --for harvest.2`. Without `--for` you select all its open waits. A place alone can let it start even before harvest.2.
 

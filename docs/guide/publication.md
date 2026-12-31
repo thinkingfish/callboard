@@ -40,7 +40,7 @@ for: ["operator"]
    - Only the journal or the base changed.
    - Delivery is off, or the task is parked, so nobody would prompt the author.
    - Someone other than the author asked.
-   - You approved your own edit of the text, and the advisor’s check of it isn’t settled. If the check finds nothing while the question is open, your approval still goes. If it finds nothing while the question waits, you get the question back with the command that approves your text, since you haven’t seen the newer revision.
+   - You approved your own edit of the text, and the advisor’s check of it isn’t settled. If the check finds nothing while the question is open, your approval still goes. If it finds nothing while the question waits for a newer revision, you get the question back with the command that approves your text, since you haven’t seen that revision.
 
    A clean check that sends the original approval keeps its choices. **If the question came back**, inspect the new diff and saved file first. Plain `--approve` takes the author’s original text. To use your edit copy the entire “approve your edited text” command including the quoted `--body` path, `--anyway` (skips another check) and any explicit `--draft` or `--ready` (defaults in step 1).
 

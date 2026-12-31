@@ -160,7 +160,7 @@ callboard initiative add demo-d --workspace orchard --name "Demo D" --goal "Laun
 callboard task add demo-d --repo . --branch demo/d --brief-file docs/demo/brief-a.md
 callboard plan demo-d.1 --reviewer-permission bogus
 callboard start demo-d.1
-callboard tick && callboard attention    # [launch-failed] with Codex's own error, while the author works
+callboard tick && callboard log demo-d.1    # launch-failed with Codex’s error, then launch-again with the next try
 callboard plan demo-d.1 --reviewer-permission ''   # only the failed role is re-planned
 callboard retry demo-d.1.reviewer
 callboard tick && callboard attention    # cleared once startup is confirmed
@@ -346,7 +346,7 @@ P number to the N number cited by its change.
 | Pool says `standby was ended to free memory …` | Memory has recovered, but the watcher waits ten minutes after shedding before it refills standby. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
-| `memory-maker:` followed by a launch problem | A failed start can show an estimated retry. | Fix the cause and watch status. For a launch marked not started, count ten minutes from the request, possibly already elapsed. |
+| `memory-maker:` followed by a launch problem | The maker shares the [advisor’s retry schedule](guide/advisor.md#advisor-startup). | Check status for the next try after 5 minutes, then 30 minutes, then 2 hours. After four failures in a row, fix the cause and run `callboard advisor restart --workspace orchard`. This ends all orchard advisor sessions. |
 | `1 proposal waits` | The displayed reason tells you what holds it. | Follow [Advisor step 5](guide/advisor.md#steps). Check uncertain handoffs before restarting or sending anything again. |
 | Question says `waiting for a free advisor session: all … are busy` | Every pool session is busy. | Wait, or release a session you typed into when you finish. |
 | Session says `you typed into it at …; release it to hand it back` | Callboard holds deliveries to this participant. | Run the displayed `callboard release` with the participant name. |

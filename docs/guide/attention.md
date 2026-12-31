@@ -141,6 +141,8 @@ While a role launches, including on resume, launching alone raises neither **[id
 
    For **[signal-rejected]**, copy the number from the action, as in `callboard signal dismiss 12`. The heading omits that bare number.
 
+   ### When a launch fails
+
    **[launch-failed]** appears once Callboard stops trying by itself. A session that failed to start, before it took a prompt, is started again after 5 minutes, 30 minutes and 2 hours, as when the network is down. Until the fourth failure in a row, `callboard status` says when the next try is, and `callboard retry harvest.1.author` starts it now. Closing or parking the task ends the tries. A session that failed after it took a prompt is listed at once.
 
    For **[launch-failed]**, look in the item text for the launch number. The heading omits it because `callboard retry harvest.1.author` uses the participant ID. For **[launch-unconfirmed]** or **[launch-ambiguous]**, the heading includes **L12** if the action names `callboard launch abandon L12`. Use the suggested attach command to inspect the session. Don’t abandon or retry until you’ve verified that no agent is still working in that worktree. A retry could start a second one. [Waiting, step 4](waiting.md#before-you-abandon-a-launch) gives the checks in order.
@@ -219,7 +221,9 @@ While a role launches, including on resume, launching alone raises neither **[id
 
    Attention omits the prompt waiting behind H7. If H7 shows **[handoff-blocked]** because the session is still planned or its launch failed, follow the launch checks below. For **[typed]**, see step 4. If `callboard status` shows the author as `running/working`, wait for the turn to finish.
 
-   **Check the launch** in `callboard status harvest.1`. Before a launch is recorded, even a forced start or retry can queue. For “no answer to go by from tmux” on the **Waiting** line in `callboard resources`, [check the server](#check-the-tmux-session-list). Unparked status says “starts by itself once tmux answers”. Let the watcher recheck eligibility and resources. This wait alone indicates no memory pressure and sheds no standby advisors. A matching live session or a block such as a missing profile or unsupported switch clears the wait so others can proceed. Check status again and resolve any block. For a blocked prompt use the later of creation and resume. See [Waiting step 2](waiting.md#steps) for the separate idle clock.
+   ### Check the launch
+
+   Read `callboard status harvest.1`. Before a launch is recorded, even a forced start or retry can queue. For “no answer to go by from tmux” on the **Waiting** line in `callboard resources`, [check the server](#check-the-tmux-session-list). Unparked status says “starts by itself once tmux answers”. Let the watcher recheck eligibility and resources. This wait alone indicates no memory pressure and sheds no standby advisors. A matching live session or a block such as a missing profile or unsupported switch clears the wait so others can proceed. Check status again and resolve any block. For a blocked prompt use the later of creation and resume. See [Waiting step 2](waiting.md#steps) for the separate idle clock.
 
    If tmux didn’t answer a launch request from `start`, `retry` or `resume`, the launch stays requested and blocks a duplicate until the watcher finds the session or records failure. Wait for that result.
 
