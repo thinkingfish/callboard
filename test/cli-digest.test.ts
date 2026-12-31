@@ -228,7 +228,9 @@ test('while outcomes that could change the verdict are open, the digest gives no
   const first = e.cb('digest', 'show', 'D1');
   assert.match(first, /changed code for it in 4\. 1 more is not settled, so it is too early to say whether the rules hold\. How it stands now: callboard advisor briefings --workspace acme\n/);
   assert.doesNotMatch(first, /the rules hold\. *\n|the rules miss/);
+  // Its commit comes, and a pass counts it (answersIn).
   sql('UPDATE questions SET commit_sha = ? WHERE task_id = ?', head, fifth);
+  sql('UPDATE advisor_points SET fixed_at = sent_at WHERE task_id = ?', fifth);
   assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /changed code for it in 5\. More than 4, 1 in 5, means that the rules miss something\./);
   assert.equal(cut(), 1, 'the digest still tells it once');
 });

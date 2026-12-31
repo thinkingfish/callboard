@@ -482,6 +482,52 @@ it('advisor briefings counts what was fixed and what was kept', (w) => {
   assert.match(out, /nothing says it can be skipped/);
 });
 
+/** The task's read is the last of the sample's 20; the author of four others changed code. How the sample stands then, as callboard advisor briefings says it. */
+function lastOfSample(w: AdviceWorld): () => string {
+  w.sql('UPDATE briefings SET sampled = 1');
+  for (let n = 0; n < 19; n++) {
+    const id = `demo.${1000 + n}`;
+    w.sql("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at, closed_at) VALUES (?, 'demo', ?, ?, '', '2026-12-01', '2026-12-02')", id, w.e.repo, `feat/${n}`);
+    w.sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees) VALUES (?, 1, 'c', 'acme', 'written', '2026-12-01', '2026-12-01', 1, ?)", id, Number(n < 4));
+    if (n >= 4) continue;
+    w.sql("INSERT INTO questions (task_id, kind, text, status, created_at, advice, advice_closed) VALUES (?, 'pr-body', 'Approve?', 'answered', '2026-12-01', 'checked', '2026-12-01')", id);
+    w.sql("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, sent_at, kept, fix_commit, fixed_at) VALUES (?, ?, ?, 'c', '2026-12-01', 0, 'd', '2026-12-01')", `B${9000 + n}.1`, id, w.qn);
+  }
+  return () => /changed code for it in .*/.exec(w.e.cb('advisor', 'briefings'))![0];
+}
+const OPEN = /^changed code for it in 4\. 1 more is not settled/;
+
+it('the sample gives no verdict on a fix promised in the text, which the author may still make in code', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  const stands = lastOfSample(w);
+  w.settle(`B${b}.1 fixed in text: it says three tries`);
+  assert.match(stands(), OPEN);
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.settle(`B${b}.1 fixed in ${fix}: five tries`);
+  assert.match(stands(), OPEN, 'the commit is still to come');
+  w.s.submit();
+  w.s.review('converged');
+  w.ask(NEW_TEXT);
+  assert.match(stands(), /^changed code for it in 5\. More than 4/);
+});
+
+it('nor on a fix in code and text whose commit is in while its wording is not, which the author may still take back', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  const stands = lastOfSample(w);
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.settle(`B${b}.1 fixed in ${fix} and text: five tries`);
+  w.s.submit();
+  w.s.review('converged');
+  const q2 = w.ask(w.body);
+  assert.equal(w.question(q2).advice, 'author', 'the wording is as it was');
+  assert.match(stands(), OPEN);
+  w.settle(`B${b}.1 kept: three was right`);
+  assert.equal(w.question(q2).status, 'open');
+  assert.match(stands(), /^changed code for it in 4\. Up to 4, 1 in 5, the rules hold/);
+});
+
 test('the advisor\'s points and the author', async (t) => {
   const w = await adviceWorld(t);
   const back = savedHome(t, w.e);

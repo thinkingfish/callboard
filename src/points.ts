@@ -398,18 +398,22 @@ export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
 
 /**
  * Whether the author changed the code for one of the task's points: yes, once
- * a question carries the commit; open, while one still may; else no. It stays
- * open until the points' batch closed, each was answered, and each commit
- * named came, unless the task closed or its text was approved before that.
+ * their answers stand and a question carries the commit; open, while that may
+ * still come; else no. It stays open while the points' batch is, while the
+ * author may still answer or answer otherwise (settleRead), and until each
+ * commit named came, unless the task closed or its text was approved first.
  */
 export function codeChange(db: DB, task: Pick<TaskRow, 'id' | 'closed_at'>): 'yes' | 'open' | 'no' {
   const qn = questionBeside(db, task.id);
   const points = pointsOf(db, task.id);
-  if (points.some((p) => p.kept === 0 && p.fix_commit && carriedBy(db, p, qn).hasCommit)) return 'yes';
-  if (task.closed_at || qn?.approved_doc) return 'no';
-  const over = isOver(db, task.id);
-  if (!isClosed(db, task.id)) return over ? 'no' : 'open';
-  return points.some((p) => (p.kept === null ? !over : p.kept === 0 && p.fix_commit)) ? 'open' : 'no';
+  const done = !!task.closed_at || !!qn?.approved_doc;
+  if (!done && !isOver(db, task.id)) {
+    if (!isClosed(db, task.id)) return 'open';
+    if (points.length && !points.some((p) => p.fixed_at)) return 'open';
+  }
+  const inCode = points.filter((p) => p.kept === 0 && p.fix_commit);
+  if (inCode.some((p) => carriedBy(db, p, qn).hasCommit)) return 'yes';
+  return inCode.length && !done ? 'open' : 'no';
 }
 
 /** The looks whose findings are among the task's points. */
