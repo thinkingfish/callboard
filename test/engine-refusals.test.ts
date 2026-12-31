@@ -492,6 +492,61 @@ test("the writer's refused signal is told to its session, which the next input d
   assert.notEqual(live(w), 'confirmed');
 });
 
+/** The stub session's launch 10 not confirmed yet, or confirmed late, as on a slow network. */
+function startIs(w: World, id: string, status: 'launching' | 'unconfirmed' | 'ambiguous' | 'confirmed' | 'failed'): void {
+  const [launch, participant] = status === 'launching' ? ['started', 'launching'] : status === 'confirmed' ? ['confirmed', 'running'] : [status, status];
+  run(w.db, 'UPDATE launches SET status = ?, started_at = ? WHERE id = 10', launch, new Date(nowMs()).toISOString());
+  run(w.db, 'UPDATE participants SET status = ?, verified = ? WHERE id = ?', participant, status === 'confirmed' ? 1 : 0, id);
+}
+
+for (const before of ['launching', 'unconfirmed', 'ambiguous'] as const) {
+  for (const role of ['writer', 'advisor'] as const) {
+    test(`a refusal of what the ${role}'s session sent while its launch was ${before} waits while the launch is unconfirmed, and is told once it is confirmed (I512)`, (t) => {
+      const w = world(t);
+      const id = standing(w, role);
+      startIs(w, id, before);
+      signal(role === 'writer' ? 'writer-close' : 'briefing', id, role === 'writer' ? { input: 'W9', because: 'nothing to change' } : { task: 'demo.1', text: 'No headings at all.' });
+      ingestSpool(w.c);
+      startIs(w, id, 'unconfirmed');
+      hook(w, id, 'Stop');
+      tick(w.c);
+      assert.deepEqual([w.sent, items(w)], [[], []], 'nothing is typed yet, and nothing is asked of the developer');
+      assert.equal(one<{ status: string }>(w.db, "SELECT status FROM handoffs WHERE kind = 'signal-rejected'")?.status, 'pending');
+      startIs(w, id, 'confirmed');
+      tick(w.c);
+      assert.match(w.sent.join('\n'), /Callboard refused the (reason to close the input|briefing) you sent/);
+      assert.deepEqual(items(w), []);
+    });
+  }
+}
+
+test("a refusal of what a task's own session sent while its launch was unconfirmed waits for it too (I512)", (t) => {
+  const w = world(t);
+  const is = (launch: string, participant: string) => {
+    run(w.db, 'UPDATE launches SET status = ? WHERE id = 1', launch);
+    run(w.db, "UPDATE participants SET status = ? WHERE id = 'demo.1.reviewer'", participant);
+  };
+  is('unconfirmed', 'unconfirmed');
+  signal('ask', 'demo.1.reviewer', { task: 'demo.9', text: 'Which one?' }, '1');
+  ingestSpool(w.c);
+  assert.deepEqual(items(w), []);
+  is('confirmed', 'running');
+  tick(w.c);
+  assert.match(w.sent.join('\n'), /Callboard refused the question you sent/);
+  assert.deepEqual(items(w), []);
+});
+
+test("a notice that waited for an unconfirmed launch is the developer's once that launch failed (I512)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'writer');
+  startIs(w, id, 'unconfirmed');
+  signal('writer-close', id, { input: 'W9', because: 'nothing to change' });
+  ingestSpool(w.c);
+  assert.deepEqual(items(w), []);
+  startIs(w, id, 'failed');
+  assert.equal(items(w).length, 1);
+});
+
 /** A session's refused command, as the CLI records it. */
 const refusedAs = (id: string) => (command: string, lane: string, names: object[] = []) =>
   writeSpool('refused', { participant: id, task: id.replace(/\.[^.]*$/, ''), launch: '10', lane, command, reason: 'no', names });

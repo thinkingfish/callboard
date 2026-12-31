@@ -93,7 +93,7 @@ import {
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
-import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
+import { REASON_LIMIT, WRITER_KINDS, closingReason, isWriterKind } from './core/writer.ts';
 import {
   ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, FINDING_KINDS, briefingProblems, isMemoryKind, parseFindings,
   parseItem,
@@ -256,7 +256,8 @@ Sessions
                                         The template sets the task's shape: --template solo plans one worker.
                                         Once a session has started, the task keeps its shape
   plan show <task>
-  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
+  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R;
+                                        refused while the task has no roles planned (callboard plan <task>).
                                         A launch waits while memory is short, and waits its turn at the session
                                         limit you set (resources.max-sessions); callboard resources shows both.
                                         It starts by itself once there is room; --force starts it at once
@@ -2961,9 +2962,11 @@ function writerSignal(argv: string[]): void {
   }
   if (sub === 'close') {
     const [input] = a.positionals;
-    if (!input || !v.because?.trim()) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    const because = closingReason(v.because ?? '');
+    if (!input || !because) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    if (because.length > REASON_LIMIT) die(`the reason is ${because.length} characters; the limit is ${REASON_LIMIT}. Shorten it: the developer reads it in one line.`);
     writerOnly();
-    writeSpool('writer-close', { ...base, input, because: v.because });
+    writeSpool('writer-close', { ...base, input, because });
     process.stdout.write(`${input}: closed on Callboard's next pass, with your reason for the developer. Now update your notes, then end your turn.\n`);
     return;
   }
@@ -4002,6 +4005,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
       const row = q.task(db, task)!;
       const held = isTaskHeld(row);
+      if (!row.closed_at && !q.participantsOf(db, task).length) die(`${task} has no roles planned, so nothing was started. First run: callboard plan ${task}`);
       // The queue as it stood: a task started for the first time leaves it.
       const iq = queueOf(c, row.initiative_id);
       const next = iq.members.some((m) => m.id === task && !m.started) ? nextInQueue(db, iq) : null;

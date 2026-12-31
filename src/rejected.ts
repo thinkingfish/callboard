@@ -31,16 +31,20 @@ const TOLD_ROLES = new Set(['author', 'reviewer', 'worker', 'advisor', 'writer']
 /** Of those, the roles whose next session takes up other work: only the session that sent the signal can act on its notice. */
 const STANDING_ROLES = new Set(['advisor', 'writer']);
 
+/** A session that has not ended, as far as Callboard knows: a launch it could not confirm yet may still be (reconcileLaunches). */
+const UP: readonly string[] = ['launching', 'unconfirmed', 'ambiguous', 'running'];
+
 /**
  * Whether the launch a signal names is its sender's current one. A signal
  * that names none, as from a shell, is nobody's in particular. Codex may
- * send one before Callboard has confirmed its launch, in its first turn.
+ * send one before Callboard has confirmed its launch, in its first turn, and
+ * a slow start can be confirmed after the launch timeout made it unconfirmed.
  * A launch that is no text or number names none: a session may write
  * anything, and an error here would leave its signal in the spool, in the
  * way of every later one.
  */
 const fromCurrent = (db: DB, p: ParticipantRow, launch: unknown): boolean =>
-  (typeof launch === 'string' || typeof launch === 'number') && launch !== '' && q.latestLaunch(db, p.id)?.id === Number(launch) && ['launching', 'running'].includes(p.status);
+  (typeof launch === 'string' || typeof launch === 'number') && launch !== '' && q.latestLaunch(db, p.id)?.id === Number(launch) && UP.includes(p.status);
 
 /** A refused signal's notice that has not been typed to an advisor or the writer yet: its session stays until it is. */
 export const noticeWaits = (db: DB, p: ParticipantRow): boolean =>
@@ -56,8 +60,8 @@ export function dropStaleNotices(db: DB, p: ParticipantRow): void {
   }
 }
 
-/** A session that a prompt still reaches: it runs, or is to start, or was lost and starts again (callboard resume). Not one planned, ended, failed, or external. */
-export const REACHABLE: readonly string[] = ['launching', 'running', 'offline'];
+/** A session that a prompt still reaches: it runs, or may once its launch is confirmed, or was lost and starts again (callboard resume). Not one planned, ended, failed, or external. */
+export const REACHABLE: readonly string[] = [...UP, 'offline'];
 
 export const workspaceOfTask = (db: DB, id: string): string | undefined =>
   one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)?.client;
