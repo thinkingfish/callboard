@@ -1,0 +1,311 @@
+---
+status: open
+opened: 2026-12-30
+updated: 2026-12-30
+---
+
+# Ask the advisor only where it helps, and send its points to the author first
+
+Callboard task `callboard.258`. Single-PR lifecycle: the branch
+`advisor-routing` merges it. This is a plan: nothing below is built yet.
+
+## Goal
+
+Today the advisor reads every converged change (the *briefing*) and then the
+PR's text (the *look*). The developer gets its points together with the
+question whether to approve the text, and carries them to the author by hand.
+
+After this change:
+
+- the advisor reads a change only where a rule, or the reviewer, says that it
+  is likely to help;
+- its points go to the author first, once;
+- the developer gets one question, with each point and what became of it.
+
+In the developer's words (2026-12-30), what they are glad to hear from the
+advisor is "overstated claims, bug, or how one changes relates to another".
+
+## Evidence
+
+From one workspace's database and Git history, 2026-12-22 to 2026-12-30. The
+161 written briefings cover 77 tasks. The 21 latest, on 12 tasks, have the short
+form of [#220](2026-12-30-short-briefing.md), which records whether a briefing
+disagrees.
+
+### Repeat reads are more than half of all reads
+
+| Read of the same task | Written | Short form | Of those, with something to say |
+|---|---|---|---|
+| First | 77 | 12 | 10 |
+| Second | 64 | 7 | 4 |
+| Third or later | 20 | 2 | 0 |
+
+- So "often it has nothing to add" holds for repeats and for small changes. It
+  does not hold for first reads: 10 of 12 disagreed.
+- At least two of the four second reads that said something found a fault in
+  what the author had just changed in answer to the first (`callboard.238`
+  round 15, `callboard.254` round 13).
+- 19 looks ended, and 7 of them found something.
+
+### The rules, replayed on the first read of each task
+
+The rules are in [section 1](#1-which-changes-the-advisor-reads). Links and
+shared files count only where the other task was open at that moment.
+
+| Rule that decides | Tasks | What the briefing said |
+|---|---|---|
+| Path | 37 | 7 of 7 short ones disagreed; 11 of 30 older ones reported a mistake or bug |
+| Linked to an open task | 9 | 2 of 9 reported a mistake or bug |
+| Shares a file with an open task | 6 | 2 of 2 short ones disagreed; 2 of 4 older ones reported a mistake or bug |
+| Many review rounds | 0 | Every such task was decided by an earlier rule |
+| Skipped by kind | 19 | 1 short one had nothing to add; 2 of 18 older ones reported a mistake |
+| No rule: the reviewer decides | 6 | 1 of 2 short ones disagreed; none of 4 older ones reported a mistake |
+
+- The two mistakes in skipped changes were small: test citations a few lines
+  off (`callboard.217`), and a count of 153 that should be 154
+  (`callboard.219`).
+- The rules skip 38 of the 161 briefings by kind.
+- The limits of this replay: I wrote the path rule after I had read these
+  briefings, so it fits them better than it will fit new ones. Older briefings
+  had other sections, and "reported a mistake or bug" is read from their
+  headings.
+
+### The PR text's wording does not predict a finding
+
+I counted figures, comparisons, and words such as "never" and "all" in the 19
+texts that were looked at.
+
+- 18 of 19 texts have such a word, so that rule would skip nothing.
+- Figures with a unit are in 4 of the 7 texts with a finding, and in 7 of the 12
+  without.
+- One text stands out, with 16 figures (`callboard.248`). Both findings there
+  were about measurements.
+
+### Time
+
+- A look ended 0.9 to 61 minutes after the question was asked, 6.8 at the
+  median. 17 of 19 ended within 15 minutes, and 13 within 10.
+- Three texts were approved before their look ended. One of those looks then
+  found two overstated claims, 3.5 minutes too late (`callboard.248`).
+
+## Decision Criteria
+
+Written before the work. Over the first 20 tasks that converge after the merge:
+
+1. The advisor reads a task's change at most twice without being asked by the
+   developer. A third such read refutes this.
+2. Points go back to an author at most once a task.
+3. No question waits for the advisor longer than 15 minutes.
+4. The developer pastes no advisor's point into an answer. One pasted point
+   means that something that matters still goes along instead of going back.
+5. Of the skipped changes that are read anyway, at most 1 in 5 has a point that
+   leads to a change of code. More means that the rules miss something.
+
+The share of changes skipped, and the time from convergence to question, are
+reported without a target.
+
+## Plan
+
+### 1. Which changes the advisor reads
+
+One pure function, `routeOf` in a new `src/core/routing.ts`, takes facts and
+returns read or skip, with the reason in one line. The first rule that holds
+decides:
+
+| # | Fact | Result |
+|---|---|---|
+| 1 | The developer set `advisor` to `off` or `every` | off, or read |
+| 2 | A changed file is in a path class the repository declares as one to read | read |
+| 3 | The task builds on an open task, or an open task builds on it | read |
+| 4 | It changes a code file that another open task or PR of the workspace changes | read |
+| 5 | Three or more review rounds with findings on the implementation, not on a docs task | read |
+| 6 | A docs task, or only files in classes the repository declares as skipped | skip |
+| 7 | The reviewer said yes or no | that |
+| 8 | Nothing decided | read |
+
+- **The paths belong to the repository**, not to Callboard, which serves other
+  repositories too. `check-scope.json` gets an `advisor` part with named `read`
+  and `skip` classes. Like the rest of that file it is read at the merge base,
+  so a change cannot exempt itself. Here, `read` is the database, publishing
+  and GitHub, permissions and lanes, and the engine; `skip` is docs, tests, and
+  the console page. Without a declaration, rules 2 and 6 use docs tasks alone.
+- **The reviewer's word** is one line in the converging round:
+  `Second opinion: yes, <why>` or `Second opinion: no, <why>`. The review
+  request asks for it every time. It needs no new bridge format. A missing or
+  unreadable line falls to rule 8, so forgetting it costs a read, not a miss.
+- **When it is decided:** at each convergence of an implementation until the
+  first read. A change that was skipped and then grew is judged again.
+- **The look follows the briefing.** The session has the change in its context,
+  and wording predicts nothing. One exception: a skipped change whose text gives
+  a figure with a unit gets a look alone.
+- **One skipped change in five is read anyway**, picked by a hash of the task's
+  ID, so that a test and the simulator can repeat it. Its points are treated
+  like any others.
+- **What the developer sees:** "No briefing: it changes only the console page.
+  To have one: `callboard briefing ask <task>`", on the task and beside the
+  question. The digest gives the day's count of skipped changes, and what the
+  ones read anyway showed.
+
+### 2. The points go to the author first
+
+A *point* is one item under "Where I disagree", or one finding of the look.
+`briefing submit` will require a list there, so that each point has a name:
+`B459.1`, `K24.2`. "The bigger picture" is no point: it is context for the
+developer.
+
+1. At the convergence, the briefing and the author's writing of the text start
+   side by side, as today.
+2. When the author asks for approval, the question waits while the advisor
+   finishes, 15 minutes at most from the asking. It is the existing `waiting`
+   state, with its reason shown.
+3. With no points, the question opens at once.
+4. With points, the author gets them all in one prompt. They answer each one
+   with `callboard advisor settle --task T --file F`: `B459.1 fixed: <how>`, or
+   `B459.1 kept: <why>`. The prompt tells them to check each point in the code
+   first, to change code only for a fault that someone would meet, and to
+   propose the rest as an idea.
+5. What happens then depends on the answers:
+   - **All kept:** the question opens, with both sides of each point.
+   - **Only the text changed:** the author asks again with the new text.
+   - **Code changed:** the author submits it. Callboard withdraws the waiting
+     question, since its text describes the older commit, and asks for a text
+     again after the review converges.
+
+### 3. When it stops
+
+| | Holds the question | Goes along with it |
+|---|---|---|
+| Points of the first read, in time | until the author has answered each | then shown with the answer |
+| Points of the second read | no | yes |
+| Anything after the 15 minutes | no | yes, or as an `[advisor]` item once approved |
+| The bigger picture | no | yes |
+
+- **The second read** happens only if the author fixed something. It is narrow:
+  is each fixed point fixed, and is anything wrong in what changed since? The
+  question waits for it under the same 15 minutes, but its points never go back
+  by themselves.
+- **There is no third.** After a comment by the developer, a merge of main, or
+  a rebase, the question says which round the advisor read and how many files
+  changed since. `briefing ask` gets another read.
+- **A point the author rejects** is settled by the developer, who sees the
+  point and the reason. The advisor does not argue back.
+
+### 4. When the advisor or the author cannot answer
+
+- No session, a used-up quota, a failed or called-off briefing: the question
+  opens in the same pass, and says that nobody read the change.
+- The author's session is gone, the task is parked, or delivery is off: the
+  points go along with the question instead.
+- `callboard briefing skip <task>` opens a waiting question now, whether it
+  waits for the advisor or for the author's answers. The waiting task's line
+  names the command.
+
+### 5. What else this touches
+
+- **The PR comment.** A fixed point is not posted. A kept one is posted with the
+  author's reason. With nothing left, no comment is offered.
+- **`[advisor]` items.** A fixed point raises none.
+- **`advisor briefings`** shows why each change was read or skipped, and how
+  many points were fixed or kept: the evidence for the criteria.
+- **Notes for the docs.** 44 of the 161 briefings left one. Six of those were on
+  the 19 tasks the rules skip: two became docs changes, one is still a
+  proposal, and three were dropped because another change covered them. So
+  skipping loses about one useful note in ten skipped tasks. The writer's drift
+  check finds only docs that cite a changed file. For the rest, the review
+  request gets one sentence: when readers need docs that this change leaves
+  out, propose them with `callboard idea propose`, which reviewers can
+  already do.
+
+## The developer's choices
+
+| # | Choice | Recommendation |
+|---|---|---|
+| 1 | Do points go to the author first, or does the approval get a button that sends them back? | The author first. The button still leaves the developer to read and send each time. Add it later if criterion 4 fails. |
+| 2 | May the question wait for the advisor? This reverses a choice of #220, where nothing waits. | Yes, for at most 15 minutes, and only for a change it reads. |
+| 3 | Does `on`, the default, mean these rules, with `every` for a read of each change? | Yes. `every` can be set for a workspace or an initiative. |
+| 4 | One skipped change in five read anyway? | Yes, until 20 of them were read; then decide again. |
+| 5 | Are docs tasks skipped? They are 14 of the 19 skipped. | Yes. An editor and a trial reader have read them already. |
+| 6 | Does this go before `callboard.239`? | Yes; see below. |
+
+They go to the developer with `callboard ask` once this plan has converged,
+since an open question pauses the review. Choices 1 and 2 shape sections 2 to
+4, so I build section 1 first if the answer takes time.
+
+## Other tasks
+
+**`callboard.238` (#230, stacked work)** should merge before the code here.
+
+- Rule 3 uses its `waitsOpen` and `waitingFor`.
+- A stacked task's files are measured from its cut (`measuredFrom`), or the
+  files of the task below would count as its own.
+- A clean rebase that keeps its review makes no new convergence, so no read.
+
+**`callboard.239` (the advisor explains the whole stack)** changes some of the
+same parts:
+
+| Part | Here | There |
+|---|---|---|
+| The briefing's form and prompt | a list of points | the PR's place in the stack |
+| The question's advisor pane | points with answers | the overview and its diagram |
+| What is posted on the PR | leaves out fixed points | what of the overview may go public |
+
+This task should go first. It decides when a briefing exists and what a point
+is. `callboard.239` can then say that a PR which no longer matches the overview
+is a point, and that the place in the stack is context. Its overview page and
+the reading of a whole stack do not depend on this task. In the other order,
+the new section would be built into a flow that this task then replaces.
+
+**I402** (a text that returns after the change moved on) is fixed here only
+where the author's own fix of a point moves the change. The rest stays an idea.
+
+## Schema
+
+- `advisor_points`: the point's name, its task, its text, `fixed` or `kept`, the
+  author's answer, and the times it was sent and answered.
+- `briefings` gains why it was read or skipped, whether it was picked at random,
+  and whether it is a first or a second read. A skipped change gets a row too,
+  with a new status `skipped`.
+- One new schema fixture.
+
+## Tests first
+
+Each fails before its change; the output goes with the first submission of the
+implementation.
+
+- **Unit:** `routeOf` in every combination of its facts, with each rule taken
+  out in turn, as `test/publish-decision.test.ts` does; the reviewer's line; the
+  list of points; the `advisor` part of `check-scope.json`.
+- **CLI:** a question that waits, opens at the limit, and opens when a briefing
+  fails or is called off; points answered, kept, and fixed in the text or in
+  code; no third read; a refused answer that leaves a point out; the comment
+  without fixed points; the digest's count.
+- **End to end:** points reach the author's session, and the question opens with
+  the answers.
+- **Simulator:** authors that fix, keep, and ignore points. New invariants: at
+  most two reads by themselves and one return a task, and no question waits for
+  the advisor past its limit.
+
+The guide's pages `advisor.md`, `review.md`, `publication.md`, and
+`attention.md` change with it, as do `AGENTS.md` and `docs/design-m1.md`.
+
+## Risks
+
+- **The question comes later** for a change that is read: by the rest of the
+  advisor's read, and by a review and a CI run when code changes. The developer
+  waited for those already when they sent the points back by hand.
+- **An author may fix everything**, however small, and start a review each time.
+  The prompt argues against it, and `advisor briefings` will show the share.
+- **A change can share a file with an open task nearly always** when many tasks
+  are open, since most touch `src/cli.ts` or `src/view.ts`. Rule 4 decided 6 of
+  77 in the replay, but the path rule had taken 37 before it.
+
+## Outcome
+
+Open: the plan is under review.
+
+## Appendix: Skills Invoked
+
+- `superpowers:brainstorming`: explored the design. The task's own steps
+  replaced its approval gates.
+- `engineering-journal`: opened this entry.
+- `technical-prose`: word pass over the plan.
