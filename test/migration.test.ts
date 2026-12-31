@@ -221,6 +221,9 @@ test('a database of each schema in the fixtures upgrades to the current schema a
       db.exec("INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('i.2', 'i', '/r', 'c', 't1')");
       db.exec("INSERT INTO task_after (task_id, after, at) VALUES ('i.2', 'i.1', 't1')");
     }
+    // A push, in every version that keeps them: it does not say where it went, so it gives no right to replace that commit.
+    const pushes = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'publishes'").get();
+    if (pushes) db.exec("INSERT INTO publishes (task_id, step, commit_sha, status, at) VALUES ('i.1', 'push', 'abc', 'done', 't1')");
     // A solo report, in every version that has reports: it predates outcomes, so it upgrades as done.
     const reports = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reports'").get();
     if (reports) {
@@ -234,6 +237,8 @@ test('a database of each schema in the fixtures upgrades to the current schema a
         [{ id: 'i.1', branch: 'b', closed_at: null, template: null }], f);
       assert.equal(db.prepare('SELECT 1 FROM tasks WHERE queue_place IS NOT NULL').all().length, 0, f);
       if (waits) assert.deepEqual(db.prepare('SELECT task_id, after FROM task_after').all().map((r) => ({ ...r })), [{ task_id: 'i.2', after: 'i.1' }], f);
+      assert.equal(db.prepare('SELECT 1 FROM stack_moves').all().length, 0, `${f}: a task that was linked before stays on its own base`);
+      if (pushes) assert.deepEqual({ ...db.prepare('SELECT confirmed, repo, ref FROM publishes').get()! }, { confirmed: 0, repo: null, ref: null }, f);
       if (reports) {
         assert.deepEqual(db.prepare('SELECT task_id, text, outcome FROM reports').all().map((r) => ({ ...r })),
           [{ task_id: 'i.1', text: 'Installed.', outcome: 'done' }], f);
