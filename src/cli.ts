@@ -1172,8 +1172,8 @@ export interface LaneSpec {
   lane: Lane;
   /** A developer command that only reads: refused to a session all the same, but its refusal is logged and never counts toward an attention item. */
   reads?: true;
-  /** For a read: what its first argument names, a workspace, an item (brief:<task>), or the ID of a task, session, or initiative; left out when it names none of these. */
-  names?: 'id' | 'workspace' | 'item';
+  /** For a read: what its first argument names, a workspace, an item (brief:<task>), or the ID of a task, session, or initiative ('ids': every argument); left out when it names none of these. */
+  names?: 'id' | 'ids' | 'workspace' | 'item';
   /**
    * For a read. Left out, which is the default: the command runs with
    * --workspace <the agent's workspace>, and a --workspace naming another is refused,
@@ -1245,7 +1245,7 @@ export const LANES: Record<string, LaneEntry> = {
   'handoff-note': SIGNAL,
   handoff: { subs: { show: DEV_READ, list: { ...DEV_READ, names: 'id' } }, other: DEV },
   signal: DEV,
-  status: { lane: 'read', scope: statusScope, names: 'id' },
+  status: { lane: 'read', scope: statusScope, names: 'ids' },
   agents: READ,
   usage: READ,
   console: DEV,
@@ -1292,7 +1292,7 @@ export const LANES: Record<string, LaneEntry> = {
     subs: {
       status: READ, memory: READ, item: { lane: 'read', scope: itemScope, names: 'item' }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
       remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL,
-      briefings: DEV_READ, consults: DEV_READ,
+      briefings: DEV_READ, consults: { ...DEV_READ, names: 'item' },
     },
     other: DEV,
   },
@@ -1385,7 +1385,8 @@ function namesIn(argv: string[]): { kind: 'workspace' | 'id'; name: string }[] {
   if (names === 'item') {
     const item = parseItem(a.positionals[0] ?? '');
     if (item?.kind === 'brief' || item?.kind === 'briefing') out.push({ kind: 'id', name: item.id });
-  } else if (names) out.push({ kind: names, name: a.positionals[0] });
+  } else if (names === 'ids') out.push(...a.positionals.map((name) => ({ kind: 'id' as const, name })));
+  else if (names) out.push({ kind: names, name: a.positionals[0] });
   return out.filter((x): x is { kind: 'workspace' | 'id'; name: string } => typeof x.name === 'string' && x.name !== '').slice(0, 20);
 }
 

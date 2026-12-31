@@ -144,8 +144,12 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   return !workSince(db, p, qn.created_at);
 }
 
-const isAnswer = (db: DB, s: Speaker): boolean => s.who === 'callboard' && s.kind === 'handoff'
-  && one<{ kind: string }>(db, 'SELECT kind FROM handoffs WHERE id = ?', s.id)?.kind === 'answer';
+/** Whether a Callboard prompt is an answer that can leave nothing to do: any but a comment on a PR body, after which the author asks again. */
+function mayRest(db: DB, s: Speaker): boolean {
+  if (s.who !== 'callboard' || s.kind !== 'handoff') return false;
+  const h = one<{ kind: string; trigger_key: string }>(db, 'SELECT kind, trigger_key FROM handoffs WHERE id = ?', s.id);
+  return h?.kind === 'answer' && !one(db, "SELECT 1 FROM questions WHERE 'answer:Q' || id = ? AND kind = 'pr-body'", h.trigger_key);
+}
 
 const journalDone = (j: JournalState): boolean => j.kind !== 'open' && !(j.kind === 'no-entry' && j.unread);
 
@@ -248,7 +252,7 @@ export interface Stop {
  * developer typed into it last, or holds it: the developer is there. A
  * Codex turn its provider ended with an error is a stop too, though Codex
  * runs no notify for it: the watcher reads it from the rollout. Nor after an
- * answer that left nothing to do (atRest).
+ * answer that left nothing to do (atRest), which a comment on a PR body never does.
  */
 export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): Stop | null {
   if (p.status !== 'running' || !p.adapter_ref || p.state !== 'idle') return null;
@@ -261,7 +265,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   // A relayed message, its outcome, or a refused signal's notice asks for nothing: the obligation is the Callboard prompt before them.
   const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isAside(c.db, x.speaker));
   if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
-  const rests = isAnswer(c.db, owed.speaker) && atRest(c, p);
+  const rests = mayRest(c.db, owed.speaker) && atRest(c, p);
   if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
   const turn = turnOf(c, p);
   // Its own turn, which no pass has seen begin: Callboard has not prompted it for that turn yet.

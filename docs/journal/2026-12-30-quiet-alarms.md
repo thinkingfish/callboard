@@ -92,6 +92,10 @@ An `answer` owes no signal while the task is at rest, which means all of:
 - the PR has no failing check and no conflict that the author was, or is to
   be, told of.
 
+A comment on a PR body always owes a new ask, whatever the PR carries: a PR
+opened by hand, or one with an approved text, is otherwise at rest. The
+advisor's briefing found this case.
+
 Anything Callboard cannot read counts as not at rest. A turn the provider
 ended with an error is judged before this, so it is still listed.
 
@@ -142,7 +146,9 @@ for other delegated items, and gets a test.
 - A refused read of the session's own workspace, or a general one, is
   logged under an event of its own, and is not counted toward the item. Two
   refused changes still raise it, and so do two refused reads that name
-  another workspace, or an initiative, task, or session of one.
+  another workspace, or an initiative, task, or session of one. The lane
+  table says what each read's arguments name, and a test lists the reads
+  whose arguments name none of these, so a new read has to say.
 - `pref list` becomes another name for `pref show`, and `initiative` alone
   for `initiative list`. Both already have a scope for a session: its own
   workspace. A refusal of `pref` names `pref show --for <task>`.

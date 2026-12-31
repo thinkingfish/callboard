@@ -638,6 +638,20 @@ test('no stopped item after an answer once nothing is left to do: converged on t
   assert.equal(stopped(w).length, 1, 'the branch moved past the convergence');
 });
 
+test('a comment on a PR body owes a new ask, though the review converged, the journal is closed, and the PR is open with an approved text or by hand (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  atRest(w);
+  assert.deepEqual(stopped(w), [], 'any other answer');
+  run(w.db, "UPDATE questions SET kind = 'pr-body' WHERE id = 3");
+  assert.equal(stopped(w).length, 1, 'a PR opened by hand');
+  run(w.db, "INSERT INTO draft_prs (repo, number, task_id, url, own, opened_at, approved_at) VALUES ('acme/demo', 7, 'demo.1', 'u', 1, '2026-01-01', '2026-01-01')");
+  assert.equal(stopped(w).length, 1, 'a PR with an approved text');
+  // The author asks again: nothing more is owed.
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, kind) VALUES (4, 'demo.1', 'demo.1.author', 'PR body is ready', 'open', ?, 'pr-body')", new Date(nowMs()).toISOString());
+  assert.deepEqual(stopped(w), []);
+});
+
 test('an answer still owes a signal while the converged branch\'s journal entry is open (I462)', (t) => {
   const w = world(t);
   answered(w);

@@ -438,11 +438,29 @@ test('a refused read of its own workspace, or a general one, is logged and raise
   assert.match(e.cb('attention'), /was refused 2 commands that a session cannot run: callboard tick, callboard config set\./);
 });
 
+test('every read says what its argument names, or is listed here as naming no workspace, initiative, task, session, or item (I466)', () => {
+  const unnamed: string[] = [];
+  for (const [cmd, entry] of Object.entries(LANES)) {
+    for (const [sub, spec] of 'subs' in entry ? [...Object.entries(entry.subs), ['', entry.other] as const] : [['', entry] as const]) {
+      if ((spec.lane === 'read' || spec.reads) && !spec.names) unnamed.push(`${cmd} ${sub}`.trim());
+    }
+  }
+  assert.deepEqual(unnamed.sort(), [
+    // No argument but flags, which are read for every command.
+    'advisor briefings', 'advisor memory', 'advisor status', 'agents', 'attention', 'config show', 'delegate list', 'delegated', 'derive list', 'digest list',
+    'gc --dry-run', 'help', 'idea list', 'initiative list', 'instruction list', 'journal', 'message list', 'pref show', 'private-check', 'resources', 'schedule list',
+    'template list', 'tests', 'usage', 'workspace list', 'worknote list', 'writer memory', 'writer status',
+    // A record's number, or a schedule's name.
+    'digest show', 'handoff show', 'idea show', 'schedule show',
+  ].sort());
+});
+
 test("two refused reads of another workspace's task, initiative, or workspace raise the item, whichever way it was named (I466)", (t) => {
   const { e } = twoWorkspaces(t);
   const reads = [
     ['log', 'custwork.1'], ['status', '--workspace', 'customer'], ['status', '--workspace=customer'], ['pref', 'show', '--initiative', 'custwork'], ['pref', 'show', '--for', 'custwork.1'],
     ['status', 'custwork.1'], ['advisor', 'item', 'brief:custwork.1'], ['log', 'custwork.1.author'], ['report', 'show', '--task', 'custwork.1'],
+    ['advisor', 'consults', 'briefing:custwork.1'], ['advisor', 'consults', 'brief:custwork.1'], ['status', 'iopwork.1', 'custwork.1'],
   ];
   for (const r of reads) {
     assert.equal(e.cbRaw(IOP, ...r).status, 2, r.join(' '));
