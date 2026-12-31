@@ -22,7 +22,7 @@ import { publishedOf, worktreeVerdict } from './close.ts';
 import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, waitingStage, watchCommand, watcherHealth, watcherLine } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
-import { notStartedLines } from './queue.ts';
+import { nextInQueue, notStartedLines, queueLine, queueOf, standOf, type QueueStand } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
 import { questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
@@ -56,8 +56,12 @@ export interface StreamView {
   progress: string;
   delivery: boolean;
   scope: string[];
-  /** Open task IDs, oldest first. */
+  /** Open task IDs in the order they are shown: work under way, then the queue; a stack's top first. */
   tasks: string[];
+  /** The same tasks as status draws them: each stack, or task that stands alone, top first. */
+  groups: string[][];
+  /** What status prints after "Queue": how many places, and the next to start; null when nothing is queued. */
+  queue: string | null;
   /** What its open tasks are doing: how many of each (countWord), in COUNT_WORDS' order, none of them zero. They add up to tasks. */
   counts: [string, number][];
   /** How many of its tasks are closed. */
@@ -185,6 +189,10 @@ export interface TaskView {
   /** Who moves next: author, reviewer, worker, you, converged, finished, no-go, or nobody. */
   who: string;
   state: TaskState;
+  /** What it does, in the word its workstream's title line counts it under (countWord). */
+  word: string;
+  /** Its place in the queue, its stack, and what else it depends on, as status prints them. */
+  queue: QueueStand;
   sessions: SessionView[];
   thread: ThreadRow[];
   /** A docs task's lines as status prints them (readers, tracked repositories or what it was checked against, skills), as [key, text]. */
@@ -680,25 +688,26 @@ function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
 const COUNT_WORDS = ['running', 'queued', 'planned', 'ready', 'held', 'parked', 'converged', 'finished', 'no-go', 'unreadable'];
 
 /**
- * The word an open task counts under, that of its stage where it has one:
+ * The word an open task counts under. notStarted is notStartedLines' word:
  * queued and planned while it waits for another task, ready once it waits for
  * none, held while the developer holds it back; parked, converged, finished,
  * and no-go as its state says; and running for every other task that has
  * started, whoever has the turn, the developer included.
  */
-export function countWord(t: Pick<TaskView, 'state' | 'stage' | 'start'>): string {
-  if (t.state === 'parked') return 'parked';
-  if (t.start !== null) return /, (held|ready)\b/.exec(t.stage)?.[1] ?? (t.stage.startsWith('planned') ? 'planned' : 'queued');
-  if (t.state === 'error') return 'unreadable';
-  return COUNT_WORDS.includes(t.state) ? t.state : 'running';
+function countWord(state: TaskState, notStarted: string | undefined): string {
+  if (state === 'parked') return 'parked';
+  if (notStarted) return notStarted;
+  if (state === 'error') return 'unreadable';
+  return COUNT_WORDS.includes(state) ? state : 'running';
 }
 
 function countsOf(tasks: TaskView[]): StreamView['counts'] {
-  const words = tasks.map(countWord);
+  const words = tasks.map((t) => t.word);
   return COUNT_WORDS.map((w): [string, number] => [w, words.filter((x) => x === w).length]).filter(([, n]) => n > 0);
 }
 
-function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): TaskView {
+/** A task's view, without its place in the queue, which the whole queue decides. */
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): Omit<TaskView, 'queue'> {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
@@ -718,22 +727,25 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   } catch (e) {
     const error = `cannot read thread: ${(e as Error).message.split('\n')[0]}`;
     return {
-      ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', error,
+      ...base, bridge: 0, stage: error, next: error, start: null, who: 'nobody', state: 'error', word: 'unreadable', error,
       sessions: parts.map((p) => sessionView(c, p, null, questions, pending, procs)), thread: [], docs: [],
     };
   }
   const mine = items.filter((i) => i.task === t.id);
   const waits = notStartedLines(c.db, t.id, snap.prediction, client);
   const held = waitingStage(c.db, t);
+  const shown = {
+    stage: waits?.stage ?? held ?? stage(snap.rounds, snap.prediction, snap.solo),
+    start: waits?.start ?? null,
+    state: base.parked && !ended(snap.prediction) ? 'parked' as const : taskState(snap.prediction, false, mine, !!held || waiting.some((w) => w.task === t.id)),
+  };
   return {
-    ...base,
+    ...base, ...shown,
+    word: countWord(shown.state, waits?.word),
     briefing: briefingView(c, t.id, snap.converged?.round.n ?? null),
     bridge: snap.bridge,
-    stage: waits?.stage ?? held ?? stage(snap.rounds, snap.prediction, snap.solo),
     next: describePrediction(snap.prediction),
-    start: waits?.start ?? null,
     who: whoNext(snap.prediction),
-    state: base.parked && !ended(snap.prediction) ? 'parked' : taskState(snap.prediction, false, mine, !!held || waiting.some((w) => w.task === t.id)),
     sessions: snap.parts.map((p) => sessionView(c, p, snap.prediction, questions, pending, procs)),
     thread: threadRows(c, t, snap.rounds),
     docs: docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null).map((l) => {
@@ -1257,7 +1269,17 @@ function build(c: Ctx, o: BoardOpts): Board {
   const waiting = waitingViews(c, quiet.waiting);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.
-  const draft = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting));
+  const bare = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting));
+  const byId = new Map(bare.map((t) => [t.id, t]));
+  const queues = new Map(inis.map((i) => {
+    const iq = queueOf(c, i.id);
+    // Each task's word says already whether it is ready, so git is not asked again.
+    return [i.id, { iq, next: nextInQueue(c.db, iq, (id) => byId.get(id)!.word === 'ready') }];
+  }));
+  const draft = bare.map((t) => {
+    const { iq, next } = queues.get(t.initiative)!;
+    return { ...t, queue: standOf(c.db, iq, t.id, next, o.client) };
+  });
   const repos = repoViews(c, inis, draft, o.client, o.prs);
   const tasks = draft.map((t) => ({ ...t, repoKey: repos.find((r) => r.path === t.repo)?.key ?? basename(t.repo) }));
   const sessions = tasks.flatMap((t) => t.sessions);
@@ -1271,12 +1293,14 @@ function build(c: Ctx, o: BoardOpts): Board {
     waitingAfter: waitingAfterMinutes(c.db),
     streams: inis.map((i) => {
       const all = q.tasksOf(c.db, i.id);
-      const open = all.filter((t) => !t.closed_at).map((t) => t.id);
+      const { iq, next } = queues.get(i.id)!;
+      const groups = iq.groups.map((g) => [...g.tasks].reverse());
+      const open = groups.flat();
       const ids = new Set(all.map((t) => t.id));
       const last = [i.created_at, ...all.flatMap((t) => [t.created_at, t.closed_at ?? ''])].reduce((a, b) => (b > a ? b : a), '');
       return {
         id: i.id, name: i.name, client: i.client, goal: i.goal, progress: i.progress, delivery: i.delivery === 1, scope: scopeOf(c.db, i.id),
-        tasks: open, counts: countsOf(tasks.filter((t) => t.initiative === i.id)), closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
+        tasks: open, groups, queue: queueLine(c.db, iq, next), counts: countsOf(tasks.filter((t) => t.initiative === i.id)), closed: all.length - open.length, last, lastAgo: last ? ago(last) : '',
         quiet: !open.length && !items.some((x) => ids.has(x.task)),
       };
     }),

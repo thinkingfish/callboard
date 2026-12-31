@@ -569,9 +569,13 @@ text. Change it here, not in a harness-specific copy.
   reads, skips, and docs answers, and the `[digest]` attention item.
   Nothing waits on a digest. `src/core/digest.ts` holds its pure rules
   (the time, a change in brief, what a briefing says, the render).
+- `src/queue.ts` holds what a task waits for, the order of an initiative's
+  tasks that have not started, and moving one; `src/core/stacks.ts` its pure
+  rules: which linked tasks make a stack, the order the views show, and
+  where a move or a wait turned into a place puts a task.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
-  discard);
+  discard), and to an initiative's name and goal;
   `src/reposearch.ts` is the console's repository search;
   `src/core/views.ts` is the console's view order, which text names
   through `viewKey`; `src/core/markdown.ts` reads the Markdown subset

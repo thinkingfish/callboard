@@ -19,6 +19,7 @@ import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { deferring } from './park.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
 import { duration } from './background.ts';
+import { ordinal } from './core/stacks.ts';
 import { type Holder, type Passes, type Progress, type Stuck, TICK_LOCK, WATCH_LOCK, heldMs, holderOf, kernelFile, progressOf, stuckTickHolder } from './ticklock.ts';
 
 // ---------------------------------------------------------------- thresholds
@@ -192,11 +193,6 @@ export function isStanding(db: DB, task: TaskRow): boolean {
 /** "session limit: 2nd in line, 12 of 12 sessions (resources.max-sessions)"; without places, no place in line. */
 function limitText(sessions: number, max: number, places: readonly number[] = []): string {
   return `session limit: ${places.length ? `${places.map(ordinal).join(' and ')} in line, ` : ''}${sessions} of ${max} sessions (${SESSION_LIMIT})`;
-}
-
-function ordinal(n: number): string {
-  const tens = n % 100;
-  return `${n}${tens >= 11 && tens <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 }
 
 /**

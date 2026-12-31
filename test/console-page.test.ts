@@ -200,7 +200,7 @@ function loadPage(o: LoadOpts = {}): Page & { timers: (() => void)[]; ready: () 
 
 const session = (id: string, role: string) => ({ id, role, agent: `fake-${role}`, harness: 'fake', model: '', profile: '', status: 'running', state: 'idle', line: '', waiting: '', ref: `ref-${id}`, attach: null, external: false, canType: true, typed: null, release: null });
 const taskView = (id: string) => ({
-  id, initiative: 'demo', title: id, repo: '/r', repoKey: 'r', branch: `b-${id}`, base: 'main', template: 'pair', bridge: 3, derivedFrom: null,
+  id, initiative: 'demo', word: 'running', queue: { place: null, stack: null, needs: null }, title: id, repo: '/r', repoKey: 'r', branch: `b-${id}`, base: 'main', template: 'pair', bridge: 3, derivedFrom: null,
   stage: '', next: '', who: 'author', state: 'live', sessions: [session(`${id}.author`, 'author'), session(`${id}.reviewer`, 'reviewer')], thread: [], peek: '', error: null,
 });
 const item = (kind: string, key: string, taskId: string, command: string | null) => ({ key, kind, initiative: 'Demo', task: taskId, text: '', action: '', at: null, ago: '', idle: false, act: { command, run: command ? null : 'x' } });
@@ -359,7 +359,7 @@ test('a selection in a pane survives the click that ends it and a board event, u
 
 test('the workstreams view shows queued and planned tasks dimmed, with what they wait for', () => {
   const p = loadPage();
-  const waiting = (id: string, state: string, stage: string) => ({ ...taskView(id), state, who: state, stage, next: `nobody yet: the task is ${state}`, sessions: [] });
+  const waiting = (id: string, state: string, stage: string) => ({ ...taskView(id), state, word: state, who: state, stage, next: `nobody yet: the task is ${state}`, sessions: [] });
   const board = {
     ...BOARD,
     streams: [{ ...BOARD.streams[0]!, tasks: ['demo.1', 'demo.3', 'demo.4'] }],
@@ -371,10 +371,83 @@ test('the workstreams view shows queued and planned tasks dimmed, with what they
   const rows = (p.run('streamPane(B.streams[0]).body().flat(Infinity)') as El[]).filter((e) => e && e.className === 'row');
   const shown = rows.map((r) => ({ key: text(r.children[0]!), keyTone: r.children[0]!.className, value: text(r.children[1]!), tone: r.children[1]!.className }));
   assert.deepEqual(JSON.parse(JSON.stringify(shown.slice(-3))), [
-    { key: '● 1', keyTone: 'k go', value: '', tone: 'v ' },
-    { key: '○ 3', keyTone: 'k dim', value: 'queued after demo.1', tone: 'v dim' },
-    { key: '○ 4', keyTone: 'k dim', value: 'planned, not started', tone: 'v dim' },
+    { key: '● 1', keyTone: 'k go', value: 'running', tone: 'v ' },
+    { key: '○ 3', keyTone: 'k dim', value: 'queuedqueued after demo.1', tone: 'v dim' },
+    { key: '○ 4', keyTone: 'k dim', value: 'plannedplanned, not started', tone: 'v dim' },
   ]);
+});
+
+/** demo.3 on demo.2 on demo.1, which is running; demo.4 alone and ready. */
+const STACK_BOARD = {
+  ...BOARD, attention: [],
+  streams: [{ ...BOARD.streams[0]!, tasks: ['demo.3', 'demo.2', 'demo.1', 'demo.4'], groups: [['demo.3', 'demo.2', 'demo.1'], ['demo.4']], queue: '2 places; next to start: demo.4 four' }],
+  tasks: [
+    { ...taskView('demo.1'), word: 'running', next: 'fake-author is working', queue: { place: null, stack: 'bottom of 3, merges first; below demo.2', needs: null } },
+    { ...taskView('demo.2'), state: 'queued', word: 'queued', stage: 'queued after demo.1', sessions: [], queue: { place: '1st in the queue, with its stack', stack: '2nd of 3 from the bottom; above demo.1, below demo.3', needs: null } },
+    { ...taskView('demo.3'), state: 'queued', word: 'held', stage: 'queued after demo.2, held', sessions: [], queue: { place: '1st in the queue, with its stack', stack: 'top of 3; above demo.2', needs: 'demo.9, in another stack' } },
+    { ...taskView('demo.4'), state: 'queued', word: 'ready', stage: 'queued, ready', sessions: [], queue: { place: '2nd in the queue; next to start', stack: null, needs: null } },
+  ],
+};
+
+test('a workstream draws a stack as one list, top first, each row led by its state in words', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(STACK_BOARD)};`);
+  p.run("runCommand(':streams'); render();");
+  const pane = p.panes()[0]!;
+  const [stack, ...others] = pane.querySelectorAll('.stack');
+  assert.ok(stack && !others.length, 'one stack; a task alone is not one');
+  assert.deepEqual([stack.attrs['role'], stack.attrs['aria-label']], ['list', 'Stack of 3, merges from the bottom up: demo.1, demo.2, demo.3']);
+  const items = stack.children.filter((x) => x.attrs['role'] === 'listitem');
+  assert.deepEqual(items.map((x) => x.children[0]!.text), ['○ 3', '○ 2', '● 1']);
+  assert.deepEqual(items.map((x) => x.querySelector('.state')!.text), ['held', 'queued', 'running']);
+  assert.match(items[0]!.text, /needs demo\.9, in another stack/);
+  assert.match(stack.text, /merges from the bottom up$/);
+  assert.match(pane.text, /2 places; next to start: demo\.4 four/);
+  assert.match(pane.text, /○ 4ready/);
+});
+
+test('a state only color set apart has a word of its own', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify({ ...STACK_BOARD, tasks: STACK_BOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, state: 'you' } : t)) })};`);
+  p.run("runCommand(':streams'); render();");
+  assert.match(p.panes()[0]!.text, /◆ 1needs you/);
+});
+
+test('inside a workstream each task says its place, its stack, and its other needs', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(STACK_BOARD)};`);
+  p.run("runCommand(':e demo'); render();");
+  const panes = p.panes().map((x) => x.text);
+  assert.match(panes[0]!, /queue1st in the queue, with its stackstacktop of 3; above demo\.2needsdemo\.9, in another stack/);
+  assert.doesNotMatch(panes[3]!, /stacktop|needs/);
+});
+
+test(':move moves the task named, or the one in view', () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(STACK_BOARD)};`);
+  p.run("runCommand(':e demo'); S.focus = 3; runCommand(':move first');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['move', 'demo.4', 'first'] });
+  p.run("runCommand(':move behind demo.3');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['move', 'demo.4', 'behind', 'demo.3'] });
+  p.run("runCommand(':move demo.2 before demo.4');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'task', args: ['move', 'demo.2', 'before', 'demo.4'] });
+  const n = p.sent.length;
+  for (const bad of [':move', ':move demo.2', ':move sideways', ':move behind', ':move demo.2 first demo.4']) p.run(`runCommand('${bad}');`);
+  assert.equal(p.sent.length, n);
+  assert.deepEqual(JSON.parse(JSON.stringify(p.run("names('move', ['move', 'demo.2', ''])"))), ['first', 'last', 'before', 'behind']);
+});
+
+test(':initiative edits the name and the goal of the workstream in view', async () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(STACK_BOARD)};`);
+  p.run("runCommand(':streams'); runCommand(':initiative');");
+  const all = p.byId('dialog').all();
+  const field = (label: string) => all.find((x) => x.attrs['aria-label'] === label)!;
+  field('Name of demo').value = 'Standing queue';
+  field('Goal of demo').value = '';
+  all.find((x) => x.tagName.toLowerCase() === 'button' && x.text === 'Save')!.fire('click');
+  await new Promise((ok) => setImmediate(ok));
+  assert.deepEqual(p.sent.at(-1), { cmd: 'initiative', args: ['edit', 'demo', '--name=Standing queue', '--goal='] });
 });
 
 // ---------------------------------------------------------------- questions: the rendered body, the dialog, the conversation
@@ -3174,8 +3247,8 @@ test('every pane that names a task shows its name after the ID, set apart; the I
   // The workstream's rows, the task pane and its thread pane, the crumbs, and the status line.
   p.run("runCommand(':streams'); render();");
   const stream = p.panes()[0]!;
-  assert.match(stream.text, /● 1advisor console/);
-  assert.match(stream.text, /● 2lanes/);
+  assert.match(stream.text, /● 1running · advisor console/);
+  assert.match(stream.text, /● 2running · lanes/);
   p.run("S.stream = 'demo'; S.level = 1; render();");
   const taskHead = p.panes().map(titleRow).find((h) => h[1]!.text === 'demo.1')!;
   assert.deepEqual(taskHead.slice(1).map((x) => x.text), ['demo.1', 'advisor console', 'pair · b-demo.1']);
@@ -3250,8 +3323,8 @@ test("a heading shows a task's ID, its question's or item's number, and its PR's
 
   // The workstream's list, the task's pane, its thread, and the crumbs.
   p.run("runCommand(':streams'); render();");
-  assert.match(p.panes()[0]!.text, /● 1#198 draft advisor console/);
-  assert.match(p.panes()[0]!.text, /● 2#7 merged lanes/);
+  assert.match(p.panes()[0]!.text, /● 1running · #198 draft advisor console/);
+  assert.match(p.panes()[0]!.text, /● 2running · #7 merged lanes/);
   p.run("S.stream = 'demo'; S.level = 1; render();");
   assert.equal(headOf(p, 'task:demo.1').text, 'demo.1 · #198 draft');
   p.run("openTask('demo.1', 'streams'); render();");

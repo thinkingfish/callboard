@@ -7,13 +7,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { basicInitiative, rows, setup } from './helpers.ts';
 
-/** The status block of one task: from its ▸ line to the next task or initiative. */
+/** The status block of one task: from its ▸ line to the next task or initiative, without the line that joins a stack. */
 function block(status: string, task: string): string {
   const at = status.indexOf(`▸ ${task} `);
   assert.ok(at >= 0, `status shows ${task}:\n${status}`);
   const rest = status.slice(at + 1);
-  const end = rest.search(/\n {2}▸ |\n\n/);
-  return `▸${end < 0 ? rest : rest.slice(0, end)}`;
+  const end = rest.search(/\n {2}(?:[┌├└] )?▸ |\n\n/);
+  const lines = `▸${end < 0 ? rest : rest.slice(0, end)}`;
+  return /[┌├└] $/.test(status.slice(0, at)) ? lines.replace(/\n {2}[│ ] /g, '\n  ') : lines;
 }
 
 test('a queued task, then one queued after it: no hold; the first is [ready] at once, the second once the first closes', (t) => {

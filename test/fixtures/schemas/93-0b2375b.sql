@@ -1013,6 +1013,10 @@ CREATE TABLE tasks (
   -- --skills-off/--plugins-off), as JSON lists; read at every launch.
   skills_off    TEXT NOT NULL DEFAULT '[]',
   plugins_off   TEXT NOT NULL DEFAULT '[]',
+  -- Its place in its initiative's queue while it has not started, set when
+  -- anything in the queue moves (task move, task later). NULL: added since,
+  -- so after those with one, by when it was added (src/core/stacks.ts).
+  queue_place   INTEGER,
   UNIQUE (repo, branch)
 );
 

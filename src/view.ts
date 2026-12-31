@@ -16,7 +16,7 @@ import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
 import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carriedWords, type Convergence, type Prediction, type SubmissionRef } from './core/predict.ts';
 import { chainForTask, ciChoice, ciDecides, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
-import { notStartedLines, readyItem } from './queue.ts';
+import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyItem, standOf } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
@@ -194,7 +194,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
   const initiativeLines = (ini: InitiativeRow) => {
-    const lines = [`  Goal      ${ini.goal || '(not set)'}`];
+    const lines = ini.goal ? [`  Goal      ${ini.goal}`] : [];
     // One line per workspace, under its first initiative: whether its sessions run in a namespaced lane.
     if (!laned.has(ini.client)) {
       laned.add(ini.client);
@@ -208,10 +208,30 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
   for (const ini of inis) {
     out.push(`■ ${ini.name} [${ini.id}]  workspace ${ini.client} · ${ini.delivery ? 'delivery ON' : 'shadow (predict only)'}${ini.lifecycle !== 'active' ? ` · ${ini.lifecycle}` : ''}`);
     if (!only) out.push(...initiativeLines(ini));
-    for (const t of only ? [only] : q.tasksOf(c.db, ini.id)) {
+    const iq = queueOf(c, ini.id);
+    const next = nextInQueue(c.db, iq);
+    const line = only ? null : queueLine(c.db, iq, next);
+    if (line) out.push(`  Queue     ${line}`);
+    // Open tasks as the queue has them, a stack's top first; then the closed ones, which are hidden unless --all.
+    const order = iq.groups.flatMap((g) => [...g.tasks].reverse());
+    const listed = only ? [only] : [...order.map((id) => q.task(c.db, id)!), ...q.tasksOf(c.db, ini.id).filter((t) => t.closed_at)];
+    for (const t of listed) {
+      const from0 = out.length;
+      taskLines(t);
+      const g = only ? undefined : iq.groups.find((x) => x.tasks.length > 1 && x.tasks.includes(t.id));
+      // The line that joins a stack's tasks, down the left of their lines.
+      if (g) {
+        const at = g.tasks.indexOf(t.id);
+        const lines = out.splice(from0).join('\n').split('\n');
+        const mark = at === g.tasks.length - 1 ? '┌' : at === 0 ? '└' : '├';
+        out.push(...lines.map((l, i) => `  ${i === 0 ? mark : at === 0 ? ' ' : '│'} ${l.slice(2)}`));
+      }
+    }
+    out.push('');
+    function taskLines(t: TaskRow): void {
       if (t.closed_at) {
         // Hidden unless --all or named, where it shows how it ended.
-        if (!opts.all && !only) continue;
+        if (!opts.all && !only) return;
         out.push(`  ▸ ${numbersText(t.id, prRef(q.pr(c.db, t.id))?.ref)}  ${taskName(t)}  (${basename(t.repo)}, branch ${t.branch}${t.template ? `, template ${t.template}` : ''})`);
         if (titleBeyond(t)) out.push(`    Title   ${titleBeyond(t)}`);
         if (switchesText(parseSwitches(t))) out.push(`    Off     ${switchesText(parseSwitches(t))} (this task's sessions only)`);
@@ -223,14 +243,14 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
           const seen = part.status === 'external' ? 'external session, yours to close' : `${part.status}${part.status === 'ended' ? '' : `/${part.state}`}`;
           out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${part.agent_name} · ${part.harness} · ${seen}${launchLine(c.db, part)}`);
         }
-        continue;
+        return;
       }
       let snap;
       try {
         snap = taskSnapshot(c, t);
       } catch (e) {
         out.push(`  ▸ ${numbersText(t.id, prRef(q.pr(c.db, t.id))?.ref)}  ${taskName(t)}: cannot read thread: ${(e as Error).message.split('\n')[0]}`);
-        continue;
+        return;
       }
       const pending = openHandoffs(c.db, t.id);
       const questions = q.openQuestions(c.db, t.id);
@@ -248,6 +268,10 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
+      const stand = standOf(c.db, iq, t.id, next, opts.client);
+      if (stand.place) out.push(`    Queue   ${stand.place}`);
+      if (stand.stack && only) out.push(`    Stack   ${stand.stack}`);
+      if (stand.needs) out.push(`    Needs   ${stand.needs}`);
       const coming = pr ? null : draftComing(c.db, t);
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
       else if (coming) out.push(`    PR      ${coming}`);
@@ -287,7 +311,6 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
       for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
-    out.push('');
   }
   return out.join('\n');
 }
@@ -1189,7 +1212,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     for (const i of ended) i.action = `${i.action}, or all ${ended.length} at once: ${ackAll}`;
   }
   for (const i of items) i.section = attentionSection(i.kind, i.kind === 'decision' && prBodyQuestion(c.db, i.key));
-  return withNames(c.db, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? '')));
+  return withNames(c.db, readyInOrder(c, items.sort((a, b) => rank(a.kind) - rank(b.kind) || (a.at ?? '').localeCompare(b.at ?? ''))));
 }
 
 /** Whether a [decision] item, by its key decision:Q<n>, asks the developer to approve a PR body. */
