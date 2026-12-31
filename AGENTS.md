@@ -94,7 +94,8 @@ text. Change it here, not in a harness-specific copy.
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, and fails
-  if a test leaves a directory, tmux session, tmux server, or claimed tag behind.
+  if a test leaves a directory, tmux session, tmux server (one whose socket
+  file is gone too), or claimed tag behind.
   It keeps the tests' files in memory, under `/dev/shm`, to spare the disk
   (`test/place.ts`), as do a test file run on its own and `npm run sim`;
   `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
@@ -232,7 +233,8 @@ text. Change it here, not in a harness-specific copy.
   directory.
 - `test/cpu-limits.json` sets the most CPU time a unit or CLI file may use
   (`test/cpu-limit.ts`). A run fails when a file uses more; in CI it only
-  says so. Share the file's setup (`savedHome`) or split it by subject. If
+  says so, as it does of a file less than half past its limit when the run's
+  CPU gate held files back. Share the file's setup (`savedHome`) or split it by subject. If
   it needs the time, give it a limit of its own there, with why, for the
   reviewer to weigh.
 

@@ -4792,7 +4792,10 @@ puts the run's files in a new `cb-run-*` directory under
 cannot hold it: `test/place.ts`), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session or server of a home the run made, is
-left, and finally removes the run's directory.
+left, and finally removes the run's directory. It finds a server by the
+socket it listens on in `/proc/net/unix`, so also one whose socket file is
+gone; and a new test home takes no tag whose socket path a server still
+listens on (`tagFree`), as Callboard would find tmux unreachable there.
 
 **Ending one test file.** On Linux, `watchBudgets` runs two checks
 each time it polls `/proc`. It sets the polling interval to at most

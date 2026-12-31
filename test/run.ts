@@ -76,7 +76,8 @@
 //   run fails until it is true.
 // - A unit or CLI file that uses more CPU time than its limit
 //   (test/cpu-limits.json, test/cpu-limit.ts) fails the run, which names it;
-//   in CI it is only named.
+//   in CI it is only named, as is one past it by less than half in a run
+//   whose CPU gate held files back.
 // - No test reaches the network (test/offline.ts).
 // - Where sockets are refused, as in an agent's sandbox, the run leaves out
 //   the tests marked as needing one and the end-to-end files, names them,
@@ -117,7 +118,7 @@ import { estimate, type FileCosts, lineOf } from '../src/core/testqueue.ts';
 import { commonGitDir, readCiTasks } from '../src/check.ts';
 import { builtOnSentence } from '../src/core/check.ts';
 import { writeCoverageMap } from './coverage.ts';
-import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, pastLimitLine } from './cpu-limit.ts';
+import { asCpuLimits, CPU_LIMITS_FILE, type CpuLimits, cpuTimes, pastLimit, type PastLimit, pastLimitLine } from './cpu-limit.ts';
 import { FIRST_GATE_MS, type Gate, gateLine, gateWhy, openGate } from './cpugate.ts';
 import { budgetFor, commandLine, FILE_BUDGET_MS, fileRunBy, fileWatch, type Over, type Proc, processes, quarterNotices, runs, under } from './file-budget.ts';
 import { CPU_FILE, inheritsTestOptions, longestFirst, ownTimes, readTimes, recordTimes, timesDir } from './file-times.ts';
@@ -831,7 +832,7 @@ record(first.times);
 /** The CPU time each unit and CLI file used, and those past their limits. */
 const cpuUsed = cpuTimes(outputsDir, (f) => relative(PROJECT, f));
 const limits = cpuLimits();
-const slow = limits ? pastLimit(cpuUsed, limits) : [];
+const slow = limits ? pastLimit(cpuUsed, limits, !!gate?.stats().held) : [];
 const last = await files(e2eFiles, E2E, coverageDir ? coverageEnv : withBlocks({}), givenTimes && order);
 const e2e = last.tier('e2e', e2eFiles);
 record(last.times);
@@ -855,7 +856,7 @@ const reported = (!partial || reportPartial()) && reportSpared() && reportPick()
 /** What tests read that the declaration does not say they do, a line each. */
 const undeclared = readsDir && decl ? undeclaredReads(readsOf(readsDir), decl) : [];
 for (const l of undeclared) process.stderr.write(`${l}\n`);
-const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported || undeclared.length || (slow.length && !inCi) ? 1 : 0);
+const failed = types.code || first.code || last.code || unit.code || cli.code || e2e.code || (ranNothing || !reported || undeclared.length || (slow.some((x) => x.fails) && !inCi) ? 1 : 0);
 const took = seconds(Date.now() - started);
 if (givenTimes) process.stdout.write(`\n${[...taught(first.times), ...taught(last.times)].map(([f, ms]) => fileTimeLine(f, ms)).join('\n')}\n`);
 const held = gate ? gateLine(gate.stats()) : null;
@@ -1040,7 +1041,10 @@ function suiteHead(): string {
 function endedLines(): string[] {
   const left = leftHolding.map((l) => `  ended, left holding the output of a file that had ended: ${l.file} (${l.commands.join('; ')})`);
   const reads = undeclared.length ? [`  failed, as ${undeclared.length === 1 ? 'a test reads' : 'tests read'} what ${SCOPE_FILE} does not say:`, ...undeclared.map((l) => `    ${l}`)] : [];
-  const cpu = slow.length ? [`  ${inCi ? '' : 'failed, '}past the limit on a file's CPU time (${CPU_LIMITS_FILE})${inCi ? ', which a slower machine is not held to' : ''}:`, ...slow.map((x) => `    ${pastLimitLine(x)}`)] : [];
+  const past = (files: PastLimit[], head: string, tail = '') => (files.length ? [`  ${head}past the limit on a file's CPU time (${CPU_LIMITS_FILE})${tail}:`, ...files.map((x) => `    ${pastLimitLine(x)}`)] : []);
+  const cpu = inCi
+    ? past(slow, '', ', which a slower machine is not held to')
+    : [...past(slow.filter((x) => x.fails), 'failed, '), ...past(slow.filter((x) => !x.fails), '', ', by less than a busy machine can add, as this one was')];
   return [...reads, ...cpu, ...left, ...(overran.length ? [`  ended past ${overran.length === 1 ? 'its budget' : 'their budgets'}: ${overran.join(', ')}`] : [])];
 }
 
