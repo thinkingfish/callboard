@@ -78,7 +78,7 @@ When the target moves, CI’s pass on the PR no longer shows what a merge would 
 - **If the branch or the target moves again**, or the PR closes, Callboard cancels the run. Ask again for the new commits.
 - **To see whether two PRs work together**, run `callboard ci run harvest.1 --after harvest.2`. It merges `harvest.2`’s PR first, or, if `harvest.1` [builds on it](ideas.md#build-on-a-task-that-has-not-merged), tests the branch that already holds it. The line reports the result, but you can’t merge on it. Where CI runs the full check and `harvest.2`’s PR was merged first in the run, the result counts once `harvest.2` has merged, if the target is then exactly what the run tested.
 - **If the run failed**, was cancelled or can’t be found, the line says so. Run the command again to retry. If GitHub’s answer to the request was lost, Callboard looks for the run by an ID in its title. If none is listed after 5 minutes, it asks once more.
-- **If GitHub refused**, the line gives its reason. Most often the workflow doesn’t accept requests yet. Callboard then asks for none in that repository by itself until one you ask for starts.
+- **If GitHub refused**, the line gives its reason. Most often the workflow doesn’t accept requests yet. Callboard then asks for none in that repository by itself until one you ask for starts. `No ref found` is different: GitHub no longer has that PR’s branch, usually because it merged. Callboard reads the PR again, drops the request if it merged or closed, and goes on testing the others.
 
 At most two of these runs are in progress in a repository. Others wait their turn.
 

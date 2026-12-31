@@ -56,7 +56,7 @@ export function baseTip(repo: string, base: string): { commit: string; name: str
  * this says only that it may.
  */
 export function otherPrConflicts(db: DB, task: TaskRow, pr: PrRow): string | null {
-  // A task that is closed, or whose initiative is, keeps its PR as last polled: nothing reads it any more (watchPrs).
+  // The PR of a task that is closed, or whose initiative is, is mostly as last polled: watchPrs reads a closed one's only while its merge may matter (closedRead).
   const watched = one(db, "SELECT 1 FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ? AND t.closed_at IS NULL AND i.lifecycle = 'active'", task.id);
   if (!watched || pr.state !== 'OPEN' || pr.mergeable === 'CONFLICTING' || !pr.head_oid || !pr.base_ref) return null;
   // A PR in a stack goes into the branch below it for now, and into its task's base in the end.
