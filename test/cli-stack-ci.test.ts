@@ -2,6 +2,7 @@
 // upper branch does not hold the version asked about (test/stack.ts sets the
 // stack up).
 import assert from 'node:assert/strict';
+import { rows } from './helpers.ts';
 import { logOf, merge, onTwo, rebase, runOnTwo, exec, type Two } from './stack.ts';
 
 const check = (s: Two, task: string) => /Check +(.*)/.exec(s.e.cb('status', task))?.[1] ?? '';
@@ -101,6 +102,34 @@ onTwo('CI tests the upper PR again by itself only once it is rebased onto the ba
   const again = mainMoves(s);
   ticks(s);
   assert.deepEqual(retests(s).slice(1), [['feat/two', again, null]]);
+});
+
+for (const branch of ['feat/two', 'feat/demo']) {
+  onTwo(`${branch} is pushed over while a run within the stack is asked for: the request names what was checked, and is dropped`, (s) => {
+    s.e.cb('tick');
+    const [two, one] = [s.there('feat/two'), s.there('feat/demo')];
+    // A commit that holds nothing of the stack.
+    const other = mainMoves(s);
+    s.gh.moveAfterRead(branch, other);
+    const before = s.gh.calls().length;
+    s.e.cb('ci', 'run', 'demo.2', '--after', 'demo.1');
+    const reads = s.gh.calls().slice(before).filter((c) => /git\/ref\/heads\//.test(c));
+    assert.equal(reads.length, 3, `each of feat/two, feat/demo and main once: ${reads.join('; ')}`);
+    assert.equal(s.there(branch), other);
+    const runs = () => rows<{ head: string; after_commit: string; after_head: string; outcome: string | null; why: string | null }>(s.e, 'SELECT head, after_commit, after_head, outcome, why FROM ci_runs');
+    assert.deepEqual(runs().map((r) => [r.head, r.after_commit, r.after_head]), [[two, one, one]]);
+    ticks(s, 2);
+    assert.match(runs()[0]!.why ?? '', new RegExp(`${branch} moved`));
+    assert.equal(runs()[0]!.outcome, 'cancelled');
+  });
+}
+
+onTwo('a PR whose branch on GitHub is not its task\'s takes no run within the stack', (s) => {
+  s.e.cb('tick');
+  exec(s.e, "UPDATE prs SET head_ref = 'feat/other' WHERE task_id = 'demo.2'");
+  const refused = s.e.cbRaw({}, 'ci', 'run', 'demo.2', '--after', 'demo.1');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.out, /PR #8 is from feat\/other, not demo\.2's branch feat\/two/);
 });
 
 runOnTwo();

@@ -649,6 +649,12 @@ upper PR is retested only once it merges into the base of its task and its
 author has rebased it. #227 already waited for the first. The second matters
 only where someone marks the PR ready on GitHub before the rebase.
 
+The review of that merge found that a request for a run within a stack read
+each branch again after it had checked it. A push in between could have been
+recorded, and a pass told, as one that holds the task below. Each branch is now
+read once for a request, and a PR from another branch than its task's is
+refused.
+
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
 main in or merges.

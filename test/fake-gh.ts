@@ -30,6 +30,8 @@
 //   fail-run         if present, gh api's read of an Actions run fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
+//   move-after-read  {branch, to}: once gh api's read of that branch's head has answered,
+//                    the branch is at the commit to (someone pushed), once
 //   fail-graphql     if present, gh api graphql fails with its text
 //   fail-ready       if present, gh pr ready fails with its text
 //   fail-create-after, fail-edit-after, fail-ready-after  as those, once GitHub took the write
@@ -180,6 +182,11 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
       exit(1);
     }
     print(`${head}\n`);
+    const move = existsSync(join(dir, 'move-after-read')) ? JSON.parse(readFileSync(join(dir, 'move-after-read'), 'utf8')) as { branch: string; to: string } : null;
+    if (move && b!.endsWith(`/heads/${move.branch}`)) {
+      rmSync(join(dir, 'move-after-read'));
+      execFileSync('git', ['update-ref', `refs/heads/${move.branch}`, move.to], { cwd: remoteDir() });
+    }
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/commits\/[0-9a-f]+$/.test(b ?? '')) {
     failIf('fail-commit');
     const sha = b!.slice(b!.lastIndexOf('/') + 1);

@@ -944,6 +944,8 @@ export interface FakeGh {
   failRef: (msg: string | null) => void;
   /** The repository's default branch from now on, main at first; null: GitHub's answer does not name it. */
   defaultBranch: (name: string | null) => void;
+  /** Once the next read of this branch's head has answered, the branch is at that commit: someone pushed right after it. */
+  moveAfterRead: (branch: string, to: string) => void;
   /** Make gh api's read of a commit's parents and tree fail with this message, or work again with null. */
   failCommit: (msg: string | null) => void;
   /** Make gh api graphql (the lookup of comment and review authors' types) fail with this message, or work again with null. */
@@ -1183,6 +1185,7 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
     failView: (msg) => toggle('fail-view', msg),
     failRef: (msg) => toggle('fail-ref', msg),
     defaultBranch: (name) => writeFileSync(join(dir, 'default-branch'), JSON.stringify(name)),
+    moveAfterRead: (branch, to) => writeFileSync(join(dir, 'move-after-read'), JSON.stringify({ branch, to })),
     failCommit: (msg) => toggle('fail-commit', msg),
     failGraphql: (msg) => toggle('fail-graphql', msg),
     failAnnotations: (msg) => toggle('fail-annotations', msg),

@@ -121,13 +121,18 @@ export function askRun(db: DB, taskId: string, afterId: string | null, by: strin
   if (first && first.repo.toLowerCase() !== pr.repo.toLowerCase()) throw new Error(`PR #${first.number} is in ${first.repo}, and PR #${pr.number} in ${pr.repo}`);
   const [task, below] = [q.task(db, taskId)!, afterId === null ? undefined : q.task(db, afterId)];
   const cwd = q.task(db, taskId)!.repo;
+  // Each branch is read once, so the request names the very commits that were checked: a push meanwhile shows as a move at the next poll.
+  const tips = new Map<string, string>();
   const tip = (branch: string) => {
-    const at = githubHead(pr.repo, branch, cwd);
+    const at = tips.get(branch) ?? githubHead(pr.repo, branch, cwd);
     if (!at) throw new Error(`${pr.repo} has no branch ${branch}`);
+    tips.set(branch, at);
     return at;
   };
   // A PR that builds on the other holds its commits already, so it is merged alone, with the base of them all.
   const held = below ? heldBelow(db, task, below, (t) => tip(t.branch)) : null;
+  // What was checked is the tasks' branches, and what runs is the PRs'.
+  if (held) for (const [p, t] of [[pr, task], [first!, below!]] as const) if (p.head_ref !== t.branch) throw new Error(`PR #${p.number} is from ${p.head_ref}, not ${t.id}'s branch ${t.branch}`);
   if (held && 'rebase' in held) throw new Error(`${pr.head_ref} does not hold ${afterId}'s ${short(tip(first!.head_ref))} yet: ${held.rebase} has to be rebased and pushed first`);
   if (first && !held && first.base_ref !== pr.base_ref) throw new Error(`PR #${first.number} merges into ${first.base_ref}, and PR #${pr.number} into ${pr.base_ref}`);
   const baseRef = held ? task.base : pr.base_ref;
