@@ -12,6 +12,7 @@ import { type ParticipantRow, type TaskRow, all, one, q, run, submissionRefs } f
 import { ensureExclude, repoRoot, roleLabel, templateOrNull, type Role, type Template } from './launch.ts';
 import { keepsJournal } from './followup.ts';
 import { forkPoint as baseForkPoint } from './privacy.ts';
+import { measuredFrom } from './stackwork.ts';
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
 import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
@@ -238,7 +239,7 @@ const REASON = /^(?:changes code, not only comments|changes code: its transpiled
 function namedIn(db: DB, row: CheckRow): Problem[] {
   const task = q.task(db, row.task_id);
   if (!task || gitOr(task.repo, ['cat-file', '-e', `${row.subject}^{commit}`]) === null) return [];
-  const fork = forkPoint(task, row.subject);
+  const fork = forkPoint(db, task, row.subject);
   let diff: Change[];
   try {
     diff = fork ? changes(task.repo, fork, row.subject) : [];
@@ -430,8 +431,8 @@ const show = (repo: string, rev: string, path: string) => gitOr(repo, ['show', `
  * or with origin's tip of it when that is newer, as where a task's branch
  * starts (src/launch.ts branchStart), so a stale local base adds nothing.
  */
-export function forkPoint(task: TaskRow, commit: string): string | null {
-  return baseForkPoint(task.repo, task.base, commit);
+export function forkPoint(db: DB, task: TaskRow, commit: string): string | null {
+  return baseForkPoint(task.repo, measuredFrom(db, task, commit), commit);
 }
 
 /**
@@ -446,7 +447,7 @@ export function checkTextOnly(db: DB, task: TaskRow, commit: string): CheckRow {
   // A failure stored before its files were is checked again, while its commit is still there, to list them all;
   // one you decided stays as it is, the record of what you decided on (problemsOf).
   if (prior && !(unlisted(prior) && !decided(db, prior) && gitOr(task.repo, ['cat-file', '-e', `${commit}^{commit}`]) !== null)) return prior;
-  const fork = forkPoint(task, commit);
+  const fork = forkPoint(db, task, commit);
   if (!fork) return store(db, task.id, 'behavior-change', commit, false, `cannot find where ${short(commit)} leaves ${task.base}; check it by hand`, []);
   const files = changes(task.repo, fork, commit);
   // A code repository before or after: removing the last source file must not switch the check off.

@@ -257,17 +257,37 @@ export function readCiTasks(common: string): CiTasks {
 }
 
 /** Lists the tasks, replacing the list; none leaves no file. The directory is made for the first. */
-export function writeCiTasks(common: string, tasks: CiTasks): void {
+export const writeCiTasks = (common: string, tasks: CiTasks): void => writeListed(common, CI_TASKS, tasks);
+
+function writeListed(common: string, file: string, tasks: Record<string, unknown>): void {
   const root = join(common, CHECKS_DIR);
   if (Object.keys(tasks).length) mkdirSync(root, { recursive: true });
   inDir(root, (dir) => {
-    if (!Object.keys(tasks).length) return rmSync(join(dir, CI_TASKS), { force: true });
-    const tmp = join(dir, `.${CI_TASKS}.${process.pid}.tmp`);
+    if (!Object.keys(tasks).length) return rmSync(join(dir, file), { force: true });
+    const tmp = join(dir, `.${file}.${process.pid}.tmp`);
     rmSync(tmp, { force: true });
     writeFileSync(tmp, `${JSON.stringify(tasks)}\n`, { flag: 'wx' });
-    renameSync(tmp, join(dir, CI_TASKS));
+    renameSync(tmp, join(dir, file));
   });
 }
+
+const STACKS = 'stacks.json';
+
+/** Each stacked task by ID: its base, and the commits known of the tasks it stood on, of which one is its cut (src/cut.ts). */
+export type Stacks = Record<string, { base: string; known: string[] }>;
+
+/** The stacked tasks a pass last listed, read as the CI tasks are, and trusted as little. */
+export function readStacks(common: string): Stacks {
+  const text = inDir(join(common, CHECKS_DIR), (dir) => readRegular(join(dir, STACKS), CI_TASKS_MAX));
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(text ?? '{}') as Record<string, { base?: unknown; known?: unknown } | null>).flatMap(([id, v]) =>
+      (typeof v?.base === 'string' && !v.base.startsWith('-') && Array.isArray(v.known) ? [[id, { base: v.base, known: v.known.filter((c): c is string => typeof c === 'string' && COMMIT_NAME.test(c)) }]] : [])));
+  } catch {
+    return {};
+  }
+}
+
+export const writeStacks = (common: string, stacks: Stacks): void => writeListed(common, STACKS, stacks);
 
 /** Every recorded run in the repository whose common git directory is given, of any commit. */
 export function allChecks(common: string): CheckRecord[] {

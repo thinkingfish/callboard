@@ -14,7 +14,9 @@
 // CALLBOARD_CRASH_AT=rename-after-commit exits once it is committed, before
 //                                   any folder moves.
 // CALLBOARD_CRASH_AT=rename-between-moves exits after the first folder moved.
-// CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
+// CALLBOARD_CRASH_AT=after-write-start exits right after a write to GitHub
+//                                   starts, before its answer is recorded.
+// CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role, or one step of a write.
 // And pause points, for reproducing a race inside one command: a test in
 // the same process sets a hook (onPausePoint), which runs at each point. The
 // simulator lets the world act there.
@@ -29,7 +31,7 @@
 // workspace-write                   a command is about to write for the
 //                                   workspace it was given (inWorkspace).
 
-export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves';
+export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'after-write-start' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
   if (process.env['CALLBOARD_CRASH_AT'] !== point) return;

@@ -83,7 +83,7 @@ test('after main moves, a run asked for tests the PR on the new main, and its pa
   assert.doesNotMatch(checkLine(e), /so it stands in/);
 });
 
-test('nothing starts a run by itself: not a moved main, not a failed, cancelled, or lost request', (t) => {
+test('where CI does not run the full check, nothing starts a run by itself: not a moved main, not a failed, cancelled, or lost request', (t) => {
   const { e, gh, main, head } = home(t);
   for (let i = 0; i < 3; i++) { mainMoves(e); e.cb('tick'); advance(e, 30 * MIN); }
   assert.equal(dispatches(gh), 0);
@@ -243,7 +243,7 @@ test('a stacked run merges the other PR\'s head first, and its pass is only repo
   e.cb('tick');
   assert.deepEqual(rows<{ t: string }>(e, 'SELECT after_tree AS t FROM ci_runs').map((r) => r.t), [T]);
   assert.deepEqual(outcomes(e), ['passed']);
-  assert.match(checkLine(e), new RegExp(`CI passed on it merged with main at ${main.slice(0, 12)} after demo\\.2's ${second.slice(0, 12)} \\(run 9501`));
+  assert.match(checkLine(e), new RegExp(`CI passed on it merged with main at ${main.slice(0, 12)} after PR #2's ${second.slice(0, 12)} \\(run 9501`));
   assert.match(checkLine(e), /which does not stand in for the check before merging\.$/);
   assert.doesNotMatch(checkLine(e), /so it stands in/);
 });

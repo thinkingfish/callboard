@@ -94,7 +94,8 @@ text. Change it here, not in a harness-specific copy.
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, and fails
-  if a test leaves a directory, tmux session, tmux server, or claimed tag behind.
+  if a test leaves a directory, tmux session, tmux server (one whose socket
+  file is gone too), or claimed tag behind.
   It keeps the tests' files in memory, under `/dev/shm`, to spare the disk
   (`test/place.ts`), as do a test file run on its own and `npm run sim`;
   `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
@@ -232,7 +233,8 @@ text. Change it here, not in a harness-specific copy.
   directory.
 - `test/cpu-limits.json` sets the most CPU time a unit or CLI file may use
   (`test/cpu-limit.ts`). A run fails when a file uses more; in CI it only
-  says so. Share the file's setup (`savedHome`) or split it by subject. If
+  says so, as it does of a file less than half past its limit when the run's
+  CPU gate held files back. Share the file's setup (`savedHome`) or split it by subject. If
   it needs the time, give it a limit of its own there, with why, for the
   reviewer to weigh.
 
@@ -386,7 +388,9 @@ text. Change it here, not in a harness-specific copy.
   `test/publish-pass.test.ts` checks when a pass reads each thing, and that an
   open goes where its check looked.
 - `src/publish.ts` reads those facts and does what it says: what Callboard publishes once the developer approves
-  a PR body: each converged commit pushed (never forced), the PR opened, a
+  a PR body: each converged commit pushed (forced only for a
+  stacked task, after a rebase Callboard asked for, over the commit it is known
+  to have pushed or one the developer named), the PR opened, a
   newly approved body set on it, the PR marked ready, failures and an edited
   body raised to the developer; and, where `pr.draft-at-convergence` is on, a
   draft with placeholder text opened at convergence, before any approval
@@ -400,8 +404,9 @@ text. Change it here, not in a harness-specific copy.
   one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
   function (`test/cli-gh-here.test.ts` holds both to the same answers).
 - `src/carry.ts` is the check that keeps a review's convergence on one more
-  commit in place of a reviewer: the journal's close or, on a docs task, the
-  editor's notes from the converged round, word for word. It reads git, and
+  commit in place of a reviewer: the journal's close; on a docs task, the
+  editor's notes from the converged round, word for word; or, in a stack, a
+  clean rebase that leaves the task's own changes the same. It reads git, and
   `src/core/carry.ts` judges the text. The submission's row records it
   (`carry`), and `settleCarries` in `src/core/predict.ts` says whether it
   still counts. What it cannot read, it refuses, and the commit is reviewed.
@@ -448,8 +453,15 @@ text. Change it here, not in a harness-specific copy.
   PR (`.github/merge-checked.sh`), with no push. It keeps each request in
   `ci_runs`, sends it, finds its run by the request's ID when the answer was
   lost, and reads what each job says it checked; `askedFor` says when such a
-  run speaks for CI in place of the PR's own. Nothing asks by itself.
+  run speaks for CI in place of the PR's own.
   `src/core/cirun.ts` holds the rules and the `Check` line's words.
+- `src/retest.ts` asks for such runs by itself, where CI runs the full check
+  (`check.full`): when a base branch moves, for each PR that is ready to
+  merge, and for the second in the order of approval after the first
+  (a stacked run). `nextRetests` in `src/core/retest.ts` decides which, once
+  for each head, base, and commit merged first; `stackedOn` there says when a
+  stacked result counts on the base's new tip. `base_commits` keeps what
+  each such tip is.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -478,8 +490,9 @@ text. Change it here, not in a harness-specific copy.
   the handoff's render.
 - `src/message.ts` holds a message between tasks' sessions
   (`callboard message`): an agent's request, the `[message]` item, the
-  developer's deliver and decline, and the handoffs that carry the message
-  to its target and tell the sender the outcome.
+  deliver and decline by the developer or a delegate (`messages`, whose rule
+  is `messageRefusal` in `src/delegate.ts`), and the handoffs that carry the
+  message to its target and tell the sender the outcome.
 - `src/rejected.ts` holds the signals ingest refused: whose each is, the
   `signal-rejected` handoff that tells the session that sent it, what its
   workspace may read of the reason, and which ones the developer sees
@@ -583,7 +596,20 @@ text. Change it here, not in a harness-specific copy.
 - `src/queue.ts` holds what a task waits for, the order of an initiative's
   tasks that have not started, and moving one; `src/core/stacks.ts` its pure
   rules: which linked tasks make a stack, the order the views show, and
-  where a move or a wait turned into a place puts a task.
+  where a move or a wait turned into a place puts a task. `src/merged.ts`
+  reads whether a task's branch is in its base; whether a task is done for
+  those that wait for it, by its PR too, is `doneText` in `src/stackwork.ts`.
+- `src/stackwork.ts` holds what a stacked task builds on: the branch below, the
+  commit of it to stand on, each move from one to another (`stack_moves`), the
+  commit its own changes start from (its cut), the rebase it owes, and why its
+  PR waits. Anything that measures a task's change asks `measuredFrom`, not
+  `task.base`. `src/core/stackwork.ts` holds the pure rules, and `src/cut.ts`
+  the cut for a check or `submit` in a sandbox, from the list a pass keeps
+  beside the recorded checks (`stacks.json`). `src/stacktrouble.ts` tells those
+  above, the developer, and delegates of a task below that is parked,
+  abandoned, or rethought (`[stack]`). `test/stack.ts` and
+  `test/stack-three.ts` set a stack up for the tests
+  (`test/cli-stack-*.test.ts`).
 - `src/rename.ts` is `callboard workspace rename`: what refuses it, and the
   one transaction that changes every row. `src/core/rename.ts` lists the
   columns that hold a workspace's name, an ID made from it, or a path under
@@ -712,11 +738,16 @@ stands. CI runs everything either way.
   (`.github/workflows/check.yml`), and when the `Check` line says CI
   passed on the PR's head merged with its base, both as last polled, the
   lead confirms both still hold with the command the line gives, and
-  runs nothing. A pass on an older base does not count; CI runs again on
-  the PR's next push, or without one when the developer, or a lead with a
-  `converged` delegation, asks: `callboard ci run <task>`. The latest run on
-  the head and base decides. One asked for with `--after <task>`, which
-  merges that task's PR first, is only reported. CI starts only once the PR is open, when Callboard
+  runs nothing. A pass on an older base does not count. Where `check.full` is
+  `ci`, Callboard has CI test each PR that is ready to merge again by itself
+  when its base moves, and the line says what that waits for. It asks once
+  for each head and base, whatever comes of it. To try again, the developer,
+  or a lead with a `converged` delegation, runs `callboard ci run <task>`,
+  as they do elsewhere. The latest run on
+  the head and base decides. One that merges another PR first
+  (`--after <task>`, or by itself for the next PR in order) is only
+  reported, until the base's new tip is exactly what it merged first.
+  Go by what the line says. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.
@@ -811,10 +842,11 @@ convention.
   worker reports that its chore is done. Solo tasks have no review.
 - `callboard message send --task <task> --to <task>.<role> "<text>"` (or
   `--file <path>`): news another task's session in your workspace needs,
-  such as a branch you rewrote under its work. The developer approves each
-  message before Callboard types it into that session, and you are told
-  when it is delivered or declined; keep working meanwhile. Use `ask` for
-  what needs the developer's own judgment, not for news to pass on.
+  such as a branch you rewrote under its work. The developer, or an
+  agent they let do it, approves each message before Callboard types it into
+  that session, and you are told when it is delivered or declined; keep
+  working meanwhile. Use `ask` for what needs the developer's own judgment,
+  not for news to pass on.
 - `callboard ask --task <task> "<question>"`: raise a question that needs
   the developer's judgment. Callboard never infers one from prose. A
   reviewer's open questions for the author belong in the review round, not

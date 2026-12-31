@@ -150,6 +150,16 @@ CREATE TABLE background_cpu (
   PRIMARY KEY (participant_id, pid, started)
 );
 
+CREATE TABLE base_commits (
+  repo         TEXT NOT NULL,     -- owner/name on GitHub, lowercased
+  commit_sha   TEXT NOT NULL,
+  parents_json TEXT,              -- its parents' ids; NULL: not read
+  tree         TEXT,
+  tries        INTEGER NOT NULL DEFAULT 0,  -- reads that failed
+  due_at       TEXT,              -- no read before this
+  PRIMARY KEY (repo, commit_sha)
+);
+
 CREATE TABLE briefings (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
@@ -204,7 +214,7 @@ CREATE TABLE ci_runs (
   after_task   TEXT,                  -- a stacked run: the task whose PR's head goes into the base first
   after_commit TEXT,
   after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
-  asked_by     TEXT NOT NULL,         -- developer, or the delegate
+  asked_by     TEXT NOT NULL,         -- developer, the delegate, or callboard for one a pass asked for by itself
   asked_at     TEXT NOT NULL,
   sent_at      TEXT,
   run          TEXT,                  -- the Actions run
@@ -402,12 +412,6 @@ CREATE TABLE events (
   detail         TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE former_workspaces (
-  name       TEXT PRIMARY KEY,
-  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
-  renamed_at TEXT NOT NULL
-);
-
 CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
@@ -537,8 +541,7 @@ CREATE TABLE launches (
   requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
-  resolved_at     TEXT,
-  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
+  resolved_at     TEXT
 );
 
 CREATE TABLE messages (
@@ -700,7 +703,7 @@ CREATE TABLE publishes (
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
   at          TEXT NOT NULL,
-  retry_at    TEXT                 -- failed: when the developer asked Callboard to try again, or when it does by itself
+  retry_at    TEXT                 -- failed: the developer asked Callboard to try again
 , before_json TEXT);
 
 CREATE TABLE question_files (

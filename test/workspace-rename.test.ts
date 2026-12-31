@@ -30,8 +30,9 @@ const NO_NAME: Record<string, string> = {
   advisor_proposals: 'action kind topic text because source words item status declined',
   advisor_questions: 'section text answer',
   advisor_sessions: 'item checkout commit_sha',
+  base_commits: 'repo commit_sha parents_json tree',
   briefings: 'commit_sha status reason checkout text depth docs_note docs_none docs_dropped audience posted_url post_error brief flagged asked_by',
-  ci_runs: 'request repo branch head base_ref base after_commit after_tree asked_by run moot outcome why jobs_json error',
+  ci_runs: 'request repo branch head base_ref base after_commit after_head after_tree asked_by run moot outcome why jobs_json error',
   cleanup_findings: 'key kind subject detail',
   clients: 'claude_profile codex_profile fake_profile color',
   delegate_handoffs: 'agent seen',
@@ -67,7 +68,7 @@ const NO_NAME: Record<string, string> = {
   private_checks: 'commit_sha names_key remote visibility why hits_json',
   prompt_cursors: 'session_id head',
   prs: 'url repo state merge_commit head_oid base_oid mergeable checks failing_json review_decision fingerprint pushed_oid error linear_history body head_repo head_ref base_ref unsettled_json ci_json ci_passed_json title',
-  publishes: 'step commit_sha status error command before_json',
+  publishes: 'step commit_sha status error command before_json repo ref over_sha',
   question_files: 'source path text',
   questions: 'text status answer answered_via kind commit_sha title',
   readers: 'text',
@@ -85,6 +86,7 @@ const NO_NAME: Record<string, string> = {
   session_usage: 'path state',
   settings: 'value',
   skill_uses: 'skill how source',
+  stack_moves: 'target',
   standing: 'agent kind topic text source source_on tasks_json ended_by',
   standing_log: 'action by because before after',
   standing_uses: 'agent note',
@@ -145,6 +147,7 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   assert.equal(key('policy:initiative::advisor-acme:check.full:2026'), 'policy:initiative::advisor-globex:check.full:2026');
   assert.equal(key('policy:initiative::advisor-acme-2:check.full:2026'), 'policy:initiative::advisor-acme-2:check.full:2026');
   assert.equal(key('advisor-full:acme'), 'advisor-full:globex');
+  assert.equal(key('advisor-waiting:memory:acme'), 'advisor-waiting:memory:globex');
   assert.equal(key('writer-repo:acme:/src/acme'), 'writer-repo:globex:/src/acme');
   assert.equal(key('policy:repo:acme:github.com/acme/app:check.full:2026'), 'policy:repo:globex:github.com/acme/app:check.full:2026');
   assert.equal(key('policy:client::acme:check.full:2026'), 'policy:client::globex:check.full:2026');
@@ -166,23 +169,31 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
 
   const prompt = (kind: string, text: string) => renamePrompt(kind, text, seats);
   const said = 'Keep the branch advisor-acme unchanged, and /h/advisors/acme/x.md.\nA message from a, the b on task advisor-acme, relayed by the developer (X1):\n  callboard message send --task demo.1 --to advisor-acme.advisor "<text>"';
-  const message = (task: string, to: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task, participant: to }, text: said, edited: false, toTask: 'demo.1' });
-  assert.equal(prompt('message', message('advisor-acme', 'advisor-acme.advisor')), message('advisor-globex', 'advisor-globex.advisor'));
-  assert.equal(prompt('message', message('demo.2', 'demo.2.author')), message('demo.2', 'demo.2.author'));
+  // By the developer and by a delegate, edited or not: each has words of its own after the task.
+  for (const by of [null, 'lead']) for (const edited of [false, true]) {
+    const message = (task: string, to: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task, participant: to }, text: said, edited, by, toTask: 'demo.1' });
+    assert.equal(prompt('message', message('advisor-acme', 'advisor-acme.advisor')), message('advisor-globex', 'advisor-globex.advisor'));
+    assert.equal(prompt('message', message('demo.2', 'demo.2.author')), message('demo.2', 'demo.2.author'));
+    assert.equal(prompt('message', message('advisor-acme.1', 'advisor-acme.1.author')), message('advisor-acme.1', 'advisor-acme.1.author'), 'an ordinary task of initiative advisor-acme');
+  }
   const answer = (task: string) => answerPrompt({ taskId: task } as Parameters<typeof answerPrompt>[0], { id: 1, qid: 3, question: 'Is advisor-acme right?', answer: 'Yes, advisor-acme.' });
   assert.equal(prompt('answer', answer('advisor-acme')), answer('advisor-globex'));
   assert.equal(prompt('answer', answer('advisor-acme.1')), answer('advisor-acme.1'), 'an ordinary task of initiative advisor-acme');
   assert.equal(prompt('advisor-question', answer('advisor-acme')), answer('advisor-acme'));
 });
 
-test('every attention key made from a task\'s or a participant\'s ID is one a rename knows', () => {
+test('every attention key made from a task\'s or a participant\'s ID, or a workspace\'s name, is one a rename knows', () => {
   const src = join(import.meta.dirname, '..', 'src');
   const seats = { initiative: new Map<string, string>(), task: new Map([['advisor-acme', 'advisor-globex']]), participant: new Map([['advisor-acme.advisor', 'advisor-globex.advisor']]) };
   const key = keyOf(seats);
   const kinds = new Map<string, string>();
+  const names = new Set<string>();
   for (const f of readdirSync(src).filter((n) => n.endsWith('.ts'))) {
     for (const m of readFileSync(join(src, f), 'utf8').matchAll(/\bkey: `([^`$]*(?:\$\{p\.why\})?):\$\{(?:\w+\.)*?(t|task|part|p)\.id\}/g)) kinds.set(m[1]!.replace('${p.why}', 'round-cap'), m[2]!);
+    for (const m of readFileSync(join(src, f), 'utf8').matchAll(/\bkey: `([^`$]*):\$\{(?:\w+\.)*client\}`/g)) names.add(m[1]!);
   }
+  assert.ok(names.size > 0, 'no key that ends with a workspace name found');
+  assert.deepEqual([...names].filter((kind) => key(`${kind}:acme`) !== `${kind}:globex`), [], 'add each to renameKey (src/core/rename.ts)');
   assert.ok(kinds.size > 25, `${kinds.size} kinds of key found`);
   const missed = [...kinds].filter(([kind, of]) => {
     const [a, b] = of.startsWith('t') ? ['advisor-acme', 'advisor-globex'] : ['advisor-acme.advisor', 'advisor-globex.advisor'];
@@ -475,7 +486,7 @@ function keysOf(client: string): { table: string; key: string; task: string | nu
   const seat = `${task}.advisor`;
   const at = '2026-12-01T09:00:00.000Z';
   return [
-    ...[`advisor-full:${client}`, `writer-repo:${client}:/src/r`, `policy:client::${client}:check.full:${at}`, `policy:repo:${client}:/src/r:check.full:${at}`, `policy:repo:${client}:git.example.com:8022/a/b:check.full:${at}`,
+    ...[`advisor-full:${client}`, `advisor-waiting:memory:${client}`, `writer-repo:${client}:/src/r`, `policy:client::${client}:check.full:${at}`, `policy:repo:${client}:/src/r:check.full:${at}`, `policy:repo:${client}:git.example.com:8022/a/b:check.full:${at}`,
       `policy:initiative::${task}:check.full:${at}`].map((key) => ({ table: 'notified', key, task: null })),
     ...[`ready:${task}`, `stopped:${seat}:42`, `idle:${task}:${seat}:working`, `waiting:${task}:${seat}`, `waiting:${task}:${at}`, `cleanup:idle:${task}:${at}`].map((key) => ({ table: 'notified', key, task })),
     ...[`memory_maker_problem:${client}`, `refusals_dismissed:lane:${seat}`, `private-check-owed:${task}`].map((key) => ({ table: 'settings', key, task: null })),
@@ -533,7 +544,7 @@ test('the lines Callboard wrote in an unsent prompt follow a workspace whose nam
   const { db } = home(t, 'odd name');
   ensureAdvisor(db, 'odd name', 1);
   const text = 'Keep advisor-odd name as it is.';
-  const message = (id: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task: id, participant: `${id}.advisor` }, text, edited: true, toTask: 'demo.1' });
+  const message = (id: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task: id, participant: `${id}.advisor` }, text, edited: true, by: null, toTask: 'demo.1' });
   const answer = (id: string) => answerPrompt({ taskId: id } as Parameters<typeof answerPrompt>[0], { id: 1, qid: 3, question: text, answer: text });
   for (const [kind, prompt] of [['message', message('advisor-odd name')], ['answer', answer('advisor-odd name')]] as const) {
     run(db, "INSERT INTO handoffs (task_id, to_participant, trigger_key, kind, branch, base_round, prompt, status, created_at) VALUES ('advisor-odd name', 'advisor-odd name.advisor', ?, ?, 'b', 0, ?, 'pending', '2026')", kind, kind, prompt);

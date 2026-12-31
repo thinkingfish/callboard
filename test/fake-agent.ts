@@ -32,6 +32,10 @@
 //                       with, above an empty input box, and that is all: no
 //                       hook, no transcript, no turn. Its startup-error
 //                       marker says the screen is drawn
+//   <role>.survey       with --harness agy: if present, its first turn ends with
+//                       agy's survey in place of the input box (markers
+//                       survey, and survey-skipped once 0 is typed); with
+//                       "stays" in the file, no key ends it
 //   <role>.drop         comma-separated hook events never to emit; "transcript"
 //                       also stops recording prompts in the transcript
 //   <role>.hooks-held   while present, hook events wait, in order, and are
@@ -372,6 +376,10 @@ function idleBox(hint = false): string {
   return `${RULE}\n${box}\n${RULE}\n? for shortcuts`;
 }
 
+/** agy's survey in place of its input box, as agy 1.6.4 draws it after a turn. */
+let survey: 'due' | 'shown' | 'over' = 'due';
+const SURVEY = " \x1b[1mHow's the CLI experience so far? Help us improve:\x1b[0m\n \x1b[38;5;32m[1] Good  [2] Fine  [3] Bad  [0] Skip\x1b[39m\n\n? for shortcuts";
+
 /** Busy, with an input box below: Claude Code's working line, or agy's spinner and phase. */
 function busyScreen(): string {
   return agy ? `⣾  Generating...\n${idleBox(true)}` : '✻ Working… (esc to interrupt)\n\n❯ ';
@@ -417,6 +425,8 @@ function sh(cmd: string, args: string[], input?: string): Promise<string> {
 function sub(s: string, round: number | null, prompt = ''): string {
   return s.replaceAll('{round}', String(round ?? '')).replaceAll('{agent}', agentName).replaceAll('{task}', taskId)
     .replaceAll('{taskn}', taskId.split('.').pop() ?? '')
+    // What a stacked task's author is asked to rebase onto, and the commit its own changes start from.
+    .replaceAll('{onto}', /git rebase (--onto \w+ \w+)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{rebase-of}', /--rebase-of ([0-9a-f]+)/.exec(prompt)?.[1] ?? '')
     // The advisor's question an author is asked to answer, and where the advisor drafts its briefing.
     .replaceAll('{aq}', /question (A\d+)/.exec(prompt)?.[1] ?? '')
@@ -500,7 +510,7 @@ async function act(rule: Rule, prompt: string): Promise<void> {
     } else if ('resetSoft' in x) {
       await sh('git', ['reset', '-q', '--soft', x.resetSoft]);
     } else if ('rebaseOnto' in x) {
-      await sh('git', ['rebase', '-q', x.rebaseOnto]);
+      await sh('git', ['rebase', '-q', ...sub(x.rebaseOnto, replyRound, prompt).split(' ')]);
       log.push(`$ git rebase ${x.rebaseOnto} → ${await sh('git', ['rev-parse', '--short', 'HEAD'])}`);
     } else if ('mergeFrom' in x) {
       await sh('git', ['merge', '-q', '--no-ff', '--no-edit', x.mergeFrom]);
@@ -705,7 +715,11 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
     // The reply that ends agy's turn: the one with no tool call.
     if (agy) record({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' });
     await hook('Stop');
-    draw(idleBox(true));
+    if (agy && survey === 'due' && existsSync(roleFile('survey'))) {
+      survey = 'shown';
+      mark('survey', 'shown');
+    }
+    draw(survey === 'shown' ? SURVEY : idleBox(true));
     mark('turn-end', rule ? rule.match : 'no rule');
   });
 }
@@ -745,6 +759,14 @@ function onData(chunk: string): void {
     }
     if (waitingPermission && !inPaste) {
       if (ch === '1') { const r = waitingPermission; waitingPermission = null; r(); }
+      continue;
+    }
+    if (survey === 'shown' && !inPaste) {
+      if (ch === '0' && !readFileSync(roleFile('survey'), 'utf8').includes('stays')) {
+        survey = 'over';
+        mark('survey-skipped', ch);
+        draw(idleBox(true));
+      }
       continue;
     }
     if ((ch === '\r' || ch === '\n') && !inPaste) {

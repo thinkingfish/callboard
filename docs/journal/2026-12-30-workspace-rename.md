@@ -447,6 +447,16 @@ The workspace's advisor found one more after the review converged:
   where `--workspace` is read: by the two functions every command parses its
   flags with, and by the agents' gate. The arguments are never changed.
 
+What main brought in while this waited to merge (#226, #227, #230, #232):
+
+- New text columns. The two of `stack_moves` that hold a task's ID are renamed;
+  the others hold no workspace's name.
+- A message that a delegate lets through has words of its own after the
+  sender's task, so its old ID stayed. Both wordings are matched now.
+- The key of the item for proposals that wait (`advisor-waiting:memory:`) ends
+  with the workspace's name. It is renamed, and the test that reads the source
+  for keys now looks for those that end with a name too.
+
 Changes from the plan, all small:
 
 - An agent that names another workspace's former name is refused as before

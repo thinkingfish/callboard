@@ -263,6 +263,46 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
   The base is read again just before the merge. A solo run, which has no
   review, merges as before.
 
+### CI tests PRs again when their base moves (callboard.252, requested by Yao on 2026-12-29)
+
+Where `check.full` is `ci`, Callboard asks for the runs of `callboard ci run`
+by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
+`2026-12-30-ci-retest.md` has the measurements and the decisions.
+
+- **Which PRs.** One is ready when its task is open, not parked, and
+  delivered, its review stands converged on the PR's head, the PR carries
+  its approved text, is no draft, merges into the task's own base without a
+  conflict, its own run has ended, its journal entry, if any, is closed, and
+  no newer read of it is under way. A request
+  that waits to be sent waits for such a read too, and is dropped when a PR it
+  names is no longer read, or, if stacked, when the base moves. A PR into another PR's branch is not
+  ready, nor is one of a stack that moved to the base and is still to be
+  rebased (`stackHold`).
+- **Which runs.** For each base branch, with the ready PRs in the order of
+  approval: the first on the base; the second after the first; then the
+  others on the base, the second included. At most two are in progress in a
+  repository. One is asked for once for each PR's head, base, and commit
+  merged first, whatever its outcome.
+- **A stacked result** counts on a new tip only when the tip has the tested
+  base as its one parent and exactly the tree every job named. GitHub is
+  asked what a tip is once, or three times while it does not say
+  (`base_commits`). With no match, an ordinary run starts.
+  A run asked for within a stack (`callboard ci run --after` a task the
+  branch builds on, `after_head`) merged nothing first. It takes one of the
+  two places, but never matches a tip, holds up no other run, and is only
+  reported.
+- **What comes of each.** A pass counts for the merge, as the PR's own run
+  does. A failure goes to the author once for each run, with the base named, and is
+  withdrawn if the base moves first. A run that was cancelled, lost,
+  unreadable, or that goes on too long is a `[ci]` item with the command to
+  try again.
+- **A refusal** stops automatic requests in the repository, those not sent
+  yet too, until one on demand starts, with one `[ci]` item for each workspace there, on its
+  ready PRs. Any other PR whose request was refused has an item of its own,
+  as each has after the stop.
+- **Automatic merges** wait for the retest. They ask the developer only when
+  none is coming: delivery is off, the task is parked, or GitHub refused.
+
 ### Check scope (callboard.109, requested by Yao on 2026-12-04)
 
 Which check a change needs follows from what it can break, by one rule
@@ -882,14 +922,17 @@ showed "the author is working" with no session running.
   delegation's action. The developer may still start a held task, and
   that start ends the hold.
 - **Done.** A task waited for is done when it is closed (any outcome), or
-  when its work is merged into its base as the repository's refs show it:
+  when its work is merged into its base. Either its PR merged there, as last
+  polled, or the repository's refs show it (a PR merged into any other branch
+  does not count):
   the branch tip (or, with the branch gone, the commit of its newest
   round or submission, whichever came later) is an ancestor of the local base branch or of
   `origin/<base>`. So a merge counts once it is pulled or fetched;
   Callboard does not fetch. Only a task with work recorded (a submission,
   a round, or a report) can have merged, since an empty branch is in its
-  base from the start. A squash merge leaves no ancestry; it counts once
-  the task is closed.
+  base from the start. A squash merge leaves no ancestry; its PR shows it.
+  Readiness, where a task starts, and whether its PR may merge all ask the
+  same function (`doneText` in `src/stackwork.ts`).
 - **`start`** does not refuse a task whose dependencies are open; it notes
   which ones are.
 
@@ -944,6 +987,72 @@ draw what those give, so both show the same order and the same next task.
   <id> [--name N] [--goal G]`, or `:initiative` in the console. An empty
   goal clears it, and then none is shown. The ID stays, and the event log
   keeps the old text.
+
+## Building on a branch that has not merged (callboard.238, agreed with Yao on 2026-12-29)
+
+A task that depends on another starts at the other's draft and builds on its
+branch. `docs/journal/2026-12-30-stacked-work.md` has the reasons and what was
+tried; this is what holds.
+
+- **What a task builds on** follows its links, not the drawing: the task it
+  depends on in the same repository, with the same base, that has a review. Of
+  several, the one whose branch holds the others. Anything else it waits for
+  to close or merge, and so does a solo task, planned or not, whose worker
+  nobody asks to rebase. Only an event about the link changes it: a start, a link
+  made or cleared, a merge below. It moves to its base only after a fetch of
+  it succeeded, since this repository's copy may be old, or from a repository
+  that origin named before. The same goes for a PR that was merged into
+  another branch: `[stack]`, the task's close, and all that wait for it hold until
+  its work is in the base after such a fetch (`noteInBase`).
+- **A move** (`stack_moves`) says which commit to stand on: the latest one that
+  converged below, or, after the merge, the base with the merge in it. It is
+  settled only when GitHub shows the task's converged commit, on the right
+  base. Until then the PR is neither marked ready nor to be merged. A new base
+  that could not reach GitHub is set again by itself, as any publish is. A task
+  with no move is not stacked, and nothing about it changed.
+- **The cut** is where the task's own commits start: of the commits known of the
+  tasks it ever stood on, and the fork from the base, the last one the commit
+  holds. It is read from git each time, for an older commit too, as the one an
+  approved text was for. Every measure of a task's change goes from it
+  (`measuredFrom`): diffs, the scope of a check, the private-name scan. After
+  a merge of the base into an upper branch, two such commits may hold neither
+  the other. Then the cut is unknown and a check is a full one.
+- **A rebase is owed** when the branch does not stand on the move's commit, or
+  still holds a commit known from below that is not on the branch it stands on
+  now, nor on the base. The
+  author of a converged task gets a prompt of its own (`restack:`), one that
+  answers findings gets it with them, and `submit` refuses a commit that owes
+  one. A journal's close below asks for none.
+- **A clean rebase keeps the review** (`carry` = `rebase`): the tree is the one
+  `git merge-tree` gives, and the task's own changed lines, modes, and commit
+  messages are the same. Any other is reviewed, and any review request whose
+  commit does not descend from the last one reviewed says so.
+- **The forced push** is the only one Callboard makes: for a pending move, on
+  the task's own branch, with `--force-with-lease` naming the commit to be
+  replaced. That commit is one git confirmed Callboard pushed there
+  (`publishes.confirmed`), or one the developer named (`pr retry --over`). That
+  leave is for the repository, the branch, and the new commit of the push that
+  failed, and for no other. Nothing is forced on the task's base or on the
+  repository's default branch, which is read just before; if GitHub does not
+  name one, nothing is forced. Nor is anything while origin also pushes to a
+  path on this machine, since only GitHub's branch was checked.
+- **Nothing is pushed before what it builds on**: the cut must be on GitHub, in
+  the branch below or the base, both read from the repository the push goes to.
+  So no push publishes another task's work. A task that stands on its base
+  again is asked the same. If GitHub cannot be read, the push or open
+  counts as a failed one that sent nothing (`recordUnread`): tried again by
+  itself in an outage, and the developer's in a refusal. Whether GitHub shows
+  a move is not asked meanwhile, and with nothing to publish it is asked with
+  the same growing pauses (`pausedRead`). The rest of the task
+  goes on.
+- **An upper PR is a draft.** It opens as one even if it was approved as ready,
+  and that request waits until `stackHold` says nothing. A PR that someone
+  marked ready is not moved into the branch below.
+- **Merges go from the bottom up.** The `Check` line, `[converged]`, `ack`, a
+  delegate's close, and a scheduled merge all ask `stackHold`. A PR merged into
+  the branch below does not count as merged.
+- **Trouble below** stops nothing above. The author above gets one note, and
+  `[stack]` tells the developer and delegates.
 
 ## Adding tasks, from the CLI and the console (callboard.21, requested by Yao on 2026-11-29 and 2026-11-30)
 
@@ -2027,6 +2136,7 @@ Each kind names the items it covers and the actions it allows:
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
 | `park` | `[parked]` and `[session-ended]` | `park <task>` and `resume <task>` without `--force` |
 | `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
+| `messages` | `[message]` | `message deliver X<n> [--file F]` and `message decline X<n>` when one delegation covers both the sender's task and the target's, and the delegate did not send it (see "Messages between tasks' sessions") |
 
 A launch the developer started, or one from before Callboard recorded
 who started it, stays the developer's to retry and to abandon: `retry:
@@ -2461,7 +2571,9 @@ the sender's work. `callboard attention` lists each open one as a
 console, `a` on it opens a dialog to deliver it, edited if you like, or
 decline it with a reason. `callboard message deliver X<n> [--file F|-]`
 and `callboard message decline X<n> [--reason TEXT]` do the same, and
-`callboard message list [--all]` shows them.
+`callboard message list [--all]` shows them. It marks an edited copy as
+edited and points to the `message-delivering` event for who edited it:
+`decided_by` names whoever withdrew the message, once someone did.
 
 Deliver makes a handoff of kind `message` to the target, which goes
 through the engine's own path (`sendHandoff`): at once when the session is
@@ -2489,9 +2601,22 @@ only its own marker (the harness reporting `[callboard handoff H<n>]`, or
 the marker in its transcript) or `handoff resolve` counts as its receipt;
 a round, read, or signal of the recipient's own work never does. Neither
 owes a signal: `[stopped]` reads the session's obligation from the
-Callboard prompt before them. Approval by a delegate, or messages let
-through without approval, are left for later; `decided_by` already
-records who approved each one.
+Callboard prompt before them. Messages let through without approval are
+left for later.
+
+**A delegate may decide** (callboard.243), under the delegation kind
+`messages`. One delegation must cover both tasks: two that cover one each do
+not say the two may talk. A delegate never decides on a message sent under
+its own agent name; the item then goes to the next covering delegate, else
+the developer. It may edit, and withdraws only what it approved itself.
+`messageRefusal` (`src/delegate.ts`) holds the rule on scope and sender, and
+is asked again under the tick lock, since the developer may have removed the
+delegation while the command waited. Both prompts name the delegate, mark an
+edited text as the delegate's version, and tell the recipient that the
+developer did not approve the message and that it gives no permission of
+theirs. The decision is logged on both tasks, whoever made it. `decided_by`
+holds the delegate's name or `developer`, so `delegate add` refuses a
+delegate called `developer`.
 
 ## Refused signals (callboard.221)
 
@@ -3040,7 +3165,8 @@ at GitHub before it records anything:
   retry` reads the PR and writes in one step, and only over the text found
   before the first attempt. Text someone else wrote since stays, and
   `[pr-body-edited]` offers both.
-- A push is made again (it is never forced); a briefing's comment is looked
+- A push is made again (one that is forced, for a stacked task, only over the
+  same commit as before); a briefing's comment is looked
   for by its marker; after any merge, answered or not, nothing merges until
   the PR has been read again.
 
@@ -3092,7 +3218,8 @@ way, the recorded one stays, and `[publish]` names the one opened.
   fetch that fails, the base as last fetched stands. A round that converges
   leaves the conflict to the prompt above. With delivery off, `callboard
   relay show` fetches the base and reads its rules the same way, and waits.
-- **A conflict with another open PR** of the workspace, into the same base, is
+- **A conflict with another open PR** of the workspace, into the same base in
+  the end (a stacked PR counts by its task's base), and not one it builds on, is
   a note on the `Check` line of `callboard status`, with the files, and
   prompts nobody. It says that the second to merge may conflict, since two
   heads that conflict can still merge one after the other when they left the
@@ -4847,7 +4974,10 @@ puts the run's files in a new `cb-run-*` directory under
 cannot hold it: `test/place.ts`), runs the suite, then
 `test/leftovers.check.ts`, which fails if any `cb-e2e-*` or `cb-test-*`
 directory, or any tmux session or server of a home the run made, is
-left, and finally removes the run's directory.
+left, and finally removes the run's directory. It finds a server by the
+socket it listens on in `/proc/net/unix`, so also one whose socket file is
+gone; and a new test home takes no tag whose socket path a server still
+listens on (`tagFree`), as Callboard would find tmux unreachable there.
 
 **Ending one test file.** On Linux, `watchBudgets` runs two checks
 each time it polls `/proc`. It sets the polling interval to at most

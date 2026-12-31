@@ -28,6 +28,7 @@ import { TmuxTimeout } from './adapters/tmux.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
+import { measuredFrom, stackHold } from './stackwork.ts';
 import { remoteOf } from './derive.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { mergeLacks } from './cigate.ts';
@@ -384,8 +385,10 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (converged) {
     if (!pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
     // Once the PR is open, the author closes the journal entry, and the convergence carries over to that commit (src/carry.ts) or the reviewer converges on it: the PR merges with the close.
-    if (journalState(t.repo, t.base, converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
+    if (journalState(t.repo, measuredFrom(db, t, converged), converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
   }
+  const below = stackHold(db, t);
+  if (below) return { act: 'wait', why: `PR #${pr.number} is not to merge yet: ${below}` };
   if (unapproved(db, pr)) return { act: 'wait', why: `waits for your approval of the title and body of PR #${pr.number}` };
   if (pr.draft && readyWanted(db, t.id)) return { act: 'wait', why: `PR #${pr.number} is a draft until Callboard marks it ready, as you asked` };
   if (pr.draft) return { act: 'hold', why: prHold(db, pr)!, pr };
@@ -394,6 +397,8 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (pr.checks === 'pending') return { act: 'wait', why: `PR #${pr.number}'s checks are running` };
   const unsettled = unsettledChecks(pr);
   if (unsettled.length) return { act: 'hold', why: `PR #${pr.number}'s checks did not all succeed: ${unsettled.map((u) => `${u.name} ${u.result.toLowerCase().replaceAll('_', ' ')}`).join(', ')}`, pr };
+  // Before what CI lacks: none of its runs is coming while the PR conflicts.
+  if (pr.mergeable === 'CONFLICTING') return { act: 'hold', why: `PR #${pr.number} conflicts with its base`, pr };
   // Where CI runs a pair run's full check, neither green checks, which may be of an older base, nor their absence say it passed.
   const lacks = snap.solo ? null : mergeLacks(db, t, pr);
   if (lacks) return lacks.moved ? { act: 'hold', why: lacks.why, pr, fix: lacks.fix } : { act: 'wait', why: lacks.why };
@@ -404,7 +409,6 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
     // Only a read from after the wait shows no check came: an older one may predate a check that did.
     if (!pr.polled_at || Date.parse(pr.polled_at) < by) return { act: 'wait', why: `no check had reported on PR #${pr.number}'s head by ${new Date(by).toISOString()}; Callboard reads it again before it merges` };
   }
-  if (pr.mergeable === 'CONFLICTING') return { act: 'hold', why: `PR #${pr.number} conflicts with its base`, pr };
   if (pr.mergeable !== 'MERGEABLE') return { act: 'wait', why: `GitHub has not said whether PR #${pr.number} can merge` };
   if (r.merge_error && r.merge_head === pr.head_oid) return { act: 'hold', why: `merging PR #${pr.number} failed: ${r.merge_error}`, pr };
   return { act: 'merge', pr };

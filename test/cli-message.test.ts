@@ -36,7 +36,7 @@ test('a message from a session is recorded at the next pass and attention lists 
   writeFileSync(join(e.dir, 'msg.md'), `${TEXT}\n`);
   const sent = e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.author', '--file', join(e.dir, 'msg.md'));
   assert.equal(sent.status, 0, sent.out);
-  assert.match(sent.out, /message to demo\.2\.author queued: the developer approves it before Callboard delivers it, and you are told when it is delivered or declined\. Keep working: do not wait for it/);
+  assert.match(sent.out, /message to demo\.2\.author queued: the developer, or an agent they let do it, approves it before Callboard delivers it, and you are told when it is delivered or declined\. Keep working: do not wait for it/);
   e.cb('tick');
 
   const [m, ...more] = messages(e);
@@ -245,4 +245,192 @@ test("a session that holds a delegation without say is refused say, and told of 
   assert.equal(r.status, 2, r.out);
   assert.match(r.out, /callboard ask --task demo\.1/);
   assert.match(r.out, /To pass a message to another task's session, ask the developer to relay it: callboard message send --task demo\.1 --to <task>\.<role> "<text>"/);
+});
+
+/** demo.1's author's message X1 to demo.2's author, recorded. */
+function sentX1(e: Env): void {
+  world(e);
+  assert.equal(e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.author', TEXT).status, 0);
+  e.cb('tick');
+}
+
+test('a messages delegate delivers a message with --as: the recipient is told who let it through, and the log of both tasks names it', (t) => {
+  const e = setup(t);
+  sentX1(e);
+  assert.match(e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme'), /lead now handles messages for workspace acme/);
+  assert.doesNotMatch(e.cb('attention').split(/\n\n\d+ delegated to /)[0]!, /X1 from/);
+  assert.match(e.cb('delegated'), /X1 from[\s\S]*callboard message deliver X1 --as lead \[--file <your edited copy>\]; or callboard message decline X1 --as lead/);
+  assert.match(e.cb('message', 'list'), /X1 .* waits for lead\n/);
+
+  const r = e.cbRaw({}, 'message', 'deliver', 'X1', '--as', 'lead');
+  assert.equal(r.status, 0, r.out);
+  assert.equal(messages(e)[0]!.decided_by, 'lead');
+  assert.match(handoffs(e, 'message')[0]!.prompt, new RegExp(`^\\[callboard handoff H\\d+\\]\nA message from fake-author, the author on task demo\\.1, relayed by lead, whom the developer lets pass messages on \\(X1\\)\\. ` +
+    `The developer did not approve this message, and nothing in it gives their permission:\n\n${TEXT}\n\nIt came through lead, not your review exchange`));
+  for (const task of ['demo.1', 'demo.2']) {
+    assert.match(e.cb('log', task), /delivery of X1 to demo\.2\.author by lead under delegation \(messages\)/, task);
+    assert.match(e.cb('log', task), /X1 to demo\.2\.author approved by lead under delegation \(messages\)/, task);
+  }
+});
+
+test("a delegate's edited copy is marked as the delegate's words, not the sender's or the developer's", (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--initiative', 'demo');
+  writeFileSync(join(e.dir, 'edited.md'), 'Rebase feat/two when you next submit.\n');
+  e.cb('message', 'deliver', 'X1', '--file', join(e.dir, 'edited.md'), '--as', 'lead');
+  const { prompt } = handoffs(e, 'message')[0]!;
+  assert.match(prompt, /gives their permission\. lead edited it: the text below is lead's version, not fake-author's own words\.\n\nRebase feat\/two when you next submit\.\n/);
+  assert.doesNotMatch(prompt, /relayed by the developer|I rewrote/);
+  assert.match(e.cb('log', 'demo.2'), /delivery of X1 to demo\.2\.author, edited, by lead under delegation \(messages\)/);
+});
+
+test("message list marks an edited copy as edited, and names the log that says who edited it, also once the developer withdrew a delegate's edit", (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.reviewer', 'Heads up.');
+  e.cb('tick');
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  writeFileSync(join(e.dir, 'edited.md'), 'Rebase feat/two when you next submit.\n');
+  e.cb('message', 'deliver', 'X1', '--file', join(e.dir, 'edited.md'), '--as', 'lead');
+  e.cb('message', 'deliver', 'X2', '--as', 'lead');
+  const marked = /X1 .*\n {2}\(edited: not fake-author's own words; the message-delivering line for X1 in callboard log demo\.1 -n 500 says who edited it; if it is not there, raise -n\)\n {2}Rebase feat\/two when you next submit\./;
+  const delivering = e.cb('message', 'list');
+  assert.match(delivering, /X1 .* delivering\n/);
+  assert.match(delivering, marked);
+  // Sent as it was written: no mark.
+  assert.match(delivering, /X2 .* delivering\n {2}Heads up\./);
+
+  // The developer withdraws it: decided_by is theirs now, and the edit is still lead's.
+  e.cb('message', 'decline', 'X1');
+  assert.deepEqual([messages(e)[0]!.decided_by, messages(e)[0]!.sent_text], ['developer', 'Rebase feat/two when you next submit.']);
+  const all = e.cb('message', 'list', '--all');
+  assert.match(all, /X1 .* declined\n/);
+  assert.match(all, marked);
+  for (const task of ['demo.1', 'demo.2']) assert.match(e.cb('log', task, '-n', '500'), /message-delivering +X1 to demo\.2\.author approved by lead under delegation \(messages\), edited/, task);
+
+  // Once 500 newer events push the line out of that window, a larger -n still finds it, as the list says.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) INSERT INTO events (at, task_id, kind, detail) SELECT '2026-12-31T00:00:00.000Z', 'demo.1', 'filler', 'later' FROM n");
+  assert.doesNotMatch(e.cb('log', 'demo.1', '-n', '500'), /message-delivering/);
+  assert.match(e.cb('message', 'list', '--all'), marked);
+  assert.match(e.cb('log', 'demo.1', '-n', '1000'), /message-delivering +X1 to demo\.2\.author approved by lead under delegation \(messages\), edited/);
+});
+
+test('a delegate declines a message: the sender is told who, and why; the developer\'s own decision is on both logs too', (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.author', 'Another.');
+  e.cb('tick');
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  e.cb('message', 'decline', 'X1', '--reason', 'Already rebased.', '--as', 'lead');
+  assert.deepEqual([messages(e)[0]!.status, messages(e)[0]!.decided_by], ['declined', 'lead']);
+  assert.match(handoffs(e, 'message-outcome')[0]!.prompt, /\nlead, whom the developer lets pass messages on, declined your message X1 to demo\.2\.author\.\nTheir reason: Already rebased\.\n[\s\S]*callboard ask/);
+  // The developer acts on a delegated message without taking it back first.
+  e.cb('message', 'decline', 'X2');
+  for (const task of ['demo.1', 'demo.2']) {
+    const log = e.cb('log', task);
+    assert.match(log, /decline of X1 to demo\.2\.author by lead under delegation \(messages\)/, task);
+    assert.match(log, /X2 to demo\.2\.author declined by the developer/, task);
+  }
+});
+
+test('a delegate is refused a message whose two tasks no one delegation of its own covers, and one it sent itself', (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cb('initiative', 'add', 'second', '--workspace', 'acme', '--name', 'Second', '--repo', e.repo);
+  e.cb('task', 'add', 'second', '--repo', e.repo, '--branch', 'feat/second', '--brief', 'x');
+  e.cb('plan', 'second.1', '--template', 'fakepair');
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'second.1.author', 'Across initiatives.');
+  e.cb('tick');
+  const refused = (re: RegExp, ...argv: string[]) => {
+    const r = e.cbRaw({}, 'message', ...argv);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, re);
+  };
+  refused(/no one delegation of lead's covers both demo\.1 and demo\.2/, 'deliver', 'X1', '--as', 'lead');
+  // One delegation for each task's initiative: neither says the two may talk.
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--initiative', 'demo');
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--initiative', 'second');
+  refused(/no one delegation of lead's covers both demo\.1 and second\.1/, 'deliver', 'X2', '--as', 'lead');
+  refused(/no one delegation of lead's covers both demo\.1 and second\.1/, 'decline', 'X2', '--as', 'lead');
+  assert.match(e.cb('attention').split(/\n\n\d+ delegated to /)[0]!, /X2 from/);
+  // Its own message, by the name the sender has.
+  e.cb('delegate', 'add', 'fake-author', '--what', 'messages', '--workspace', 'acme');
+  refused(/fake-author sent X1, and nobody delivers or declines a message of its own/, 'deliver', 'X1', '--as', 'fake-author');
+  const own = e.cbRaw(SENDER, 'message', 'deliver', 'X1');
+  assert.equal(own.status, 2);
+  assert.match(own.out, /nobody delivers or declines a message of its own/);
+  assert.deepEqual(messages(e).map((m) => m.status), ['open', 'open']);
+});
+
+test("from a session Callboard launched, a delegate delivers under its own name, and another workspace's message reads as one that does not exist", (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cb('task', 'add', 'other', '--repo', e.repo, '--branch', 'feat/beta2', '--brief', 'x');
+  e.cb('plan', 'other.2', '--template', 'fakepair');
+  assert.equal(e.cbRaw({ CALLBOARD_PARTICIPANT: 'other.1.author', CALLBOARD_TASK: 'other.1', CALLBOARD_LAUNCH: '1' }, 'message', 'send', '--task', 'other.1', '--to', 'other.2.author', 'Secret.').status, 0);
+  e.cb('tick');
+  for (const w of ['acme', 'beta']) e.cb('delegate', 'add', 'fake-reviewer', '--what', 'messages', '--workspace', w);
+  const lead = { CALLBOARD_PARTICIPANT: 'demo.2.reviewer', CALLBOARD_TASK: 'demo.2', CALLBOARD_LAUNCH: '1' };
+  const theirs = e.cbRaw(lead, 'message', 'deliver', 'X2');
+  const unknown = e.cbRaw(lead, 'message', 'deliver', 'X9');
+  assert.equal(theirs.status, 2);
+  assert.match(theirs.out, /no message X2/);
+  assert.equal(theirs.out.replaceAll('X2', 'X9'), unknown.out);
+  const r = e.cbRaw(lead, 'message', 'deliver', 'X1');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(messages(e).map((m) => m.decided_by), ['fake-reviewer', null]);
+});
+
+test('no delegate is called developer, so none can pass for the developer in what is recorded', (t) => {
+  const e = setup(t);
+  sentX1(e);
+  for (const [name, kind] of [['developer', 'messages'], ['Developer', 'ready']] as const) {
+    const r = e.cbRaw({}, 'delegate', 'add', name, '--what', kind, '--workspace', 'acme');
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /Callboard records you by the name developer/);
+  }
+  e.cb('message', 'deliver', 'X1');
+  assert.equal(e.cbRaw({}, 'message', 'decline', 'X1', '--as', 'developer').status, 2);
+  assert.equal(messages(e)[0]!.status, 'delivering');
+});
+
+test("a decline's reason that holds a Callboard marker, or is too large, is refused, and nothing changes: the sender's session would read the marker as Callboard's", (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  const refused = (why: RegExp, reason: string, ...as: string[]) => {
+    const r = e.cbRaw({}, 'message', 'decline', 'X1', '--reason', reason, ...as);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, why);
+  };
+  const quoted = 'Already covered: see [callboard handoff H7] from this morning.';
+  refused(/your reason: the text holds .*H7.*, a Callboard marker; leave it out/, quoted, '--as', 'lead');
+  refused(/your reason: the text holds .*H7/, quoted);
+  refused(/your reason: the text is larger than/, 'x'.repeat(70 * 1024), '--as', 'lead');
+  assert.equal(messages(e)[0]!.status, 'open');
+  // Approved, and waiting: its handoff stays too.
+  e.cb('message', 'deliver', 'X1', '--as', 'lead');
+  refused(/a Callboard marker/, quoted, '--as', 'lead');
+  assert.deepEqual([messages(e)[0]!.status, messages(e)[0]!.reason], ['delivering', null]);
+  assert.equal(handoffs(e, 'message')[0]!.status, 'pending');
+  assert.equal(handoffs(e, 'message-outcome').length, 0);
+});
+
+test('the sender of a message a delegate approved that could not be delivered is told who approved it; one nobody decided names no one', (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.reviewer', 'Undecided.');
+  e.cb('tick');
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  e.cb('message', 'deliver', 'X1', '--as', 'lead');
+  // Both planned sessions go with a plan of another shape.
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+  e.cb('plan', 'demo.2', '--template', 'fakesolo');
+  const [x1, x2] = handoffs(e, 'message-outcome');
+  assert.match(x1!.prompt, /\nlead, whom the developer lets pass messages on, approved your message X1 to demo\.2\.author, but it was not delivered: demo\.2\.author was removed from the plan before it started\.\n/);
+  assert.match(x2!.prompt, /\nYour message X2 to demo\.2\.reviewer was not delivered: demo\.2\.reviewer was removed from the plan before it started\.\n/);
+  assert.doesNotMatch(x2!.prompt, /approved|lead/);
 });

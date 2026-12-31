@@ -190,6 +190,26 @@ function boxLines(lines: string[]): string[] {
 }
 
 /**
+ * Whether the screen ends with agy's survey exactly as 1.6.4 draws it after a
+ * turn, in place of its input box:
+ *
+ *   How's the CLI experience so far? Help us improve:
+ *   [1] Good  [2] Fine  [3] Bad  [0] Skip
+ *
+ * with at most its one footer line below. An input box below, or either line
+ * indented as a reply quotes it, is a transcript about the survey.
+ */
+export function agySurvey(screen: string): boolean {
+  const lines = screen.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
+  if (/^\? for shortcuts/.test(lines.at(-1) ?? '')) lines.pop();
+  return /^ ?\[1\] Good {2}\[2\] Fine {2}\[3\] Bad {2}\[0\] Skip$/.test(lines.at(-1) ?? '')
+    && /^ ?How's the CLI experience so far\? Help us improve:$/.test(lines.at(-2) ?? '');
+}
+
+/** The key that skips agy's survey, as its last option says: it rates nothing. */
+export const AGY_SURVEY_KEY = '0';
+
+/**
  * The most bytes one tmux command may take: each argument and its NUL,
  * summed. The client sends a command to the server in one message of at
  * most 16,384 bytes (MAX_IMSGSIZE), and the message header and argument
@@ -439,6 +459,8 @@ export class TmuxAdapter implements RuntimeAdapter {
   private pausedUntil = 0;
   /** How many calls had no answer to go by (TmuxTimeout, TmuxUnreachable), so a pass can tell whether one did since it began. */
   timeouts = 0;
+  /** What the last of those said, in tmux's own words where it gave any. */
+  lastSilence = '';
 
   constructor(server = '', timeoutMs = limitMs()) {
     this.server = server;
@@ -463,9 +485,15 @@ export class TmuxAdapter implements RuntimeAdapter {
     const r = spawnSync('tmux', clientArgs(this.server, args), { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
     // The error, not the status: see KILL.
     if ((r.error as NodeJS.ErrnoException | undefined)?.code !== 'ETIMEDOUT') return r;
-    this.timeouts++;
     this.pausedUntil = nowMs() + TMUX_PAUSE_MS;
-    throw this.timedOut();
+    throw this.counted(this.timedOut());
+  }
+
+  /** Counts a call that had no answer to go by, and keeps what it said. */
+  private counted<E extends TmuxTimeout>(e: E): E {
+    this.timeouts++;
+    this.lastSilence = e.message;
+    return e;
   }
 
   /** Runs a look at one session: null when tmux says there is none, and TmuxUnreachable, counted, when a failure does not tell. */
@@ -479,12 +507,11 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   /** What a failed look says: null for no session, or it throws. */
   private noSession(e: unknown): null {
-    if (e instanceof TmuxUnreachable) this.timeouts++;
+    if (e instanceof TmuxUnreachable) throw this.counted(e);
     if (e instanceof TmuxTimeout) throw e;
     const said = (e as Error).message;
     if (saysAbsent(said)) return null;
-    this.timeouts++;
-    throw unreachable(said);
+    throw this.counted(unreachable(said));
   }
 
   private timedOut(ms = this.timeoutMs): TmuxTimeout {
@@ -607,6 +634,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     // Before the draft: beside one, a cut line is still a sign of work.
     if (CUT_HINT.test(part) || CUT_WORKING_LINE.test(info.screen) || (info.width !== undefined && info.width < MIN_COLS)) return { idle: false, why: TOO_NARROW };
     const draft = composerDraft(info.rawScreen);
+    if (draft === null && agySurvey(info.screen)) return { idle: false, why: "agy's survey covers its input box" };
     if (draft === null) return { idle: false, why: 'no input prompt visible' };
     // Not what it says: the reason is stored (a held handoff, the event log), and a draft is the developer's until they submit it.
     if (draft) return { idle: false, why: UNSENT };
@@ -683,8 +711,7 @@ export class TmuxAdapter implements RuntimeAdapter {
   kill(ref: string): void {
     const r = this.spawn(['kill-session', '-t', `=${ref}`]);
     if (r.status === 0 || this.status(ref) === null) return;
-    this.timeouts++;
-    throw unreachable(String(r.stderr ?? ''));
+    throw this.counted(unreachable(String(r.stderr ?? '')));
   }
 
   /** Whether tmux confirms there is no session named ref, as status does; false, not an error, when it could not be asked. */
@@ -703,10 +730,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     const out = new Map<string, { pid: number | null; path: string }>();
     const lines = this.look(() => this.tmux(['list-panes', '-a', '-F', `${SERVER_FORMAT}\t#{session_name}\t#{pane_pid}\t#{session_path}`]).split('\n')) ?? [];
     const [at, server] = (lines[0] ?? '').split('\t');
-    if (anotherServer(at, server)) {
-      this.timeouts++;
-      throw new TmuxUnreachable(ANOTHER_SERVER);
-    }
+    if (anotherServer(at, server)) throw this.counted(new TmuxUnreachable(ANOTHER_SERVER));
     for (const line of lines) {
       const [, , name, pid, path] = line.split('\t');
       if (name && !out.has(name)) out.set(name, { pid: pid ? Number(pid) : null, path: path ?? '' });

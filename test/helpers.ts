@@ -649,8 +649,9 @@ export function seededPair(e: Env, taskId?: string): Seeded {
   const worktree = join(e.repo, '.callboard-worktrees', `${branch.replaceAll('/', '-')}-author`);
   ensureExclude(e.repo);
   // From the task's base, as a launch makes a new branch, whatever the primary checkout has checked out.
-  e.git('worktree', 'add', '-q', '-b', branch, worktree, t.base);
-  e.cb('plan', task, '--template', 'fakepair');
+  // One a test had Callboard make (prepareWorktree) is taken as it is.
+  if (!existsSync(worktree)) e.git('worktree', 'add', '-q', '-b', branch, worktree, t.base);
+  if (!rows(e, 'SELECT 1 FROM participants WHERE task_id = ?', task).length) e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', t.initiative_id);
   const agent = (role: string) => rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${task}.${role}`)[0]!.agent_name;
   const author = agent('author');
@@ -941,6 +942,12 @@ export interface FakeGh {
   comments: (n: number) => { body: string; url: string }[];
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
+  /** The repository's default branch from now on, main at first; null: GitHub's answer does not name it. */
+  defaultBranch: (name: string | null) => void;
+  /** Once the next read of this branch's head has answered, the branch is at that commit: someone pushed right after it. */
+  moveAfterRead: (branch: string, to: string) => void;
+  /** Make gh api's read of a commit's parents and tree fail with this message, or work again with null. */
+  failCommit: (msg: string | null) => void;
   /** Make gh api graphql (the lookup of comment and review authors' types) fail with this message, or work again with null. */
   failGraphql: (msg: string | null) => void;
   /** gh api's read of a check run's annotations fails with this text; null: it answers again. */
@@ -1177,6 +1184,9 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
     failEdit: (msg) => toggle('fail-edit', msg),
     failView: (msg) => toggle('fail-view', msg),
     failRef: (msg) => toggle('fail-ref', msg),
+    defaultBranch: (name) => writeFileSync(join(dir, 'default-branch'), JSON.stringify(name)),
+    moveAfterRead: (branch, to) => writeFileSync(join(dir, 'move-after-read'), JSON.stringify({ branch, to })),
+    failCommit: (msg) => toggle('fail-commit', msg),
     failGraphql: (msg) => toggle('fail-graphql', msg),
     failAnnotations: (msg) => toggle('fail-annotations', msg),
     failRun: (msg) => toggle('fail-run', msg),

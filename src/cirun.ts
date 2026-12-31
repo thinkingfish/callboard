@@ -11,8 +11,12 @@
 // its outcome kept. No outcome makes a new request, but that one no run is
 // listed for is made once more, under an ID of its own.
 //
-// A row counts for the PR's head and base it names, and no other. Whoever
-// decides on CI's word reads askedFor.
+// Where CI runs the full check, a pass also writes requests by itself
+// (src/retest.ts), asked by BY_CALLBOARD.
+//
+// A row counts for the PR's head and base it names, and no other, but that a
+// stacked run counts for the base's new tip once that is exactly what the run
+// made first (stackedOn). Whoever decides on CI's word reads askedFor.
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { nowMs } from './clock.ts';
@@ -20,21 +24,26 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { type CallRow, githubStep, GithubPending, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { gh, githubHead } from './privacy.ts';
 import { progress } from './ticklock.ts';
-import { attemptIn, type CiJob, ownRun, readEndedRun, runEndedIn } from './core/ci.ts';
+import { attemptIn, type CiJob, type CiPass, errorsOf, ownRun, readEndedRun, runEndedIn } from './core/ci.ts';
 import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
-import { ciJobs, pollAgain, prInterval } from './prwatch.ts';
+import { type BaseCommit, RUNS_AT_ONCE, stackedOn, type Tip } from './core/retest.ts';
+import { ciDecides } from './prefs.ts';
+import { ciJobs, isWatched, pollAgain, prInterval, readingDue } from './prwatch.ts';
+import { heldBelow } from './stackwork.ts';
 import { all, one, type PrRow, q, run } from './store.ts';
 
 /** The version of GitHub's API whose answer to a request names the run it started. */
 const API_VERSION = '2026-03-10';
-/** The most of Callboard's runs in progress in one repository: the rest of the account's jobs stay for pushes. */
-const RUNS_AT_ONCE = 2;
+/** Who asked for a run no one did: a pass, by itself. */
+export const BY_CALLBOARD = 'callboard';
+/** How often a base's tip is asked about before Callboard goes on without knowing what it is. */
+const TIP_READS = 3;
 /** How long after a request a list of runs without it says GitHub started none. */
 const LISTED_MS = 5 * 60_000;
 /** How long GitHub may fail to be read before Callboard gives a run up, and with it its place. */
 const UNREAD_MS = 60 * 60_000;
 
-interface CiRunRow {
+export interface CiRunRow {
   id: number;
   request: string;
   repeat_of: number | null;
@@ -46,6 +55,7 @@ interface CiRunRow {
   base: string;
   after_task: string | null;
   after_commit: string | null;
+  after_head: string | null;
   after_tree: string | null;
   asked_by: string;
   asked_at: string;
@@ -83,10 +93,10 @@ export function ciRunArgs(argv: string[]): { task: string; after: string | null 
 
 const newId = () => `cb-${randomBytes(8).toString('hex')}`;
 const short = (sha: string) => sha.slice(0, 12);
-const byWhom = (r: Pick<CiRunRow, 'asked_by'>) => (r.asked_by === 'developer' ? 'the developer' : r.asked_by);
+const byWhom = (r: Pick<CiRunRow, 'asked_by'>) => (r.asked_by === 'developer' ? 'the developer' : r.asked_by === BY_CALLBOARD ? 'Callboard' : r.asked_by);
 /** What a request tests: "<head> merged with main at <base> after demo.2's <commit>". */
-const tests = (r: Pick<CiRunRow, 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit'>) =>
-  `${short(r.head)} merged with ${r.base_ref} at ${short(r.base)}${r.after_commit ? ` after ${r.after_task}'s ${short(r.after_commit)}` : ''}`;
+const tests = (r: Pick<CiRunRow, 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit' | 'after_head'>) =>
+  `${short(r.head)} merged with ${r.base_ref} at ${short(r.base)}${r.after_head ? ` with ${r.after_task}'s ${short(r.after_commit!)} in it` : r.after_commit ? ` after ${r.after_task}'s ${short(r.after_commit)}` : ''}`;
 
 /** The task's PR, if a run can be asked for on it; throws saying why not. */
 function openPr(db: DB, taskId: string): PrRow & { head_ref: string; base_ref: string } {
@@ -109,27 +119,38 @@ export function askRun(db: DB, taskId: string, afterId: string | null, by: strin
   const pr = openPr(db, taskId);
   const first = afterId === null ? null : openPr(db, afterId);
   if (first && first.repo.toLowerCase() !== pr.repo.toLowerCase()) throw new Error(`PR #${first.number} is in ${first.repo}, and PR #${pr.number} in ${pr.repo}`);
-  if (first && first.base_ref !== pr.base_ref) throw new Error(`PR #${first.number} merges into ${first.base_ref}, and PR #${pr.number} into ${pr.base_ref}`);
+  const [task, below] = [q.task(db, taskId)!, afterId === null ? undefined : q.task(db, afterId)];
   const cwd = q.task(db, taskId)!.repo;
+  // Each branch is read once, so the request names the very commits that were checked: a push meanwhile shows as a move at the next poll.
+  const tips = new Map<string, string>();
   const tip = (branch: string) => {
-    const at = githubHead(pr.repo, branch, cwd);
+    const at = tips.get(branch) ?? githubHead(pr.repo, branch, cwd);
     if (!at) throw new Error(`${pr.repo} has no branch ${branch}`);
+    tips.set(branch, at);
     return at;
   };
-  const r = { task_id: taskId, repo: pr.repo, branch: pr.head_ref, head: tip(pr.head_ref), base_ref: pr.base_ref, base: tip(pr.base_ref), after_task: afterId, after_commit: first && tip(first.head_ref), asked_by: by };
-  const under = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE outcome IS NULL AND moot IS NULL AND task_id = ? AND repo = ? AND head = ? AND base = ? AND after_commit IS ?', taskId, r.repo, r.head, r.base, r.after_commit);
+  // A PR that builds on the other holds its commits already, so it is merged alone, with the base of them all.
+  const held = below ? heldBelow(db, task, below, (t) => tip(t.branch)) : null;
+  // What was checked is the tasks' branches, and what runs is the PRs'.
+  if (held) for (const [p, t] of [[pr, task], [first!, below!]] as const) if (p.head_ref !== t.branch) throw new Error(`PR #${p.number} is from ${p.head_ref}, not ${t.id}'s branch ${t.branch}`);
+  if (held && 'rebase' in held) throw new Error(`${pr.head_ref} does not hold ${afterId}'s ${short(tip(first!.head_ref))} yet: ${held.rebase} has to be rebased and pushed first`);
+  if (first && !held && first.base_ref !== pr.base_ref) throw new Error(`PR #${first.number} merges into ${first.base_ref}, and PR #${pr.number} into ${pr.base_ref}`);
+  const baseRef = held ? task.base : pr.base_ref;
+  const r = { task_id: taskId, repo: pr.repo, branch: pr.head_ref, head: tip(pr.head_ref), base_ref: baseRef, base: tip(baseRef), after_task: afterId, after_commit: held ? held.commit : first && tip(first.head_ref), after_head: held && tip(first!.head_ref), asked_by: by };
+  const under = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE outcome IS NULL AND moot IS NULL AND task_id = ? AND repo = ? AND head = ? AND base = ? AND after_commit IS ? AND after_head IS ?', taskId, r.repo, r.head, r.base, r.after_commit, r.after_head);
   if (under) throw new Error(`${taskId}: this run is under way already, asked for at ${under.asked_at}; callboard status shows how it stands`);
   tx(db, () => {
     ask(db, r);
     // The Check line speaks of the head and base as polled.
     pollAgain(db, 'task_id = ?', taskId);
   });
-  return `${taskId}: Callboard asks CI on its next pass to test ${tests(r)}; callboard status shows how it stands on the task's Check line`;
+  return `${taskId}: Callboard asks CI on its next pass to test ${tests(r)}${held?.without.length ? `, and without ${held.without.map(short).join(', ')}, which only Callboard checked` : ''}; callboard status shows how it stands on the task's Check line`;
 }
 
-function ask(db: DB, r: Pick<CiRunRow, 'task_id' | 'repo' | 'branch' | 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit' | 'asked_by'>, repeatOf: number | null = null): void {
-  run(db, 'INSERT INTO ci_runs (request, repeat_of, task_id, repo, branch, head, base_ref, base, after_task, after_commit, asked_by, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    newId(), repeatOf, r.task_id, r.repo, r.branch, r.head, r.base_ref, r.base, r.after_task, r.after_commit, r.asked_by, now());
+/** Writes a request for the watcher to send. */
+export function ask(db: DB, r: Pick<CiRunRow, 'task_id' | 'repo' | 'branch' | 'head' | 'base_ref' | 'base' | 'after_task' | 'after_commit' | 'asked_by'> & { after_head?: string | null }, repeatOf: number | null = null): void {
+  run(db, 'INSERT INTO ci_runs (request, repeat_of, task_id, repo, branch, head, base_ref, base, after_task, after_commit, after_head, asked_by, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    newId(), repeatOf, r.task_id, r.repo, r.branch, r.head, r.base_ref, r.base, r.after_task, r.after_commit, r.after_head ?? null, r.asked_by, now());
 }
 
 /** One pass over the requests that have not ended, the oldest first: settles, sends, matches, reads, and cancels. */
@@ -154,6 +175,13 @@ function step(c: Ctx, r: CiRunRow): void {
   }
   if (!r.sent_at) {
     if (r.moot !== null) return finish(c, r, 'cancelled', `was not sent, since ${r.moot}`);
+    if (r.asked_by === BY_CALLBOARD) {
+      const named = [r.task_id, r.after_task].filter((t) => t !== null);
+      // Forgotten, not ended, while requests are stopped or a PR it names is no longer read: it is made again if it is wanted once that changes.
+      if (refusal(c.db, r.repo) || !named.every((t) => isWatched(c.db, t))) return void run(c.db, 'DELETE FROM ci_runs WHERE id = ?', r.id);
+      // It names what the PRs were when last polled, and is sent for the branch as it is now: a newer read has the word first.
+      if (named.some((t) => readingDue(q.pr(c.db, t)!))) return;
+    }
     return send(c, r);
   }
   // Its own request is still on its way: until that ends, no list says it is lost.
@@ -169,23 +197,63 @@ function requestOf(db: DB, r: CiRunRow): CallRow | null {
   return w?.step === 'dispatch' && (JSON.parse(w.ctx_json!) as { row: number }).row === r.id ? w : null;
 }
 
-/** Why nobody needs the request any more, or null: only a poll begun after it was made can say so, as its commits were read from GitHub then. */
+/**
+ * Why nobody needs the request any more, or null. Of one on demand, only a
+ * poll begun after it was made can say so, as its commits were read from
+ * GitHub then; one Callboard makes itself names what the last poll to end
+ * said, so any that ends later is newer.
+ */
 function mootBy(db: DB, r: CiRunRow): string | null {
   if (q.task(db, r.task_id)!.closed_at) return `${r.task_id} closed`;
   const polled = (taskId: string) => {
     const pr = q.pr(db, taskId);
-    return pr && pr.repo.toLowerCase() === r.repo.toLowerCase() && pr.polled_at && pr.polled_at > r.asked_at ? pr : null;
+    return pr && pr.repo.toLowerCase() === r.repo.toLowerCase() && pr.polled_at && (r.asked_by === BY_CALLBOARD || pr.polled_at > r.asked_at) ? pr : null;
   };
   const pr = polled(r.task_id);
   if (pr) {
     if (pr.state !== 'OPEN') return `PR #${pr.number} is ${pr.state?.toLowerCase()}`;
     if (pr.head_oid !== r.head) return `${r.branch} moved`;
-    if (pr.base_oid !== r.base) return `${r.base_ref} moved`;
+    // Within a stack it runs on the base of them all, not on the branch the PR goes into.
+    if (r.after_head === null && pr.base_oid !== r.base && !mayCount(db, r, pr)) return `${r.base_ref} moved`;
   }
   const first = r.after_task === null ? null : polled(r.after_task);
   if (first && first.state === 'CLOSED') return `PR #${first.number} is closed`;
-  if (first && first.head_oid !== r.after_commit) return `${first.head_ref} moved`;
+  if (first && first.head_oid !== (r.after_head ?? r.after_commit)) return `${first.head_ref} moved`;
   return null;
+}
+
+/** Whether a stacked run already sent may yet count for the base's new tip, which it is then not dropped for (one not sent would cost what the ordinary run does): the tip has the tested base as its one parent, or is not read yet. Only where Callboard reads tips (readTip). */
+function mayCount(db: DB, r: CiRunRow, pr: PrRow): boolean {
+  if (r.after_commit === null || !r.sent_at || pr.base_ref !== r.base_ref || !pr.base_oid || !ciDecides(db, q.task(db, r.task_id)!)) return false;
+  return ['may', 'unread'].includes(stackedOn({ base: r.base, tree: null, outcome: null }, tipIs(db, r.repo, pr.base_oid)));
+}
+
+/** What Callboard knows a base branch's tip to be. */
+export function tipIs(db: DB, repo: string, commit: string): Tip['is'] {
+  const t = one<{ parents_json: string | null; tree: string | null; tries: number }>(db, 'SELECT * FROM base_commits WHERE repo = ? COLLATE NOCASE AND commit_sha = ?', repo, commit);
+  if (t?.parents_json && t.tree) return { parents: JSON.parse(t.parents_json) as string[], tree: t.tree } satisfies BaseCommit;
+  return t && t.tries >= TIP_READS ? 'unknown' : null;
+}
+
+/** Reads what a base branch's tip is, once, or at most TIP_READS times while GitHub does not say. */
+export function readTip(db: DB, repo: string, commit: string, task: string): void {
+  if (tipIs(db, repo, commit) !== null) return;
+  const key = [repo.toLowerCase(), commit] as const;
+  run(db, 'INSERT INTO base_commits (repo, commit_sha) VALUES (?, ?) ON CONFLICT DO NOTHING', ...key);
+  const { tries, due_at } = one<{ tries: number; due_at: string | null }>(db, 'SELECT tries, due_at FROM base_commits WHERE repo = ? AND commit_sha = ?', ...key)!;
+  if (due_at && now() < due_at) return;
+  try {
+    const said = githubStep(`base:${key.join(':')}:${tries}`, { what: `reading what ${short(commit)} is`, task }, () =>
+      JSON.parse(gh(['api', `repos/${repo}/git/commits/${commit}`])) as { parents?: { sha?: unknown }[]; tree?: { sha?: unknown } } | null);
+    const parents = Array.isArray(said?.parents) ? said.parents.map((p) => p?.sha) : [null];
+    if (typeof said?.tree?.sha !== 'string' || !parents.every((p) => typeof p === 'string')) throw new Error('GitHub gave no commit');
+    run(db, 'UPDATE base_commits SET parents_json = ?, tree = ? WHERE repo = ? AND commit_sha = ?', JSON.stringify(parents), said.tree.sha, ...key);
+  } catch (e) {
+    letPending(e);
+    const due = new Date(nowMs() + prInterval(db) * 1000).toISOString();
+    run(db, 'UPDATE base_commits SET tries = tries + 1, due_at = ? WHERE repo = ? AND commit_sha = ?', due, ...key);
+    if (tries + 1 >= TIP_READS) logEvent(db, 'ci-run', `what ${short(commit)}, the tip of a base branch in ${repo}, is could not be read: ${(e as Error).message}; the PR a stacked run tested is tested again`, { task });
+  }
 }
 
 function send(c: Ctx, r: CiRunRow): void {
@@ -193,7 +261,7 @@ function send(c: Ctx, r: CiRunRow): void {
   if (n >= RUNS_AT_ONCE || writeOf(c.db, r.task_id)) return;
   // On file first: a pass that dies before the call starts leaves a request whose answer is lost, which is looked for and made again.
   run(c.db, 'UPDATE ci_runs SET sent_at = ? WHERE id = ?', now(), r.id);
-  const inputs = { base: r.base, ...(r.after_commit ? { after: r.after_commit } : {}), request: r.request };
+  const inputs = { base: r.base, ...(r.after_commit && !r.after_head ? { after: r.after_commit } : {}), request: r.request };
   startWrite(c.db, {
     task: r.task_id, step: 'dispatch', what: `asking CI to test ${tests(r)}`, ctx: { row: r.id },
     command: () => ({ file: 'gh', args: ['api', `repos/${r.repo}/actions/workflows/${ASKED_WORKFLOW_FILE}/dispatches`, '-X', 'POST', '-H', `X-GitHub-Api-Version: ${API_VERSION}`,
@@ -301,9 +369,14 @@ function readRun(c: Ctx, r: CiRunRow): void {
   const ended = readEndedRun(said, pages);
   if (!ended) throw new Error(`GitHub's list of the jobs of run ${r.run} is not whole yet`);
   const notices = new Map<string, AskedNotice | null>();
-  for (const j of ended.jobs) notices.set(j.id, readAskedNotice(JSON.parse(gh(['api', `repos/${r.repo}/check-runs/${j.id}/annotations`]))));
-  const o = askedOutcome(ended, notices, { head: r.head, base: r.base, after: r.after_commit });
-  finish(c, r, o.outcome, o.outcome === 'cancelled' ? cancelledWhy(r) : o.why, { jobs: ended.jobs, tree: o.tree });
+  const jobs = ended.jobs.map((j): CiJob => {
+    const notes = JSON.parse(gh(['api', `repos/${r.repo}/check-runs/${j.id}/annotations`])) as unknown;
+    notices.set(j.id, readAskedNotice(notes));
+    // What failed, for the prompt to its author.
+    return j.result === 'failed' ? { ...j, errors: errorsOf(notes) } : j;
+  });
+  const o = askedOutcome(ended, notices, { head: r.head, base: r.base, after: r.after_head ? null : r.after_commit });
+  finish(c, r, o.outcome, o.outcome === 'cancelled' ? cancelledWhy(r) : o.why, { jobs, tree: o.tree });
 }
 
 const cancelledWhy = (r: CiRunRow) => (r.cancel_at ? `was cancelled, since ${r.moot}` : 'was cancelled');
@@ -318,30 +391,76 @@ export interface AskedFor {
   any: boolean;
 }
 
+/** The requests that say how CI stands on the PR's head and base as polled: those on them, and each stacked one whose first merge is what the base now is. The latest first. One within a stack merged nothing first and is none of them. */
+function speaking(db: DB, pr: PrRow): { rows: CiRunRow[]; matches: Set<number>; stacked: CiRunRow[] } {
+  if (!pr.head_oid || !pr.base_oid) return { rows: [], matches: new Set(), stacked: [] };
+  const of = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND after_head IS NULL ORDER BY id DESC', pr.task_id, pr.repo, pr.head_oid);
+  const is = of.some((r) => r.after_commit !== null && r.base !== pr.base_oid) ? tipIs(db, pr.repo, pr.base_oid) : null;
+  const matches = new Set(of.filter((r) => r.after_commit !== null && r.base !== pr.base_oid && r.base_ref === pr.base_ref && stackedOn({ base: r.base, tree: r.after_tree, outcome: r.outcome }, is) === 'match').map((r) => r.id));
+  return {
+    rows: of.filter((r) => matches.has(r.id) || (r.after_commit === null && r.base === pr.base_oid)), matches,
+    stacked: of.filter((r) => r.after_commit !== null && r.base === pr.base_oid),
+  };
+}
+
+/** A request that never became a run: GitHub refused it, or it was dropped before it was sent. */
+const neverWas = (r: CiRunRow) => r.outcome === 'refused' || (r.outcome === 'cancelled' && !r.sent_at);
+
 /**
  * The requests about the PR's head on its base, both as polled. The latest
  * run decides, whether asked for or the PR's own, so a later failure
- * outweighs an earlier pass; one that never was, since GitHub refused it or it
- * was dropped before it was sent, is passed over. ownIsLater says whether the
+ * outweighs an earlier pass; one that never was is passed over. ownIsLater says whether the
  * PR's own run is the later one; it counts where it tested this base, or does
  * not say yet which.
  */
 export function askedFor(db: DB, pr: PrRow): AskedFor {
-  if (!pr.head_oid || !pr.base_oid) return { decides: null, also: [], any: false };
-  const rows = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND base = ? ORDER BY id DESC', pr.task_id, pr.repo, pr.head_oid, pr.base_oid);
-  const plain = rows.filter((r) => r.after_commit === null);
-  const last = plain.find((r) => r.outcome !== 'refused' && !(r.outcome === 'cancelled' && !r.sent_at));
+  const { rows, matches, stacked } = speaking(db, pr);
+  const last = rows.find((r) => !neverWas(r));
   const own = ownRun(ciJobs(pr));
   const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, {
     run: last.run, at: last.sent_at ?? last.asked_at, attempt: last.attempt !== null && last.attempt_at ? { n: last.attempt, at: last.attempt_at } : null,
   });
-  const also = [plain[0]?.outcome === 'refused' ? plain[0] : undefined, rows.find((r) => r.after_commit !== null)];
-  return { decides: last && !later ? view(last) : null, also: also.filter((r) => r !== undefined).map(view), any: rows.length > 0 };
+  // One within its stack ran on another base than the PR's.
+  const within = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND after_head IS NOT NULL ORDER BY id DESC LIMIT 1', pr.task_id, pr.repo, pr.head_oid);
+  // One Callboard asked for itself that came to nothing leaves the lead nothing to do: the ordinary run covers the PR.
+  const told = stacked.find((r) => r.asked_by !== BY_CALLBOARD || r.outcome === null || r.outcome === 'passed' || r.outcome === 'failed');
+  const also = [rows[0]?.outcome === 'refused' ? rows[0] : undefined, told, within];
+  const see = (r: CiRunRow) => view(db, r, matches.has(r.id));
+  return { decides: last && !later ? see(last) : null, also: also.filter((r) => r !== undefined).map(see), any: rows.length > 0 || stacked.length > 0 || !!within };
 }
 
-function view(r: CiRunRow): AskedRun {
+/** The latest request on the PR's head and base that never became a run, where nothing else says how CI stands on them. */
+export function unmade(db: DB, pr: PrRow): AskedRun | null {
+  const { rows } = speaking(db, pr);
+  return rows[0] && rows.every(neverWas) ? view(db, rows[0], false) : null;
+}
+
+/** The last run asked for that passed for the PR, on whichever head, and that no later one on the same head and base outweighs. */
+export function askedPass(db: DB, pr: PrRow): CiPass | null {
+  const { matches } = speaking(db, pr);
+  const ended = all<CiRunRow>(db, "SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND outcome IN ('passed', 'failed') ORDER BY id DESC", pr.task_id, pr.repo)
+    .flatMap((r) => (r.after_commit === null ? [{ r, base: r.base }] : matches.has(r.id) ? [{ r, base: pr.base_oid! }] : []));
+  const hit = ended.find((x, i) => x.r.outcome === 'passed' && !ended.slice(0, i).some((y) => y.r.head === x.r.head && y.base === x.base));
+  return hit ? { head: hit.r.head, base: hit.base, run: hit.r.run! } : null;
+}
+
+/** The last request GitHub refused in a repository, while no run that someone asked for was sent after it and started: Callboard asks for none there by itself meanwhile. One it sent itself beside the refused one ends nothing. */
+export function refusal(db: DB, repo: string): { id: number; why: string; at: string } | null {
+  const r = one<CiRunRow>(db, "SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE AND outcome = 'refused' ORDER BY sent_at DESC, id DESC LIMIT 1", repo);
+  if (!r || one(db, 'SELECT 1 FROM ci_runs WHERE repo = ? COLLATE NOCASE AND asked_by != ? AND run IS NOT NULL AND (sent_at > ? OR (sent_at = ? AND id > ?))', repo, BY_CALLBOARD, r.sent_at, r.sent_at, r.id)) return null;
+  return { id: r.id, why: r.why ?? '', at: r.ended_at ?? r.asked_at };
+}
+
+/** The run asked for on the PR's head that has been under way longest. */
+export function underWay(db: DB, pr: PrRow): AskedRun | null {
+  const r = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND outcome IS NULL AND run IS NOT NULL ORDER BY sent_at LIMIT 1', pr.task_id, pr.repo, pr.head_oid ?? '');
+  return r ? view(db, r, false) : null;
+}
+
+function view(db: DB, r: CiRunRow, matches: boolean): AskedRun {
   return {
-    task: r.task_id, run: r.run, outcome: r.outcome, why: r.why, after: r.after_commit, afterTask: r.after_task, askedAt: r.asked_at, sentAt: r.sent_at, error: r.error,
+    task: r.task_id, run: r.run, outcome: r.outcome, why: r.why, after: r.after_commit, afterTask: r.after_task, afterPr: r.after_task === null ? null : q.pr(db, r.after_task)?.number ?? null,
+    ...(matches ? { matches } : {}), ...(r.after_head ? { within: { baseRef: r.base_ref, base: r.base } } : {}), askedAt: r.asked_at, sentAt: r.sent_at, error: r.error,
     jobs: r.jobs_json ? (JSON.parse(r.jobs_json) as CiJob[]) : [],
   };
 }

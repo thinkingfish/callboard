@@ -272,7 +272,8 @@ function agyLaunch(spec: LaunchSpec, briefing: string, env: Record<string, strin
   const handler = [{ type: 'command', command: hook.map(shq).join(' '), timeout: 30 }];
   // The events Callboard reads: no PreToolUse hook, which denies every tool unless it answers with a decision (measured).
   const hooks = { callboard: { SessionStart: handler, PreInvocation: handler, PostToolUse: [{ matcher: '*', hooks: handler }], Stop: handler } };
-  const settings = { trustedWorkspaces: [spec.worktree, AGY_HOOKS_AT] };
+  // No survey: it takes the place of the input box after a turn, and holds what Callboard would type until someone answers it (agySurvey).
+  const settings = { trustedWorkspaces: [spec.worktree, AGY_HOOKS_AT], showFeedbackSurvey: false };
   const argv = ['agy', '--dangerously-skip-permissions', '--settings', JSON.stringify(settings), '--add-dir', AGY_HOOKS_AT];
   if (spec.model) argv.push('--model', spec.model);
   argv.push('-i', briefing);

@@ -255,7 +255,7 @@ function gitOr(cwd: string, args: string[]): string | null {
  * The tip of a repository's default branch, as its refs show it now: the
  * local branch or origin's copy, whichever is ahead (origin's when they have
  * diverged). Callboard never fetches, so a merge shows once it is pulled or
- * fetched, as for merged tasks (src/queue.ts mergedInto).
+ * fetched, as for merged tasks (src/merged.ts mergedInto).
  */
 export function defaultTip(repo: string): { branch: string; sha: string } | null {
   const branch = defaultBranch(repo);

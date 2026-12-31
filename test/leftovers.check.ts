@@ -4,14 +4,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { leftIn } from './leftovers.ts';
-import { holdingTag, serverRunning, serverSocket, testServer } from './tmux-server.ts';
+import { leftIn, leftServers } from './leftovers.ts';
 
 const root = process.env['CALLBOARD_TEST_TMP'];
+/** How long a server the last test ended has to be gone. */
+const EXIT_MS = 2000;
 
-test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, no tmux server of its own, and no tag claimed behind', { skip: !root && 'run through npm test (test/run.ts), which sets CALLBOARD_TEST_TMP' }, () => {
+test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, no tmux server of its own, and no tag claimed behind', { skip: !root && 'run through npm test (test/run.ts), which sets CALLBOARD_TEST_TMP' }, async () => {
   const dirs = readdirSync(root!).filter((n) => /^cb-(e2e|test)-/.test(n));
   // What is inside says which test, or which process that outlived it, left it.
   const inside = (d: string) => leftIn(join(root!, d)).join(', ');
@@ -30,19 +31,7 @@ test('the suite leaves no cb-e2e-* or cb-test-* directory, no tmux session, no t
   // elsewhere is not this run's, though a tag may match: tags collide.
   const left = sessions.filter(([name, path]) => path.startsWith(root!) && (tags.some((t) => name.startsWith(t)) || /^cb[0-9a-f]{4}-demo-/.test(name)));
   assert.deepEqual(left.map(([name]) => name), [], 'tmux sessions left by the suite');
-  // Each test environment's own tmux server, and its socket file, and its
-  // claim on its tag, which its cleanup lets go of. Each is looked at while
-  // the run holds the tag: once its home let go, another run's home may
-  // have claimed it and run a server under its name.
-  const servers: string[] = [];
-  const claims: string[] = [];
-  for (const t of tags) {
-    holdingTag(t, root!, (home) => {
-      if (home) claims.push(`${t} (${home})`);
-      const s = testServer(t);
-      if (serverRunning(s) || existsSync(serverSocket(s))) servers.push(s);
-    });
-  }
+  const { servers, claims } = await leftServers(root!, tags, EXIT_MS);
   assert.deepEqual(servers, [], 'tmux servers (tmux -L) left by the suite, running or as socket files');
   assert.deepEqual(claims, [], 'tags the suite\'s homes still claim');
 });

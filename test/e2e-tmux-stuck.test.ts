@@ -5,7 +5,7 @@
 // in the worktree where the first still works, until the server has exited.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renameSync } from 'node:fs';
+import { renameSync, rmSync } from 'node:fs';
 import { advance, agentDid, basicInitiative, rows, setup, waitFor } from './helpers.ts';
 import { serverSocket } from './tmux-server.ts';
 
@@ -88,11 +88,8 @@ test('while a running server cannot be reached no session is taken for ended and
   });
   const socket = serverSocket(e.server);
   renameSync(socket, `${socket}.moved`);
-  e.stopFirst(() => {
-    try {
-      renameSync(`${socket}.moved`, socket);
-    } catch { /* put back already */ }
-  });
+  // Never put back: the path is then the second server's, by which the cleanup reaches it.
+  e.stopFirst(() => rmSync(`${socket}.moved`, { force: true }));
 
   e.cb('tick');
   advance(e, 5 * 60_000);

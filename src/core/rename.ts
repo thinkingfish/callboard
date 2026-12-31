@@ -85,6 +85,7 @@ export const RENAME_COLUMNS: Record<string, Record<string, Form>> = {
   standing: { ...NAME },
   standing_log: { ...NAME },
   standing_uses: { task_id: 'task' },
+  stack_moves: { task_id: 'task', on_task: 'task' },
   submissions: { task_id: 'task', by_participant: 'participant' },
   take_backs: { item_key: 'key', task_id: 'task' },
   task_after: { task_id: 'task', after: 'task' },
@@ -137,7 +138,7 @@ export function standingIds(ids: readonly string[], from: string, to: string): [
 export type RenamedIds = Record<IdKind, ReadonlyMap<string, string>>;
 
 const TASK_FIRST = ['behavior-change', 'ci', 'cleanup:idle', 'converged', 'docs-scope', 'finished', 'merged', 'no-go', 'parked', 'parked-ending', 'parking', 'pr-body-edited', 'pr-closed', 'pr-review', 'pr-watch',
-  'private-check-owed', 'private-name', 'publish', 'ready', 'relay', 'schedule-merge', 'session-ended', 'skills', 'waiting-limit', 'waiting-you'];
+  'private-check-owed', 'private-name', 'publish', 'ready', 'relay', 'schedule-merge', 'session-ended', 'skills', 'stack', 'waiting-limit', 'waiting-you'];
 const PARTICIPANT_FIRST = ['close-left', 'lane', 'lane-own', 'permission', 'profile', 'refusals_dismissed:lane', 'refusals_dismissed:lane-own', 'stopped', 'typed'];
 
 /**
@@ -191,7 +192,7 @@ function starts(rest: string, ids: ReadonlySet<string>): string[] {
  * when the key may be the workspace's or another's.
  */
 export function renameKey(key: string, n: KeyNames, task: string | null = null): string {
-  for (const before of ['advisor-full:', 'memory_maker_problem:']) if (key === before + n.from) return before + n.to;
+  for (const before of ['advisor-full:', 'advisor-waiting:memory:', 'memory_maker_problem:']) if (key === before + n.from) return before + n.to;
 
   // A name, then a repository: the names after which one follows.
   const named = (before: string, rest: string, after: string): string => {
@@ -242,7 +243,7 @@ export function movedPath(path: string, moves: readonly { from: string; to: stri
  */
 const PROMPT_LINES: Record<string, readonly { line: number; id: IdKind; before: string; after: string; end?: true }[]> = {
   message: [
-    { line: 1, id: 'task', before: ' on task ', after: ', relayed by the developer (X' },
+    { line: 1, id: 'task', before: ' on task ', after: ', relayed by ' },
     { line: -1, id: 'participant', before: ' --to ', after: ' "<text>"', end: true },
   ],
   answer: [{ line: 1, id: 'task', before: ' on task ', after: '.', end: true }],

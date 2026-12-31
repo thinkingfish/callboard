@@ -433,7 +433,7 @@ test('a message not delivered yet keeps its words, though they name a seat and a
     run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'planned')");
     const x = Number(run(db, "INSERT INTO messages (task_id, from_participant, to_participant, to_agent, spool_name, text, status, created_at) VALUES ('advisor-acme', 'advisor-acme.advisor', 'demo.1.author', 'a', 's', ?, 'delivering', ?)", text, AT).lastId);
     addHandoff(db, q.task(db, 'demo.1')!, `message:X${x}`, 'message', 'demo.1.author', (id) => messagePrompt({
-      id, message: x, from: { agent: 'fake-advisor', role: 'advisor', task: 'advisor-acme', participant: 'advisor-acme.advisor' }, text, edited: false, toTask: 'demo.1',
+      id, message: x, from: { agent: 'fake-advisor', role: 'advisor', task: 'advisor-acme', participant: 'advisor-acme.advisor' }, text, edited: false, by: null, toTask: 'demo.1',
     }));
   });
   e.cb('workspace', 'rename', 'acme', 'globex');

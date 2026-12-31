@@ -86,13 +86,13 @@
       "name": "checks",
       "about": "recorded checks, a change's scope, and what CI says",
       "source": [
-        "src/check.ts", "src/cigate.ts", "src/cirun.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/scope.ts",
-        "src/scope.ts", ".github/**", "check-scope.json"
+        "src/check.ts", "src/cigate.ts", "src/cirun.ts", "src/core/check.ts", "src/core/ci.ts", "src/core/cirun.ts", "src/core/retest.ts",
+        "src/core/scope.ts", "src/retest.ts", "src/scope.ts", "test/ci-retest-home.ts", ".github/**", "check-scope.json"
       ],
       "tests": [
         "test/check-rules.test.ts", "test/check.test.ts", "test/ci.test.ts", "test/cirun.test.ts", "test/cli-check-ci.test.ts",
-        "test/cli-check-scope.test.ts", "test/cli-ci-gate.test.ts", "test/cli-ci-run.test.ts", "test/cli-ci.test.ts", "test/e2e-check.test.ts",
-        "test/merge-checked.test.ts", "test/scope.test.ts", "test/setup-runner.test.ts"
+        "test/cli-check-scope.test.ts", "test/cli-ci-gate.test.ts", "test/cli-ci-retest-slow.test.ts", "test/cli-ci-retest-stacked.test.ts", "test/cli-ci-retest.test.ts", "test/cli-ci-run.test.ts", "test/cli-ci.test.ts", "test/e2e-check.test.ts",
+        "test/merge-checked.test.ts", "test/retest.test.ts", "test/scope.test.ts", "test/setup-runner.test.ts"
       ]
     },
     {
@@ -129,14 +129,14 @@
       "name": "tasks",
       "about": "tasks before they start, ideas, delegation, the journal",
       "source": [
-        "src/core/ideas.ts", "src/core/names.ts", "src/core/stacks.ts", "src/core/standing.ts", "src/delegate.ts", "src/ideas.ts", "src/journal.ts", "src/queue.ts",
+        "src/core/ideas.ts", "src/core/names.ts", "src/core/stacks.ts", "src/core/stackwork.ts", "src/cut.ts", "src/merged.ts", "src/stacktrouble.ts", "src/stackwork.ts", "test/stack.ts", "test/stack-three.ts", "src/core/standing.ts", "src/delegate.ts", "src/ideas.ts", "src/journal.ts", "src/queue.ts",
         "src/reposearch.ts", "src/standing.ts", "src/tasks.ts"
       ],
       "tests": [
         "test/cli-delegated-tab.test.ts", "test/cli-delegation.test.ts", "test/cli-ideas.test.ts", "test/cli-initiative-queue.test.ts", "test/cli-queued.test.ts",
-        "test/cli-standing.test.ts", "test/cli-task-create.test.ts", "test/delegate.test.ts", "test/e2e-delegation.test.ts",
+        "test/cli-stack-behind.test.ts", "test/cli-stack-ci.test.ts", "test/cli-stack-conflict.test.ts", "test/cli-stack-force.test.ts", "test/cli-stack-gates.test.ts", "test/cli-stack-links.test.ts", "test/cli-stack-outage.test.ts", "test/cli-stack-stale.test.ts", "test/cli-stack-merge.test.ts", "test/cli-stack-order.test.ts", "test/cli-stack-rebase.test.ts", "test/cli-stack-start.test.ts", "test/cli-stack-work.test.ts", "test/cli-stack-writes.test.ts", "test/e2e-stack.test.ts", "test/cli-standing.test.ts", "test/cli-task-create.test.ts", "test/delegate.test.ts", "test/e2e-delegation.test.ts",
         "test/e2e-task-create.test.ts", "test/ideas.test.ts", "test/journal.test.ts", "test/names.test.ts", "test/queue.test.ts",
-        "test/reposearch.test.ts", "test/stacks.test.ts", "test/standing.test.ts"
+        "test/reposearch.test.ts", "test/stacks.test.ts", "test/stackwork.test.ts", "test/standing.test.ts"
       ]
     },
     {
