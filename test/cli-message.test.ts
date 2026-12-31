@@ -285,6 +285,31 @@ test("a delegate's edited copy is marked as the delegate's words, not the sender
   assert.match(e.cb('log', 'demo.2'), /delivery of X1 to demo\.2\.author, edited, by lead under delegation \(messages\)/);
 });
 
+test("message list marks an edited copy as edited, and names the log that says who edited it, also once the developer withdrew a delegate's edit", (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.reviewer', 'Heads up.');
+  e.cb('tick');
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  writeFileSync(join(e.dir, 'edited.md'), 'Rebase feat/two when you next submit.\n');
+  e.cb('message', 'deliver', 'X1', '--file', join(e.dir, 'edited.md'), '--as', 'lead');
+  e.cb('message', 'deliver', 'X2', '--as', 'lead');
+  const marked = /X1 .*\n {2}\(edited: not fake-author's own words; the message-delivering line for X1 in callboard log demo\.1 -n 500 says who edited it\)\n {2}Rebase feat\/two when you next submit\./;
+  const delivering = e.cb('message', 'list');
+  assert.match(delivering, /X1 .* delivering\n/);
+  assert.match(delivering, marked);
+  // Sent as it was written: no mark.
+  assert.match(delivering, /X2 .* delivering\n {2}Heads up\./);
+
+  // The developer withdraws it: decided_by is theirs now, and the edit is still lead's.
+  e.cb('message', 'decline', 'X1');
+  assert.deepEqual([messages(e)[0]!.decided_by, messages(e)[0]!.sent_text], ['developer', 'Rebase feat/two when you next submit.']);
+  const all = e.cb('message', 'list', '--all');
+  assert.match(all, /X1 .* declined\n/);
+  assert.match(all, marked);
+  for (const task of ['demo.1', 'demo.2']) assert.match(e.cb('log', task, '-n', '500'), /message-delivering +X1 to demo\.2\.author approved by lead under delegation \(messages\), edited/, task);
+});
+
 test('a delegate declines a message: the sender is told who, and why; the developer\'s own decision is on both logs too', (t) => {
   const e = setup(t);
   sentX1(e);

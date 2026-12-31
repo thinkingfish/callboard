@@ -2462,7 +2462,9 @@ the sender's work. `callboard attention` lists each open one as a
 console, `a` on it opens a dialog to deliver it, edited if you like, or
 decline it with a reason. `callboard message deliver X<n> [--file F|-]`
 and `callboard message decline X<n> [--reason TEXT]` do the same, and
-`callboard message list [--all]` shows them.
+`callboard message list [--all]` shows them. It marks an edited copy as
+edited and points to the `message-delivering` event for who edited it:
+`decided_by` names whoever withdrew the message, once someone did.
 
 Deliver makes a handoff of kind `message` to the target, which goes
 through the engine's own path (`sendHandoff`): at once when the session is

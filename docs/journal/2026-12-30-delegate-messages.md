@@ -193,6 +193,13 @@ All five criteria hold.
   session. Every reason is now checked as a message's text is, the
   developer's too, since the fault was the same. And a sender was not told
   which delegate approved a message that then could not be delivered.
+- **The advisor found a third gap** after the review converged. `callboard
+  message list` printed an edited copy under a heading that names only the
+  sender, so a delegate's words read as the sender's. It now marks the copy as
+  edited and points to the `message-delivering` event for who edited it, not to
+  `decided_by`, which names the developer once they withdraw a delegate's edit.
+  The test failed first. The console's dialog needed nothing: it shows only
+  open messages, which nobody has edited yet.
 - Nothing reads the decision's event by task, so writing it on both changes
   only what `callboard log` shows.
 

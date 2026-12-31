@@ -372,6 +372,9 @@ export function messagesText(db: DB, client: string | undefined, withSettled: bo
     const to = q.participant(db, m.to_participant);
     const state = m.status === 'open' ? `waits for ${heldBy(db, m) ?? 'you'}` : m.status + (m.reason ? `: ${m.reason}` : '');
     out.push(`X${m.id}  ${m.created_at.slice(0, 16).replace('T', ' ')}  from ${from?.agent_name ?? m.from_participant} (${m.from_participant}) to ${m.to_participant} (${to?.agent_name ?? m.to_agent})  ${state}`);
+    // Who edited it is the event's to say: decided_by names whoever withdrew an edit, once someone did.
+    // The sender's log, since messages from before both tasks were logged have the event only there.
+    if (m.sent_text !== null) out.push(`  (edited: not ${from?.agent_name ?? m.from_participant}'s own words; the message-delivering line for X${m.id} in callboard log ${m.task_id} -n 500 says who edited it)`);
     out.push(...(m.sent_text ?? m.text).split('\n').map((l) => `  ${l}`));
     if (m.status === 'open') out.push(`  → callboard message deliver X${m.id} [--file <your edited copy>]; or callboard message decline X${m.id} [--reason "<why>"]`);
   }

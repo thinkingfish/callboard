@@ -297,7 +297,7 @@ To see who decided, run `callboard log` for either task.
 
 ## Track or withdraw a message
 
-Run `callboard message list --workspace orchard` in your developer shell. Omit `--workspace orchard` to see all workspaces. The default list shows **waits for you** (or **waits for orchard-lead** while a lead holds it) and **delivering**. Add `--all` to include **delivered**, **declined** and **undelivered**.
+Run `callboard message list --workspace orchard` in your developer shell. Omit `--workspace orchard` to see all workspaces. The default list shows **waits for you** (or **waits for orchard-lead** while a lead holds it) and **delivering**. Add `--all` to include **delivered**, **declined** and **undelivered**. If you or a lead edited the text, the list shows the edited copy, marks it **edited**, and names the `callboard log` command that shows who edited it.
 
 ```mermaid
 stateDiagram-v2
