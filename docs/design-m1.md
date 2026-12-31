@@ -1906,18 +1906,46 @@ carries what they would read instead:
   (`briefing docs`), so the briefing does not wait for it.
 - **Side by side.** The PR-body prompt and the briefing start in the same
   pass, at convergence, or once CI passed where it runs the full check.
-  Nothing waits for the briefing: not the prompt, the question, or the
-  approval. Once the author asked for approval and the briefing is
+  Once the author asked for approval and the briefing is
   written, the session that read the change looks at the text
   (`advisor_checks`, purpose `look`). If that session is gone, a fresh one
-  does, from the same case. A look holds nothing.
-- **One briefing for a PR.** After an approval, a convergence starts none;
-  the developer asks for one (`briefing ask`, `asked_by`).
+  does, from the same case.
+- **Which changes it reads** (callboard.258). `routeOf` in
+  `src/core/routing.ts` decides at each convergence until the first read. A
+  skipped change has a briefing row too, with status `skipped` and its
+  reason. The journal entry `2026-12-30-advisor-routing.md` has the rules'
+  replay over 77 changes and the developer's choices.
+- **The points go to the author first** (callboard.258, `src/points.ts`).
+  The PR body's question stays `waiting`, and its `advice` says for what:
+  `advisor` (the first read, 15 minutes from when neither a review nor CI
+  holds it), `author` (the answers), or `check` (the second read, 15
+  minutes of its own). Then it opens, and `advice` says how the wait ended:
+
+  | `advice` | How it ended |
+  | --- | --- |
+  | `none` | nobody read the change |
+  | `read` | the read ended with no point |
+  | `late` | the 15 minutes ended with no point |
+  | `answered` | the author kept every point |
+  | `checked`, `unchecked` | the author fixed some, and the second read ended or did not |
+  | `gone` | the author could not be reached |
+  | `skipped` | the developer ran `briefing skip` |
+
+  The points are sent once for a task. A point counts as fixed only beside a
+  question that carries what the author named: the commit, a text that
+  differs, or both. Until then the question goes on waiting. A text the
+  change moved past goes back to its author first (`textToRenew`), and the
+  advisor reads the one that replaces it.
+- **One briefing for a PR.** After it, or after an approval, a convergence
+  starts none; the developer asks for one (`briefing ask`, `asked_by`).
 - **Which one goes on the PR.** Only the briefing the approval named
   (`answer --approve --briefing B<n>`, `questions.briefing_id`). The
   console sends the ID of the one its form shows, so posting never rests on
   comparing times. Approvals from before `approvals_name_briefings_since`
   keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
+  The comment leaves out the points that count as fixed. Its text is kept
+  with the question when it is first offered (`questions.offer_text`), so
+  what is posted is what the developer saw.
 - **What came too late.** A disagreement, or a look's findings, that the
   developer had not read when they approved is an `[advisor]` item until
   they read it, by its own number (`briefing show <task> B<n>`, or `K<n>`).

@@ -24,8 +24,9 @@ import { gh } from './privacy.ts';
 import { privateInBody, prRemote, remoteHead } from './publish.ts';
 import { unapproved } from './prwatch.ts';
 import { postedText, postMarker } from './core/advisor.ts';
-import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
+import { all, one, q, run, type PrRow, type QuestionRow, type TaskRow } from './store.ts';
 import type { BriefingRow } from './advisor.ts';
+import { textLeft } from './points.ts';
 
 type Out = { db: DB; out: (s: string) => void };
 
@@ -45,7 +46,7 @@ export function keptHere(db: DB, b: BriefingRow): string | null {
     `SELECT COALESCE((SELECT MAX(k.requested_at) FROM advisor_checks k WHERE k.question_id = x.id AND k.decision = 'sent'), x.answered_at) AS at, x.briefing_id
      FROM questions x WHERE x.task_id = ? AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL ORDER BY at, x.id`, b.task_id);
   const last = approvals.at(-1);
-  if (!last) return null;
+  if (!last) return textLeft(db, b) === null ? 'the author fixed every point in it, so nothing is left to post' : null;
   const named = approvals.map((x) => x.briefing_id).filter((x) => x !== null).at(-1);
   if (named !== undefined) return named === b.id ? null : `you approved the PR's text with another briefing, B${named}`;
   if (last.at >= getSetting(db, 'approvals_name_briefings_since', '')) return "you approved the PR's text without it";
@@ -58,8 +59,24 @@ export function keptHere(db: DB, b: BriefingRow): string | null {
   return null;
 }
 
+/** The question about the task's PR text before the developer. */
+const pending = (db: DB, taskId: string) => one<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'open' ORDER BY id DESC LIMIT 1", taskId);
+
+/** The comment that naming the offered briefing posts, as the developer is shown it. */
+export const offeredText = (db: DB, b: BriefingRow): string => pending(db, b.task_id)?.offer_text ?? commentText(db, b);
+
+/** What goes on the PR of a briefing: the comment as the approval that named it showed it, or, for one from before that was kept, the briefing. */
+function approvedText(db: DB, b: BriefingRow): string {
+  return one<{ offer_text: string }>(db, 'SELECT offer_text FROM questions WHERE task_id = ? AND briefing_id = ? AND offer_briefing = briefing_id AND approved_doc IS NOT NULL AND offer_text IS NOT NULL ORDER BY answered_at DESC, id DESC LIMIT 1', b.task_id, b.id)?.offer_text ?? commentText(db, b);
+}
+
 /** The briefing an approval of the task's PR text may name now, to go on the PR as a comment: its latest, written and with something to say, and not posted yet. */
 export function offeredBriefing(db: DB, taskId: string): BriefingRow | null {
+  const qn = pending(db, taskId);
+  if (qn && qn.advice !== null) {
+    const b = qn.offer_briefing === null ? undefined : one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', qn.offer_briefing);
+    return b && b.text && !b.deleted_at && !b.posted_url ? b : null;
+  }
   const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', taskId);
   return b && b.status === 'written' && b.text && !b.deleted_at && !b.posted_url && b.audience === 'pr' && !saysNothing(b) ? b : null;
 }
@@ -71,8 +88,12 @@ export function namedBriefing(db: DB, taskId: string, ref: string): number {
   if (!b) throw new Error(`--briefing ${ref} names no briefing on ${taskId}`);
   if (b.status !== 'written' || !b.text) throw new Error(`--briefing ${ref}: that briefing is not written, so there is nothing to post; leave the flag out`);
   if (b.audience !== 'pr' || saysNothing(b)) throw new Error(`--briefing ${ref}: ${b.audience !== 'pr' ? 'it was written for you alone' : 'it has nothing to add'}, so it is not posted; leave the flag out`);
+  const qn = pending(db, taskId);
+  if (qn && qn.advice !== null && qn.offer_briefing !== b.id) throw new Error(`--briefing ${ref}: ${b.id === latestOf(db, taskId) ? 'the author fixed every point in it, so there is nothing left to post' : 'a later briefing took its place'}; leave the flag out`);
   return b.id;
 }
+
+const latestOf = (db: DB, taskId: string) => one<{ id: number }>(db, 'SELECT id FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', taskId)?.id;
 
 /** The comment's own first lines: the marker, and a line saying what it is. */
 function commentHeader(db: DB, b: BriefingRow): string {
@@ -155,9 +176,11 @@ export function postBriefings(c: Out, task: TaskRow): void {
     if (!isAncestor(task.repo, b.commit_sha, head)) continue;
     // Everything the comment sends: its header, then the text the advisor wrote, each with places of its own, so a
     // place in the briefing names the briefing's own line. A name unmarked since is posted on the next pass.
+    const comment = approvedText(c.db, b);
+    const header = commentHeader(c.db, b);
     const places = [
-      ...privateInBody(c.db, task, '', commentHeader(c.db, b), "the comment's header", prRemote(pr)),
-      ...privateInBody(c.db, task, '', postedText(b.text!), 'the briefing', prRemote(pr)),
+      ...privateInBody(c.db, task, '', header, "the comment's header", prRemote(pr)),
+      ...privateInBody(c.db, task, '', comment.startsWith(header) ? comment.slice(header.length).replace(/^\n\n/, '') : comment, 'the briefing', prRemote(pr)),
     ];
     if (places.length) {
       const error = `it holds a name marked private (not shown here), at ${places.join(', ')}`;
@@ -180,7 +203,7 @@ export function postBriefings(c: Out, task: TaskRow): void {
     }
     startWrite(c.db, {
       task: task.id, step: 'comment', what: `posting briefing B${b.id} on PR #${pr.number} of ${task.id}`, ctx: { briefing: b.id, url: pr.url, number: pr.number } satisfies CommentCtx,
-      files: { 'comment.md': commentText(c.db, b) },
+      files: { 'comment.md': comment },
       command: (dir) => ({ file: 'gh', args: ['pr', 'comment', pr.url, '--body-file', join(dir, 'comment.md')], cwd: task.repo }),
     });
     settlePosts(c, task.id);

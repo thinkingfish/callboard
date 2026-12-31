@@ -244,7 +244,7 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
    **If the closed task’s PR merged**, add a new task for the changes with `callboard task add`, as in [First pair](first-pair.md#steps) step 1. If you reopen the merged task anyway, it stays open until you run `callboard close harvest.1`. The watcher doesn’t close it again.
 
-9. **If you see [advisor]**, the advisor disagrees, or found something in the PR’s text, and you approved before you read it. Press `a`, then Enter, to open the briefing pane, or run the command it gives, such as `callboard briefing show harvest.1 B12`. Reading it clears the item. To act on it, tell the author, or ask the advisor beside it. See [Advisor](advisor.md).
+9. **If you see [advisor]**, the advisor disagrees, or found something in the PR’s text, and you approved before you read it. A point the author fixed raises no item. Press `a`, then Enter, to open the briefing pane, or run the command it gives, such as `callboard briefing show harvest.1 B12`. Reading it clears the item. To act on it, tell the author, or ask the advisor beside it. See [Advisor](advisor.md).
 
    Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. `:digest D1` also opens a digest you already read, if it belongs to this console’s workspace. Opening as developer records a read and clears the item. If you close it before you choose **Record**, the page keeps the answers you picked for when you open it again. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
 

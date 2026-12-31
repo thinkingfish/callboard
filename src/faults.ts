@@ -14,6 +14,10 @@
 // CALLBOARD_CRASH_AT=rename-after-commit exits once it is committed, before
 //                                   any folder moves.
 // CALLBOARD_CRASH_AT=rename-between-moves exits after the first folder moved.
+// CALLBOARD_CRASH_AT=advice-closed   exits while the advisor's points are taken
+//                                   in: the batch is closed, no point is saved.
+// CALLBOARD_CRASH_AT=advice-saved    exits there once they are saved, before
+//                                   the prompt that gives the author them.
 // CALLBOARD_CRASH_AT=after-write-start exits right after a write to GitHub
 //                                   starts, before its answer is recorded.
 // CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role, or one step of a write.
@@ -31,7 +35,7 @@
 // workspace-write                   a command is about to write for the
 //                                   workspace it was given (inWorkspace).
 
-export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'after-write-start' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves';
+export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'after-write-start' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves' | 'advice-closed' | 'advice-saved';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
   if (process.env['CALLBOARD_CRASH_AT'] !== point) return;

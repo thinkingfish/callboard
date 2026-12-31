@@ -47,11 +47,18 @@ async function briefed(e: Env): Promise<{ task: string; gh: FakeGh; qn: number; 
   return { task, gh, qn, s };
 }
 
-/** Makes the briefing on round 1 another: its text, its depth, or whom it was written for. */
+/** The open question offers its briefing as the row now reads: the comment it offers was kept when it opened. */
+function offerAgain(e: Env): void {
+  sql(e, "UPDATE questions SET offer_briefing = NULL, offer_text = NULL WHERE kind = 'pr-body' AND status = 'open'");
+  e.cb('tick');
+}
+
+/** Makes the briefing on round 1 another, before the question offers it: its text, its depth, or whom it was written for. */
 function rewrite(e: Env, o: { audience?: null; text?: string; depth?: string }): void {
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
   for (const [k, v] of Object.entries(o)) db.prepare(`UPDATE briefings SET ${k} = ? WHERE round = 1`).run(v);
   db.close();
+  offerAgain(e);
 }
 
 /**
@@ -219,6 +226,7 @@ function laterRound(e: Env, task: string, status: 'written' | 'failed'): void {
     VALUES (?, 2, ?, 'acme', ?, ?, ?, '2026-12-01T10:00:00.000Z', ?, 'normal', 'pr')`)
     .run(task, e.git('rev-parse', 'feat/demo'), status, status === 'failed' ? 'the advisor could not start' : null, status === 'written' ? BRIEFING.replace('One idea.', 'The second idea.') : null, status === 'written' ? '2026-12-01T10:30:00.000Z' : null);
   db.close();
+  offerAgain(e);
 }
 
 from('asked', "only the briefing the approval shows is posted: a written round followed by a failed one is not offered", async ({ e, task, gh, qn }) => {
@@ -368,6 +376,7 @@ from('asked', "an edited body keeps the briefing its approval named with the adv
 
 from('asked', 'a briefing with nothing to add is not offered, cannot be named, and is not posted', async ({ e, task, gh, qn }) => {
   sql(e, "UPDATE briefings SET text = 'The advisor has nothing to add.', disagrees = 0, bigger = 0, words = 0 WHERE round = 1");
+  offerAgain(e);
   assert.doesNotMatch(e.cb('attention'), /--briefing B/);
   assert.match(e.cbRaw({}, 'answer', `Q${qn}`, '--approve', '--briefing', 'B1').out, /--briefing B1: it has nothing to add, so it is not posted/);
   assert.match(e.cbRaw({}, 'answer', `Q${qn}`, '--approve', '--briefing', 'B9').out, new RegExp(`--briefing B9 names no briefing on ${task}`));
@@ -379,6 +388,7 @@ from('asked', 'a briefing with nothing to add is not offered, cannot be named, a
 from('asked', 'a short briefing posts whole, under a header that names no depth', async ({ e, gh, qn }) => {
   const text = shortBriefing({ disagree: '- Three tries is too few. `draft.md:1`' });
   sql(e, 'UPDATE briefings SET text = ?, depth = NULL, disagrees = 1, bigger = 0, words = 9 WHERE round = 1', text);
+  offerAgain(e);
   await approve(e, qn);
   await e.tickUntil('the briefing posted', () => gh.comments(7).length === 1);
   assert.match(gh.comments(7)[0]!.body, /written for the developer by the advisor, and posted by Callboard\.\n\n## Where I disagree\n- Three tries is too few/);

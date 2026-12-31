@@ -3596,7 +3596,7 @@ const BRIEFING_MD = '## Where I disagree\n\nThree tries is too few.\n\n## The bi
 const briefed = (o: Record<string, unknown> = {}) => ({
   id: 3, round: 2, commit: 'abcdef1234567', status: 'written', line: 'briefing ready; it asked the author 2 questions: callboard briefing show demo.2',
   text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor',
-  nothing: false, offered: true, look: null, askable: false, unread: [], ...o,
+  nothing: false, offered: true, comment: null, points: [], look: null, askable: false, unread: [], ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
   id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
@@ -3878,6 +3878,21 @@ test("the PR-body dialog has one line on where the advisor stands, and a box onl
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--briefing=B3'] });
 });
 
+test("the PR-body dialog shows what became of each of the advisor's points, records the read of the look they came from, and shows the comment when fixed points are left out of it", () => {
+  const p = loadPage();
+  const points = [
+    { name: 'B3.1', text: 'Three tries is too few.', words: 'The author fixed it in commit abcdef1234: five now.', standing: 'fixed' },
+    { name: 'K6.1', text: '[overstated] "fully tested"', words: 'The author kept it: three runs.', standing: 'kept' },
+  ];
+  p.run(`B = ${approval(briefed({ points, comment: '<!-- callboard briefing B3 -->\nOnly the second point.' }), 'The author answered its 2 points first.')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const text = dialog(p).text;
+  assert.match(text, /what became of each point\s*B3\.1\s*Three tries is too few\.\s*The author fixed it in commit abcdef1234: five now\.\s*K6\.1\s*\[overstated\] "fully tested"\s*The author kept it: three runs\./);
+  assert.match(text, /The points the author fixed are left out: the comment is shown below the points\./);
+  assert.match(text, /the comment, as Approve posts it\s*Only the second point\./);
+  assert.doesNotMatch(text, /<!--/);
+  assert.ok(p.sent.some((x) => x.cmd === 'briefing' && x.args[0] === 'read' && x.args.includes('K6')), JSON.stringify(p.sent));
+});
+
 test('a briefing that would not go on the PR is shown, and Approve names none', async () => {
   const p = loadPage();
   p.run(`B = ${approval(briefed({ offered: false }), 'The advisor disagrees.')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
@@ -3918,6 +3933,19 @@ test("the PR-body dialog records one read of what it shows: the briefing, and wh
   const r = loadPage({});
   r.run(`B = ${approval(briefed({ look: { ...LOOK, question: 5 } }), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
   assert.doesNotMatch(dialog(r).text, /what it found/);
+});
+
+test("the PR-body dialog shows a finding on the text this one replaced, records its read, and keeps it while the dialog is open", () => {
+  const p = loadPage();
+  const K6 = { ref: 'K6', title: "what it found in the PR's text for Q5, which you have not read (K6)", text: '- [overstated] "fully tested"' };
+  p.run(`B = ${approval(briefed({ nothing: true, offered: false, unread: [K6] }), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const top = dialog(p).all().find((e) => e.className === 'briefing-top')!;
+  assert.equal(top.hidden, false);
+  assert.match(top.text, /for Q5, which you have not read \(K6\)\[overstated\] "fully tested"/);
+  p.run(`applyBoard(${approval(briefed({ nothing: true, offered: false }), 'x')});`);
+  assert.equal(top.hidden, false);
+  assert.match(top.text, /fully tested/, 'read, so gone from the board, but still before you');
+  assert.deepEqual(p.sent.map((x: { args: string[] }) => x.args.join(' ')), ['read demo.1 K6']);
 });
 
 test("the briefing pane shows what the advisor found in the PR's text under the briefing, and one read counts both", async () => {

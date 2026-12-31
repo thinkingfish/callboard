@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
+import { KEEPS_POINTS, LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
 import { MEMORY_MAKER, advance, agentDid, basicInitiative, openGate, rows, seededConverged, seededPair, setup, typeInto, type Env, type Seeded } from './helpers.ts';
 
 const brief = (gate?: string) => briefSteps({ gate });
@@ -19,6 +19,7 @@ const brief = (gate?: string) => briefSteps({ gate });
 /** The author's script once its task converged: the tasks here converge seeded (seededConverged), so no reviewer runs unless a test starts one. */
 const author = (extra: unknown[] = []) => [
   { match: 'asks you \\(question A', do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old workspace.'] }] },
+  KEEPS_POINTS,
   ...extra,
 ];
 
@@ -79,7 +80,7 @@ test('two briefings run in two advisor sessions at once; one waiting on a held a
   assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
   advance(e, 31 * 60_000);
   const att = e.cb('attention');
-  assert.match(att, /\[advisor-waiting\] Initiative demo · demo\.1 Task of demo · 3\dm ago\n {3}Your briefing on round 1 has waited 3\dm: it waits for fake-author's answer to A1, asked 3\dm ago; you typed into fake-author at [^,]+, so Callboard holds the question until you release it: callboard release demo\.1\.author\. Nothing waits for it; to call it off: callboard briefing skip demo\.1\./);
+  assert.match(att, /\[advisor-waiting\] Initiative demo · demo\.1 Task of demo · 3\dm ago\n {3}Your briefing on round 1 has waited 3\dm: it waits for fake-author's answer to A1, asked 3\dm ago; you typed into fake-author at [^,]+, so Callboard holds the question until you release it: callboard release demo\.1\.author\. To call it off: callboard briefing skip demo\.1\./);
 
   // Released, the question goes, the answer comes back, and the briefing is written.
   e.cb('release', `${one}.author`);
@@ -166,7 +167,7 @@ test('an edited PR body is checked before the approval goes: with nothing found 
   converged(e, task);
   converged(e, two);
   const qOf = (x: string) => rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND task_id = ?", x)[0]?.id;
-  await e.tickUntil("both PR-body questions, and the advisor's look at each", () => qOf(task) !== undefined && qOf(two) !== undefined
+  await e.tickUntil("both PR-body questions before the developer, and the advisor's look at each", () => rows(e, "SELECT 1 FROM questions WHERE kind = 'pr-body' AND status = 'open'").length === 2
     && rows(e, "SELECT 1 FROM advisor_checks WHERE purpose = 'look' AND status = 'clean'").length === 2);
   const q1 = `Q${qOf(task)!}`;
   const q2 = `Q${qOf(two)!}`;

@@ -40,7 +40,8 @@ import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
-import { offeredBriefing, saysNothing } from './briefingpost.ts';
+import { offeredBriefing, offeredText, saysNothing } from './briefingpost.ts';
+import { pointViews, textLeft } from './points.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 import { digestView, type DigestView } from './digest.ts';
@@ -216,7 +217,7 @@ export interface BriefingView {
   id: number;
   round: number;
   commit: string;
-  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off';
+  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off' | 'skipped';
   /** Where it stands, as status and attention say it. */
   line: string;
   /** The Markdown, once written; null before, and after the task closed. */
@@ -232,8 +233,12 @@ export interface BriefingView {
   nothing: boolean;
   /** Whether an approval of the PR's text may name it now, to go on the PR as a comment. */
   offered: boolean;
-  /** What its look at the PR's text found, beside it: K<n>, the findings' Markdown, and whether the developer read them; null with none. */
-  look: { id: number; question: number; findings: string; read: boolean } | null;
+  /** The comment that naming it posts, when points the author fixed are left out of it; null when it is the whole briefing. */
+  comment: string | null;
+  /** What became of each point the author was asked to answer before the developer. */
+  points: { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open' }[];
+  /** What its look at the PR's text found, beside it: K<n>, the findings' Markdown, whether the developer read them, and whether it was the check of the author's fixes; null with none. */
+  look: { id: number; question: number; findings: string; read: boolean; second: boolean } | null;
   /** Whether the developer may ask for one now: none came, or a later round converged since. */
   askable: boolean;
   /** Earlier briefings and findings that wait for the developer's read: each one's ref (B<n>, K<n>), a title, and its Markdown. */
@@ -779,15 +784,17 @@ function briefingView(c: Ctx, taskId: string, round: number | null): BriefingVie
   const qs = questionsOf(c.db, b.id);
   const advisor = b.advisor ? q.participant(c.db, b.advisor) : undefined;
   const look = taskLook(c.db, taskId);
+  const offered = offeredBriefing(c.db, taskId)?.id === b.id;
   return {
     id: b.id, round: b.round, commit: b.commit_sha, status: b.status, line: briefingLine(c.db, b),
     text: b.status === 'written' && !b.deleted_at && b.text !== null ? shownText(b.text, b.depth, taskId) : null,
     questions: qs.length,
     bySection: bySectionOf(qs.map((a) => a.section)),
     written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
-    nothing: b.status === 'written' && saysNothing(b), offered: offeredBriefing(c.db, taskId)?.id === b.id,
-    look: look?.status === 'findings' && look.findings ? { id: look.id, question: look.question_id, findings: look.findings, read: !!look.read_at } : null,
-    askable: round !== null && (b.round < round || b.status === 'failed' || b.status === 'off'),
+    nothing: b.status === 'written' && saysNothing(b), offered,
+    comment: offered && b.text && textLeft(c.db, b) !== b.text.trim() ? offeredText(c.db, b) : null, points: pointViews(c.db, taskId),
+    look: look?.status === 'findings' && look.findings ? { id: look.id, question: look.question_id, findings: look.findings, read: !!look.read_at, second: !!look.second } : null,
+    askable: round !== null && (b.round < round || ['failed', 'off', 'skipped'].includes(b.status)),
     unread: unreadBeside(c.db, taskId, [`B${b.id}`, look ? `K${look.id}` : '']),
     forDocs: b.status === 'written' && (b.docs_note || b.docs_none) ? forDocsLine(b) : null,
   };

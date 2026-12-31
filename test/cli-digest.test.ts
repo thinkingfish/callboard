@@ -139,3 +139,110 @@ test("a test that is not about the digest gets none, though its clock crosses th
   assert.match(e.cb('attention'), /^Nothing needs your attention/);
   assert.equal(rows(e, 'SELECT 1 FROM digests').length, 0);
 });
+
+test('the digest counts the changes the advisor did not read, each with why, and says what a skipped one it read anyway showed', (t) => {
+  const e = setup(t);
+  beforeCut(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  for (const [id, status, reason, sampled, disagrees] of [['demo.2', 'skipped', 'it changes only docs', 0, null], ['demo.3', 'written', null, 1, 1], ['demo.4', 'written', null, 0, 0]] as const) {
+    db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at, closed_at, outcome) VALUES (?, 'demo', ?, ?, ?, ?, ?, 'converged')").run(id, e.repo, `feat/${id}`, `Task ${id}`, at, at);
+    db.prepare("INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at, sampled, disagrees, bigger) VALUES (?, 1, 'c1', 'acme', ?, ?, ?, ?, ?, 0)").run(id, status, reason, at, sampled, disagrees);
+  }
+  db.close();
+  advance(e, 2 * HOUR);
+  e.cb('tick');
+  const shown = e.cb('digest', 'show', 'D1');
+  assert.match(shown, /The advisor did not read 1 change, by its rules, and read 1 more that they skip, as a sample:\n {2}demo\.2: it changes only docs\n {2}demo\.3, read anyway: it disagreed\n/);
+  assert.doesNotMatch(shown, /demo\.4: |demo\.4, read anyway/);
+});
+
+type Sampled = 'clean' | 'fixed' | 'kept' | 'fixing' | 'unanswered' | 'unasked' | 'late';
+
+/** A workspace whose sampled reads a test writes one by one, each with what came of it. */
+function sampleWorld(t: Parameters<typeof setup>[0]) {
+  const e = setup(t);
+  beforeCut(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const head = e.git('rev-parse', 'HEAD');
+  const sql = (text: string, ...args: (string | number | null)[]) => {
+    const db = new DatabaseSync(join(e.home, 'callboard.db'));
+    try {
+      return Number(db.prepare(text).run(...args).lastInsertRowid);
+    } finally {
+      db.close();
+    }
+  };
+  let n = 100;
+  /** One more read, as what came of it says; its task's ID. */
+  const add = (what: Sampled): string => {
+    const [id, at] = [`demo.${n++}`, new Date(clockNow(e)).toISOString()];
+    sql("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES (?, 'demo', ?, ?, 'A task', ?)", id, e.repo, `feat/${id}`, at);
+    const b = sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees, bigger) VALUES (?, 1, 'c1', 'acme', 'written', ?, ?, 1, ?, 0)", id, at, at, Number(!['clean', 'late'].includes(what)));
+    if (what === 'unasked') return id;
+    const over = { clean: 'read', late: 'late', fixed: 'checked', kept: 'answered', fixing: null, unanswered: null }[what];
+    const q = sql("INSERT INTO questions (task_id, kind, text, status, created_at, advice, advice_closed) VALUES (?, 'pr-body', 'Approve?', ?, ?, ?, ?)", id, over ? 'open' : 'waiting', at, over, at);
+    if (what === 'late') sql("INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at, purpose, findings, count) VALUES ('acme', ?, ?, 1, 'findings', ?, 'look', '- [wrong] x', 1)", q, id, at);
+    const kept = { fixed: 0, fixing: 0, kept: 1, unanswered: null }[what as string];
+    if (kept !== undefined) {
+      sql("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at, kept, fix_commit, answer, fixed_at) VALUES (?, ?, ?, 'c1', 'A point.', ?, ?, ?, 'so', ?)",
+        `B${b}.1`, id, q, at, kept, ['fixed', 'fixing'].includes(what) ? head : null, what === 'fixed' ? at : null);
+    }
+    return id;
+  };
+  const cut = () => {
+    advance(e, 24 * HOUR);
+    e.cb('tick');
+    return rows<{ id: number }>(e, 'SELECT id FROM digests ORDER BY id').length;
+  };
+  return { e, sql, add, cut, head };
+}
+
+test('once 20 skipped changes were read as the sample, one digest says that it ended, what they showed, and what to decide', (t) => {
+  const { e, add, cut } = sampleWorld(t);
+  for (const what of ['fixed', 'kept', 'late'] as const) add(what);
+  add('clean');
+  for (let n = 4; n < 19; n++) add('clean');
+  assert.equal(cut(), 0, '19 are not enough, and nothing else happened');
+  add('clean');
+  assert.equal(cut(), 1);
+  assert.match(e.cb('attention'), /the advisor's sample ended/);
+  const shown = e.cb('digest', 'show', 'D1');
+  assert.match(shown, /The advisor's sample of skipped changes has ended:\n {2}It read 20 changes that its rules skip, one in 5\. From now on it reads none of them\.\n/);
+  assert.match(shown, /It held something against 2 of the 20, and the author changed code for it in 1\. Up to 4, 1 in 5, the rules hold\.\n {2}demo\.100: it disagreed; the author fixed 1 and kept 0\n {2}demo\.101: it disagreed; the author fixed 0 and kept 1\n {2}Its check of the PR's text alone found something in 1 more, which the count leaves out: demo\.102\n/);
+  assert.match(shown, /callboard pref set --workspace acme advisor every/);
+  assert.match(shown, /check-scope\.json/);
+  assert.match(e.cb('advisor', 'briefings'), /20 changes that the rules skip were read as a sample, one in 5\. The sample has ended/);
+  add('clean');
+  assert.equal(cut(), 1, 'told once');
+});
+
+test('while outcomes that could change the verdict are open, the digest gives none, and callboard advisor briefings gives it once they are settled', (t) => {
+  const { e, sql, add, cut, head } = sampleWorld(t);
+  for (let n = 0; n < 4; n++) add('fixed');
+  const fifth = add('fixing');
+  for (let n = 5; n < 20; n++) add('clean');
+  assert.equal(cut(), 1);
+  const first = e.cb('digest', 'show', 'D1');
+  assert.match(first, /changed code for it in 4\. 1 more is not settled, so it is too early to say whether the rules hold\. How it stands now: callboard advisor briefings --workspace acme\n/);
+  assert.doesNotMatch(first, /the rules hold\. *\n|the rules miss/);
+  // Its commit comes, and a pass counts it (answersIn).
+  sql('UPDATE questions SET commit_sha = ? WHERE task_id = ?', head, fifth);
+  sql('UPDATE advisor_points SET fixed_at = sent_at WHERE task_id = ?', fifth);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /changed code for it in 5\. More than 4, 1 in 5, means that the rules miss something\./);
+  assert.equal(cut(), 1, 'the digest still tells it once');
+});
+
+test('an outcome is open while the author can still change code for a point: unanswered, or with no question asked yet; not once the task closed', (t) => {
+  const { e, sql, add, cut } = sampleWorld(t);
+  for (let n = 0; n < 3; n++) add('fixed');
+  const open = [add('unanswered'), add('unasked')];
+  for (let n = 5; n < 20; n++) add('clean');
+  assert.equal(cut(), 1);
+  assert.match(e.cb('digest', 'show', 'D1'), /changed code for it in 3\. 2 more are not settled, so/);
+  sql('UPDATE tasks SET closed_at = created_at WHERE id = ?', open[0]!);
+  assert.match(e.cb('advisor', 'briefings', '--workspace', 'acme'), /changed code for it in 3\. Up to 4, 1 in 5, the rules hold\./, 'one open outcome cannot change it');
+});

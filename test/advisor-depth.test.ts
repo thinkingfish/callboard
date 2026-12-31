@@ -320,6 +320,7 @@ test('the evidence per workspace: each briefing read and questioned how often, a
   run(db, "INSERT INTO prs (task_id, repo, number, url, recorded_by, recorded_at) VALUES ('demo.1', 'acme/demo', 7, 'u', 'callboard', ?)", AT);
   run(db, 'UPDATE briefings SET disagrees = NULL, bigger = NULL, words = NULL WHERE round = 1');
   assert.match(evidenceText(db, 'acme'), /; 2\.0 for each PR; of the 1 short ones, 0 disagreed, 0 gave a bigger picture, and 1 had nothing to add;/);
+  assert.match(text, /To have every change read: callboard pref set \[--workspace acme \| --initiative <id>\] advisor every\n/);
   assert.match(text, /callboard pref set \[--workspace acme \| --initiative <id>\] advisor off$/);
 });
 

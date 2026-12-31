@@ -27,6 +27,7 @@ export const RENAME_COLUMNS: Record<string, Record<string, Form>> = {
   advisor_consults: { ...NAME, task_id: 'task', advisor: 'participant' },
   advisor_memory_log: { ...NAME, task_id: 'task' },
   advisor_notes: { ...NAME },
+  advisor_points: { task_id: 'task', answered_by: 'participant' },
   advisor_proposals: { ...NAME, proposed_by: 'participant', task_id: 'task' },
   advisor_questions: { task_id: 'task', asked_by: 'participant', answered_by: 'participant' },
   advisor_sessions: { ...NAME, participant: 'participant', task_id: 'task', case_dir: 'path' },

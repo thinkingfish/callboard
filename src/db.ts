@@ -974,7 +974,7 @@ CREATE TABLE IF NOT EXISTS briefings (
   round       INTEGER NOT NULL,      -- the converged round it briefs
   commit_sha  TEXT NOT NULL,
   client      TEXT NOT NULL,
-  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off
+  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off | skipped (the rules gave the change no read)
   reason      TEXT,                  -- failed, off, or why a queued one waits: in words
   advisor     TEXT,                  -- the advisor's participant id
   launch_id   INTEGER,               -- the session that wrote it
@@ -1006,6 +1006,8 @@ CREATE TABLE IF NOT EXISTS briefings (
   bigger      INTEGER,               -- 1: it gives a bigger picture
   words       INTEGER,               -- its length, kept when the text is deleted
   asked_by    TEXT,                  -- developer: they asked for it; NULL: Callboard started it at the convergence
+  why         TEXT,                  -- why the change was read or skipped, in words (src/core/routing.ts)
+  sampled     INTEGER NOT NULL DEFAULT 0, -- 1: a skipped change picked to be read anyway
   UNIQUE (task_id, round)
 );
 
@@ -1088,7 +1090,29 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
   decided_at  TEXT,
   purpose     TEXT NOT NULL DEFAULT 'edit', -- edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing
   read_at     TEXT,                  -- the developer first read a look's findings
-  briefing_id INTEGER                -- the briefing the approval named, kept until the approval goes
+  briefing_id INTEGER,               -- the briefing the approval named, kept until the approval goes
+  second      INTEGER NOT NULL DEFAULT 0 -- 1: a look at whether the author's fixes of the advisor's points hold, and at what changed since
+);
+
+-- The advisor's points the author was asked to answer before the developer is
+-- asked to approve the PR's text: one batch a task (src/points.ts). What
+-- became of each; a point the author never got has no row. A fix counts once
+-- fixed_at is set: the question it was shown beside carried what fixes it.
+CREATE TABLE IF NOT EXISTS advisor_points (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE,  -- B<n>.<i> of a briefing, K<n>.<i> of a look
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  question_id INTEGER NOT NULL REFERENCES questions(id), -- the question whose wait the batch closed, and whose text the points were made on
+  commit_sha  TEXT NOT NULL,         -- the commit the point was made on
+  text        TEXT,                  -- NULL once the task closed
+  sent_at     TEXT NOT NULL,
+  kept        INTEGER,               -- NULL until answered; 1: the author keeps it as it is; 0: they say it is fixed
+  fix_commit  TEXT,                  -- by this commit
+  fix_text    INTEGER NOT NULL DEFAULT 0, -- 1: by the next text
+  answer      TEXT,                  -- how, or why not
+  answered_by TEXT,
+  answered_at TEXT,
+  fixed_at    TEXT
 );
 
 -- The advisor's memory of the developer and the project, per workspace: never
@@ -1662,6 +1686,13 @@ export function setUp(db: DB): void {
   // The briefing the developer's approval named, which goes on the PR; for an edited body, kept with its check until the approval goes.
   addColumn(db, 'advisor_checks', 'briefing_id', 'INTEGER');
   addColumn(db, 'questions', 'briefing_id', 'INTEGER');
+  // Where a PR text's question stands with the advisor (src/points.ts): advisor, author, or check while it waits for one, else how that wait ended;
+  // since when it waits, when the batch of points closed, and the briefing's comment its approval offers. NULL: asked before questions waited.
+  for (const col of ['advice', 'advice_from', 'advice_closed', 'offer_text']) addColumn(db, 'questions', col, 'TEXT');
+  addColumn(db, 'questions', 'offer_briefing', 'INTEGER');
+  addColumn(db, 'briefings', 'why', 'TEXT');
+  addColumn(db, 'briefings', 'sampled', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'advisor_checks', 'second', 'INTEGER NOT NULL DEFAULT 0');
   // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
   // A briefing has one length now: what was set for its depth says nothing.

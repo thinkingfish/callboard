@@ -32,6 +32,8 @@ export type DevAct =
   | { act: 'author-asks' }
   /** Asks the advisor about an idea of the workspace's, as from the console: a session on standby takes it, or one starts. */
   | { act: 'consult' }
+  /** Takes a PR text's question whose author does not answer the advisor's points: callboard briefing skip. */
+  | { act: 'skip-advice' }
   | { act: 'close' }
   /** With closing and reopening (cfg.closing). */
   | { act: 'abandon' }
@@ -58,6 +60,7 @@ export function describeDev(a: DevAct): string {
     case 'author-asks': return 'have the author ask a question';
     case 'resume': return 'resume the task';
     case 'consult': return 'ask the advisor about idea I1';
+    case 'skip-advice': return "take the question without the author's answers to the advisor";
     case 'close': return 'close the task';
     case 'abandon': return 'abandon the task';
     case 'ack': return 'acknowledge the convergence';
@@ -143,6 +146,10 @@ export function devChoices(w: World, essentialOnly: boolean): { w: number; x: De
   const author = w.actorOf('author');
   if (!essentialOnly && cfg.revise && author?.alive && !author.dialog && !author.input && !author.busy) {
     out.push({ w: cfg.revise, x: { act: 'revise' } }, { w: cfg.revise, x: { act: 'author-asks' } });
+  }
+  // A question that waits for the author's answers, as the task's item says: sooner or later the developer takes it as it is.
+  if ((essentialOnly || w.advice) && one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author'", w.taskId) && !author?.busy) {
+    out.push({ w: essentialOnly ? 1 : 0.1, x: { act: 'skip-advice' } });
   }
   const pr = w.gh.open();
   if (pr && !w.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId) && journalClosed(w)) out.push({ w: 1, x: { act: 'merge' } });
@@ -261,6 +268,9 @@ export function devAct(w: World, a: DevAct): void {
       if (actor.input) w.drafts.add(actor.ref);
       return;
     }
+    case 'skip-advice':
+      w.dev(['briefing', 'skip', w.taskId]);
+      return;
     case 'consult':
       if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', 'acme']);
       w.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);

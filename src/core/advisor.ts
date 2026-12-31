@@ -5,6 +5,7 @@
 // briefing's fixed sections, and how the memory and the proposals read.
 // Pure: no I/O.
 import { handoffNonce } from './prompts.ts';
+import { listItems, SETTLE_FORM } from './points.ts';
 import { words } from './prose.ts';
 import { bodyUnder, headingList, headingsOf, norm, outline, spanOf } from './sections.ts';
 
@@ -62,7 +63,7 @@ export const SECTIONS = [
   {
     key: 'disagree', title: 'Where I disagree',
     help: 'with the author, with the reviewer, or a risk that neither names. A doubt with evidence belongs here, however small it is. ' +
-      'Each item opens with the claim, in one sentence, then gives the evidence: a file and line, a round, a test',
+      'A Markdown list, one point an item: the author answers each. Each item opens with the claim, in one sentence, then gives the evidence: a file and line, a round, a test',
   },
   {
     key: 'bigger', title: 'The bigger picture',
@@ -175,6 +176,10 @@ export function briefingProblems(text: string): string[] {
     const body = bodyUnder(text, x.title);
     if (!body || SAYS_NOTHING.test(body)) out.push(`"${x.title}" says nothing: leave the section out, or, with nothing in either, submit --nothing.`);
   }
+  // The author answers each item by its name.
+  const disagree = sectionText(text, 'disagree');
+  const list = disagree && !SAYS_NOTHING.test(disagree) ? listItems(disagree).problem : null;
+  if (list) out.push(`"${SECTIONS[0].title}" is a list, one point an item: ${list}.`);
   const w = words(text);
   if (w > BRIEFING_WORDS) out.push(`the briefing has ${w} words; the limit is ${BRIEFING_WORDS}. Keep each claim and its evidence; make the longer case when the developer asks you for it.`);
   return out;
@@ -445,12 +450,12 @@ function briefingSteps(k: CaseCtx): string {
     SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\nAt most ${BRIEFING_WORDS} words in all, with nothing before the first section and no other section; Callboard refuses more. The developer can ask you for the longer case.\n` +
     `Leave out a summary of the change, "wait for CI", "read this yourself", praise, and whatever the review already settled. Do not look for something to say.\n` +
-    `When you have a briefing, the developer reads it beside the PR's text, and Callboard may post it as a comment on the task's PR, where anyone who can read the repository sees it: write nothing there you would not put in the PR.\n` +
+    `When you have a briefing, ${k.author} answers each point of "${SECTIONS[0].title}" first: they fix it, or say why not. The developer then reads the briefing with those answers beside the PR's text, and Callboard may post it as a comment on the task's PR, where anyone who can read the repository sees it: write nothing there you would not put in the PR.\n` +
     `\nWrite the briefing to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it:\n` +
     `  callboard briefing submit --task ${k.taskId} --file ${k.draft}\n` +
     `With neither section, write no file:\n` +
     `  callboard briefing submit --task ${k.taskId} --nothing\n` +
-    `Submit it before anything below: the developer may be reading the PR's text already.\n` +
+    `Submit it before anything below: the question to the developer about the PR's text waits for it, for at most 15 minutes.\n` +
     `\nThen, only when the change left something worth documenting that the docs do not explain${docs ? ' (this task wrote docs, so only what it left out)' : ''}, write it to ${k.forDocs}, as the brief of a docs task, not as text to paste. ` +
     `Its first line is "# <title>": in one line, what the docs would do for their readers. Then these sections as ## headings:\n` +
     FOR_DOCS_SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
@@ -627,7 +632,8 @@ export function itemWords(i: Item, task?: string | null): string {
 export const CONSULT_LIMIT = 8000;
 
 /** The kinds of finding the check reports, as each finding's tag. */
-export const FINDING_KINDS = ['unsupported', 'overstated', 'left out'] as const;
+/** What a check of a PR's text reports; and, of the second read, a fix that does not hold and a fault in what changed since the first. */
+export const FINDING_KINDS = ['unsupported', 'overstated', 'left out', 'not fixed', 'wrong'] as const;
 
 export interface Finding {
   kind: (typeof FINDING_KINDS)[number];
@@ -737,10 +743,12 @@ export function checkPrompt(a: {
  * for its briefing, once the author asks the developer to approve it (the
  * look). The approval does not wait for it.
  */
-export function lookPrompt(a: { id: number; kid: number; question: number; task: string; author: string; findingsFile: string; itemFile?: string | null }): string {
+export function lookPrompt(a: LookArgs & { alone?: boolean }): string {
   return (
     `${handoffNonce(a.id)}\n` +
-    `${a.author} asked the developer to approve the PR's text of task ${a.task} (question Q${a.question}), which was written without your briefing. Check it against what you read of the change (look K${a.kid}). Read it: ` +
+    `${a.author} asked the developer to approve the PR's text of task ${a.task} (question Q${a.question}), which was written without your briefing. ` +
+    (a.alone ? `Nobody asked you to brief on this change, but the text gives figures: read the case first, then check the text against it (look K${a.kid}). Read it: `
+      : `Check it against what you read of the change (look K${a.kid}). Read it: `) +
     (a.itemFile ? `${a.itemFile}, which Callboard wrote for you\n` : `callboard advisor item pr-body:Q${a.question}\n`) +
     `\nReport only what would mislead the developer who reads this text and nothing else:\n` +
     `- [unsupported] a claim the evidence does not support;\n` +
@@ -750,7 +758,49 @@ export function lookPrompt(a: { id: number; kid: number; question: number; task:
     `\nWith nothing to report, which is the usual case: callboard advisor checked K${a.kid} --none\n` +
     `Otherwise write the findings to ${a.findingsFile} as a Markdown list, one item per finding, each starting with its tag, and run:\n` +
     `  callboard advisor checked K${a.kid} --file ${a.findingsFile}\n` +
-    `The developer may be reading the text now, and does not wait for you: be quick. Then end your turn.`
+    LOOK_END
+  );
+}
+
+/** What each look at a PR's text is given. */
+interface LookArgs { id: number; kid: number; question: number; task: string; author: string; findingsFile: string; itemFile?: string | null }
+
+const LOOK_END = 'The question to the developer may wait for you, for at most 15 minutes: be quick. Then end your turn.';
+
+/** The second read: whether the author's fixes of the advisor's points hold, and whether what changed since is right. There is no third. */
+export function secondLookPrompt(a: LookArgs & { fixed: { name: string; text: string; words: string }[]; from: string; to: string; moved: boolean }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `${a.author} answered your points on task ${a.task}, and says that they fixed these (check K${a.kid}, question Q${a.question}):\n` +
+    a.fixed.map((p) => `- ${p.name} ${p.text.replace(/\s*\n\s*/g, ' ')}\n  ${p.words}\n`).join('') +
+    (a.moved ? `\nCallboard brought your case (case.md, diff.patch, thread.md) and its checkout up to date.\n` : '\n') +
+    (a.from === a.to ? `The code has not changed since; the text has. ` : `What changed in the code since: git diff ${a.from.slice(0, 12)} ${a.to.slice(0, 12)}\n`) +
+    `The PR's text now: ` + (a.itemFile ? `${a.itemFile}, which Callboard wrote for you\n` : `callboard advisor item pr-body:Q${a.question}\n`) +
+    `\nCheck two things only: whether each of these points is fixed, and whether anything is wrong in what changed since. Do not look for new points in the rest, and do not argue for the points ${a.author} kept. Report only:\n` +
+    `- [not fixed] a point above that still stands, with its name;\n` +
+    `- [wrong] a fault in what changed since;\n` +
+    `- [unsupported], [overstated], or [left out] what the new text claims or omits.\n` +
+    `Open each with the claim, in one sentence, then cite the evidence: a file and line, a test, a round.\n` +
+    `\nWith nothing to report: callboard advisor checked K${a.kid} --none\n` +
+    `Otherwise write the findings to ${a.findingsFile} as a Markdown list, one item per finding, each starting with its tag, and run:\n` +
+    `  callboard advisor checked K${a.kid} --file ${a.findingsFile}\n` +
+    LOOK_END
+  );
+}
+
+/** The advisor's points, to the author, once a task and before the developer is asked to approve the PR's text. */
+export function pointsPrompt(a: { id: number; taskId: string; question: number; points: readonly { name: string; text: string }[] }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `The developer's advisor read your change on task ${a.taskId} and the PR's text you asked about (Q${a.question}), and holds this against them. The question waits for your answers, and the developer then sees each point with yours:\n\n` +
+    a.points.map((p) => `${p.name}: ${p.text}\n`).join('\n') +
+    `\n1. Check each point in the code first: the advisor can be wrong.\n` +
+    `2. Change the code only for a fault that someone would meet. Propose what is worth doing but not in this task: callboard idea propose --task ${a.taskId} "<title>" --note-file <file>. Correct the PR's text where it misleads.\n` +
+    `3. Answer every point in a file, one line each, then run: callboard advisor settle --task ${a.taskId} --file <file>\n` +
+    SETTLE_FORM.map((f) => `   ${f}\n`).join('') +
+    `   <point> is a name above, and <commit> a commit of your branch made since. Say why briefly, for the developer alone: it is not posted on the PR.\n` +
+    `4. Then bring what you said is fixed. For code: commit it, and submit it for review as usual; Callboard asks you for the PR's text again once the review converges. For the text alone: ask again with the new text, as you did for Q${a.question}, which it replaces.\n` +
+    `With every point kept, there is nothing more to do: the question goes to the developer. If you rebase before Callboard has what you said is fixed, settle again with the new commits.`
   );
 }
 

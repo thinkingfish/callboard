@@ -95,7 +95,7 @@ import {
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, briefingProblems, isMemoryKind, parseFindings,
+  ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, FINDING_KINDS, briefingProblems, isMemoryKind, parseFindings,
   parseItem,
 } from './core/advisor.ts';
 import { dismissRejection } from './rejected.ts';
@@ -104,6 +104,8 @@ import { finishRename, formerNames, type PendingRename, pendingRename, RENAME_AC
 import { renameWorkspace, RenameRefused } from './rename.ts';
 import { crashPoint, pausePoint } from './faults.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
+import { settleRead } from './points.ts';
+import { SETTLE_FORM } from './core/points.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -354,14 +356,15 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   briefing show <task> [B<n> | K<n>]    what the advisor says of the task's latest convergence, and what it found in the PR's
                                         text (your first read is recorded); with B<n> or K<n>,
                                         that briefing or those findings alone. It goes on the PR, as a comment, only when your
-                                        approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. Nothing
-                                        waits on it; a disagreement you had not read when you approved is in attention, under
+                                        approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. What it
+                                        holds against the change goes to the author first; a disagreement you had not read when you approved is in attention, under
                                         [advisor]. The copy here is deleted when the task closes; a disagreement you had not
                                         read by then stays until a day after you read it
-  briefing ask <task>                   ask for one: on a round that converged after your approval, which gets none by itself,
-                                        or after one that failed or that you called off
+  briefing ask <task>                   ask for one: on a change the advisor did not read (the advisor preference says which it reads),
+                                        on a round that converged since it did, or after one that failed or that you called off
   briefing read <task> [B<n>] [K<n>]    record that you read the briefing, or the findings K<n>, without printing it (the console's)
-  briefing skip <task>                  call off one that is not written yet
+  briefing skip <task>                  call off one that is not written yet; a question that waits for the advisor, or for the
+                                        author's answers to its points, comes to you at once
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
                                         pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
@@ -399,6 +402,8 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   advisor ask --task T [--consult C<n> | --check K<n>] "<question>"
                                         the advisor asks the task's author, for the briefing, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
+  advisor settle --task T --file F      the author answers each of the advisor's points, before you are asked to approve the
+                                        PR's text: fixed in a commit, in the text, or in both; or kept, and why
   advisor reply C<n> --file F           the advisor answers your question
   advisor checked K<n> --file F | --none  the advisor's findings on the PR's text, or none
   advisor propose --kind K --topic "<topic>" --because "<why>" [--replaces N<n> | --forget N<n>] [--developer "<their words>"]
@@ -1389,7 +1394,7 @@ export const LANES: Record<string, LaneEntry> = {
   advisor: {
     subs: {
       status: READ, memory: READ, item: { lane: 'read', scope: itemScope, names: 'item' }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
-      remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL,
+      remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL, settle: SIGNAL,
       briefings: DEV_READ, consults: { ...DEV_READ, names: 'item' },
     },
     other: DEV,
@@ -1713,7 +1718,7 @@ export function laneGate(argv: string[]): string[] {
     }
     // Another launch's figures are not kept; the profile's own status line still shows.
     if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
-    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && argv[1] === 'answer') || (argv[0] === 'message' && argv[1] === 'send');
+    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && (argv[1] === 'answer' || argv[1] === 'settle')) || (argv[0] === 'message' && argv[1] === 'send');
     // The writer asks the developer on its own task; the rest of its work goes to the docs tasks it starts.
     if (taskSignal && caller.participant.endsWith('.writer') && argv[0] !== 'ask') {
       refuseAgent(caller, argv, 'signal', `${commandWords(argv)}: the writer sends no task signal but callboard ask. A change to the docs goes to a docs task: callboard writer task W<n> ...; ` +
@@ -2733,7 +2738,7 @@ function advisorSignal(argv: string[]): void {
     }
     const body = text();
     const parsed = parseFindings(body);
-    if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with [unsupported], [overstated], or [left out], with its evidence`);
+    if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with one of ${FINDING_KINDS.map((k) => `[${k}]`).join(', ')}, with its evidence`);
     if (Buffer.byteLength(body) > ANSWER_LIMIT) die(`the findings are ${Buffer.byteLength(body)} bytes; the limit is ${ANSWER_LIMIT}`);
     writeSpool('advisor-checked', { ...base, check: id, text: body });
     process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued for the developer. End your turn.\n`);
@@ -2745,6 +2750,25 @@ function advisorSignal(argv: string[]): void {
     if (ans.length > ANSWER_LIMIT) die(`the answer is ${ans.length} characters; the limit is ${ANSWER_LIMIT}. Shorten it.`);
     writeSpool('advisor-answer', { ...base, task: v.task, question: v.question, text: ans });
     process.stdout.write(`answer to ${v.question} queued; Callboard delivers it to the advisor. End your turn: answering changes nothing in the task.\n`);
+    return;
+  }
+  if (sub === 'settle') {
+    const said = text();
+    if (!v.task || v.file === undefined || !said) die(`usage: advisor settle --task T --file F, with one line for each point:\n${SETTLE_FORM.map((f) => `  ${f}`).join('\n')}`);
+    if (Buffer.byteLength(said) > ANSWER_LIMIT) die(`the answers are ${Buffer.byteLength(said)} bytes; the limit is ${ANSWER_LIMIT}. Say each reason briefly.`);
+    // Checked here where the database can be read, so the author hears at once; ingest checks it again.
+    let problems: string[] = [];
+    try {
+      const rdb = openDbReadOnly(dbPath());
+      try {
+        problems = settleRead(rdb, v.task, said).problems;
+      } finally {
+        rdb.close();
+      }
+    } catch { /* ingest checks it */ }
+    if (problems.length) die(`advisor settle: nothing is recorded. ${problems.join('; ')}. One line for each point:\n${SETTLE_FORM.map((f) => `  ${f}`).join('\n')}`);
+    writeSpool('advisor-settle', { ...base, task: v.task, text: said });
+    process.stdout.write(`your answers to the advisor's points on ${v.task} queued. What you said is fixed counts once Callboard has it: submit a commit, and ask again with a new text. With every point kept, the question goes to the developer.\n`);
     return;
   }
   // The memory: advisors propose; the memory-maker alone writes, citing the proposals.
@@ -3258,7 +3282,7 @@ function dispatch(argv: string[], given: CliIo): void {
   }
 
   // The advisor's signals, and an author's answer to it: through the spool, like every signal.
-  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
+  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked', 'settle'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
     return advisorSignal(argv);
   }
   // The writer's signals: through the spool, like every signal.
@@ -4058,7 +4082,7 @@ function dispatch(argv: string[], given: CliIo): void {
         say(checkText(db, id));
         return;
       }
-      die('usage: advisor status|memory|briefings|restart [--workspace W] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
+      die('usage: advisor status|memory|briefings|restart [--workspace W] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer and settle');
     }
     case 'writer': {
       const [sub] = rest;

@@ -45,6 +45,7 @@ import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
+import { adviceWait, heldByAdvice } from './points.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
 import { REACHABLE, rejectionsToSee } from './rejected.ts';
@@ -638,11 +639,14 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   // The advisor's briefing on this convergence, once one is due: nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
+  // A question that waits for the advisor or for the author's answers to it: why, and how to have it now.
+  const held = one<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting' ORDER BY id DESC LIMIT 1", t.id);
+  const asks = held && heldByAdvice(held) ? ` The question to you about the PR's text waits: ${adviceWait(c.db, held)}.` : '';
   const pr = q.pr(c.db, t.id);
   const waits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(c.db, t) : null;
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}${asks}`,
     action: `callboard ack ${t.id}`,
   };
 }

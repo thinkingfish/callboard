@@ -10,7 +10,7 @@ for: ["operator"]
 
 ## Steps
 
-1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). The body opens with a **TL;DR** and, when something needs you, **To decide or check**. One line says where the advisor stands. If it has something to say, that comes first, in a box that scrolls separately, and takes the focus. Otherwise the preview does. What the advisor says while the dialog is open appears on refresh. Your approval doesn’t wait for it. Ask the advisor anything in the box beside the body.
+1. **If a PR body awaits approval**, open its Q item under **PR bodies to approve** in the [console](attention.md). The body opens with a **TL;DR** and, when something needs you, **To decide or check**. One line says where the advisor stands. If it has something to say, that comes first, in a box that scrolls separately, and takes the focus. Otherwise the preview does. Below it is what the author did with each of the advisor’s points. What the advisor says while the dialog is open appears on refresh. No question yet? The **[converged]** item says [what it waits for](advisor.md#what-the-question-waits-for). Ask the advisor anything in the box beside the body.
 
    **Choose when GitHub should show ready for review.** Approval supplies the title and body. It can take time for them to reach GitHub. A draft can already carry approved text, and an existing placeholder doesn’t tell you whether [early publication](workspace.md#steps) is still on. In the dialog check the selected option, or use `callboard answer Q2 --approve` with an optional `--ready` or `--draft`.
 
@@ -151,7 +151,7 @@ flowchart TD
 
 **Figure 1. Which briefing reaches the PR.** Follow a written briefing for a PR Callboard opened. Each end label starts with the **On PR** value. Text after “·” summarizes the reason. As developer, use `briefing show` for details.
 
-The console names the briefing its dialog shows beside **Approve**. In a terminal, `callboard answer Q2 --approve --briefing B12` names one, and leaving it out names none. Callboard refuses a briefing of another task, one not written yet, one with nothing to add and one an advisor wrote for you alone under older instructions. The named briefing waits for its commit and a clear privacy check. Callboard looks for an existing comment before posting. After three automatic retries, the developer controls the next attempt.
+The console names the briefing its dialog shows beside **Approve**. In a terminal, `callboard answer Q2 --approve --briefing B12` names one, and leaving it out names none. The comment leaves out the points the author fixed, and never carries the author’s reasons or what the advisor found in the PR’s text. When points are left out, the dialog shows the comment as it will be posted. Callboard refuses a briefing of another task, one not written yet, one with nothing to add or nothing left to post, and one an advisor wrote for you alone under older instructions. The named briefing waits for its commit and a clear privacy check. Callboard looks for an existing comment before posting. After three automatic retries, the developer controls the next attempt.
 
 **Approvals from before you upgraded to this version** named no briefing. Callboard posts the latest round’s briefing at that approval, unless the advisor wrote it under the old instructions or the PR’s first approval came before Callboard posted briefings.
 

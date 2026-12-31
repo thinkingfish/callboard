@@ -143,11 +143,13 @@
       "name": "advisor",
       "about": "the advisor",
       "source": [
-        "src/advisor.ts", "src/core/advisor.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/sections.ts", "test/briefing-fixtures.ts"
+        "src/advisor.ts", "src/core/advisor.ts", "src/core/points.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/routing.ts", "src/core/sections.ts", "src/points.ts",
+        "src/route.ts", "test/advice.ts", "test/briefing-fixtures.ts"
       ],
       "tests": [
         "test/advisor-depth.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
-        "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts"
+        "test/cli-advice.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts",
+        "test/points.test.ts", "test/routing.test.ts"
       ]
     },
     {
@@ -231,7 +233,7 @@
         "test/sim/**"
       ],
       "tests": [
-        "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
+        "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-advice-seeds.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
         "test/sim-engine.test.ts", "test/sim-layout.test.ts", "test/sim-merged.test.ts", "test/sim-predict.test.ts", "test/sim-prefs.test.ts",
         "test/sim-publish.test.ts", "test/sim-scenarios.test.ts", "test/sim-seeds-1.test.ts", "test/sim-seeds-2.test.ts", "test/sim-seeds-3.test.ts"
       ]

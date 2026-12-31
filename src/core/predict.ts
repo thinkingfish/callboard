@@ -313,6 +313,11 @@ function reviewedPlan(submissions: SubmissionRef[], i: number): boolean {
   return submissions.filter((s) => s.roundsBefore <= i).at(-1)?.plan === true;
 }
 
+/** How many review rounds had findings on the implementation, a plan's own review left out. */
+export function findingRounds(rounds: Round[], submissions: SubmissionRef[]): number {
+  return rounds.filter((r, i) => r.role === 'reviewer' && r.verdict === 'findings' && !reviewedPlan(submissions, i)).length;
+}
+
 /**
  * Whether the next review is the first of its work: no reviewer round yet, or
  * none since the review converged on the plan that the work implements.

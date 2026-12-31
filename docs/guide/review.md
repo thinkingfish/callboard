@@ -10,7 +10,7 @@ for: ["operator"]
 
 ## Steps
 
-1. In `callboard status harvest.1`, match **Next** to the participant and role. Each session uses the assigned `--as` name from its launch prompt. Before submitting a committed revision, the author runs the check that the briefing asks for and gives the command, the test files and the result for that exact commit. The reviewer relies on this [evidence](checks.md) and runs no tests. For an implementation, the author runs `callboard submit --task harvest.1 --revision HEAD` with any `--input` paths and a `--note` for the reviewer.
+1. In `callboard status harvest.1`, match **Next** to the participant and role. Each session uses the assigned `--as` name from its launch prompt. Before submitting a committed revision, the author runs the check that the briefing asks for and gives the command, the test files and the result for that exact commit. The reviewer relies on this [evidence](checks.md) and runs no tests. In a round that converges, the reviewer adds a line that says whether the change needs a [second opinion](advisor.md#which-changes-it-reads), and why. For an implementation, the author runs `callboard submit --task harvest.1 --revision HEAD` with any `--input` paths and a `--note` for the reviewer.
 
    **Optional plan first.** As author, commit `plan.md` on the task branch so the reviewer can read it. Run the author-round check before submitting the plan. The harness’s private plan view stays in the author’s session. The `--plan` flag marks the submission as a plan.
 
