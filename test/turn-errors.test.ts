@@ -7,6 +7,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { all, run } from '../src/store.ts';
 import { tick } from '../src/engine.ts';
+import { goOnPass } from '../src/turnerrors.ts';
 import { attention, statusText } from '../src/view.ts';
 import { nowMs } from '../src/clock.ts';
 import { claudeFailedTurn, codexFailedTurn } from '../src/agents.ts';
@@ -125,6 +126,13 @@ test('nothing is typed where delivery is off, or into a parked task', (t) => {
   tick(w.c);
   assert.equal(w.typed.length, 0);
   assert.match(w.stopped()[0]!.text, /Its turn ended on an error from its provider, so/, 'so the developer is told');
+  run(w.db, 'UPDATE initiatives SET delivery = 1');
+  run(w.db, "UPDATE tasks SET park_requested_at = ? WHERE id = 'demo.1'", iso());
+  goOnPass(w.c);
+  assert.equal(w.typed.filter((x) => /ended on an error/.test(x.text)).length, 0, 'its handoff note is asked for, nothing else');
+  run(w.db, 'UPDATE tasks SET park_requested_at = NULL');
+  goOnPass(w.c);
+  assert.equal(w.typed.filter((x) => /ended on an error/.test(x.text)).length, 1);
 });
 
 test('a turn that ends at a usage limit waits for the reset it names, and [stopped] says when that is', (t) => {

@@ -575,6 +575,16 @@ it('at a usage limit a look at the text does not hold the question', (w) => {
   assert.equal(w.question().status, 'open');
 });
 
+it('at a usage limit the check of the fixes does not hold the question', (w) => {
+  w.brief(null);
+  const k = w.look(FINDING);
+  w.settle(`K${k}.1 fixed in text: it says one test now`);
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).status, 'waiting', 'for the check');
+  atLimit(w);
+  assert.equal(w.question(q2).status, 'open');
+});
+
 test('the advisor\'s points and the author', async (t) => {
   const w = await adviceWorld(t);
   const back = savedHome(t, w.e);
