@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { checkBase } from '../src/cut.ts';
 import { needView } from '../src/scope.ts';
 import { merge, onTwo, promptsOf, rebase, runOnTwo, stack, type Stack } from './stack.ts';
+import { advance } from './helpers.ts';
 
 const ticks = (s: Stack, n = 3) => { for (let i = 0; i < n; i++) s.e.cb('tick'); };
 
@@ -137,7 +138,7 @@ onTwo('one merged into the branch of another task does not let what waits for it
 test('with drafts off, a first convergence settles while GitHub cannot be read, since nothing was ever pushed', (t) => {
   const s = stack(t, 2, { drafts: 'off' });
   s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
-  s.gh.fail('could not connect to api.github.com');
+  s.gh.fail('error connecting to api.github.com');
   s.start(2).converge({ files: [{ file: 'two.md', text: '2\n' }] });
   ticks(s, 1);
   assert.equal(promptsOf(s.e, 'demo.2', 'pr-body').length, 1);
@@ -148,14 +149,15 @@ test('a push that cannot go while GitHub is not read holds back nothing that nee
   const s = stack(t, 2);
   s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
   const b = s.start(2);
-  s.gh.fail('could not connect to api.github.com');
+  s.gh.fail('error connecting to api.github.com');
   b.converge({ files: [{ file: 'two.md', text: '2\n' }] });
   ticks(s, 2);
   assert.equal(promptsOf(s.e, 'demo.2', 'pr-body').length, 1);
   assert.equal(s.there('feat/two'), null);
-  assert.equal(s.e.cb('log', 'demo.2').match(/could not connect/g)!.length, 1);
+  assert.equal(s.e.cb('log', 'demo.2').match(/error connecting/g)!.length, 1);
   s.gh.fail(null);
   s.gh.createNumber(8);
+  advance(s.e, 65_000);
   ticks(s, 2);
   assert.equal(s.there('feat/two'), s.e.git('rev-parse', 'feat/two'));
 });

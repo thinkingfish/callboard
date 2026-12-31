@@ -34,7 +34,7 @@ import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { nextPublish, NOT_THERE, type Act, type Ask, type Attempt } from './core/publish.ts';
-import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
+import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { nextTry, publishesForward, readsForward, unreached } from './outage.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
@@ -968,6 +968,29 @@ export function logOnce(db: DB, kind: string, text: string, task: string): void 
 /** GitHub could not be read, so what depends on it waits for a later pass; nothing else of the task does. */
 class Unread extends Error {}
 
+/**
+ * Records that the next step for a task did not go, as GitHub could not be
+ * read first: the push, or, with that done, the opening of its PR. It is
+ * tried again as a write that failed the same way is (recordFailure).
+ */
+function recordUnread(c: Out, task: TaskRow, x: PublishInput, pushedNow: boolean, approved: Approval | undefined, e: Unread): void {
+  const commit = x.converged?.commit ?? null;
+  const toPush = commit !== null && !pushedNow && !pushed(c.db, task, commit);
+  const error = withoutCredentials(firstLine(e.message) ?? 'gh failed');
+  const lost = gotNoAnswer(e) ? unreachable(error) ?? error : null;
+  const step = toPush ? 'push' : approved ? 'open' : 'draft';
+  const what = toPush ? `push ${commit.slice(0, 10)} to ${task.branch}` : `open a PR for ${task.branch}`;
+  recordFailure(c, task, {
+    step, commit_sha: toPush ? commit : null, question_id: step === 'open' ? approved!.qn.id : null, command: null, before: { unread: true },
+    error: lost ?? `GitHub does not say what it has there, which Callboard reads first: ${error}`,
+  }, lost, `did not ${what}: GitHub could not be read first: ${error}`, `did not ${what}: GitHub could not be read first: ${error}`);
+}
+
+/** Nothing is left to try of what only a failed read held up: GitHub was read since, and the task waits for something else. */
+function settleUnread(db: DB, taskId: string): void {
+  run(db, "UPDATE publishes SET before_json = json_remove(before_json, '$.unreachable') WHERE task_id = ? AND status = 'failed' AND retry_at <= ? AND json_extract(before_json, '$.unread') = 1 AND json_extract(before_json, '$.unreachable') IS NOT NULL", taskId, now());
+}
+
 /** A read of GitHub, whose failure is Unread. */
 function unread<T>(read: () => T): T {
   try {
@@ -992,9 +1015,9 @@ function noForce(task: TaskRow, to: Checked, names: Parameters<typeof redact>[1]
   return main === task.branch ? `${task.branch} is the default branch of ${to.slug}, ${never}` : null;
 }
 
-/** Whether a push of the task's branch was ever tried, by Callboard or from this repository: with none, GitHub has nothing of it. */
+/** Whether a push of the task's branch was ever sent, by Callboard or from this repository: with none, GitHub has nothing of it. */
 export function everPushed(db: DB, task: TaskRow): boolean {
-  return !!one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' UNION SELECT 1 FROM github_calls WHERE task_id = ? AND step = 'push'", task.id, task.id) || remoteHead(task.repo, task.branch) !== null;
+  return !!one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND COALESCE(json_extract(before_json, '$.unread'), 0) = 0 UNION SELECT 1 FROM github_calls WHERE task_id = ? AND step = 'push'", task.id, task.id) || remoteHead(task.repo, task.branch) !== null;
 }
 
 /** Reads once, when first asked. */
@@ -1119,12 +1142,14 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
       act = nextPublish(facts.ask);
     } catch (e) {
       if (!(e instanceof Unread)) throw e;
-      const text = `GitHub could not be read, so ${task.branch} is not published yet: ${firstLine(e.message) ?? 'gh failed'}`;
-      c.out(`${task.id}: ${text}`);
-      return logOnce(c.db, 'publish-waits', text, task.id);
+      return recordUnread(c, task, x, done.pushed, facts.approved(), e);
     }
     if (act.do === 'wait' && act.why === NOT_THERE) logOnce(c.db, 'publish-waits', `${task.branch} is not published yet: ${NOT_THERE}`, task.id);
-    if (act.do === 'nothing' || act.do === 'wait') return;
+    if (act.do === 'nothing' || act.do === 'wait') {
+      // Only a pass that came as far as what is read of GitHub.
+      if (facts.found.to) settleUnread(c.db, task.id);
+      return;
+    }
     if (act.do === 'note-text') {
       const pr = facts.pr()!;
       tx(c.db, () => {

@@ -12,6 +12,9 @@ export function unreached(r: PublishRow | undefined): NonNullable<WriteRead['unr
   return r?.status === 'failed' && r.before_json ? (JSON.parse(r.before_json) as WriteRead).unreachable ?? null : null;
 }
 
+/** Whether a failed publish sent nothing, as what GitHub has could not be read first. */
+export const unsent = (r: PublishRow | undefined): boolean => r?.status === 'failed' && !!r.before_json && (JSON.parse(r.before_json) as WriteRead).unread === true;
+
 /** What a publish that could not reach GitHub keeps, the attempt before it given, and when it is tried again. */
 export function nextTry(last: PublishRow | undefined): { unreachable: NonNullable<WriteRead['unreachable']>; at: string } {
   const before = unreached(last);

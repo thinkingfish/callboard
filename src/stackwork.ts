@@ -14,6 +14,7 @@ import { baseTip, tryMerge } from './conflicts.ts';
 import { cutAmong, NO_CUT, within } from './cut.ts';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { isAncestor } from './followup.ts';
+import { shapeOf, templateOrNull } from './launch.ts';
 import { mergedInto } from './merged.ts';
 import { baseRefFor } from './privacy.ts';
 import { draftAtConvergence } from './prefs.ts';
@@ -220,11 +221,17 @@ const gitLine = (repo: string, ...args: string[]): string | null => {
   }
 };
 
-/** Whether a task can build on another's branch: a pair task's, in the same repository and workspace, with the same base. One planned as solo cannot: nobody would be asked to rebase it. One with no roles yet may. */
+/** Whether a task can build on another's branch: a pair task's, in the same repository and workspace, with the same base. A solo task cannot: nobody would be asked to rebase it. */
 const canHold = (db: DB, task: TaskRow, below: TaskRow): boolean =>
-  below.repo === task.repo && below.base === task.base && clientOf(db, below) === clientOf(db, task) && hasAuthor(db, below.id) && !hasWorker(db, task.id);
+  below.repo === task.repo && below.base === task.base && clientOf(db, below) === clientOf(db, task) && hasAuthor(db, below.id) && !isSolo(db, task);
 
-const hasWorker = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'worker'", taskId);
+/** Whether a task is a solo one: by the roles it has, or, before it is planned, by the template planTask would take. */
+function isSolo(db: DB, task: TaskRow): boolean {
+  if (one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'worker'", task.id)) return true;
+  const t = hasAuthor(db, task.id) ? null : templateOrNull(db, task.template ?? 'pair');
+  return !!t && shapeOf(t) === 'solo';
+}
+
 const hasAuthor = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
 
 /**

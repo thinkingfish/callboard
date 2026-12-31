@@ -924,8 +924,8 @@ tried; this is what holds.
 - **What a task builds on** follows its links, not the drawing: the task it
   depends on in the same repository, with the same base, that has a review. Of
   several, the one whose branch holds the others. Anything else it waits for
-  to close or merge, and so does a task planned as solo, whose worker nobody
-  asks to rebase. Only an event about the link changes it: a start, a link
+  to close or merge, and so does a solo task, planned or not, whose worker
+  nobody asks to rebase. Only an event about the link changes it: a start, a link
   made or cleared, a merge below. It moves to its base only after a fetch of
   it succeeded, since this repository's copy may be old, or from a repository
   that origin named before. The same goes for a PR that was merged into
@@ -966,8 +966,10 @@ tried; this is what holds.
 - **Nothing is pushed before what it builds on**: the cut must be on GitHub, in
   the branch below or the base, both read from the repository the push goes to.
   So no push publishes another task's work. A task that stands on its base
-  again is asked the same. If GitHub cannot be read, the push
-  waits and the rest of the task goes on.
+  again is asked the same. If GitHub cannot be read, the push or open
+  counts as a failed one that sent nothing (`recordUnread`): tried again by
+  itself in an outage, and the developer's in a refusal. The rest of the task
+  goes on.
 - **An upper PR is a draft.** It opens as one even if it was approved as ready,
   and that request waits until `stackHold` says nothing. A PR that someone
   marked ready is not moved into the branch below.

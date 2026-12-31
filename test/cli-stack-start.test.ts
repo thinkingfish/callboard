@@ -75,3 +75,18 @@ test('a task planned as solo waits for the merge and starts from its base, since
   assert.equal(s.e.git('rev-parse', 'feat/two'), s.e.git('rev-parse', 'main'));
   assert.deepEqual(rows(s.e, "SELECT * FROM stack_moves WHERE task_id = 'demo.2'"), []);
 });
+
+test('a task added with a solo template, a saved one too, is not offered before the merge, planned or not', (t) => {
+  const s = stack(t, 1);
+  s.e.cb('template', 'set', 'chore', '--worker', 'claude');
+  for (const name of ['solo', 'chore']) s.e.cb('task', 'add', 'demo', '--branch', `feat/${name}`, '--repo', s.e.repo, '--title', name, '--brief', 'A chore.', '--template', name, '--after', 'demo.1');
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  for (const id of ['demo.2', 'demo.3']) {
+    assert.ok(!s.ready().includes(id), id);
+    assert.match(s.e.cb('status', id), /waits for demo\.1 to close or merge/);
+  }
+  merge(s, 7, 'feat/demo');
+  s.e.cb('tick');
+  s.e.cb('tick');
+  for (const id of ['demo.2', 'demo.3']) assert.ok(s.ready().includes(id), id);
+});

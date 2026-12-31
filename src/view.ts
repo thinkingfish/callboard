@@ -35,7 +35,7 @@ import { ciTrouble } from './cigate.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
-import { unreached } from './outage.ts';
+import { unreached, unsent } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -868,6 +868,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
       action: over ? `see what it holds: git -C ${t.repo} fetch origin ${t.branch}, then git -C ${t.repo} log ${failed.commit_sha!.slice(0, 10)}..${over.slice(0, 10)}; if it may be replaced: callboard pr retry ${t.id} --over ${over.slice(0, 10)}`
+        : unsent(failed) ? `see whether gh is logged in and reaches GitHub: gh auth status (gh auth login logs it in); once it does: callboard pr retry ${t.id}`
         : failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
         : failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
     });

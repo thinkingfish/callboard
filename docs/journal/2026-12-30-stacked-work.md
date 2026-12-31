@@ -619,8 +619,7 @@ copy of main shows; at first readiness and the merge hold still went by it.
 
 The advisor's reading of the converged change found two more. A task planned as
 solo started from the unmerged branch below, though nobody would ask its worker
-to rebase; it now waits for the merge, while one with no roles yet counts as
-before. And the cut looked only at moves since the last settled one. Once the
+to rebase; it now waits for the merge. And the cut looked only at moves since the last settled one. Once the
 task below had merged and the rebase settled, a commit from before that rebase
 was measured from main, so the merged task's files were named as changed since
 the approved text. The cut now looks at all moves. That makes no branch
@@ -629,6 +628,14 @@ from below is in the base or in the branch it builds on.
 
 Main then took in retries by themselves for publishes that cannot reach GitHub
 (#228). A new base for a PR follows that rule too, as the other steps do.
+
+The advisor's next reading found two more. What GitHub has is read before a
+stacked push or open, and a read that failed was only logged: no attention item
+said so, and every pass asked again. It now counts as a failed attempt at the
+step it held up, with the same pauses and the same items, though nothing was
+sent. And a task added with a solo template was offered at the draft below
+until it was planned. It now counts as solo by the template it would be planned
+with.
 
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes

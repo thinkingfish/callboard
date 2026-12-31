@@ -118,6 +118,8 @@ export interface WriteRead {
   opened?: string;
   /** On a failed attempt's record only: GitHub could not be reached, on how many tries in a row, and since when. */
   unreachable?: { tries: number; since: string };
+  /** On a failed attempt's record only: what GitHub has, which is read first, could not be read, so nothing was sent. */
+  unread?: true;
   /** The step that kept it from writing, and gh's or git's error there. */
   stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed' | 'closed' | 'ready' | 'not a draft'; error: string };
 }
