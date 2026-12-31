@@ -36,7 +36,7 @@ import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
-import { unreached, unsent } from './outage.ts';
+import { unpostedBriefing, unreached, unsent } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -831,8 +831,11 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
     const on = pr ? `${t.id}, PR #${pr.number}` : t.id;
     const failed = publishProblem(c.db, t, () => publishInput(c, t));
     const lost = unreached(failed);
+    // Nothing is posted on a PR that closed, until it is reopened.
+    const post = pr?.state === 'CLOSED' ? undefined : unpostedBriefing(c.db, t.id);
+    if (post) waits.push({ what: `${on}: post briefing B${post.id} on it`, since: post.since, next: post.next, error: post.error });
+    if ((failed && lost) || post) publishing.push(t.id);
     if (failed && lost) {
-      publishing.push(t.id);
       waits.push({ what: `${on}: ${publishWhat(c.db, t, failed)}`, since: lost.since, next: failed.retry_at, error: failed.error! });
     } else if (pr?.error && unreachable(pr.error)) {
       const held = ofCi(c, t, unreadCi);

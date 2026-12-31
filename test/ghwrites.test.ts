@@ -3,7 +3,8 @@
 // one of them, since that is the developer's to see to.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { retryPauseMs, unreachable } from '../src/core/ghwrites.ts';
+import { unreachable } from '../src/core/ghwrites.ts';
+import { pauseMs } from '../src/core/again.ts';
 
 test('an error that says GitHub was not reached is told from a refusal', () => {
   for (const line of [
@@ -88,6 +89,7 @@ test('what git prints after GitHub refused a push is no broken connection', () =
   }
 });
 
-test('the pauses double from a minute to half an hour', () => {
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 40].map((n) => retryPauseMs(n) / 60_000), [1, 2, 4, 8, 16, 30, 30, 30]);
+test('while GitHub cannot be reached the pauses double from a minute to half an hour, with no end; after any other failure there are three', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 40].map((n) => pauseMs('unreachable', n)! / 60_000), [1, 2, 4, 8, 16, 30, 30, 30]);
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => pauseMs('other', n)), [300_000, 1_800_000, 7_200_000, null, null]);
 });

@@ -156,8 +156,5 @@ export function unreachable(error: string): string | null {
   return lines.find((l) => UNREACHABLE.some((x) => x.test(l))) ?? (ANSWERED.test(error) ? null : lines.find((l) => HUNG_UP.test(l)) ?? null);
 }
 
-/** How long a publish waits after this many tries in a row that could not reach GitHub: a minute, twice as long each time, at most half an hour. */
-export const retryPauseMs = (tries: number): number => Math.min(60_000 * 2 ** (tries - 1), 30 * 60_000);
-
 /** The child's exit status when it wrote nothing (read.json says why). */
 export const STOPPED = 90;

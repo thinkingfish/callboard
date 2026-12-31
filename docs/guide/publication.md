@@ -32,7 +32,7 @@ for: ["operator"]
 
    **If a private name holds the comment**, `briefing show` gives its location in the header (including the advisor’s name) or briefing text. The hold uses no attempt and never expires. If the name must stay private, leave it listed. **On PR** shows `not posted` while the hold lasts. While the task is open, Callboard can post on the next pass after the name leaves both the global and workspace `privacy.names` lists.
 
-   **If the task is open and the post failed**, `briefing show` gives the error and retry time. Callboard retries 5 minutes after the first failure, 30 minutes after the second and 2 hours after the third. After a fourth failure, only the developer can request another attempt with `callboard pr retry harvest.1`.
+   **If the task is open and the post failed**, `briefing show` gives the error and retry time. Callboard retries 5 minutes after the first failure, 30 minutes after the second and 2 hours after the third. After a fourth failure in a row, only the developer can request another attempt with `callboard pr retry harvest.1`. While GitHub can’t be reached, the post keeps trying instead, as in step 5, and is named there.
 3. **If the change moved on after the author asked**, Callboard sends the text back to them first. They bring it up to date with the new commit, or confirm it, and ask again. You get the new question once they do. Until then `callboard answer Q2 --approve` says which commit the text was written for, and which files of the change differ since.
 
    Four cases bring the same question back to you instead, with a second push if you set `notify-command`:

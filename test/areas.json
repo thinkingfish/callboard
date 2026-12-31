@@ -99,7 +99,7 @@
       "name": "publishing",
       "about": "branches, pull requests, and what goes on them",
       "source": [
-        "src/briefingpost.ts", "src/codediff.ts", "src/conflicts.ts", "src/core/codediff.ts", "src/core/conflicts.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
+        "src/briefingpost.ts", "src/codediff.ts", "src/conflicts.ts", "src/core/codediff.ts", "src/core/again.ts", "src/core/conflicts.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
         "src/core/publish.ts", "src/documents.ts", "src/ghwrite.ts", "src/github.ts", "src/guardedwrite.ts", "src/outage.ts", "src/privacy.ts", "src/prwatch.ts",
         "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
       ],
