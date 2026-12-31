@@ -85,8 +85,10 @@ Signals are CLI commands an agent runs from its shell:
   input inside the repo is pinned to the submitted commit, and the prompt
   says `git show <commit>:<path>`. Callboard forwards exactly the named
   inputs and nothing else from the author's session.
-- `callboard ask --task T "question"` raises a question for you, scoped to
-  the named task. A question from a participant of another task is
+- `callboard ask --task T "question" [--context TEXT | --context-file F]`
+  raises a question for you, scoped to the named task. The context is kept
+  apart from the question (`questions.context`), so each place that shows
+  both sets the question off as a paragraph of its own. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
   question's task.
 - `callboard done --task T [--outcome done|no-go] --note-file F` is a
@@ -1071,7 +1073,11 @@ repository opens a dialog:
 - *Brief*: the console's editor (`Editor`), which keeps its own draft in
   localStorage when given a key, so a redraw or a reload keeps it. The
   form keeps its other fields the same way, per repository, until the
-  task is added. The change-brief task's PR-body editor reuses `Editor`.
+  task is added. The other dialogs' one-line boxes keep only what you
+  changed (`keptFields`), and the message box under a session keeps its
+  text by participant. The view, the selected item, and the open dialog
+  are the tab's own, in sessionStorage (`callboard.place`), and come back
+  with the first board after a reload. The change-brief task's PR-body editor reuses `Editor`.
 
 The form refuses a missing initiative, workspace, brief, or reader (docs),
 and a branch that exists, before anything runs. "Add and plan" runs

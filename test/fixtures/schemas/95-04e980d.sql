@@ -270,7 +270,7 @@ CREATE TABLE delegate_notes (
 CREATE TABLE delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
-  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests | messages
   layer  TEXT NOT NULL,              -- client (a workspace) | initiative | repo
   scope  TEXT NOT NULL,              -- the workspace, initiative id, or repository root
   client TEXT NOT NULL,              -- the workspace whose work it covers
@@ -552,7 +552,7 @@ CREATE TABLE messages (
   to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
   spool_name       TEXT UNIQUE,
   text             TEXT NOT NULL,     -- as the sender wrote it
-  sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
+  sent_text        TEXT,              -- the edit of whoever delivered it; NULL for the sender's text
   status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered
   reason           TEXT,              -- a decline's reason, or why it was not delivered
   decided_by       TEXT,
@@ -703,7 +703,7 @@ CREATE TABLE publishes (
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
   at          TEXT NOT NULL,
-  retry_at    TEXT                 -- failed: the developer asked Callboard to try again
+  retry_at    TEXT                 -- failed: when the developer asked Callboard to try again, or when it does by itself
 , before_json TEXT);
 
 CREATE TABLE question_files (
@@ -730,6 +730,7 @@ CREATE TABLE questions (
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
+  context      TEXT,                -- what the question rests on, given apart from it (ask --context)
   approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );

@@ -1429,8 +1429,8 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
   const journal = git(task.repo, ['diff', '--name-only', '--diff-filter=AMR', fork, commit, '--', 'docs/journal'])
     .split('\n').filter((f) => f.endsWith('.md') && !f.endsWith('/README.md'));
   const ini = q.initiative(db, task.initiative_id)!;
-  const qs = all<{ id: number; text: string; status: string; answer: string | null; kind: string | null }>(db,
-    'SELECT id, text, status, answer, kind FROM questions WHERE task_id = ? ORDER BY id', task.id);
+  const qs = all<{ id: number; text: string; context: string | null; status: string; answer: string | null; kind: string | null }>(db,
+    'SELECT id, text, context, status, answer, kind FROM questions WHERE task_id = ? ORDER BY id', task.id);
   const reports = all<{ id: number; outcome: string; text: string }>(db, 'SELECT id, outcome, text FROM reports WHERE task_id = ? ORDER BY id', task.id);
   const lines = [
     `# Task ${task.id}: ${task.title || task.branch}`,
@@ -1448,7 +1448,7 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
     "## The developer's questions and answers on this task",
     '',
     ...(qs.length
-      ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
+      ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}${x.context ? `\nContext: ${x.context}` : ''}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
       : ['None: the developer was not asked anything on this task.', '']),
     ...(reports.length ? ['## Reports', '', ...reports.flatMap((r) => [`R${r.id} (${r.outcome}):`, r.text.trim(), ''])] : []),
     ...readersLines(readersOf(db, task.id)),

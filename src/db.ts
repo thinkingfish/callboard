@@ -30,6 +30,7 @@ function questionsTable(name: string): string {
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
+  context      TEXT,                -- what the question rests on, given apart from it (ask --context)
   approved_doc INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );`;
@@ -1540,6 +1541,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'questions', 'title', 'TEXT');
   // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.
   addColumn(db, 'questions', 'round', 'INTEGER');
+  // What a question rests on, given apart from it; NULL for one asked before, whose text may hold both.
+  addColumn(db, 'questions', 'context', 'TEXT');
   if (!(db.prepare('PRAGMA table_info(questions)').all() as { name: string }[]).some((c) => c.name === 'approved_doc')) {
     addColumn(db, 'questions', 'approved_doc', 'INTEGER');
     backfillApprovals(db);
@@ -1855,7 +1858,7 @@ function relaxQuestions(db: DB): void {
   const strict = () => (db.prepare('PRAGMA table_info(questions)').all() as { name: string; notnull: number }[])
     .some((c) => c.name === 'task_id' && c.notnull === 1);
   if (!strict()) return;
-  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, title, round, approved_doc';
+  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, title, round, context, approved_doc';
   // As SQLite's recipe for changing a table's definition: constraints off around the copy (it cannot change inside a transaction).
   db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');

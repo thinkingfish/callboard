@@ -252,7 +252,8 @@ text. Change it here, not in a harness-specific copy.
 - `src/engine.ts` is one reconciliation pass (`callboard tick`).
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
-  items under, in the console and the CLI. `src/cli.ts` holds the commands.
+  items under, an action read as its steps, and a question set apart from its
+  context, in the console and the CLI. `src/cli.ts` holds the commands.
 - `src/console.ts` is the web console; `src/consoleworker.ts` its worker
   threads, which build the board and read the usage pane's pivot, so no
   request waits on either; `src/consolelog.ts` its record of itself (each
@@ -816,8 +817,10 @@ convention.
   that session, and you are told when it is delivered or declined; keep
   working meanwhile. Use `ask` for what needs the developer's own judgment,
   not for news to pass on.
-- `callboard ask --task <task> "<question>"`: raise a question that needs
-  the developer's judgment. Callboard never infers one from prose. A
+- `callboard ask --task <task> "<question>" [--context "<text>" | --context-file <path>]`:
+  raise a question that needs the developer's judgment. Quote only the
+  question. What you found or tried, and what follows from each answer, is
+  the context, which shows below it. Callboard never infers a question from prose. A
   reviewer's open questions for the author belong in the review round, not
   here.
 

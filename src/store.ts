@@ -209,7 +209,10 @@ export interface QuestionRow {
   /** The workspace of a question that names no task; null for a task's. */
   client: string | null;
   raised_by: string | null;
+  /** The question alone, when it was asked with a context; one asked without may carry its context in it. */
   text: string;
+  /** What the question rests on, as the asker gave it apart (callboard ask --context); null when it gave none. */
+  context: string | null;
   status: string;
   answer: string | null;
   answered_via: string | null;

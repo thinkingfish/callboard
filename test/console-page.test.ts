@@ -6237,3 +6237,26 @@ test("an attention item's actions show one to a line in the console, each comman
   assert.equal(p.run('S.msg'), 'run in a terminal:');
   assert.equal(p.run('S.out'), "inspect: tmux attach -t '=x'\nthen callboard launch abandon L4\nor callboard retry demo.1.author");
 });
+
+test('a question stands in a box of its own, in its pane and its dialog, with its context below it; the one-line summary is the question', () => {
+  const plain = prItem(8, 'plain');
+  const body = prItem(7, 'pr-body');
+  const context = 'Two callers retry today.\n\n- one\n- two';
+  const asks = { from: 'Q8 from fake-author, blocking task demo.1', question: 'Per request or per operation?', rest: [context] };
+  const board = { ...QBOARD, attention: [{ ...plain, asks, question: { ...plain.question, context } }, { ...body, question: { ...body.question, context: 'It took two rounds.' } }] };
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(board)}; runCommand(':attention'); S.focus = 0; render();`);
+  const kids = (el: El) => el.all().filter((x) => x.className === 'question').map((x) => x.text);
+  const pane = p.panes().find((x) => x.dataset['key'] === 'att:decision:Q8')!;
+  assert.deepEqual(kids(pane), ['Per request or per operation?']);
+  assert.match(pane.text, /blocking task demo\.1Per request or per operation\?Two callers retry today\./);
+  assert.ok(pane.all().some((x) => x.tagName === 'LI' && x.text === 'one'), 'the context is rendered');
+  focusOn(p, 'decision:Q8');
+  p.run("key('a');");
+  assert.deepEqual(kids(dialog(p)), ['Per request or per operation?']);
+  assert.match(dialog(p).text, /Per request or per operation\?Two callers retry today\./);
+  p.run('closeDialog(); render();');
+  const pr = p.panes().find((x) => x.dataset['key'] === 'att:decision:Q7')!;
+  assert.equal(pr.querySelector('.summary')!.text, 'PR body ready for b-demo.1: the answer dialog');
+  assert.match(pr.text, /It took two rounds\./);
+});

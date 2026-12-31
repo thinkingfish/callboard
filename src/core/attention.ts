@@ -67,6 +67,22 @@ export function bySection<T extends { section: AttentionSection }>(items: T[]): 
   return items.map((i, n) => ({ i, n })).sort((a, b) => at(a.i.section) - at(b.i.section) || a.n - b.n).map((x) => x.i);
 }
 
+/** A question's item in parts: who asks it, the question, and what else goes with it (its context first, then what Callboard adds), each a paragraph. */
+export interface Asked { from: string; question: string; rest: string[] }
+
+/** The parts of a question's item, and its text in one piece for what takes a line. */
+export function askedItem(from: string, qn: { text: string; context: string | null }, more: string[] = []): { asks: Asked; text: string } {
+  const rest = [...(qn.context ? [qn.context] : []), ...more.filter(Boolean)];
+  return { asks: { from, question: qn.text, rest }, text: `${from}: ${[qn.text, ...rest].join(' ')}` };
+}
+
+/** An item's text as a terminal shows it, indented: a question as a paragraph of its own, with a blank line before and after it. */
+export function itemTextLines(i: { text: string; asks?: Asked }): string {
+  if (!i.asks) return `   ${i.text}`;
+  const paragraphs = [`${i.asks.from}:`, i.asks.question, ...i.asks.rest];
+  return `${paragraphs.map((p) => p.trim().split('\n').map((l) => (l.trim() ? `   ${l}` : '')).join('\n')).join('\n\n')}\n`;
+}
+
 /** One step of an item's action: how it follows the one before (then), stands in for it (or), or neither, and what to do. */
 export interface ActionStep { how: '' | 'then' | 'or'; text: string }
 

@@ -428,8 +428,8 @@ test('attention groups its items by what they ask of you, the same in the consol
     // Headings in the sections' order, only those with items; items numbered across them.
     // (two.1's no-go report, from the test above, is finished work to read.)
     assert.deepEqual(text.split('\n').filter((l) => /^[A-Z][^[]* \(\d+\)$/.test(l)), ['PR bodies to approve (1)', 'Questions for you (1)', 'Finished work to read (1)', 'Something looks wrong (1)']);
-    assert.match(text, new RegExp(`^PR bodies to approve \\(1\\)\\n1\\. \\[decision\\] Initiative one · one\\.1[^\\n]*\\n {3}Q${pr} from [^\\n]*PR body ready`));
-    assert.match(text, /\n\nQuestions for you \(1\)\n2\. \[decision\] Initiative one · one\.1[^\n]*\n {3}Q1 from [^\n]*Per request or per operation\?/);
+    assert.match(text, new RegExp(`^PR bodies to approve \\(1\\)\\n1\\. \\[decision\\] Initiative one · one\\.1[^\\n]*\\n {3}Q${pr} from [^\\n]*\\n\\n {3}PR body ready`));
+    assert.match(text, /\n\nQuestions for you \(1\)\n2\. \[decision\] Initiative one · one\.1[^\n]*\n {3}Q1 from [^\n]*\n\n {3}Per request or per operation\?/);
     assert.match(text, /\n\nFinished work to read \(1\)\n3\. \[no-go\] Initiative two · two\.1/);
     assert.match(text, /\n\nSomething looks wrong \(1\)\n4\. \[submission-warning\] Initiative one · one\.1/);
   } finally {

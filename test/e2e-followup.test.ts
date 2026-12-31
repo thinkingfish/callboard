@@ -91,7 +91,7 @@ test('a converged task goes to an open PR that Callboard pushes and opens on the
   const [pr] = rows<{ number: number; recorded_by: string; body_question: number }>(e, 'SELECT number, recorded_by, body_question FROM prs WHERE task_id = ?', task);
   assert.deepEqual({ ...pr }, { number: 7, recorded_by: 'callboard', body_question: qn!.id });
   const answer = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'answer'")[0]!.prompt;
-  assert.match(answer, /The developer answered your PR-body question Q1 on task demo\.1\.\nQuestion: PR body for feat\/demo/);
+  assert.match(answer, /The developer answered your PR-body question Q1 on task demo\.1\.\n\nQuestion: PR body for feat\/demo/);
   assert.match(answer, /The developer approved it\. Callboard pushed feat\/demo and opened PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) with the approved title and body exactly; you do nothing for it\./);
   assert.doesNotMatch(answer, /git push|gh pr create|callboard pr --task/);
 

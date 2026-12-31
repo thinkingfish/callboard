@@ -1128,7 +1128,7 @@ function heldPane(i) {
         ? row('waits on', `${d.waits}, so it stays with ${d.agent} without a status`, 'dim')
         : row('returns', `in ${d.leftMin} min, unless ${d.agent} posts a status${d.near ? ' (soon)' : ''}`, d.near ? 'hold' : 'dim'),
       sep(),
-      h('div', { class: 'v' }, i.text),
+      itemText(i),
       sep(),
       row('act', `a → ${d.agent}'s notes and the command it would run`, 'fx'),
       row('take', `:take ${i.takeRef} → it is yours until ${d.agent} posts again`, 'dim'),
@@ -1287,6 +1287,14 @@ function leftPane({ d, why }) {
   };
 }
 
+/** An item's text: a question in a box of its own, after who asks it and before its context and what Callboard adds. */
+function itemText(i) {
+  if (!i.asks) return h('div', { class: 'v' }, i.text);
+  const context = i.question && i.question.context;
+  return [h('div', { class: 'dim' }, i.asks.from), h('div', { class: 'question' }, i.asks.question),
+    i.asks.rest.map((x, n) => (n === 0 && context ? MD.render(x) : h('div', { class: 'v' }, x)))];
+}
+
 /** An item's action, a step to a row: k beside the first, and then or or beside one that follows it or stands in for it. */
 const stepsOf = (i) => i.steps || [{ how: '', text: i.action }];
 const stepRows = (k, i) => stepsOf(i).map((x, n) => row(n ? x.how : k, x.text, 'dim'));
@@ -1307,6 +1315,7 @@ function attentionPane(i) {
   // A question with a PR body: what is asked, of which task, then the body itself, rendered.
   const docBody = () => [
     h('div', { class: 'summary', title: qn.text }, qn.text.split('\n')[0]),
+    qn.context ? MD.render(qn.context) : '',
     taskRow(i.task, i.name),
     h('div', { class: 'detail' }, `${doc.path}${doc.source ? ` · copied from ${doc.source} when it was asked` : ''}`),
     sep(),
@@ -1326,7 +1335,7 @@ function attentionPane(i) {
     tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' || i.kind === 'stopped' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
     body: () => doc ? docBody() : [
       delegateRow(i),
-      h('div', { class: 'v' }, i.text),
+      itemText(i),
       i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? `${t.briefing.nothing ? 'nothing to add: b asks the advisor' : 'b reads it, with the advisor beside it'}` : t.briefing.line}`, 'dim') : '',
       i.report ? consultRows(`report:R${i.report.id}`) : '',
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
@@ -3829,7 +3838,8 @@ function openDialog(item) {
     h('h2', null, doc ? [`Q${qn.id} · approve the PR body for `, tidHead(item.task, nameOf(item.task) || item.name || '', item.pr)]
       : delegate ? `Q${qn.id} · answer ${who}, delegate in ${item.initiative.replace(/^Delegate \S+ of /, '')}` : [`Q${qn.id} · answer ${who} on `, tidHead(item.task, nameOf(item.task) || item.name || '', item.pr)]),
     attach,
-    h('div', { class: 'v' }, qn.text),
+    h('div', { class: 'question' }, qn.text),
+    qn.context ? MD.render(qn.context) : '',
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc && qn.pr ? h('div', { class: 'detail' }, qn.pr.line) : '',
     doc ? [advisorLine, briefingTop, beside(main, [hold.el, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
@@ -6763,6 +6773,7 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
 .h { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 2px; }
 .warn { border: 1px solid var(--hold); color: var(--hold); padding: 4px 6px; margin: 6px 0; }
+.question { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--hold); background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
 .clickable, .pane.goes-in { cursor: pointer; }
 .pane.goes-in:hover { border-color: var(--dim); }
 .pane.goes-in.focus:hover { border-color: var(--focus); }
@@ -6988,7 +6999,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog says in one line where the advisor stands, shows what it says above the body when it says something, and names the briefing Approve posts on the PR; when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
-      <tr><td>!</td><td>Open the notice in the workspace bar in full, or close it (also :notice, or a click on it). It shows while the page is not connected, is older than the console, or shows a board that is old or could not be built again.</td></tr>
+      <tr><td>!</td><td>Open the notice in the workspace bar in full, or close it (also :notice, or a click on it). It shows while the page is not connected, is older than the console, or shows a board that is old or could not be built again. A reload comes back to the same view, item, and dialog, with what you typed; a page older than the console reloads by itself once nothing would be interrupted.</td></tr>
       <tr><td>T</td><td>Change the theme: today's dark, then Solarized Light, then Solarized Dark (:theme names one).</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>

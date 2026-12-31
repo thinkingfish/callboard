@@ -285,6 +285,8 @@ export interface QuestionView {
   title: string | null;
   /** The question as the asker wrote it. */
   text: string;
+  /** What it rests on, when the asker gave that apart. */
+  context: string | null;
   /** The participant that asked, when it is a session Callboard knows; its session is where the answer goes. */
   asker: string | null;
   /** Who asked, by name: the session's agent, or what an asker Callboard does not know called itself; null when nobody is recorded. */
@@ -653,9 +655,9 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     const verdict = r.role === 'reviewer' ? ` · ${r.verdict ?? 'no verdict'}` : '';
     rows.push({ label: `r${r.n}`, text: `${r.agent} · ${r.role}${verdict} · ${r.commit.slice(0, 10)}`, tone, at: seen ?? (r.written || null), body: clip(r.body) });
   }
-  for (const x of all<{ id: number; text: string; status: string; answer: string | null; answered_via: string | null; created_at: string }>(c.db,
-    'SELECT id, text, status, answer, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
-    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status, ...(x.status === 'answered' && x.answer !== null ? { answer: x.answer } : {}) });
+  for (const x of all<{ id: number; text: string; context: string | null; status: string; answer: string | null; answered_via: string | null; created_at: string }>(c.db,
+    'SELECT id, text, context, status, answer, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
+    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status, ...(x.context ? { body: clip(x.context) } : {}), ...(x.status === 'answered' && x.answer !== null ? { answer: x.answer } : {}) });
   }
   for (const r of all<ReportRow>(c.db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
@@ -873,7 +875,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   if (qn.task_id === null) {
     const agent = qn.raised_by ?? 'the delegate';
     return {
-      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, agent: qn.raised_by, outside: false, doc: null, pr: null, delegate: qn.raised_by,
+      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: null, agent: qn.raised_by, outside: false, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
@@ -881,7 +883,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   }
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
-    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null, agent: asker?.agent_name ?? qn.raised_by, outside: !asker || asker.status === 'external',
+    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: asker?.id ?? null, agent: asker?.agent_name ?? qn.raised_by, outside: !asker || asker.status === 'external',
     doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };

@@ -241,7 +241,7 @@ export function renderHandoff(h: HandoffData): string {
     `- Your working notes: callboard worknote list ${as}; add one: callboard worknote add --kind waiting|promise|check|note [--task <task>] "<text>" ${as}`,
     `- A note done: callboard worknote done F<n> ${as}`,
     `- The items you hold: callboard delegated --workspace ${h.client}`,
-    `- A question for the developer that names no task: callboard ask ${as} [--file <path>] "<question>"`,
+    `- A question for the developer that names no task: callboard ask ${as} [--file <path>] "<question>" [--context "<what it rests on>"]`,
   );
   return `${out.join('\n')}\n`;
 }

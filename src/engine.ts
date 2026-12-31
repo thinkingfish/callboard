@@ -932,13 +932,21 @@ function ingestMessageSignal(c: Ctx, name: string, d: Record<string, unknown>): 
   c.out(`message X${id} opened on ${String(d['task'])}, for the developer to deliver or decline`);
 }
 
+/** What a question rests on, as ask --context or --context-file gave it; null when it gave none. */
+function askedContext(d: Record<string, unknown>): string | null {
+  const x = d['context'];
+  if (typeof x !== 'string' || !x.trim()) return null;
+  if (Buffer.byteLength(x) > DOC_LIMIT) throw new Error(`a question's context is larger than ${DOC_LIMIT} bytes`);
+  return x.trim();
+}
+
 function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A delegate's question that names no task: its workspace instead (callboard ask --as A).
   if (d['task'] == null && typeof d['workspace'] === 'string') {
     const files = Array.isArray(d['files']) ? (d['files'] as { path?: unknown; text?: unknown }[]) : [];
     if (files.some((f) => typeof f.path !== 'string' || typeof f.text !== 'string')) throw new Error('a question\'s file needs its path and text');
     if (files.some((f) => Buffer.byteLength(f.text as string) > DOC_LIMIT)) throw new Error(`a question's file is larger than ${DOC_LIMIT} bytes`);
-    const id = askAsDelegate(c.db, d['workspace'], String(d['as'] ?? ''), String(d['text'] ?? ''), files as { path: string; text: string }[], String(d['at'] ?? now()));
+    const id = askAsDelegate(c.db, d['workspace'], String(d['as'] ?? ''), String(d['text'] ?? ''), files as { path: string; text: string }[], String(d['at'] ?? now()), askedContext(d));
     c.out(`question Q${id} opened in workspace ${d['workspace']}`);
     return;
   }
@@ -947,6 +955,7 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   refuseClosed(task, 'question');
   const text = String(d['text'] ?? '').trim();
   if (!text) throw new Error('question text is empty');
+  const context = askedContext(d);
   const by = resolveParticipant(c, task, d);
   if (by && by.task_id !== task.id) {
     throw new Error(`question for ${task.id} came from ${by.id}, which is not a participant in that task`);
@@ -970,8 +979,8 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       : [];
     const r = run(
       c.db,
-      'INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, title,
+      'INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, title, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, title, context,
     );
     for (const x of replaced) {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", x.id);
