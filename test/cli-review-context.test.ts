@@ -352,3 +352,26 @@ test('a submission of the same commit that adds only inputs, or whose note the r
   assert.equal(authorKinds(e).at(-1), 'pr-body');
   assert.equal(requests(e).filter((r) => r.status === 'pending').length, 0);
 });
+
+for (const [last, o] of [['only inputs', { inputs: ['draft.md'] }], ['a note the reviewer was sent', { note: 'In time' }]] as const) {
+  test(`a note the reviewer was not sent still reaches it when ${last} came after it, all at the same commit (I406)`, (t) => {
+    const e = setup(t);
+    const { s, fixed } = secondRevision(e);
+    s.reply('1. fixed');
+    s.submit({ note: 'In time' });
+    e.cb('tick');
+    deliver(e);
+    const asked = requests(e).length;
+    s.submit({ note: 'Too late for that request' });
+    s.submit({ ...o, inputs: [...('inputs' in o ? o.inputs : [])] });
+    e.cb('tick');
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    const r = requests(e).at(-1)!;
+    assert.equal(r.status, 'pending');
+    assert.match(r.prompt, /Author's note: Too late for that request\n/);
+    answeredOnlyByItsOwnVerdict(e, s, fixed);
+    assert.equal(requests(e).length, asked + 1, 'one more request, and no other');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}

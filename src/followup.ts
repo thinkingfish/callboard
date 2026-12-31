@@ -5,6 +5,7 @@ import { exactGit, execFileSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
 import { JOURNAL } from './core/scope.ts';
 import { forkPoint } from './privacy.ts';
+import { tryMerge } from './conflicts.ts';
 
 function git(repo: string, args: string[]): string | null {
   try {
@@ -101,28 +102,6 @@ export function rangeDiff(repo: string, base: string, old: string, commit: strin
   return `git range-diff ${from.slice(0, 12)}..${old.slice(0, 12)} ${onto.slice(0, 12)}..${commit.slice(0, 12)}`;
 }
 
-/** What a branch changes since it forked, by path: each file's added and removed lines, whatever lines they are at. Null when git cannot say. */
-function ownChange(repo: string, base: string, commit: string): Map<string, string> | null {
-  const fork = forkPoint(repo, base, commit);
-  if (!fork) return null;
-  let diff: string;
-  try {
-    diff = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-renames', '--no-ext-diff', '--no-textconv', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', fork, commit],
-      { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 });
-  } catch {
-    return null;
-  }
-  const files = new Map<string, string>();
-  for (const block of diff.split(/^diff --git /m).slice(1)) {
-    const [head, ...rest] = block.split('\n');
-    // "a/<path> b/<path>", the same path twice.
-    const path = head!.startsWith('"') ? head! : head!.slice(2, 2 + (head!.length - 5) / 2);
-    const binary = rest.some((l) => l.startsWith('Binary files '));
-    files.set(path, rest.filter((l) => !l.startsWith('@@ ') && (binary || !l.startsWith('index '))).join('\n'));
-  }
-  return files;
-}
-
 /** Each comparison made, since two commits never compare differently: the board asks at every build. */
 const compared = new Map<string, string[]>();
 
@@ -130,15 +109,22 @@ const compared = new Map<string, string[]>();
  * The files, journal entries aside, in which what a branch changes differs
  * between two of its commits: none when only its journal or its base moved,
  * as after a merge of the base or a clean rebase. Each is measured from what
- * the task built on at that commit (measuredFrom). Null when git cannot say.
+ * the task built on at that commit (measuredFrom). The older change is put on
+ * what the newer one stands on, as a rebase would, and the two results are
+ * compared, so a change made in another place is another change. A file that
+ * conflicts there was settled by hand, and differs. Null when git cannot say.
  */
 export function changedSince(repo: string, old: { base: string; commit: string }, now: { base: string; commit: string }): string[] | null {
   const key = JSON.stringify([repo, old, now]);
   const known = compared.get(key);
   if (known) return known;
-  const [was, is] = [ownChange(repo, old.base, old.commit), ownChange(repo, now.base, now.commit)];
-  if (!was || !is) return null;
-  const files = [...new Set([...was.keys(), ...is.keys()])].filter((f) => !f.startsWith(`${JOURNAL}/`) && was.get(f) !== is.get(f)).sort();
+  const [from, onto] = [forkPoint(repo, old.base, old.commit), forkPoint(repo, now.base, now.commit)];
+  if (!from || !onto) return null;
+  const moved = from === onto ? null : tryMerge(repo, onto, old.commit, from);
+  if (moved?.kind === 'unknown') return null;
+  const files = git(repo, ['diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', moved?.tree ?? old.commit, now.commit, '--', '.', `:(exclude)${JOURNAL}`])
+    ?.split('\0').filter(Boolean);
+  if (!files) return null;
   if (compared.size > 500) compared.clear();
   compared.set(key, files);
   return files;

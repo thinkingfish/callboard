@@ -54,8 +54,10 @@ now holds this for a newer one answered with a comment. A text the author
 wrote but never asked with is unknown to Callboard: the prompt to renew the
 older one is where it comes in.
 
-**What counts as a change.** Callboard compares what the branch itself changes
-at the two commits, not the two trees. A merge of main or a clean rebase then
+**What counts as a change.** Callboard puts the older change on what the newer
+commit stands on, as a rebase would, and compares the files. Comparing the added
+and removed lines alone, as the first version did, took the same edit in another
+function for no change. A merge of main or a clean rebase then
 costs no prompt. Such a text can still name an old commit or check result, so
 the developer is told its age.
 
@@ -104,7 +106,18 @@ author when the change differs.
 
 ## Outcome
 
-Open: the change is under review.
+All nine ideas are done, and the branch `stale-texts` merges them. An outdated
+PR text goes to its author first. A reviewer hears of a late note or a rebase
+before its verdict stands. A session can take back a question that no longer
+matters.
+
+The type check and the unit, CLI, and end-to-end tests that the changes affect
+passed on each submitted commit, as `callboard check --quick` picked them. The
+full check is CI's.
+
+Known limits: a plan draft that Claude Code writes through a shell command is
+not named, and git older than 2.40 cannot compare a change across two bases, so
+the author is then always asked.
 
 ## Appendix: Skills Invoked
 

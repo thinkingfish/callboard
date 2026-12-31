@@ -1143,8 +1143,9 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
       c.out(`question Q${qn.id} waits on ${task.id}`);
     } else if (state === 'open' && converged && qn.commit_sha && qn.commit_sha !== converged.commit) {
       // Callboard accepted a commit itself, with no review for the question to wait for: a stacked task's clean rebase, or an editor's notes taken.
+      // One that waits keeps the commit you were last shown it for: back for another, it is news.
       const renew = textToRenew(c, task, { ...qn, status: 'waiting' }, converged);
-      run(c.db, "UPDATE questions SET status = ?, text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ? AND status = 'open'", renew ? 'waiting' : 'open', converged.commit, qn.id);
+      run(c.db, "UPDATE questions SET status = ?, text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ? AND status = 'open'", renew ? 'waiting' : 'open', renew ? qn.commit_sha : converged.commit, qn.id);
       if (renew) logEvent(c.db, 'question-waiting', `Q${qn.id} waits: its text was written for commit ${renew.written.slice(0, 10)}, ${ageWords(renew)}; its author is asked to bring it up to date`, { task: task.id });
     }
   }

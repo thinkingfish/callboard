@@ -2904,9 +2904,10 @@ this order:
 the commit its text was written for (`questions.text_commit`: the one
 converged, or under review, when it was asked). When a later commit
 converges, `textToRenew` in `src/engine.ts` compares what the branch
-changes at the two (`changedSince` in `src/followup.ts`: each file's added
-and removed lines since the fork point, so a merge of the base or a clean
-rebase counts as no change). If anything but the journal differs, the
+changes at the two (`changedSince` in `src/followup.ts`: the older change
+put on what the newer commit stands on, as a rebase would, against that
+commit's files, so a merge of the base or a clean rebase counts as no
+change). If anything but the journal differs, the
 question keeps waiting, and its author gets the `pr-body` prompt with what
 differs and Callboard's copy of the text. They ask again, with the same
 text if it still holds, and that question replaces the old one. There is

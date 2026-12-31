@@ -9,7 +9,7 @@ import { all, one, type PrRow, type TaskRow } from './store.ts';
 import { moveOf, sameLine } from './stackwork.ts';
 import { fileNames } from './core/conflicts.ts';
 
-export type MergeTry = { kind: 'clean'; tree: string } | { kind: 'conflict'; files: string[] } | { kind: 'unknown' };
+export type MergeTry = { kind: 'clean'; tree: string } | { kind: 'conflict'; files: string[]; /** What git could make of it, with the conflicts marked in those files. */ tree: string } | { kind: 'unknown' };
 
 /**
  * What merging two commits would do. from: the commit to take as their merge
@@ -23,8 +23,9 @@ export function tryMerge(repo: string, ours: string, theirs: string, from?: stri
     // Status 1 is a conflict: the tree git could make, then each file that conflicts. Any other is a failure to try, as of a git older than 2.38.
     const { status, stdout } = e as { status?: number | null; stdout?: string };
     if (status !== 1) return { kind: 'unknown' };
-    const files = (stdout ?? '').split('\0').slice(1).filter(Boolean);
-    return files.length ? { kind: 'conflict', files } : { kind: 'unknown' };
+    const [tree, ...rest] = (stdout ?? '').split('\0');
+    const files = rest.filter(Boolean);
+    return tree && files.length ? { kind: 'conflict', files, tree: tree.trim() } : { kind: 'unknown' };
   }
 }
 

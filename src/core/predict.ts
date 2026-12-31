@@ -284,8 +284,8 @@ export function planVerdicts(rounds: readonly SeenRound[], submissions: readonly
  * The submissions whose note the reviewer had not been sent when it
  * converged on their commit: each one's ID, with the index of that round. The
  * author submitted them at the commit already under review, after the request
- * for it went out. They count as submitted after the round, so the reviewer
- * gets them with one more request. Findings need nothing: the next request
+ * for it went out. They count as submitted after the round, with any made
+ * after them, so the reviewer gets them with one more request. Findings need nothing: the next request
  * covers them. told: whether a request sent before then (ISO; left out, any)
  * carried the note, or there is none. A round that needs a catch-up needs
  * nothing either: that request covers them.
@@ -300,10 +300,10 @@ export function lateNotes(rounds: readonly SeenRound[], submissions: readonly Su
     if (r.verdict !== 'converged' || (r.tip !== undefined && r.tip !== r.commit)) return;
     // Callboard sent no request of this commit (delivery is off, say): it cannot tell what the reviewer was shown.
     if (!sent.some((x) => x.commit === r.commit && (r.seenAt === undefined || x.at < r.seenAt))) return;
-    for (const s of since.reverse()) {
-      if (s.commit !== r.commit || s.carry || told(s, r.seenAt)) break;
-      out.set(s.id, i);
-    }
+    // The latest submissions at that commit, from the first whose note the reviewer was not sent: what came after it goes with it, since the latest says what is asked.
+    const last = since.slice(since.findLastIndex((s) => s.commit !== r.commit || !!s.carry) + 1);
+    const first = last.findIndex((s) => !told(s, r.seenAt));
+    if (first >= 0) for (const s of last.slice(first)) out.set(s.id, i);
   });
   return out;
 }
