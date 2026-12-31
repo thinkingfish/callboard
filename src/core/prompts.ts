@@ -928,6 +928,11 @@ const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --
 export const resetText = (base: string, from: string | null) =>
   from ? `git reset --soft ${from}` : `git fetch origin ${base}, then git reset --soft $(git merge-base origin/${base} HEAD)`;
 
+/** What an author does when origin's base is not known here, so nothing says which commits a push would publish: it may not be there to fetch. */
+export const noBaseText = (taskId: string, base: string) =>
+  `If origin/${base} cannot be fetched, or a name is in a commit that is not this task's own, do not rewrite it: ` +
+  `ask the developer with callboard ask --task ${taskId} "<what failed, or which commit>", then stop and wait.`;
+
 /** What an author does about a private name in a commit below the task's own. */
 export const notOwnText = (taskId: string, upTo: string) =>
   `The commits up to ${upTo.slice(0, 12)} are not this task's own, though a push publishes them too: do not rewrite them. ` +
@@ -969,7 +974,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
       `\nNext:\n` +
       `1. Remove it from those commits, not only from the latest files: a push publishes every commit. Rewrite those commits and reword those messages ` +
       `(git commit --amend for the latest commit; for older ones, ${resetText(t.base, a.fork ?? null)} (${a.notOwn ? "where this task's own commits start" : `where the branch left what origin has of ${t.base}`}) and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
-      `since an interactive editor will not work here).${a.notOwn ? ` ${notOwnText(t.taskId, a.notOwn)}` : ''}\n` +
+      `since an interactive editor will not work here).${a.notOwn ? ` ${notOwnText(t.taskId, a.notOwn)}` : a.fork ? '' : ` ${noBaseText(t.taskId, t.base)}`}\n` +
       `2. Run ${PRIVATE_CHECK(t)} until it finds nothing.\n` +
       `3. Submit the result for review: callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Then stop. When that review converges, Callboard tells you the next step.\n` +

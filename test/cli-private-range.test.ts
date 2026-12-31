@@ -300,3 +300,20 @@ test("the last check before a push asks git whether GitHub's base holds what it 
     assert.equal(checkCommit(db, task, commit)!.hits_json, '[]', 'the check itself still goes by the copy here');
   });
 });
+
+test('where neither this repository nor GitHub has the base, the author is told what to do when it cannot be fetched', (t) => {
+  const s = named(t);
+  onMain(s.e, 'plan.md', 'for Umbrella\n');
+  const a = s.start(1);
+  s.e.git('update-ref', '-d', 'refs/remotes/origin/main');
+  s.e.git('--git-dir', s.gh.remote, 'update-ref', '-d', 'refs/heads/main');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null);
+  const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(own.status, 1, own.out);
+  for (const text of [promptsOf(s.e, 'demo.1', 'private')[0]!.prompt, own.out]) {
+    assert.match(text, /git fetch origin main, then git reset --soft/);
+    assert.match(text, /If origin\/main cannot be fetched, or a name is in a commit that is not this task's own, do not rewrite it: ask the developer with callboard ask --task demo\.1 /);
+  }
+});

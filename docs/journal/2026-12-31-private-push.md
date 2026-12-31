@@ -50,7 +50,8 @@ are made again. A dismissal is kept unless the new check finds more.
 
 **The author is told a reset that works.** The prompt named the local fork
 point, and resetting there leaves the name in. It now names where the branch
-left origin's base. With no `origin/<base>` it says to fetch first. On a stack,
+left origin's base. With no `origin/<base>` it says to fetch first, and to
+ask the developer if that fails. On a stack,
 or where GitHub has no such base, it names where the task's own commits start,
 and says to ask the developer about a name below them.
 
@@ -70,7 +71,7 @@ nothing: it asks GitHub to test commits it has.
 
 ## Results
 
-- `test/cli-private-range.test.ts`: sixteen cases. All but two failed before
+- `test/cli-private-range.test.ts`: seventeen cases. All but two failed before
   the fix they are for. The one where `merge-base` fails holds what was so
   already, and the one for the last confirmation before a push was tried with
   that line taken out.
@@ -94,8 +95,9 @@ nothing: it asks GitHub to test commits it has.
   author below is removing the name.
 - A name in a commit's author or committer is not looked for. That was so
   before, and is proposed as an idea.
-- A commit whose changes or messages come to more than 64 MB cannot be read, so
-  its push waits until the developer steps in.
+- Git's answer to one question is read up to 64 MB. Where the text of one
+  commit's changes, or of all the messages together, is longer, the push waits
+  until the developer steps in.
 
 ## Appendix: Skills Invoked
 

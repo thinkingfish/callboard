@@ -11,7 +11,7 @@ import { nowMs } from './clock.ts';
 import { githubRead, letPending } from './github.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
-import { notOwnText, resetText } from './core/prompts.ts';
+import { noBaseText, notOwnText, resetText } from './core/prompts.ts';
 import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
@@ -392,7 +392,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
       `${where}, so it must not be pushed. A push publishes every commit, so remove the name from the commits themselves, not only from the latest files: ` +
       `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, ${resetText(t.base, from && from.slice(0, 12))} and commit again, ` +
       `or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, since an interactive editor will not work here). ` +
-      (notOwn ? `${notOwnText(t.id, notOwn)} ` : '') +
+      (notOwn ? `${notOwnText(t.id, notOwn)} ` : from ? '' : `${noBaseText(t.id, t.base)} `) +
       `Then run this check again.`,
   };
 }
