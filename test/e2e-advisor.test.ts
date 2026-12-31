@@ -131,7 +131,7 @@ test("the author writes the PR's text while the advisor reads; the same session 
   await e.tickUntil('the question before the developer', () => textAsked(e, task) !== undefined);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-points' AND to_participant = ?", `${task}.author`).length, 1);
   assert.match(line(), /The author answered its 2 points first: 0 fixed, 2 kept, 0 open\./);
-  assert.match(line(), new RegExp(`${qid} .*It found 1 thing in the PR's text to look at: callboard briefing show demo\\.1\\.`));
+  assert.doesNotMatch(line(), /It found 1 thing in the PR's text to look at/, 'the author answered that one too');
 
   // The briefing is the developer's: show records the first read, and no session may read it.
   const agent = { CALLBOARD_PARTICIPANT: `${task}.author`, CALLBOARD_TASK: task, CALLBOARD_LAUNCH: '1' };
@@ -141,8 +141,11 @@ test("the author writes the PR's text while the advisor reads; the same session 
     'It asked the author 1 question\\.\n' +
     'For the docs: when the task closes, the advisor\'s note is proposed to you as an idea labeled docs: "Explain retry budgets to operators"\\.\n' +
     'To ask about it: callboard advisor consult briefing:demo\\.1 "<question>"\n\n' +
-    '## Where I disagree\n- Three tries is too few for demo\\.1: a cold start fails twice\\. `draft\\.md:1`\n\n' +
-    `What it found in the PR's text for ${qid} \\(K1\\):\n\n- \\[left out\\] The limit changed from five to three\\.`));
+    'Nothing the advisor said is still open: 2 settled\\.\n\n' +
+    'The author settled every point of the briefing: they are below\\.\n\n' +
+    '2 settled \\(0 fixed, 2 kept\\), 0 open:\n\n' +
+    '- B1\\.1 Three tries is too few for demo\\.1: a cold start fails twice\\. `draft\\.md:1`\n  kept: [^\n]+\n' +
+    '- K1\\.1 \\[left out\\] The limit changed from five to three\\.[^\n]*\n  kept: '));
   assert.ok(briefing(e, task)!.read_at, 'the read is recorded');
   e.cb('briefing', 'show', task);
   assert.equal(rows<{ reads: number }>(e, 'SELECT reads FROM briefings WHERE task_id = ?', task)[0]!.reads, 2, 'each read counts');
