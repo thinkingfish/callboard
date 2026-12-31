@@ -250,7 +250,8 @@ Sessions
                                         The template sets the task's shape: --template solo plans one worker.
                                         Once a session has started, the task keeps its shape
   plan show <task>
-  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
+  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R;
+                                        refused while the task has no roles planned (callboard plan <task>).
                                         A launch waits while memory is short, and waits its turn at the session
                                         limit you set (resources.max-sessions); callboard resources shows both.
                                         It starts by itself once there is room; --force starts it at once
@@ -3965,6 +3966,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
       const row = q.task(db, task)!;
       const held = isTaskHeld(row);
+      if (!row.closed_at && !q.participantsOf(db, task).length) die(`${task} has no roles planned, so nothing was started. First run: callboard plan ${task}`);
       // The queue as it stood: a task started for the first time leaves it.
       const iq = queueOf(c, row.initiative_id);
       const next = iq.members.some((m) => m.id === task && !m.started) ? nextInQueue(db, iq) : null;

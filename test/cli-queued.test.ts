@@ -117,3 +117,17 @@ test('a queued task whose launch waits for memory has started: [waiting: memory]
   check('demo.1 closed');
   assert.equal(e.sessions().length, 0, 'still waiting for memory');
 });
+
+test('start on a task with no roles planned refuses, naming the command to run first, for the developer and a delegate alike; a closed one says it is closed (I475)', (t) => {
+  const e = setup(t);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--initiative', 'demo');
+  for (const more of [[], ['--role', 'author'], ['--as', 'claude-lead']]) {
+    const r = e.cbRaw({}, 'start', task, ...more);
+    assert.equal(r.status, 2, `start ${more.join(' ')}: ${r.out}`);
+    assert.match(r.out, /demo\.1 has no roles planned, so nothing was started\. First run: callboard plan demo\.1\n/);
+  }
+  assert.equal(rows(e, 'SELECT 1 FROM participants').length, 0, 'it plans nothing by itself');
+  e.cb('close', task, '--abandon', '--reason', 'x');
+  assert.match(e.cbRaw({}, 'start', task).out, /refused: task demo\.1 is closed/);
+});
