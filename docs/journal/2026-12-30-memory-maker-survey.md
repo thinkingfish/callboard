@@ -70,6 +70,10 @@ and no attention item covers proposals.
   tells the first two from a session at work: only a hook since the batch was
   typed shows a turn. The earlier test missed the first case because it wrote
   the batch's row by hand, without the record a real send leaves.
+- **Say when the next try comes** (found in review, round 6). For ten minutes
+  after a launch that did not start, `advisor status` dropped the cause and
+  promised a start on the next pass. Status and attention now share one
+  reason (`notRunning`), with the time until the next try.
 
 Rejected: pasting over the survey. agy's release notes say a paste closes it
 and lands in the input box, but Callboard could not first see whether a
@@ -89,7 +93,8 @@ change (`8177199`) and pass after it:
   arrived also fails on `62b3c1a`, which said that the turn settled nothing.
   The lost batch, the launch that does not start, and the session that cannot
   be replaced fail on `25146a3`: no attention item. The lost batch goes
-  through the real `sendHandoff`.
+  through the real `sendHandoff`. The wait between two tries fails on
+  `173883a`.
 - `test/e2e-agy.test.ts`: a fake agy that shows the survey in a real lane.
 
 Not verified: that `0` closes the survey in a real agy, and that the setting
@@ -102,4 +107,4 @@ fails, the attention item says so after two hours.
 - `superpowers:systematic-debugging`: the cause, before any fix.
 - `engineering-journal`: this entry.
 - `superpowers:receiving-code-review`, `review-exchange`: the answers to
-  round 1 and to the advisor.
+  rounds 1, 3, and 6 and to the advisor.

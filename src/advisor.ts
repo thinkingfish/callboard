@@ -1963,6 +1963,9 @@ export function ingestDecline(c: Ctx, d: Record<string, unknown>, spool?: string
 const runs = (p: ParticipantRow, launch: LaunchRow | undefined): launch is LaunchRow =>
   !!launch && LIVE.includes(launch.status) && !['offline', 'failed', 'ended'].includes(p.status);
 
+/** How long until a memory-maker that did not start is tried again: 0 or less for the next pass. */
+const retryIn = (launch: LaunchRow | undefined): number => (notStarted(launch) ? Date.parse(launch!.requested_at) + GIVE_UP_AFTER_MS - nowMs() : 0);
+
 /** The memory-maker's handoff kind: a batch of proposals. */
 const MEMORY_KIND = 'memory-proposals';
 
@@ -2013,7 +2016,7 @@ function driveMemory(c: Ctx, client: string): void {
   }
   if (!live) {
     // One that did not start is tried again after a while, not on every pass.
-    if (notStarted(latest) && nowMs() - Date.parse(latest!.requested_at) < GIVE_UP_AFTER_MS) return;
+    if (retryIn(latest) > 0) return;
     if (p && waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
     try {
       p = ensureMemoryMaker(db, client);
@@ -2459,9 +2462,19 @@ function stalled(c: Ctx, p: ParticipantRow, launch: LaunchRow): { why: string; a
   }
   const before = one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? AND id < ? ORDER BY id DESC LIMIT 1', p.id, launch.id);
   if (before?.status !== 'failed') return null;
-  const cause = (before.cause ?? 'unknown cause').replace(NOT_STARTED, '');
-  return { why: `the memory-maker's session does not start (L${before.id}: ${cause}), and Callboard is trying again with L${launch.id}`, action: look };
+  return { why: `the memory-maker's session does not start (${failure(before)}), and Callboard is trying again with L${launch.id}`, action: look };
 }
+
+/** Why no memory-maker session runs, for attention and status, and when the next try to start one comes; null when nothing went wrong. */
+function notRunning(db: DB, client: string, launch: LaunchRow | undefined): string | null {
+  const problem = getSetting(db, `memory_maker_problem:${client}`, '');
+  if (problem || launch?.status !== 'failed') return problem || null;
+  const wait = retryIn(launch);
+  return `the memory-maker's session did not start (${failure(launch)}); Callboard tries again ${wait > 0 ? `in about ${Math.ceil(wait / 60_000)}m` : 'on its next pass'}`;
+}
+
+/** A failed launch and its cause, in words. */
+const failure = (l: LaunchRow) => `L${l.id}: ${(l.cause ?? 'unknown cause').replace(NOT_STARTED, '')}`;
 
 /** How long proposals may wait beside a memory-maker that is not at work on them before the developer is told. */
 const PROPOSALS_FLAG_MS = 2 * 60 * 60_000;
@@ -2517,7 +2530,7 @@ export function proposalsHeld(c: Ctx, client?: string): { client: string; partic
       }
     } else {
       if (p && waitOf(db, p.id)) continue;
-      why = getSetting(db, `memory_maker_problem:${w.client}`, '') || (launch?.status === 'failed' ? `the memory-maker's session did not start (${(launch.cause ?? 'unknown cause').replace(NOT_STARTED, '')})` : 'the memory-maker is not running');
+      why = notRunning(db, w.client, launch) ?? 'the memory-maker is not running';
     }
     out.push({ client: w.client, participant: p?.id ?? null, at: w.at, text: `${plural(w.n, 'proposal')} for the advisor's memory ${w.n === 1 ? 'waits' : 'wait'}, the oldest for ${ago(w.at).replace(/ ago$/, '')}: ${why}`, action });
   }
@@ -2544,8 +2557,7 @@ function memoryMakerLines(c: Ctx, client: string): string[] {
   } else if (p && waitOf(db, p.id)) {
     out.push(`  memory-maker ${p.agent_name}: its launch waits for memory (${waitOf(db, p.id)!.reason})`);
   } else {
-    const problem = getSetting(db, `memory_maker_problem:${client}`, '');
-    out.push(`  memory-maker: ${waiting.length ? (problem || 'starts on the next pass') : 'not running; it starts when an advisor proposes a change to the memory'}`);
+    out.push(`  memory-maker: ${waiting.length ? (notRunning(db, client, launch) ?? 'starts on the next pass') : 'not running; it starts when an advisor proposes a change to the memory'}`);
   }
   if (waiting.length) {
     out.push(`  proposals waiting (${waiting.length}):`);
