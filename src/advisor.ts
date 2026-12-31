@@ -3611,13 +3611,15 @@ export function approvalUnderWay(db: DB, questionId: number): boolean {
  */
 export function heldApproval(db: DB, questionId: number): { text: string; command: string } | null {
   const k = one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status = 'clean' ORDER BY id DESC LIMIT 1", questionId);
-  const text = k && one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', questionId, k.version);
-  if (!k || !text) return null;
+  const command = k && withoutCheck(db, k);
+  return command ? { text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.', command } : null;
+}
+
+/** The command that approves the edited text a check is of, as the developer did, without the check; null when the text is gone. */
+function withoutCheck(db: DB, k: CheckRow): string | null {
+  const text = one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
   const ready = k.pr_ready === null ? '' : k.pr_ready ? ' --ready' : ' --draft';
-  return {
-    text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.',
-    command: `callboard answer Q${questionId} --approve${ready} --body ${shellWord(text.path)} --anyway`,
-  };
+  return text ? `callboard answer Q${k.question_id} --approve${ready} --body ${shellWord(text.path)} --anyway` : null;
 }
 
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
@@ -3689,28 +3691,34 @@ export function checkText(db: DB, questionId: number): string {
 /**
  * The workspace's one item while no session of its advisor can work: at a
  * usage limit, or when they do not start and Callboard no longer tries. Why,
- * what waits, until when, and what to run. Null otherwise, and while nothing waits.
+ * what waits, until when, and what to run. No PR waits for it but one whose
+ * edited text the developer approved: the item says so, with the way to send
+ * that approval without its check. Null otherwise, and while nothing waits.
  */
 export function advisorStopped(db: DB, client: string): { text: string; action: string; at: string } | null {
   const down = advisorDown(db, client);
   if (!down || (down.kind === 'start' && down.until !== null)) return null;
   const n = all(db, "SELECT 1 FROM advisor_proposals WHERE client = ? AND status = 'waiting'", client).length;
-  const waits = [...[...waitingUnits(db, client), ...(down.kind === 'limit' ? untoldUnits(db, client) : [])].map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
+  const units = [...waitingUnits(db, client), ...(down.kind === 'limit' ? untoldUnits(db, client) : [])];
+  const waits = [...units.map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
   if (!waits.length) return null;
   const list = waits.length > 1 ? `${waits.slice(0, -1).join(', ')} and ${waits.at(-1)}` : waits[0]!;
   const wait = waits.length === 1 && n < 2 ? 'waits' : 'wait';
-  const none = 'No PR waits for the advisor.';
+  const edits = units.flatMap((u) => (u.kind === 'check' && u.k.purpose === 'edit' ? [u.k] : []));
+  const none = !edits.length ? 'No PR waits for the advisor.'
+    : `Your ${edits.length > 1 ? 'approvals' : 'approval'} of ${edits.map((k) => `Q${k.question_id}`).join(', ')} ${edits.length > 1 ? 'wait for those checks' : 'waits for that check'}; no other PR waits for the advisor.`;
+  const anyway = edits.map((k) => `; to send your approval of Q${k.question_id} without the check: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file> --anyway`}`).join('');
   const restart = `callboard advisor restart --workspace ${client}`;
   if (down.kind === 'limit') {
     const limit = `The advisor of ${client} is at a usage limit: "${down.why}".`;
     const other = `to go on before that, on another harness: callboard pref set --workspace ${client} advisor.harness <harness>, then: ${restart}`;
     return down.until
-      ? { text: `${limit} It resets at ${localTime(down.until)}. Until then ${list} ${wait}. ${none}`, action: `nothing: Callboard goes on by itself at the reset; ${other}`, at: down.at }
-      : { text: `${limit} It names no reset time, so ${list} ${wait} until you have it try again. ${none}`, action: `once the limit has reset: ${restart}; ${other}`, at: down.at };
+      ? { text: `${limit} It resets at ${localTime(down.until)}. Until then ${list} ${wait}. ${none}`, action: `nothing: Callboard goes on by itself at the reset; ${other}${anyway}`, at: down.at }
+      : { text: `${limit} It names no reset time, so ${list} ${wait} until you have it try again. ${none}`, action: `once the limit has reset: ${restart}; ${other}${anyway}`, at: down.at };
   }
   return {
     text: `The advisor of ${client} does not start, ${down.n} times in a row (the last, ${down.why}), so ${list} ${wait}. ${none}`,
-    action: `once what stops it is mended: ${restart}`,
+    action: `once what stops it is mended: ${restart}${anyway}`,
     at: down.at,
   };
 }
@@ -3746,8 +3754,9 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, participant: x.advisor, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
   }
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' AND purpose = 'edit' ORDER BY id")) {
-    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || waitsWith(k.client, !!k.advisor, `K${k.id}`)) continue;
-    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
+    // While Callboard still tries to start a session the workspace has no item: an approval that waits then has its own.
+    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || (waitsWith(k.client, !!k.advisor, `K${k.id}`) && advisorStopped(db, k.client))) continue;
+    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file> --anyway`}` });
   }
   return out;
 }
