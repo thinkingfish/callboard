@@ -17,7 +17,7 @@ import { answerWords, type Carried, countsFixed, listItems, parseSettle, without
 import { firstClaim, pointsPrompt, sectionText } from './core/advisor.ts';
 import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
-import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, heldUnstarted, latestBriefing } from './advisor.ts';
+import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes } from './advisor.ts';
 import { commentText, publicText, saysNothing } from './briefingpost.ts';
 import { isAncestor } from './followup.ts';
 import { changedBetween, commitAt } from './scope.ts';
@@ -193,7 +193,7 @@ function firstRead(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const client = q.initiative(db, task.initiative_id)!.client;
   const b = latestBriefing(db, task.id);
   const alone = b?.status === 'skipped';
-  const coming = !!b && ['queued', 'briefing'].includes(b.status) && !heldUnstarted(b);
+  const coming = !!b && adviceComes(db, b);
   let look = lookFor(db, client, qn, 0);
   if (!look && advisorOn(db, task) && (coming || b?.status === 'written' || (alone && givesFigure(textOf(db, qn.id) ?? '')))) look = requestLook(db, client, qn, 0);
   // A look follows the briefing: with none to come, it is not taken.
@@ -202,7 +202,7 @@ function firstRead(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
     look = undefined;
   }
   const from = qn.advice === 'advisor' && qn.advice_from ? qn.advice_from : now();
-  const ended = !coming && look?.status !== 'waiting';
+  const ended = !coming && !lookComes(db, look);
   if (!ended && nowMs() - Date.parse(from) < READ_WAIT_MS) {
     if (qn.advice !== 'advisor' || !qn.advice_from) set(db, qn, { advice: 'advisor', advice_from: from });
     return false;
@@ -261,7 +261,7 @@ function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const look = lookFor(db, client, qn, 1) ?? (advisorOn(db, task) ? requestLook(db, client, qn, 1) : undefined);
   if (look?.status !== 'waiting') return end(db, qn, look && look.status !== 'failed' ? 'checked' : 'unchecked');
   const from = qn.advice === 'check' && qn.advice_from ? qn.advice_from : now();
-  if (nowMs() - Date.parse(from) >= READ_WAIT_MS) return end(db, qn, 'unchecked');
+  if (!lookComes(db, look) || nowMs() - Date.parse(from) >= READ_WAIT_MS) return end(db, qn, 'unchecked');
   if (qn.advice !== 'check' || !qn.advice_from) set(db, qn, { advice: 'check', advice_from: from });
   return false;
 }

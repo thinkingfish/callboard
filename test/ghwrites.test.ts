@@ -3,7 +3,8 @@
 // one of them, since that is the developer's to see to.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { retryPauseMs, unreachable } from '../src/core/ghwrites.ts';
+import { unreachable } from '../src/core/ghwrites.ts';
+import { pauseMs } from '../src/core/again.ts';
 
 test('an error that says GitHub was not reached is told from a refusal', () => {
   for (const line of [
@@ -33,6 +34,62 @@ test('an error that says GitHub was not reached is told from a refusal', () => {
   ]) assert.equal(unreachable(line), null, line);
 });
 
-test('the pauses double from a minute to half an hour', () => {
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 40].map((n) => retryPauseMs(n) / 60_000), [1, 2, 4, 8, 16, 30, 30, 30]);
+test('a connection that broke off counts as not reached, though GitHub may have done the write', () => {
+  for (const line of [
+    // gh, whose HTTP client is Go's
+    'Get "https://api.github.com/repos/acme/demo/git/ref/heads/main": unexpected EOF',
+    'Post "https://api.github.com/graphql": EOF',
+    'unexpected EOF',
+    'Post "https://api.github.com/graphql": write tcp 10.0.0.2:5000->140.82.112.6:443: write: broken pipe',
+    'Post "https://api.github.com/graphql": http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=""',
+    'Post "https://api.github.com/graphql": http2: client connection lost',
+    'Post "https://api.github.com/graphql": http2: timeout awaiting response headers',
+    'Get "https://api.github.com/user": net/http: timeout awaiting response headers',
+    'Get "https://api.github.com/user": http: server closed idle connection',
+    'Get "https://api.github.com/user": net/http: HTTP/1.x transport connection broken: malformed HTTP response',
+    'Get "https://api.github.com/user": read tcp 10.0.0.2:5000->140.82.112.6:443: use of closed network connection',
+    'Post "https://api.github.com/graphql": stream error: stream ID 1; INTERNAL_ERROR; received from peer',
+    // git over HTTPS, whose client is curl
+    "fatal: unable to access 'https://github.com/acme/demo.git/': Error in the HTTP2 framing layer",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': Stream error in the HTTP/2 framing layer",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': Empty reply from server",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': Send failure: Broken pipe",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': Failure when receiving data from the peer",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': transfer closed with outstanding read data remaining",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': Resolving timed out after 10000 milliseconds",
+    "fatal: unable to access 'https://github.com/acme/demo.git/': GnuTLS recv error (-110): The TLS connection was non-properly terminated.",
+    'error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)',
+    'error: RPC failed; curl 18 transfer closed with 12 bytes remaining to read',
+    // ssh
+    'Connection closed by 140.82.112.4 port 22',
+    'Connection to github.com closed by remote host.',
+    'kex_exchange_identification: Connection closed by remote host',
+    'client_loop: send disconnect: Broken pipe',
+    'Timeout, server github.com not responding.',
+    'fatal: the remote end hung up unexpectedly',
+  ]) {
+    assert.equal(unreachable(`warning: one\n${line}\nfatal: Could not read from remote repository.`), line);
+    assert.equal(unreachable(line), line, 'as it is kept');
+  }
+});
+
+test('what git prints after GitHub refused a push is no broken connection', () => {
+  for (const error of [
+    'error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly',
+    'error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413\nfatal: the remote end hung up unexpectedly',
+    'git@github.com: Permission denied (publickey).\nfatal: the remote end hung up unexpectedly',
+    'ERROR: Repository not found.\nfatal: the remote end hung up unexpectedly',
+    'remote: error: File big.bin is 120 MB; the upload stopped at unexpected EOF\n! [remote rejected] abc -> feat/demo (pre-receive hook declined)',
+    "fatal: unable to access 'https://github.com/acme/demo.git/': The requested URL returned error: 403",
+    'fatal: the remote end hung up upon initial contact',
+  ]) {
+    assert.equal(unreachable(error), null, error);
+    assert.equal(unreachable(error.replaceAll('\n', ' ')), null, 'on one line, as a push keeps it');
+  }
+});
+
+test('while GitHub cannot be reached the pauses double from a minute to half an hour, with no end; after any other failure there are three', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 40].map((n) => pauseMs('unreachable', n)! / 60_000), [1, 2, 4, 8, 16, 30, 30, 30]);
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => pauseMs('other', n)), [300_000, 1_800_000, 7_200_000, null, null]);
 });

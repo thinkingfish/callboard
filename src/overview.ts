@@ -19,7 +19,8 @@ import { lastConverged, measuredFrom } from './stackwork.ts';
 import { taskName } from './core/names.ts';
 import { ago } from './view.ts';
 import type { Ctx } from './engine.ts';
-import { advisorOn, advisorWorkspace, cancelOwn, heldUnstarted, isMemoryMaker, latestBriefing } from './advisor.ts';
+import { clearDown } from './advisordown.ts';
+import { advisorOn, advisorWorkspace, cancelOwn, isMemoryMaker, latestBriefing } from './advisor.ts';
 import {
   type Change, type IndexMember, type StackMember, WHY_LIMIT,
   below, membership, namesHeld, orderTree, overviewChanges, overviewPage, overviewProblems, parseOverview, placeLine, stackIndex, stackPoints,
@@ -239,7 +240,7 @@ function decide(db: DB, o: OverviewRow, members: readonly MemberRow[], there: (p
     if (!t || t.closed_at) continue;
     const b = latestBriefing(db, t.id);
     if (!b || b.id <= (m.briefing_id ?? 0)) continue;
-    if (b.status === 'briefing' || (b.status === 'queued' && !heldUnstarted(b))) coming = true;
+    if (b.status === 'briefing' || b.status === 'queued') coming = true;
     if (b.status !== 'written') continue;
     const here = !!b.advisor && there(b.advisor, t.id);
     if (here && pointsClosed(db, t.id)) {
@@ -690,6 +691,8 @@ export function askStack(db: DB, taskId: string): string {
   const o = overviewOf(db, taskId);
   if (!o) throw new Error(q.task(db, taskId) ? `${taskId} is in no stack, so it has no overview` : `no task ${taskId}`);
   if (!advised(db, rowsOf(db, o.id)).length) throw new Error(`the advisor is off for this work: callboard pref set --initiative ${q.task(db, taskId)!.initiative_id} advisor on`);
+  // They ask for it now: a session is tried now, whatever Callboard was waiting for.
+  clearDown(db, o.client);
   if (o.work === 'given') return `overview O${o.id}: ${workLine(db, o)}`;
   if (o.work !== 'due') makeDue(db, o, 'asked', null);
   return `overview O${o.id}: an advisor session goes over it next; callboard stack show ${taskId}`;

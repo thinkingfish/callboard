@@ -82,6 +82,16 @@ onTwo('a new base that GitHub could not be reached for is set once it can be, wi
   assert.doesNotMatch(s.e.cb('attention'), /\[github\]/);
 });
 
+onTwo('a new base whose connection broke after GitHub took it is found on the PR, and not set twice', (s) => {
+  s.gh.failAfter('edit', 'Post "https://api.github.com/graphql": unexpected EOF');
+  merge(s, 7, 'feat/demo');
+  // Nothing else of the pass reads the PR's base: what the edit left is read back at once.
+  ticks(s);
+  assert.equal(s.gh.view(8)['baseRefName'], 'main');
+  assert.equal(rebases(s), 1);
+  assert.doesNotMatch(s.e.cb('attention'), /\[(github|publish)\]/);
+});
+
 onTwo('a new base that GitHub refuses waits for the developer, who is told what failed', (s) => {
   s.gh.failEdit('GraphQL: Something is not allowed (updatePullRequest)');
   merge(s, 7, 'feat/demo');

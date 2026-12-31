@@ -33,8 +33,8 @@ import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run, withVerdicts } from './store.ts';
-import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agySurvey, unlessStuck } from './adapters/tmux.ts';
-import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, receiptOverdue, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
+import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agyQuotaLimit, agySurvey, unlessStuck } from './adapters/tmux.ts';
+import { NOT_STARTED, deliverable, eventState, receiptOverdue, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { releaseCommand } from './delegate.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask, shellWord } from './prefs.ts';
@@ -64,6 +64,9 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
+import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
+import { turnError } from './turnerrors.ts';
+import { failedToStart } from './startagain.ts';
 import { keptHere, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
 import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
@@ -516,6 +519,8 @@ export function askBriefing(c: Ctx, task: TaskRow, round: { n: number; commit: s
   if (!advisorOn(db, task)) throw new Error(`the advisor is off for this work: callboard pref set --initiative ${task.initiative_id} advisor on`);
   const b = briefingOf(db, task.id, round.n);
   if (b?.status === 'written') throw new Error(`round ${round.n} has its briefing: callboard briefing show ${task.id}. To ask for more: callboard advisor consult briefing:${task.id} "<question>"`);
+  // They ask for it now: a session is tried now, whatever Callboard was waiting for.
+  clearDown(db, workspaceOfTask(db, task.id)!);
   if (b?.status === 'queued' || b?.status === 'briefing') return `${task.id}: the briefing on round ${round.n} is on its way`;
   if (b) {
     // Theirs now, and no longer the sample's, which may have given its place to another.
@@ -627,10 +632,6 @@ type Unit =
 /** How a unit's reason starts while every slot is busy: attention's [advisor-full] lists those, at once. */
 const POOL_FULL = 'waiting for a free advisor session';
 
-/** How a briefing's reason starts once its session did not start twice in a row: it waits for the developer, holding no session (heldUnstarted). */
-const UNSTARTED = "the advisor's session did not start, twice in a row";
-export const heldUnstarted = (b: Pick<BriefingRow, 'status' | 'reason'>) => b.status === 'queued' && !!b.reason?.startsWith(UNSTARTED);
-
 const unitKey = (u: Unit) => (u.kind === 'briefing' ? `B${u.b.id}` : u.kind === 'consult' ? `C${u.x.id}` : u.kind === 'check' ? `K${u.k.id}` : `O${u.o.id}`);
 const unitRow = (u: Unit) => (u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.kind === 'check' ? u.k : u.o);
 
@@ -650,7 +651,7 @@ const takenBack = (db: DB, k: CheckRow): boolean => {
 function waitingUnits(db: DB, client: string): Unit[] {
   const out: Unit[] = [
     ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client)
-      .filter((b) => !heldUnstarted(b)).map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
+      .map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
     ...all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' AND advisor IS NULL ORDER BY id", client)
       .map((x): Unit => ({ kind: 'consult', x, task: x.task_id, item: x.item, at: x.asked_at })),
     ...all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE client = ? AND status = 'waiting' AND advisor IS NULL ORDER BY id", client)
@@ -663,6 +664,20 @@ function waitingUnits(db: DB, client: string): Unit[] {
     return task ? [{ kind: 'overview', o, task: task.id, item: `overview:O${o.id}`, at: o.due_at! }] : [];
   });
   return [...out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)), ...overviews];
+}
+
+/** Whether what gives a piece of work to its session is still to be typed there. */
+const untyped = (db: DB, key: string): boolean => ['case', key[0] === 'C' ? 'consult' : key[0] === 'O' ? 'overview' : 'check'].some((kind) =>
+  !!one(db, "SELECT 1 FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status = 'pending'", `${kind}:${key}`));
+
+/** The work that sessions were given and, at a usage limit, have still to be told of. */
+function untoldUnits(db: DB, client: string): Unit[] {
+  return ([
+    ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client).map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
+    ...all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL ORDER BY id", client).map((x): Unit => ({ kind: 'consult', x, task: x.task_id, item: x.item, at: x.asked_at })),
+    ...all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL ORDER BY id", client).map((k): Unit => ({ kind: 'check', k, task: k.task_id, item: `pr-body:Q${k.question_id}`, at: k.requested_at })),
+    ...givenOverviews(db, 'client', client).map((o): Unit => ({ kind: 'overview', o, task: o.case_task!, item: `overview:O${o.id}`, at: o.given_at! })),
+  ] satisfies Unit[]).filter((u) => untyped(db, unitKey(u)));
 }
 
 /**
@@ -679,13 +694,14 @@ function waitingUnits(db: DB, client: string): Unit[] {
 export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> = new Set()): void {
   const db = c.db;
   skipSurveys(c, client);
-  // A newer round's briefing takes the place of one that waits for the developer, whom skip and the approval show only the latest.
-  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client).filter(heldUnstarted)) {
+  endAtLimit(c, client);
+  dropWaits(c, client);
+  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
+  // One put back in the queue goes once a newer round's is due, whom skip and the approval show only the latest.
+  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client)) {
     const last = latestBriefing(db, b.task_id)!;
     if (last.id !== b.id) setBriefing(db, b, 'failed', `round ${last.round}'s briefing replaced it`);
-    else if (!advisorOn(db, q.task(db, b.task_id)!)) setBriefing(db, b, 'off', 'the advisor was turned off for this work');
   }
-  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) checkInProgress(c, b);
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'written' AND done_at IS NULL AND deleted_at IS NULL ORDER BY id", client)) memoryDone(c, b);
   requestLooks(db, client);
   for (const k of waitingLooks(db, 'client', client)) {
@@ -711,19 +727,76 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
   deliverOwn(c, client);
 }
 
-const notStarted = (l: LaunchRow | undefined) => l?.status === 'failed' && !!l.cause?.startsWith(NOT_STARTED);
-
-/** A briefing whose session did not start goes to a fresh one, once; the second time in a row it waits for the developer, who is told at once. */
-function startAgain(db: DB, b: BriefingRow, launch: LaunchRow): void {
-  const why = `L${launch.id}: ${launch.cause!.slice(NOT_STARTED.length)}`;
-  const last = one<{ detail: string }>(db, `SELECT detail FROM events WHERE kind = 'briefing-requeued' AND task_id = ? AND detail LIKE ? ORDER BY id DESC LIMIT 1`, b.task_id, `briefing B${b.id}: %`);
-  const again = !!last && last.detail.startsWith(`briefing B${b.id}: its advisor session did not start`);
-  requeue(db, b, again ? `${UNSTARTED} (the last, ${why})` : `its advisor session did not start (${why}); it starts again in a fresh session`);
-  logEvent(db, again ? 'briefing-held' : 'briefing-requeued',
-    `briefing B${b.id}: its advisor session did not start (${why}); ${again ? 'the second in a row, so it waits for the developer' : 'it starts again in a fresh session'}`, { task: b.task_id });
+/**
+ * Ends each session of the workspace's advisor, and its memory-maker, that
+ * found its account at a usage limit, and notes the limit: the work goes back
+ * to the queue and waits there, since a reset can be days away and a session
+ * holds memory. One the developer typed into stays theirs.
+ */
+function endAtLimit(c: Ctx, client: string): void {
+  const db = c.db;
+  const mm = memoryMakerOf(db, client);
+  for (const p of [...advisorsOf(db, client), ...(mm ? [mm] : [])]) {
+    const launch = q.latestLaunch(db, p.id);
+    if (!launch || !LIVE.includes(launch.status) || p.status !== 'running') continue;
+    const e = turnError(db, p, launch);
+    let says = e?.of === 'limit' ? e.error : null;
+    if (!says && p.harness === 'agy') {
+      const info = c.stuck?.() ? null : unlessStuck(() => c.adapter.inspect(launch.adapter_ref), null);
+      if (info?.alive && info.tag === p.adapter_tag && info.launchId === launch.id) says = agyQuotaLimit(info.screen);
+    }
+    if (!says) continue;
+    // The menu can stay on the screen of a session that is not ended, past the reset too: each session's is noted once.
+    const seen = `L${launch.id}: ${says}`;
+    if (e?.of === 'limit') noteLimit(db, client, p, says, e.at);
+    else if (!one(db, "SELECT 1 FROM events WHERE kind = 'advisor-limit' AND participant_id = ? AND detail = ?", p.id, seen)) {
+      tx(db, () => {
+        logEvent(db, 'advisor-limit', seen, { task: p.task_id, participant: p.id });
+        noteLimit(db, client, p, says, now());
+      });
+    }
+    if (!typedHold(db, p)) endAdvisorSession(c, p, launch, `its account is at a usage limit: ${says}`);
+  }
 }
 
-/** A briefing in progress fails when the task closed, its advisor is gone, or its session failed or exited before writing it. */
+/**
+ * While none of the workspace's advisor sessions can work, a launch that waits
+ * for memory waits no more: memory that frees would start a session that can do
+ * nothing. What it was for goes back to the queue, and the memory-maker is
+ * launched anew when work goes on.
+ */
+function dropWaits(c: Ctx, client: string): void {
+  const db = c.db;
+  const down = advisorDown(db, client);
+  if (!down) return;
+  const mm = memoryMakerOf(db, client);
+  for (const p of [...advisorsOf(db, client), ...(mm ? [mm] : [])]) {
+    if (!waitOf(db, p.id)) continue;
+    const why = downWords(down);
+    tx(db, () => {
+      dropWait(db, p.id);
+      for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' AND launch_id IS NULL", p.id)) requeue(db, b, why);
+      for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE advisor = ? AND status = 'waiting' AND launch_id IS NULL", p.id)) handBack(db, 'consult', x.id, why);
+      for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE advisor = ? AND status = 'waiting' AND launch_id IS NULL", p.id)) handBack(db, 'check', k.id, why);
+      for (const o of givenOverviews(db, 'advisor', p.id)) if (o.launch_id === null) takeBack(db, o, why, true);
+      logEvent(db, 'advisor-wait-dropped', `${p.agent_name} no longer waits to start: ${why}`, { task: p.task_id, participant: p.id });
+    });
+  }
+}
+
+/** A question or check given to a session back to wait for one, with what would have typed it there cancelled. */
+function handBack(db: DB, kind: 'consult' | 'check', id: number, why: string): void {
+  cancelOwn(db, kind === 'consult' ? `consult:C${id}` : `check:K${id}`, why);
+  run(db, `UPDATE ${kind === 'consult' ? 'advisor_consults' : 'advisor_checks'} SET advisor = NULL, launch_id = NULL, reason = ? WHERE id = ?`, why, id);
+}
+
+/** Why the work of a session goes to another: it failed to start, or Callboard ended it for other work; null for neither. */
+function passesOn(db: DB, launch: LaunchRow | undefined): string | null {
+  if (failedToStart(db, launch)) return `L${launch!.id} did not start: ${failure(launch!).replace(/^L\d+: /, '')}`;
+  return launch?.status === 'ended' ? `L${launch.id} was ended${launch.cause ? `: ${launch.cause}` : ''}` : null;
+}
+
+/** A briefing in progress fails when the task closed, its advisor is gone, or its session failed. It goes back to the queue when that did not start, was ended for other work, or exited. */
 function checkInProgress(c: Ctx, b: BriefingRow): void {
   const db = c.db;
   const task = q.task(db, b.task_id);
@@ -736,9 +809,10 @@ function checkInProgress(c: Ctx, b: BriefingRow): void {
     return setBriefing(db, b, 'failed', `the advisor's session never started${p.status === 'failed' ? '' : ` (it is ${p.status})`}`);
   }
   if (!b.launch_id) run(db, 'UPDATE briefings SET launch_id = ?, reason = NULL WHERE id = ?', launch.id, b.id);
-  if (notStarted(launch)) return startAgain(db, b, launch);
-  if (['failed', 'superseded', 'ended'].includes(launch.status)) {
-    return setBriefing(db, b, 'failed', `the advisor's session L${launch.id} ${launch.status === 'failed' ? 'failed' : launch.status === 'ended' ? 'was ended' : 'was abandoned'}${launch.cause ? `: ${launch.cause}` : ''}`);
+  const on = passesOn(db, launch);
+  if (on) return passOn(db, b, on);
+  if (['failed', 'superseded'].includes(launch.status)) {
+    return setBriefing(db, b, 'failed', `the advisor's session L${launch.id} ${launch.status === 'failed' ? 'failed' : 'was abandoned'}${launch.cause ? `: ${launch.cause}` : ''}`);
   }
   if (launch.status === 'confirmed' && q.latestLaunch(db, p.id)?.id === launch.id && p.status === 'offline') {
     // It goes to a fresh session, as advisor restart would send it, unless sessions keep exiting on it.
@@ -747,6 +821,17 @@ function checkInProgress(c: Ctx, b: BriefingRow): void {
     requeue(db, b, `its advisor session L${launch.id} exited before writing it; it starts again in a fresh session`);
     logEvent(db, 'briefing-requeued', `briefing B${b.id}: its advisor session exited (L${launch.id}); it starts again in a fresh session`, { task: b.task_id });
   }
+}
+
+/** A briefing whose session failed to start, or was ended, back to the queue. */
+function passOn(db: DB, b: BriefingRow, on: string): void {
+  requeue(db, b, `its advisor session ${on}`);
+  logEvent(db, 'briefing-requeued', `briefing B${b.id}: its advisor session ${on}; it goes to a fresh one`, { task: b.task_id });
+}
+
+/** Why what a launch was for goes to another session, when tmux refused it at once: it is recorded as failed, and the next try is set. */
+function refusedStart(db: DB, r: StartResult): string | null {
+  return r.outcome.startsWith('failed:') && r.launch ? passesOn(db, one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', r.launch)) : null;
 }
 
 /** How many sessions in a row may exit on one briefing before it fails instead of starting again. */
@@ -997,6 +1082,8 @@ function refillBlocked(c: Ctx, client: string): string | null {
   if (!q.initiative(db, advisorIds(client).initiative)) return 'the advisor is not set up yet';
   const prof = resolveProfile(db, client, advisorSettings(db, client).harness);
   if (!prof.ok) return prof.problem!;
+  const down = advisorDown(db, client);
+  if (down) return downWords(down);
   const short = memoryShort(db, client);
   if (short) return short;
   // Work goes first: a waiting launch with room starts later in the pass, and standby starting before it would put it off.
@@ -1144,6 +1231,9 @@ function place(c: Ctx, client: string, u: Unit): void {
     if (u.kind === 'briefing') return setBriefing(db, u.b, 'off', 'the advisor was turned off for this work');
     return failUnit(c, u, 'the advisor was turned off for this work');
   }
+  const down = advisorDown(db, client);
+  // At a limit no session can take it, one that runs or is on standby either.
+  if (down?.kind === 'limit') return noteWait(c, u, downWords(down));
   const target = serving(c, client, u.task, u.item);
   // The check of an overview after a briefing is for the session that read the change, and for no other.
   if (u.kind === 'overview' && u.o.why === 'briefing' && target?.id !== latestBriefing(db, u.task)?.advisor) return takeBack(db, u.o, 'the session that read the change is gone', false);
@@ -1152,8 +1242,9 @@ function place(c: Ctx, client: string, u: Unit): void {
     if (given.length) {
       // Told of the overview, its session works on it and would take this up only after: a fresh one starts at once.
       // Not told yet, it keeps its case, and the overview goes behind this, whatever else the session has to do first.
-      const told = given.some((o) => !one(db, "SELECT 1 FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status = 'pending'", `overview:O${o.id}`));
-      const alone = givesWay(c, target);
+      const told = given.some((o) => !untyped(db, `O${o.id}`));
+      // While no session starts, the one that works on it is not ended for one that could not.
+      const alone = !down && givesWay(c, target);
       if (alone || !told) giveWay(c, target, u);
       if (alone && (told || u.kind === 'briefing')) return startFresh(c, client, slotOf(client, target), u, task);
     }
@@ -1165,11 +1256,13 @@ function place(c: Ctx, client: string, u: Unit): void {
     // A new briefing on a task a session serves replaces that session once it is free: one session per task, so one checkout.
     const why = busyReason(c, target) ?? (deliverable(c, target).ok ? null : deliverable(c, target).why);
     if (why) return noteWait(c, u, `waiting for ${target.agent_name}, which serves ${u.task}, to be free: ${why}`);
+    if (down) return noteWait(c, u, downWords(down));
     return startFresh(c, client, slotOf(client, target), u, task);
   }
   // In a lane, work with a checkout goes to a fresh session, whose lane binds it; a standby session's lane was fixed before the checkout existed.
   const standby = task && advisorLaned(db, client) ? undefined : standbySessions(c, client)[0];
   if (standby) return takeStandby(c, client, standby, u, task);
+  if (down) return noteWait(c, u, downWords(down));
   const free = freeSlot(c, client);
   const yields = 'busy' in free && u.kind !== 'overview' ? advisorsOf(db, client).find((p) => slotState(c, p).live && givesWay(c, p)) : undefined;
   if (yields) {
@@ -1281,6 +1374,8 @@ function startFresh(c: Ctx, client: string, slot: number, u: Unit, task: TaskRow
     afterLaunch(c, briefingOf(db, u.b.task_id, u.b.round)!, r);
     return;
   }
+  const on = refusedStart(db, r);
+  if (on) return noteWait(c, u, `its advisor session ${on}; it goes to a fresh session`);
   if (!r.outcome.startsWith('started') && !r.outcome.startsWith('waiting:')) return failUnit(c, u, `the advisor's launch was ${r.outcome}`);
   c.out(`${u.item}: an advisor session (${p.id}) starts for it (${r.outcome})`);
   assign(c, u, q.participant(db, p.id)!);
@@ -1296,6 +1391,8 @@ function afterLaunch(c: Ctx, b: BriefingRow, r: StartResult): void {
     run(c.db, 'UPDATE briefings SET reason = ? WHERE id = ?', `its session ${r.outcome}`, b.id);
     return;
   }
+  const on = refusedStart(c.db, r);
+  if (on) return passOn(c.db, b, on);
   setBriefing(c.db, b, 'failed', `the advisor's launch was ${r.outcome}`);
 }
 
@@ -1381,12 +1478,18 @@ function settleOverviews(c: Ctx, client: string): void {
   for (const o of givenOverviews(db, 'client', client)) {
     const p = q.participant(db, o.advisor!);
     const st = p ? slotState(c, p) : undefined;
+    // One whose session did not start, or that Callboard ended, waits for another: no session came to nothing on it.
+    const on = p && !(o.launch_id === null && waitOf(db, p.id)) ? passesOn(db, o.launch_id === null ? q.latestLaunch(db, p.id) : one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', o.launch_id)) : null;
+    if (on) {
+      takeBack(db, o, `its advisor session ${on}`, true);
+      continue;
+    }
     if (!p || !st!.ours || !st!.live || exitedSession(p, q.latestLaunch(db, p.id)) || (o.launch_id !== null && st!.launch !== undefined && st!.launch.id !== o.launch_id)) {
       overviewLost(db, o, 'its session ended before it handed one in');
       continue;
     }
     if (o.launch_id === null && st!.s?.launch_id) run(db, 'UPDATE overviews SET launch_id = ? WHERE id = ?', st!.s.launch_id, o.id);
-    if (nowMs() - Date.parse(o.given_at!) < FLAG_AFTER_MS || waitOf(db, p.id)) continue;
+    if (nowMs() - Date.parse(o.given_at!) < FLAG_AFTER_MS || waitOf(db, p.id) || untyped(db, `O${o.id}`)) continue;
     const ev = eventState(db, p);
     if (ev.state === 'idle' && !!ev.at && ev.at > o.given_at!) overviewLost(db, o, 'its session stopped without handing one in');
   }
@@ -1423,12 +1526,15 @@ function settleConversations(c: Ctx, client: string): void {
     const p = q.participant(db, u.row.advisor!);
     const st = p ? slotState(c, p) : undefined;
     // A session that exited by itself hands its question or check on to a fresh session, as advisor restart does.
-    if (p && exitedSession(p, q.latestLaunch(db, p.id))) {
+    // So does one that did not start, or that Callboard ended for other work.
+    const own = p && (u.row.launch_id === null ? q.latestLaunch(db, p.id) : one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', u.row.launch_id));
+    const why = p && exitedSession(p, q.latestLaunch(db, p.id)) ? 'exited' : u.row.launch_id === null && waitOf(db, p?.id ?? '') ? null : passesOn(db, own);
+    if (p && why) {
       const key = u.kind === 'consult' ? `consult:C${u.row.id}` : `check:K${u.row.id}`;
-      cancelOwn(db, key, 'its advisor session exited');
+      cancelOwn(db, key, `its advisor session ${why}`);
       run(db, `UPDATE ${u.kind === 'consult' ? 'advisor_consults' : 'advisor_checks'} SET advisor = NULL, launch_id = NULL, reason = ? WHERE id = ?`,
-        'its advisor session exited; it goes to a fresh session', u.row.id);
-      logEvent(db, `advisor-${u.kind}-requeued`, `${key.split(':')[1]}: its advisor session ${p.agent_name} exited; it goes to a fresh session`, { task: u.row.task_id, participant: p.id });
+        `its advisor session ${why}; it goes to a fresh session`, u.row.id);
+      logEvent(db, `advisor-${u.kind}-requeued`, `${key.split(':')[1]}: its advisor session ${p.agent_name} ${why}; it goes to a fresh session`, { task: u.row.task_id, participant: p.id });
       continue;
     }
     const gone = !p || !st!.ours || !st!.live || (u.row.launch_id !== null && st!.launch !== undefined && st!.launch.id !== u.row.launch_id);
@@ -2103,9 +2209,6 @@ export function ingestDecline(c: Ctx, d: Record<string, unknown>, spool?: string
 const runs = (p: ParticipantRow, launch: LaunchRow | undefined): launch is LaunchRow =>
   !!launch && LIVE.includes(launch.status) && !['offline', 'failed', 'ended'].includes(p.status);
 
-/** How long until a memory-maker that did not start is tried again: 0 or less for the next pass. */
-const retryIn = (launch: LaunchRow | undefined): number => (notStarted(launch) ? Date.parse(launch!.requested_at) + GIVE_UP_AFTER_MS - nowMs() : 0);
-
 /** The memory-maker's handoff kind: a batch of proposals. */
 const MEMORY_KIND = 'memory-proposals';
 
@@ -2155,8 +2258,7 @@ function driveMemory(c: Ctx, client: string): void {
     return;
   }
   if (!live) {
-    // One that did not start is tried again after a while, not on every pass.
-    if (retryIn(latest) > 0) return;
+    if (advisorDown(db, client)) return; // It runs on the account the advisor does.
     if (p && waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
     try {
       p = ensureMemoryMaker(db, client);
@@ -2183,7 +2285,7 @@ function driveMemory(c: Ctx, client: string): void {
     c.out(`${p.id}: starts for ${plural(waiting.length, 'proposal')} (${r.outcome})`);
     return;
   }
-  if (open || !deliverable(c, p!).ok) return;
+  if (open || !deliverable(c, p!).ok || advisorAtLimit(db, p!)) return;
   // Its turn is over: everything waiting goes, in order, those it left unsettled again, with what Callboard refused of it.
   const next = nextBatch(db, client, p!, latest!, waiting);
   if (!next.due) return;
@@ -2342,6 +2444,9 @@ function saysText(db: DB, b: BriefingRow): string {
   return `the advisor disagrees: "${firstClaim(disagree)}"${bigger ? ', and gives the bigger picture' : ''}`;
 }
 
+/** Whether the developer chose to have no briefing, by skip or by going on without it. */
+const calledOff = (b: BriefingRow) => ['you called it off', 'the developer went on without it'].includes(b.reason ?? '');
+
 /** How a briefing stands, in one line, for status and attention. */
 export function briefingLine(db: DB, b: BriefingRow): string {
   const n = questionsOf(db, b.id).length;
@@ -2353,8 +2458,11 @@ export function briefingLine(db: DB, b: BriefingRow): string {
       return `${saysText(db, b)}${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}${on ? `; ${on}` : ''}: callboard briefing show ${b.task_id}`;
     }
     case 'briefing': return `the advisor is reading the change for you (since ${ago(b.started_at)}${asked})${b.reason ? `; ${b.reason}` : ''}. ${off}`;
-    case 'queued': if (heldUnstarted(b)) return `no briefing yet: ${b.reason}. ${tryAgain(b)}. ${off}`;
+    case 'queued': {
+      const down = advisorDown(db, b.client);
+      if (down) return `no briefing yet: ${downWords(down)}. ${down.until === null ? `To try again: callboard briefing ask ${b.task_id}. ` : ''}${off}`;
       return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. ${off}`;
+    }
     case 'off': return 'no briefing: the advisor is off for this work';
     case 'skipped': return `no briefing: ${b.reason}. To have one: callboard briefing ask ${b.task_id}`;
     default: return `no briefing: ${b.reason ?? 'it failed'}`;
@@ -2375,8 +2483,8 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
   if (!b) return null;
   const show = `callboard briefing show ${taskId}`;
   const first = b.status === 'briefing' ? 'The advisor is still reading the change; approving does not wait for it.'
-    : b.status === 'queued' ? `The advisor has not read the change yet${b.reason ? ` (${b.reason})` : ''}; approving does not wait for it.`
-      : b.status !== 'written' ? ended(capital(briefingLine(db, b)))
+    : b.status === 'queued' ? `The advisor has not read the change yet${b.reason ? ` (${b.reason})` : ''}; approving does not wait for it.${advisorDown(db, b.client)?.until === null ? ` To have it try again: callboard briefing ask ${taskId}.` : ''}`
+      : b.status !== 'written' ? `${ended(capital(briefingLine(db, b)))}${b.status === 'failed' && !calledOff(b) ? ` To ask for one: callboard briefing ask ${taskId}.` : ''}`
         : saysNothing(b) ? 'The advisor has nothing to add.'
           : `${ended(capital(saysText(db, b)))}${b.read_at || where === 'console' ? '' : ` Read it: ${show}.`}`;
   const k = question === null ? undefined : lookOf(db, question);
@@ -2432,12 +2540,24 @@ export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
   return out;
 }
 
+/** Whether the advisor's work comes soon: a session has it, or can take it. At a usage limit neither is so, since all share the account. */
+function comes(db: DB, client: string, given: boolean): boolean {
+  const down = advisorDown(db, client);
+  return !down || (given && down.kind !== 'limit');
+}
+
+/** Whether a briefing is on its way: due or in progress, and not held while no session of the advisor can work. */
+export const adviceComes = (db: DB, b: BriefingRow): boolean => ['queued', 'briefing'].includes(b.status) && comes(db, b.client, b.status === 'briefing');
+
+/** Whether an answer to a look at a PR's text is on its way: it waits, and a session has it or can take it. */
+export const lookComes = (db: DB, k: CheckRow | undefined): boolean => k?.status === 'waiting' && comes(db, k.client, k.advisor !== null);
+
 /** What the close of a merged task still gives the advisor time for: a briefing or a look on its way, for 30 minutes from when it was due. Null when there is none. */
 export function adviceToCome(db: DB, taskId: string): string | null {
   const young = (at: string) => nowMs() - Date.parse(at) < ADVICE_WAIT_MS;
   const b = latestBriefing(db, taskId);
-  if (b && (b.status === 'queued' || b.status === 'briefing') && !heldUnstarted(b) && young(b.created_at)) return `the advisor's briefing on round ${b.round}, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
-  if (waitingLooks(db, 'task_id', taskId).some((k) => young(k.requested_at))) return `the advisor's check of the PR's text, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
+  if (b && adviceComes(db, b) && young(b.created_at)) return `the advisor's briefing on round ${b.round}, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
+  if (waitingLooks(db, 'task_id', taskId).some((k) => young(k.requested_at) && lookComes(db, k))) return `the advisor's check of the PR's text, for ${ADVICE_WAIT_MS / 60_000} minutes at most`;
   return null;
 }
 const ADVICE_WAIT_MS = 30 * 60_000;
@@ -2449,9 +2569,6 @@ function forgetRead(db: DB): void {
     AND task_id IN (SELECT id FROM tasks WHERE closed_at IS NOT NULL)`, now(), before).changes;
   if (gone) dropPointTexts(db);
 }
-
-/** How the developer has a briefing that waits for them (heldUnstarted) start again. */
-const tryAgain = (b: BriefingRow) => `To try again: callboard advisor restart --workspace ${b.client} (its other advisor sessions start again too)`;
 
 /** Records the developer's read of a briefing, of a look's findings, or of both: only what was before them. */
 function recordRead(db: DB, b: BriefingRow | undefined, k: CheckRow | undefined): void {
@@ -2646,8 +2763,8 @@ function stalled(c: Ctx, p: ParticipantRow, launch: LaunchRow): { why: string; a
 function notRunning(db: DB, client: string, launch: LaunchRow | undefined): string | null {
   const problem = getSetting(db, `memory_maker_problem:${client}`, '');
   if (problem || launch?.status !== 'failed') return problem || null;
-  const wait = retryIn(launch);
-  return `the memory-maker's session did not start (${failure(launch)}); Callboard tries again ${wait > 0 ? `in about ${Math.ceil(wait / 60_000)}m` : 'on its next pass'}`;
+  const down = advisorDown(db, client);
+  return down ? downWords(down) : `the memory-maker's session did not start (${failure(launch)}); Callboard tries again on its next pass`;
 }
 
 /** A failed launch and its cause, in words. */
@@ -2667,7 +2784,8 @@ export function proposalsHeld(c: Ctx, client?: string): { client: string; partic
   const old = (at: string | null) => !!at && nowMs() - Date.parse(at) > PROPOSALS_FLAG_MS;
   const out: ReturnType<typeof proposalsHeld> = [];
   for (const w of all<{ client: string; n: number; at: string }>(db, "SELECT client, COUNT(*) AS n, MIN(proposed_at) AS at FROM advisor_proposals WHERE status = 'waiting' GROUP BY client ORDER BY client")) {
-    if ((client && w.client !== client) || !old(w.at)) continue;
+    // The workspace's one item says so while no session can work (advisorStopped).
+    if ((client && w.client !== client) || !old(w.at) || advisorDown(db, w.client)) continue;
     const p = memoryMakerOf(db, w.client);
     const launch = p ? q.latestLaunch(db, p.id) : undefined;
     const restart = `callboard advisor restart --workspace ${w.client}`;
@@ -2815,6 +2933,8 @@ export function statusLines(c: Ctx, client: string): string[] {
     `${off ? '; turned off for this workspace (callboard pref set --workspace ' + client + ' advisor on)' : ''}`];
   const prof = resolveProfile(db, client, s.harness);
   if (!prof.ok) out.push(`  cannot start: ${prof.problem}`);
+  const down = advisorDown(db, client);
+  if (down) out.push(`  ${downWords(down)}${down.until === null ? `. To try again: callboard advisor restart --workspace ${client}` : ''}`);
   const slots = advisorsOf(db, client);
   const live = slots.map((p) => ({ p, st: slotState(c, p) })).filter((x) => x.st.live && x.st.launch);
   const standby = live.filter((x) => onStandby(x.st)).length;
@@ -2992,6 +3112,7 @@ export function evidenceText(db: DB, client: string): string {
  * the sessions the developer may free. Null otherwise.
  */
 export function advisorsFull(db: DB, client: string): { waiting: string[]; why: string; since: string; sessions: string[]; max: number } | null {
+  if (advisorDown(db, client)) return null; // advisorStopped says why it waits: a free session would not help.
   const units = waitingUnits(db, client).filter((u) => u.kind !== 'overview' && (unitRow(u).reason ?? '').startsWith(POOL_FULL));
   if (!units.length) return null;
   const sessions = advisorsOf(db, client).filter((p) => {
@@ -3094,6 +3215,7 @@ export function requeueUnsent(db: DB, client: string): void {
 export function restartAdvisor(c: Ctx, client: string): string {
   const db = c.db;
   const first = ensureAdvisor(db, client, 1);
+  clearDown(db, client);
   const slots = advisorsOf(db, client);
   // The memory-maker too: the proposals it was given go to the next one, which starts on the next pass.
   const mm = memoryMakerOf(db, client);
@@ -3121,15 +3243,17 @@ export function restartAdvisor(c: Ctx, client: string): string {
   }
   for (const o of givenOverviews(db, 'client', client)) takeBack(db, o, 'the developer restarted the advisor', true);
   const lines: string[] = [];
-  for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client).filter(heldUnstarted)) {
-    run(db, 'UPDATE briefings SET reason = NULL WHERE id = ?', b.id);
-    // Logged as put back, so a session that does not start counts from here.
-    logEvent(db, 'briefing-requeued', `briefing B${b.id}: the developer restarted the advisor; it starts again in a fresh session`, { task: b.task_id });
-    lines.push(`the briefing on ${b.task_id} starts again in a fresh session on the watcher's next pass`);
-  }
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) {
-    const p = b.advisor ? q.participant(db, b.advisor) : undefined;
-    if (!p) continue;
+    const was = b.advisor ? q.participant(db, b.advisor) : undefined;
+    if (!was) continue;
+    // The one before it did not start: this one waits for the next try with it.
+    const down = advisorDown(db, client);
+    if (down) {
+      requeue(db, b, downWords(down));
+      continue;
+    }
+    // Its session has ended, so the slot takes the harness, model, and profile the settings name now.
+    const p = ensureAdvisor(db, client, slotOf(client, was));
     const dir = b.checkout && existsSync(b.checkout) ? b.checkout : advisorHome(client);
     mkdirSync(dir, { recursive: true });
     run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", dir, p.id);
@@ -3139,8 +3263,12 @@ export function restartAdvisor(c: Ctx, client: string): string {
     afterLaunch(c, briefingOf(db, b.task_id, b.round)!, r);
     lines.push(`${p.id}: ${r.outcome} (for the briefing on ${b.task_id})`);
   }
+  const due = all<{ task_id: string }>(db, "SELECT task_id FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client).map((b) => b.task_id);
+  const down = advisorDown(db, client);
+  const wait = (n: number) => `${n === 1 ? 'waits' : 'wait'}: ${downWords(down!)}`;
+  if (due.length) lines.push(`${due.length === 1 ? 'the briefing' : 'the briefings'} on ${due.join(', ')} ${down ? wait(due.length) : `${due.length === 1 ? 'starts' : 'start'} in a fresh session on the watcher's next pass`}`);
   const queued = one<{ n: number }>(db, "SELECT (SELECT COUNT(*) FROM advisor_consults WHERE client = ?1 AND status = 'waiting') + (SELECT COUNT(*) FROM advisor_checks WHERE client = ?1 AND status = 'waiting') AS n", client)!.n;
-  if (queued) lines.push(`${queued} of your questions and checks wait for a fresh session; the watcher starts them on its next pass`);
+  if (queued) lines.push(`${queued} of your questions and checks ${down ? wait(queued) : 'wait for a fresh session; the watcher starts them on its next pass'}`);
   if (!lines.length && advisorLaned(db, client)) {
     lines.push(`nothing to start: workspace ${client}'s advisor runs in a lane, where no session is kept on standby; the next briefing or question starts one`);
   } else if (!lines.length) {
@@ -3148,7 +3276,7 @@ export function restartAdvisor(c: Ctx, client: string): string {
     lines.push(`${first.id}: ${r} (on standby, with its notes only; no briefing is in progress)`);
   }
   const want = standbyWanted(db, client);
-  if (want > 1 || (want === 1 && lines.length > 1)) lines.push(`standby (${want}) refills on the watcher's next passes, one session at a time`);
+  if (!down && (want > 1 || (want === 1 && lines.length > 1))) lines.push(`standby (${want}) refills on the watcher's next passes, one session at a time`);
   return lines.join('\n');
 }
 
@@ -3556,17 +3684,48 @@ export function checkText(db: DB, questionId: number): string {
   }
 }
 
-/** Advisor work that has waited longer than FLAG_AFTER_MS, for attention: what it is and what it waits for. */
+/**
+ * The workspace's one item while no session of its advisor can work: at a
+ * usage limit, or when they do not start and Callboard no longer tries. Why,
+ * what waits, until when, and what to run. Null otherwise, and while nothing waits.
+ */
+export function advisorStopped(db: DB, client: string): { text: string; action: string; at: string } | null {
+  const down = advisorDown(db, client);
+  if (!down || (down.kind === 'start' && down.until !== null)) return null;
+  const n = all(db, "SELECT 1 FROM advisor_proposals WHERE client = ? AND status = 'waiting'", client).length;
+  const waits = [...[...waitingUnits(db, client), ...(down.kind === 'limit' ? untoldUnits(db, client) : [])].map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
+  if (!waits.length) return null;
+  const list = waits.length > 1 ? `${waits.slice(0, -1).join(', ')} and ${waits.at(-1)}` : waits[0]!;
+  const wait = waits.length === 1 && n < 2 ? 'waits' : 'wait';
+  const none = 'No PR waits for the advisor.';
+  const restart = `callboard advisor restart --workspace ${client}`;
+  if (down.kind === 'limit') {
+    const limit = `The advisor of ${client} is at a usage limit: "${down.why}".`;
+    const other = `to go on before that, on another harness: callboard pref set --workspace ${client} advisor.harness <harness>, then: ${restart}`;
+    return down.until
+      ? { text: `${limit} It resets at ${localTime(down.until)}. Until then ${list} ${wait}. ${none}`, action: `nothing: Callboard goes on by itself at the reset; ${other}`, at: down.at }
+      : { text: `${limit} It names no reset time, so ${list} ${wait} until you have it try again. ${none}`, action: `once the limit has reset: ${restart}; ${other}`, at: down.at };
+  }
+  return {
+    text: `The advisor of ${client} does not start, ${down.n} times in a row (the last, ${down.why}), so ${list} ${wait}. ${none}`,
+    action: `once what stops it is mended: ${restart}`,
+    at: down.at,
+  };
+}
+
 /** Each piece of advisor work that has waited too long, with the session it waits on (null: none has taken it up yet). */
 export function overdueWork(db: DB, nowMs: number): { key: string; task: string | null; client: string; participant: string | null; text: string; at: string }[] {
   const old = (at: string | null) => !!at && nowMs - Date.parse(at) > FLAG_AFTER_MS;
   const out: { key: string; task: string | null; client: string; participant: string | null; text: string; at: string }[] = [];
+  // What waits while no session can work is in the workspace's one item (advisorStopped).
+  const waitsWith = (client: string, given: boolean, key: string) => {
+    const down = advisorDown(db, client);
+    return !!down && (!given || (down.kind === 'limit' && untyped(db, key)));
+  };
   for (const b of all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE t.closed_at IS NULL AND b.status IN ('queued', 'briefing') ORDER BY b.id`)) {
-    if (heldUnstarted(b)) {
-      out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: null, at: b.created_at, text: `your briefing on round ${b.round} is not coming: ${b.reason}. ${tryAgain(b)}. To call it off: callboard briefing skip ${b.task_id}` });
-      continue;
-    }
-    if (!old(b.created_at) || (b.status === 'queued' && b.reason?.startsWith(POOL_FULL))) continue;
+    if (waitsWith(b.client, b.status === 'briefing', `B${b.id}`)) continue;
+    // One in progress is late by its session's start: it may have waited hours for the network before.
+    if (!old(b.status === 'briefing' ? b.started_at ?? b.created_at : b.created_at) || (b.status === 'queued' && b.reason?.startsWith(POOL_FULL))) continue;
     const waitsOn = one<{ id: number; asked_at: string }>(db, 'SELECT id, asked_at FROM advisor_questions WHERE briefing_id = ? AND answered_at IS NULL ORDER BY id LIMIT 1', b.id);
     const author = authorOf(db, b.task_id);
     const why = b.status === 'queued' ? (b.reason ?? 'waiting for an advisor session')
@@ -3576,7 +3735,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: waitsOn && author ? author.id : b.advisor, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. To call it off: callboard briefing skip ${b.task_id}` });
   }
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE status = 'waiting' ORDER BY id")) {
-    if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL)) continue;
+    if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL) || waitsWith(x.client, !!x.advisor, `C${x.id}`)) continue;
     // Given to a session: what its handoff waits on, when it waits (a typed hold, a busy session).
     const held = x.advisor ? one<{ hold_reason: string | null; status: string }>(db, "SELECT hold_reason, status FROM handoffs WHERE trigger_key = ?1 OR trigger_key LIKE ?1 || '#%' ORDER BY id DESC LIMIT 1", `consult:C${x.id}`) : undefined;
     const why = x.reason ?? (!x.advisor ? 'waiting for an advisor session'
@@ -3585,7 +3744,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, participant: x.advisor, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
   }
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' AND purpose = 'edit' ORDER BY id")) {
-    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL)) continue;
+    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || waitsWith(k.client, !!k.advisor, `K${k.id}`)) continue;
     out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
   }
   return out;

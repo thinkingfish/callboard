@@ -7,6 +7,7 @@ import { getSetting, setSetting, type DB } from './db.ts';
 import { chainForTask, ciDecides } from './prefs.ts';
 import { type CiJob, type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
 import { duration } from './core/check.ts';
+import { unreachable } from './core/ghwrites.ts';
 import { askedFor, askedPass, refusal, underWay, unmade } from './cirun.ts';
 import type { AskedRun } from './core/cirun.ts';
 import { RUNS_AT_ONCE } from './core/retest.ts';
@@ -237,6 +238,12 @@ function askedTrouble(db: DB, task: TaskRow, on: Convergence, pr: PrRow): Troubl
 /** An item of attention's, without its kind; refused: it tells of a request GitHub refused. */
 type Trouble = { key: string; at: string; text: string; action: string; refused?: true };
 
+/** What waits for a read of the PR that cannot reach GitHub, for what CI says of the converged commit; null when nothing does. */
+export function unreadCi(db: DB, task: TaskRow, on: Convergence): string | null {
+  const hold = ciHold(db, task, on);
+  return hold && `${hold.beforeBody ? 'its PR body and the advisor wait' : 'its merge waits'} for what CI says there`;
+}
+
 /**
  * What the developer must see to while a converged commit waits on CI, for
  * attention's [ci] item: CI did not start, runs far longer than usual, ended
@@ -273,6 +280,8 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): Trouble | nul
   const untold = `Delivery is off for ${task.initiative_id}, so Callboard does not prompt the author to fix it`;
   if (conflicts) return item('conflict', since, `PR #${pr!.number} conflicts with ${pr!.base_ref}, so CI cannot run on it. ${untold}`, turnOn);
   if (v.kind === 'failed') return item(`failed:${v.run}`, since, `CI's run ${v.run} failed on ${what} (${v.failed.map((f) => f.name).join(', ')}). ${untold}`, turnOn);
+  // While GitHub cannot be reached, attention's [github] item stands for it (unreadCi).
+  if (pr?.error && unreachable(pr.error)) return null;
   if (pr?.error) {
     const last = pr.polled_at ?? pr.error_at ?? since;
     return for_(last) < START_MS ? null

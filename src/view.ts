@@ -18,7 +18,8 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carrie
 import { chainForTask, ciChoice, ciDecides, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyItem, standOf } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { MOST_STARTS } from './startagain.ts';
+import { pausing, waitOf, forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { baseOf, belowBranch, goingInto, mergedAway, moveOf, stackHold } from './stackwork.ts';
 import { ownFilesChanged } from './carry.ts';
@@ -27,23 +28,25 @@ import { stackItems } from './stacktrouble.ts';
 import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
+import { localTime } from './ideas.ts';
+import { goesOnAt, type TurnError } from './turnerrors.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciPassFor, ciTrouble } from './cigate.ts';
+import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
 import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
-import { unreached, unsent } from './outage.ts';
+import { unpostedBriefing, unreached, unsent } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
+import { advisorStopped, advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
 import { stackLine } from './overview.ts';
 import { adviceWait, heldByAdvice } from './points.ts';
@@ -96,7 +99,8 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
 }
 
 /** What one participant is doing or waiting for, in words. */
-export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
+export function waitingFor(c: Ctx, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
+  const db = c.db;
   const task = q.task(db, part.task_id);
   const park = task ? parkState(task) : null;
   if (park?.kind === 'parked' && ['launching', 'running', 'unconfirmed', 'ambiguous'].includes(part.status)) {
@@ -115,6 +119,8 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     if (ask) return `asked for its handoff note (H${ask.id}): ${ask.hold_reason ?? 'ready to send'}`;
   }
   if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
+  const again = part.status === 'running' && part.state === 'idle' ? goesOnAt(c, part) : null;
+  if (again && !mine) return `its turn ended on ${again.e.of === 'limit' ? 'a usage limit' : 'an error'} ("${again.e.error}"); Callboard asks it to go on at ${clock(again.at)}`;
   if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
   const sent = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'sent' ORDER BY id DESC LIMIT 1", part.id);
@@ -177,6 +183,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: ${releaseCommand(db, part)}` : '';
   const h = heldLaunch(db, part.id);
   const waiting = !h ? ''
+    : pausing(h.w) ? ` · starts again by itself at ${clock(h.w.not_before!)} (try ${h.w.failures + 1} of ${MOST_STARTS}), or now with: callboard retry ${part.id}`
     : parkState(h.task) ? ` · waiting to start since ${clock(h.w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${h.task.id}) and there is room`
       : ` · waiting to start since ${clock(h.w.since)}: ${waitText([h])}; starts by itself once ${startsOnce(h)}${h.until ? '' : `, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
@@ -319,7 +326,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       out.push(...docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null));
       for (const part of snap.parts) {
         out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${sessionLine(c.db, part, idleBackground(procs, part))}`);
-        out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
+        out.push(`             ${waitingFor(c, part, snap.prediction, pending, questions)}`);
       }
       for (const w of waiting.filter((x) => x.task === t.id)) {
         out.push(`    Waiting ${w.who}, idle on its turn since ${clock(w.since)}, is ${w.text}. Not an idle turn while that work makes progress, for up to ${waitingAfterMinutes(c.db)} min (waiting-after).`);
@@ -785,11 +792,14 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
 const DRIFT_LINES = 12;
 
 /** What the task's converged commit waits on CI for that needs the developer (ciTrouble); a parked task publishes nothing, and an unreadable thread is told elsewhere. */
-function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
+const ciItem = (c: Ctx, t: TaskRow) => ofCi(c, t, ciTrouble);
+
+/** What of() says of the task's converged commit, where CI runs its full check; else null. */
+function ofCi<T>(c: Ctx, t: TaskRow, of: (db: DB, t: TaskRow, on: Convergence) => T | null): T | null {
   if (deferring(t) || !ciDecides(c.db, t)) return null;
   try {
     const { converged } = taskSnapshot(c, t);
-    return converged && ciTrouble(c.db, t, converged);
+    return converged && of(c.db, t, converged);
   } catch {
     return null;
   }
@@ -829,10 +839,16 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
     const on = pr ? `${t.id}, PR #${pr.number}` : t.id;
     const failed = publishProblem(c.db, t, () => publishInput(c, t));
     const lost = unreached(failed);
+    // Nothing is posted on a PR that closed, until it is reopened.
+    const post = pr?.state === 'CLOSED' ? undefined : unpostedBriefing(c.db, t.id);
+    if (post) waits.push({ what: `${on}: post briefing B${post.id} on it`, since: post.since, next: post.next, error: post.error });
+    if ((failed && lost) || post) publishing.push(t.id);
     if (failed && lost) {
-      publishing.push(t.id);
       waits.push({ what: `${on}: ${publishWhat(c.db, t, failed)}`, since: lost.since, next: failed.retry_at, error: failed.error! });
-    } else if (pr?.error && unreachable(pr.error)) waits.push({ what: `${on}: read it`, since: pr.error_at!, next: pr.due_at, error: pr.error });
+    } else if (pr?.error && unreachable(pr.error)) {
+      const held = ofCi(c, t, unreadCi);
+      waits.push({ what: `${on}: read it${held ? ` (${held})` : ''}`, since: pr.error_at!, next: pr.due_at, error: pr.error });
+    }
   }
   if (!waits.length) return null;
   const since = waits.map((w) => w.since).sort()[0]!;
@@ -1000,15 +1016,20 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const stop = unsignalledStop(c, part, procs);
   // Without tmux, what a session waits on in the background cannot be seen, so none is called stopped.
   if (!stop || procsUnknown(c, procs) || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
+  // Callboard asks it to go on by itself. A usage limit is said meanwhile: it may take days.
+  if (stop.error && stop.error.of !== 'limit' && goesOnAt(c, part)) return null;
   const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
   const read = c.adapter.readCommand(part.adapter_ref!);
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
-    text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
+    // A delegate's message can be its work while another session has the task's turn.
+    text: (stop.message
+      ? `${who}'s turn on ${owed} broke off at ${clock(stop.at)}, with no submission, round, question, or report since. `
+      : `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. `) +
       (stop.error
-        ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
+        ? errorText(c, part, stop.error)
         : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
       (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
@@ -1016,6 +1037,14 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
       `The item clears when it sends a signal or you type into it${typedHold(c.db, part) ? `. To let Callboard type there again: callboard release ${part.id}` : ''}`,
   };
+}
+
+/** What [stopped] says of a session whose turn ended on an error. */
+function errorText(c: Ctx, part: ParticipantRow, e: TurnError): string {
+  const again = goesOnAt(c, part);
+  const why = e.of === 'limit' ? 'Its account is at a usage limit' : `Its turn ended on an error from its provider${e.n > 1 ? `, ${e.n} times in a row` : ''}`;
+  return `${why}, so it did not finish what was asked: "${e.error}"${/[.!?…]$/.test(e.error) ? '' : '.'} ` +
+    (again ? `Callboard asks it to go on once the limit resets, at ${localTime(again.at)}.` : 'Typing into the session has it try again.');
 }
 
 /** Whether tmux does not answer, so a session's background work is unknown. Asks procs only once the caller has. */
@@ -1130,8 +1159,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         }
       }
       if (!l) continue;
-      if (l.status === 'failed' && part.status === 'failed') {
-        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
+      // Not while Callboard starts it again by itself: status says when.
+      if (l.status === 'failed' && part.status === 'failed' && !waitOf(c.db, part.id)?.failures) {
+        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} failed${l.start_failures ? `, as the ${l.start_failures} before it did, which Callboard tried again by itself` : ''}: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
       } else if (l.status === 'unconfirmed') {
         items.push({ key: `launch-unconfirmed:L${l.id}`, kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
       } else if (l.status === 'ambiguous') {
@@ -1301,6 +1331,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   items.push(...priceItems(c.db, client));
   // Policies to look at again: due, or something they rest on clearly changed.
   items.push(...policyItems(c.db, client));
+  // No session of a workspace's advisor can work: one item, in place of one for each thing that waits.
+  for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
+    const s = advisorStopped(c.db, cl.name);
+    if (s) items.push({ key: `advisor-waiting:down:${cl.name}`, kind: 'advisor-waiting', initiative: `Advisor for ${cl.name}`, task: '-', at: s.at, text: s.text, action: s.action });
+  }
   // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);

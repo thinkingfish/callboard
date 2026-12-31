@@ -23,11 +23,11 @@ const ticks = (e: Env, n = 2) => {
 };
 const approve = (e: Env, id: number) => e.cb('answer', `Q${id}`, '--approve');
 
-/** Pushes to origin fail as they do with the network down (msg), or go through again (null). */
+/** Git pushes fail as they do with the network down (msg), before they reach origin, whose own words git would mark as the remote's; or go through again (null). */
 function failPush(e: Env, msg: string | null): void {
-  const hook = join(e.dir, 'origin.git', 'hooks', 'pre-receive');
-  if (msg === null) rmSync(hook);
-  else writeFileSync(hook, `#!/bin/sh\necho '${msg}' >&2\nexit 1\n`, { mode: 0o755 });
+  const path = join(e.dir, 'gh-bin', 'git');
+  if (msg === null) rmSync(path);
+  else writeFileSync(path, `#!/bin/sh\nPATH="\${PATH#*:}"\nfor a in "$@"; do [ "$a" = push ] && { echo '${msg}' >&2; exit 128; }; done\nexec git "$@"\n`, { mode: 0o755 });
 }
 
 /** The answer to an open is lost, and so is the look for the PR it made (msg); or both arrive again (null). */

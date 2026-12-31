@@ -187,6 +187,8 @@ type Action =
   | { touchTracked: { file: string; text: string } }
   /** A reply's usage, written to the transcript as Claude Code writes an assistant message (with no text). */
   | { usage: { input?: number; cacheRead?: number; cacheCreate?: number; output?: number; model?: string; effort?: string } }
+  /** Ends the turn on an error from the API, as Claude Code does: the error in its transcript and on its screen, and no Stop hook. */
+  | { apiError: string; class?: string }
   /**
    * Starts a command in the background, as a harness runs one an agent left running, and goes on without waiting for it.
    * With outlives, the command keeps running after the agent exits and its tmux session is killed, as one a real harness
@@ -569,6 +571,13 @@ async function act(rule: Rule, prompt: string): Promise<void> {
           usage: { input_tokens: u.input ?? 0, cache_read_input_tokens: u.cacheRead ?? 0, cache_creation_input_tokens: u.cacheCreate ?? 0, output_tokens: u.output ?? 0 } },
       }) + '\n');
       log.push(`● (${(u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheCreate ?? 0)} tokens in context)`);
+    } else if ('apiError' in x) {
+      toTranscript(JSON.stringify({
+        type: 'assistant', uuid: `err_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: nowIso(), isSidechain: false, isApiErrorMessage: true, error: x.class ?? 'server_error',
+        message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: x.apiError }] },
+      }) + '\n');
+      log.push(`● ${x.apiError}`);
+      endedOnError = true;
     } else if ('background' in x) {
       // Claude Code's shape: a shell running the command, as a direct child, with no terminal.
       const child = spawn('sh', ['-c', `${x.background}; true`], { stdio: 'ignore', detached: !!x.outlives });
@@ -602,6 +611,8 @@ async function act(rule: Rule, prompt: string): Promise<void> {
   }
 }
 
+/** Whether this turn ends on an error from the API. */
+let endedOnError = false;
 /** Set once the agent is exiting: input is no longer read. */
 let leaving = false;
 /** Set while the exit prompt is shown: what a keystroke does to it. */
@@ -723,7 +734,8 @@ async function onPrompt(prompt: string, typed: boolean, reads = prompt): Promise
     busy = false;
     // The reply that ends agy's turn: the one with no tool call.
     if (agy) record({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' });
-    await hook('Stop');
+    if (!endedOnError) await hook('Stop');
+    endedOnError = false;
     if (agy && survey === 'due' && existsSync(roleFile('survey'))) {
       survey = 'shown';
       mark('survey', 'shown');

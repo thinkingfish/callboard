@@ -677,8 +677,20 @@ export const SIGNAL_REJECTED = 'signal-rejected';
 /** The handoff kind that tells a stacked task's author of trouble in the task below (src/stacktrouble.ts). */
 export const STACK_NOTE = 'stack-note';
 
+/** The handoff kind that asks a session to go on after a turn that ended on an error (src/turnerrors.ts). */
+export const GO_ON = 'go-on';
+
 /** The handoff kinds that are no turn of the review and ask for no signal of their own: what the session owed before them it still owes. */
-export const ASIDE_KINDS: ReadonlySet<string> = new Set([...MESSAGE_KINDS, SIGNAL_REJECTED, STACK_NOTE]);
+export const ASIDE_KINDS: ReadonlySet<string> = new Set([...MESSAGE_KINDS, SIGNAL_REJECTED, STACK_NOTE, GO_ON]);
+
+/** To a session whose last turn ended on an error from the service its harness runs on. */
+export function goOnPrompt(a: { id: number; task: string | null; error: string; limit: boolean }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Your last turn${a.task ? ` on task ${a.task}` : ''} ended on ${a.limit ? 'a usage limit, which has reset by now' : 'an error from the service your harness runs on, not on anything you did'}: ${JSON.stringify(a.error)}.\n` +
+    `Go on with what you were doing. Look first at how far your last step got: a command may have run, or a file been written, without its result reaching you.`
+  );
+}
 
 /** To the author of a stacked task whose lower neighbor will not merge as planned: news, and nothing to do. */
 export function stackNotePrompt(a: { id: number; below: string; branch: string; what: string }): string {

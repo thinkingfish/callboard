@@ -179,40 +179,45 @@ test('an advisor on agy whose hooks never run is confirmed from its transcript, 
   assert.equal(advisorLaunches(e).length, 1, 'the same session answered');
 });
 
-test("an advisor on agy that fails at startup is ended and its briefing starts again in a fresh session", { skip: cannot }, async (t) => {
+test("an advisor on agy that fails at startup is ended and its briefing starts again in a fresh session after a pause", { skip: cannot }, async (t) => {
   const { e, prof } = await agyBriefs(t, { 'advisor.startup-error': NO_MODEL });
   await e.tickUntil('the startup error shown', () => agentDid(prof, 'startup-error', { role: 'advisor' }) === 1);
   rmSync(join(prof, 'advisor.startup-error'));
+  await e.tickUntil('the failure taken in', () => events(e, 'advisor-down').length === 1);
+  advance(e, 5 * 60_000);
   await e.tickUntil('the briefing written by a fresh session', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
   assert.equal(advisorLaunches(e).length, 2);
   assert.match(events(e, 'launch-failed')[0]!, /it did not start: failed to construct executor: plan model not specified/);
   assert.equal(e.sessions().filter((s) => /advisor-acme-advisor/.test(s)).length, 1, 'the failed session is ended');
 });
 
-test('when the fresh session fails at startup too, status and attention say so at once with what to run, the slot is free, and advisor restart tries again', { skip: cannot }, async (t) => {
-  const { e, prof, task } = await agyBriefs(t, { 'advisor.startup-error': NO_MODEL });
-  await e.tickUntil('both sessions failed', () => advisorLaunches(e).filter((l) => l.status === 'failed').length === 2);
-  for (let i = 0; i < 3; i++) e.cb('tick');
-  assert.equal(advisorLaunches(e).length, 2, 'it is not started over and over');
-  const why = /the advisor's session did not start, twice in a row \(the last, L\d+: failed to construct executor: plan model not specified; you must specify a valid model\)/;
-  const retry = /To try again: callboard advisor restart --workspace acme/;
+test('when the fresh sessions fail at startup too, status and attention say so with what to run, the slot is free, and advisor restart tries again', { skip: cannot }, async (t) => {
+  const { e, prof } = await agyBriefs(t, { 'advisor.startup-error': NO_MODEL });
+  for (const [n, pause] of [[1, 5], [2, 30], [3, 120], [4, 24 * 60]] as const) {
+    await e.tickUntil(`failure ${n}`, () => events(e, 'advisor-down').length === n);
+    e.cb('tick');
+    assert.equal(advisorLaunches(e).length, n, 'it is not started over and over');
+    if (n < 4) assert.doesNotMatch(e.cb('attention'), /\[advisor-waiting\]/);
+    advance(e, pause * 60_000);
+  }
+  e.cb('tick');
+  assert.equal(advisorLaunches(e).length, 4);
+  const cause = 'failed to construct executor: plan model not specified; you must specify a valid model\\)';
   const status = e.cb('advisor', 'status', '--workspace', 'acme');
-  assert.match(status, why);
-  assert.match(status, retry);
+  assert.match(status, new RegExp(`the advisor's sessions do not start, 4 times in a row \\(the last, L\\d+: ${cause}\\. To try again: callboard advisor restart --workspace acme`));
   assert.match(status, /pool: 0 serving/);
   assert.doesNotMatch(status, /is writing/);
   const item = e.cb('attention');
-  assert.match(item, /\[advisor-waiting\]/);
-  assert.match(item, why);
-  assert.match(item, retry);
-  assert.match(item, new RegExp(`[Tt]o call it off: callboard briefing skip ${task.replace('.', '\\.')}`));
+  assert.equal(item.match(/\[advisor-waiting\]/g)?.length, 1);
+  assert.match(item, new RegExp(`does not start, 4 times in a row \\(the last, L\\d+: ${cause}, so your briefing on demo\\.1 waits`));
+  assert.match(item, /callboard advisor restart --workspace acme/);
 
   rmSync(join(prof, 'advisor.startup-error'));
   e.cb('advisor', 'restart', '--workspace', 'acme');
   await e.tickUntil('the briefing written after the restart', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
 });
 
-test('an advisor launch that gives no sign it runs is given up after ten minutes, and its briefing starts again in a fresh session', { skip: cannot }, async (t) => {
+test('an advisor launch that gives no sign it runs is given up after ten minutes, and its briefing starts again in a fresh session after a pause', { skip: cannot }, async (t) => {
   // Neither a hook, nor a transcript, nor an error it shows; and it submits nothing.
   const { e, prof } = await agyBriefs(t, { 'advisor.drop': `${NO_HOOKS},transcript`, 'advisor.script.json': '[]' });
   await e.tickUntil('its turn over', () => agentDid(prof, 'turn-end', { role: 'advisor' }) === 1);
@@ -222,6 +227,8 @@ test('an advisor launch that gives no sign it runs is given up after ten minutes
   rmSync(join(prof, 'advisor.drop'));
   profile(e);
   advance(e, 10 * 60_000);
+  await e.tickUntil('it given up', () => events(e, 'advisor-down').length === 1);
+  advance(e, 5 * 60_000);
   await e.tickUntil('the briefing written by a fresh session', () => rows(e, "SELECT 1 FROM briefings WHERE status = 'written'").length > 0);
   assert.match(events(e, 'launch-failed')[0]!, /it did not start: no sign that it runs 1\dm after it was launched/);
   assert.equal(advisorLaunches(e).length, 2);

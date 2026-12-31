@@ -600,6 +600,16 @@ then each is given to an overview. A sound random check is part of
 `test/overview.test.ts`. On the old rule it failed at its fifth seed, with a third form of
 the fault.
 
+**Main was taken in again** after round 12, with #239: one rule for an advisor
+that cannot work, because its sessions do not start or its account is at a usage
+limit. An overview follows it as a briefing does. Its session did not start, or
+Callboard ended it: the overview goes back to wait, and uses up none of its two
+tries. At a limit the workspace's one attention item names it among what waits.
+A session at work on an overview is not ended for a briefing while no session
+starts. `callboard stack ask` has the advisor try at once, as `briefing ask`
+does. The tests are in `test/advisor-down.test.ts`; five of the six failed on the
+merge before this handling.
+
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own
