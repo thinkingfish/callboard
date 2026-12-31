@@ -408,6 +408,10 @@ export function carriesSubmission(prompt: string, s: Submitted): boolean {
 const implementationLine = (implementsPlan: boolean | undefined): string =>
   implementsPlan ? `The implementation of the plan is now under review, not only the plan: review its code and tests too. --verdict converged converges the change.\n` : '';
 
+/** What a request says when the reviewer converged on the same commit before it was sent the note or inputs the request brings. */
+const convergedLine = (round: number | null | undefined): string =>
+  round ? `You converged on this commit in round ${round}, before this reached you. The code is the same: say in your round whether what the author adds changes your verdict.\n` : '';
+
 export interface FirstReviewArgs {
   id: number;
   revision: string;
@@ -418,7 +422,9 @@ export interface FirstReviewArgs {
   earlier?: Submitted[];
   implementsPlan?: boolean;
   verdictRule?: boolean;
-  rebase?: RebaseOf;
+  rebases?: RebaseOf[];
+  /** The reviewer's round that converged on this commit already, before it was sent what this request brings. */
+  converged?: number | null;
   /** The revision was submitted as a plan (submit --plan). */
   plan?: boolean;
   /** The recorded check of the commit; left out, the request says nothing about one. */
@@ -465,6 +471,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
   return (
     `${handoffNonce(a.id)}\n` +
     `Review request for task ${t.taskId}: branch ${t.branch} at ${a.revision === a.commit ? `commit ${a.commit}` : `revision ${a.revision} (commit ${a.commit})`}, base ${t.base}.\n` +
+    convergedLine(a.converged) +
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     (a.inputs.length
@@ -472,7 +479,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
       : `The author supplied no inputs beyond the diff.\n`) +
     noteLine(a.note) +
     (a.earlier?.length ? `No review has covered these earlier submissions, so this request covers them too:\n${submittedPart(a.earlier)}` : '') +
-    rebaseLine(t, a.rebase) +
+    rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
@@ -485,15 +492,18 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
 export function reReviewPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; covers?: Submitted[]; implementsPlan?: boolean; rebase?: RebaseOf; plan?: boolean; check?: CheckStanding },
+  /** round: the author's round that answers the review; null when a submission alone asks for another. */
+  a: { id: number; round: number | null; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; covers?: Submitted[]; implementsPlan?: boolean; rebases?: RebaseOf[]; converged?: number | null; plan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
-    `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
+    (a.round === null ? `${a.author} submitted a revision of ${t.branch} for review, at commit ${a.commit}.\n`
+      : `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n`) +
+    convergedLine(a.converged) +
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     submittedPart(a.covers) +
-    rebaseLine(t, a.rebase) +
+    rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
@@ -511,7 +521,7 @@ export function catchUpPrompt(
    * named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip.
    * covers: the submissions the author made during that review, whose notes and inputs no other request carries.
    */
-  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; implementsPlan?: boolean; check?: CheckStanding },
+  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; rebases?: RebaseOf[]; implementsPlan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
@@ -522,6 +532,7 @@ export function catchUpPrompt(
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     submittedPart(a.covers) +
+    rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
@@ -759,6 +770,8 @@ export interface RebaseOf {
   old: string;
   /** The git range-diff command comparing the old commits with the rebased ones, when Callboard could work it out. */
   range: string | null;
+  /** The rebased commit, when later commits are under review with it. */
+  at?: string;
 }
 
 /** Whether a review request already says that the branch was rebased from this commit. */
@@ -766,12 +779,13 @@ export function carriesRebase(prompt: string, old: string): boolean {
   return prompt.includes(rebasedFrom(old));
 }
 
-const rebasedFrom = (old: string): string => `This revision is a rebase: the author rebased the branch, which was at ${old},`;
+const rebasedFrom = (old: string): string => `the author rebased the branch, which was at ${old},`;
 
-function rebaseLine(t: TaskCtx, r: RebaseOf | undefined): string {
-  if (!r) return '';
+const rebaseLines = (t: TaskCtx, rs: RebaseOf[] | undefined): string => (rs ?? []).map((r) => rebaseLine(t, r)).join('');
+
+function rebaseLine(t: TaskCtx, r: RebaseOf): string {
   return (
-    `${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
+    `${r.at ? `Commit ${r.at}` : 'This revision'} is a rebase: ${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
     `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. ` +
     `Check the conflict resolutions closely; the rest was reviewed before.\n`
   );

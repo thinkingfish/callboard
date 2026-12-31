@@ -15,7 +15,7 @@ import {
   all, one, q, run, submissionRefs, withVerdicts,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
-import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isNotStarted, isReportOutcome, isTurn, lateNotes, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
@@ -1658,6 +1658,12 @@ export function taskSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   return value;
 }
 
+/** Whether the reviewer was sent a submission's note before then, or it has none. Inputs alone are files of a commit the reviewer read anyway: they ask for no second verdict. */
+function toldBefore(c: Ctx, task: TaskRow, s: SubmissionRef, before: string | undefined): boolean {
+  const [sub] = submittedOf(c, [s]);
+  return !sub!.note || q.sentPrompts(c.db, task.id, before).some((prompt) => P.carriesSubmission(prompt, { ...sub!, inputs: [] }));
+}
+
 function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   const parts = q.participantsOf(c.db, task.id);
   const started = hasStarted(c.db, parts);
@@ -1677,8 +1683,14 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   const submitted = submissionRefs(c.db, task.id);
   const seen = new Map(all<{ n: number; seen_at: string }>(c.db, 'SELECT n, seen_at FROM rounds WHERE task_id = ?', task.id).map((r) => [r.n, r.seen_at]));
   // An implementation the reviewer had not been told of when it converged on the plan counts as submitted after that round.
-  const verdicts = planVerdicts(rounds.map((r) => ({ ...r, seenAt: seen.get(r.n) })), submitted, q.sentRequests(c.db, task.id));
-  for (const s of submitted) if (verdicts.has(s.id)) s.roundsBefore = verdicts.get(s.id)! + 1;
+  const seenRounds = rounds.map((r) => ({ ...r, seenAt: seen.get(r.n) }));
+  const sent = q.sentRequests(c.db, task.id);
+  const later = (after: Map<number, number>) => {
+    for (const s of submitted) if (after.has(s.id)) s.roundsBefore = after.get(s.id)! + 1;
+  };
+  later(planVerdicts(seenRounds, submitted, sent));
+  // So does one whose note the reviewer had not been sent when it converged on its commit.
+  later(lateNotes(seenRounds, submitted, sent, (s, before) => toldBefore(c, task, s, before)));
   const submissions = settleCarries(rounds, submitted).ordinary;
   // Only a template that carries docs checks or skills can hold a convergence.
   const tpl = templateOfTask(c.db, task);
@@ -1810,25 +1822,29 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
     const at = atCommit(c, t, task, tip);
-    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
+    return P.catchUpPrompt(at, pc, { id, rebases: rebasesOf(c, task, p.covers ?? [], tip), round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
   }
-  const rebase = rebaseOf(c, task, p.submission);
+  const under = p.submission?.commit ?? p.round!.commit;
+  const rebases = rebasesOf(c, task, [...(p.covers ?? []).filter((s) => s.id !== p.submission?.id), ...(p.submission ? [p.submission] : [])], under);
+  // The reviewer converged on this very commit, and what it was not sent then is all that is new.
+  const over = p.round || implementsPlan ? undefined : rounds.at(-1);
+  const converged = over?.role === 'reviewer' && over.verdict === 'converged' && over.commit === under ? over.n : null;
   if (p.kind === 'first-review' && p.submission) {
     const [sub] = submittedOf(c, [p.submission]);
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
     const at = atCommit(c, t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan, round: p.round?.n ?? null,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebases, converged, plan, round: p.round?.n ?? null,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
-  const commit = p.submission ? p.submission.commit : p.round!.commit;
+  const commit = under;
   const at = atCommit(c, t, task, commit);
   return P.reReviewPrompt(at, pc, {
-    id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', covers, implementsPlan, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
+    id, round: p.round?.n ?? null, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
+    author: p.round?.agent ?? q.participantsOf(c.db, task.id).find((x) => x.role === 'author')?.agent_name ?? 'the author', covers, implementsPlan, rebases, converged, plan, check: standingWith(task.repo, commit, at.need ?? null),
   });
 }
 
@@ -1850,20 +1866,22 @@ function atCommit(c: Ctx, t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCt
   return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, task.base, task.base, false, ciPassFor(c.db, task)), baseRef: baseRefFor(task.repo, task.base, commit) };
 }
 
-/** Whether a review request says all a covered submission adds: its note, its inputs, and, for the one under review, its rebase. */
-function carried(c: Ctx, prompt: string, s: SubmissionRef, underReview: SubmissionRef | null): boolean {
+/** Whether a review request says all a covered submission adds: its note, its inputs, and its rebase. */
+function carried(c: Ctx, prompt: string, s: SubmissionRef): boolean {
   if (!P.carriesSubmission(prompt, submittedOf(c, [s])[0]!)) return false;
-  const old = s.id === underReview?.id ? rebasedOld(c, s) : null;
+  const old = rebasedOld(c, s);
   return !old || P.carriesRebase(prompt, old);
 }
 
 const rebasedOld = (c: Ctx, s: SubmissionRef): string | null =>
   one<{ rebase_of: string | null }>(c.db, 'SELECT rebase_of FROM submissions WHERE id = ?', s.id)?.rebase_of ?? null;
 
-/** A submission made with --rebase-of: the old head, and how the reviewer compares the two. */
-function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | undefined {
-  const old = s ? rebasedOld(c, s) : null;
-  return old && s ? { old, range: rangeDiff(task.repo, task.base, old, s.commit) } : undefined;
+/** Of the submissions a request covers, those made with --rebase-of: the old head, and how the reviewer compares the two. commit: the one under review. */
+function rebasesOf(c: Ctx, task: TaskRow, subs: readonly SubmissionRef[], commit: string): P.RebaseOf[] {
+  return subs.flatMap((s) => {
+    const old = rebasedOld(c, s);
+    return old ? [{ old, range: rangeDiff(task.repo, task.base, old, s.commit), ...(s.commit === commit ? {} : { at: s.commit }) }] : [];
+  });
 }
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
@@ -1949,7 +1967,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
     }
     // A submission of the commit already waiting for review makes no request of its own, unless it turns the plan
     // into its implementation (predict): the request not sent yet carries what it adds.
-    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !carried(c, existing.prompt, s, p.submission)) : [];
+    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !carried(c, existing.prompt, s)) : [];
     if (added.length) {
       const target = q.participant(c.db, existing.to_participant)!;
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, existing.id, rounds), existing.id);

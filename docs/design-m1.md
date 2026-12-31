@@ -2426,7 +2426,10 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   replaces the pending review handoff with one for that commit, and so does
   one of the same commit that says it is no longer a plan (or now is). A
   submission at the same commit with unchanged type updates a pending
-  request in place. Extra context alone triggers no resend.
+  request in place. Once the request was sent, added inputs trigger
+  nothing. An added note does when the reviewer converges on the commit
+  without it: the submission counts as made after that round
+  (`lateNotes` in `src/core/predict.ts`), so one more request carries it.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
   the name belongs to the other role.

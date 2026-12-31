@@ -263,3 +263,92 @@ test('usage counts the work between a plan\'s convergence and the next submissio
   write(e, `UPDATE rounds SET written = CASE n WHEN 1 THEN '${T(20)}' ELSE '${T(40)}' END`);
   assert.deepEqual(phasesAt(e, [5, 15, 25, 35, 45]), ['implementation', 'review 1', 'implementation', 'review 2', 'follow-up']);
 });
+
+test('a submission that asks for a re-review by itself says that the author submitted a revision, not that it answered in round 0 (I407)', (t) => {
+  const e = setup(t);
+  const { s, fixed } = secondRevision(e);
+  s.submit();
+  e.cb('tick');
+  const r = requests(e).at(-1)!;
+  assert.equal(r.kind, 're-review');
+  assert.doesNotMatch(r.prompt, /round 0/);
+  assert.ok(r.prompt.includes(`fake-author submitted a revision of ${s.branch} for review, at commit ${fixed}.`), r.prompt);
+});
+
+test('a rebase the author submitted before its round reaches the reviewer with the request for that round (I408)', (t) => {
+  const e = setup(t);
+  const { s } = secondRevision(e);
+  const old = e.git('rev-parse', `${s.branch}~1`).trim();
+  const rebased = s.submit({ rebaseOf: old });
+  const later = s.commit('draft.md', 'draft v3\n');
+  s.reply('1. fixed');
+  const r = requests(e).at(-1)!;
+  assert.match(r.prompt, /answered in round 2/);
+  assert.ok(r.prompt.includes(`the author rebased the branch, which was at ${old},`), r.prompt);
+  assert.ok(r.prompt.includes(rebased) && r.prompt.includes(later));
+});
+
+test('a catch-up says that a submission it covers is a rebase (I408)', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  const old = s.commit('draft.md', 'draft v1\n');
+  s.submit();
+  e.cb('tick');
+  deliver(e);
+  s.commit('draft.md', 'draft v2\n');
+  s.submit({ rebaseOf: old });
+  sign(e, s, old, 'converged');
+  e.cb('tick');
+  const r = requests(e).at(-1)!;
+  assert.equal(r.kind, 'catch-up');
+  assert.ok(r.prompt.includes(`the author rebased the branch, which was at ${old},`), r.prompt);
+});
+
+for (const first of [true, false]) {
+  test(`a note submitted at the same commit after the ${first ? 'first review' : 're-review'} request was sent reaches the reviewer though it converged without it (I406)`, (t) => {
+    const e = setup(t);
+    let s: Seeded;
+    let commit: string;
+    if (first) {
+      s = seededPair(e);
+      commit = s.commit('draft.md', 'draft v1\n');
+      s.submit();
+      e.cb('tick');
+    } else {
+      ({ s, fixed: commit } = secondRevision(e));
+      s.reply('1. fixed');
+    }
+    deliver(e);
+    s.submit({ note: 'The check I forgot to name: npm test' });
+    e.cb('tick');
+    sign(e, s, commit, 'converged');
+    e.cb('tick');
+    const n = first ? 1 : 3;
+    const r = requests(e).at(-1)!;
+    assert.equal(r.kind, 're-review');
+    assert.equal(r.status, 'pending');
+    assert.match(r.prompt, /Author's note: The check I forgot to name: npm test\n/);
+    assert.match(r.prompt, new RegExp(`You converged on this commit in round ${n}, before this reached you`));
+    assert.ok(!authorKinds(e).includes('pr-body'), 'the convergence waits for a verdict that knows of the note');
+    const asked = requests(e).length;
+    answeredOnlyByItsOwnVerdict(e, s, commit);
+    assert.equal(requests(e).length, asked, 'asked once');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+test('a submission of the same commit that adds only inputs, or whose note the request already carried, asks for no second verdict (I406)', (t) => {
+  const e = setup(t);
+  const { s, fixed } = secondRevision(e);
+  s.reply('1. fixed');
+  s.submit({ note: 'In time' });
+  e.cb('tick');
+  deliver(e);
+  s.submit({ note: 'In time' });
+  s.submit({ inputs: ['draft.md'] });
+  e.cb('tick');
+  sign(e, s, fixed, 'converged');
+  e.cb('tick');
+  assert.equal(authorKinds(e).at(-1), 'pr-body');
+  assert.equal(requests(e).filter((r) => r.status === 'pending').length, 0);
+});
