@@ -400,7 +400,7 @@ test('each response counts once across lines and files, at its largest counts, i
     [['gpt-6-astra', 5000, 15000, 500, 100, 2], ['gpt-6-astra-mini', 5000, 25000, 200, 200, 2]], 'each count\'s new tokens, at the turn\'s model');
   assert.deepEqual(all<Record<string, unknown>>(w.db, 'SELECT launch_id, agent_type, description FROM usage_subagents').map((r) => ({ ...r })), [{ launch_id: 1, agent_type: 'code-reviewer', description: 'Review the diff' }]);
   const stored = JSON.stringify([calls, all(w.db, 'SELECT * FROM session_usage'), all(w.db, 'SELECT * FROM usage_subagents')]);
-  assert.doesNotMatch(stored, /TEXT/, 'no prompt, response, or instruction text is kept');
+  assert.doesNotMatch(stored.replaceAll(w.dir, ''), /TEXT/, 'no prompt, response, or instruction text is kept');
 
   // Read again after more is written: only what was appended, and a response's later line raises its counts.
   appendFileSync(w.subagent, reply('msg_x', '2026-11-30T10:20:09.000Z', 'claude-haiku-5-5', { input_tokens: 100, cache_creation_input_tokens: 500, output_tokens: 180 }, { isSidechain: true }));
@@ -641,7 +641,7 @@ test('the report across a column: token class across, filters, each measure; and
   const csv = toCsv(EXPORT_CALL_COLUMNS, rows);
   assert.equal(csv.split('\n')[0], EXPORT_CALL_COLUMNS.join(','));
   assert.equal(csv.split('\n').length, rows.length + 1);
-  assert.doesNotMatch(csv + JSON.stringify(usageExport(w.db, {}, 'turns')), /TEXT/, 'no prompt, argument, or result text');
+  assert.doesNotMatch((csv + JSON.stringify(usageExport(w.db, {}, 'turns'))).replaceAll(w.dir, ''), /TEXT/, 'no prompt, argument, or result text');
   const tr = usageExport(w.db, { client: 'acme' }, 'turns');
   assert.deepEqual(Object.keys(tr[0]!), [...EXPORT_TURN_COLUMNS]);
   assert.deepEqual(tr.map((x) => [x['turn'], x['skills'], x['calls']]),
@@ -721,7 +721,7 @@ test('[price] items stay with the workspace whose sessions used the model; the u
   const theirs = priceItemsOf(w, 'other');
   assert.deepEqual(theirs.map((i) => i.key), ['price:claude-next-9']);
   assert.match(theirs[0]!.text, /https:\/\/platform\.claude\.com\/docs\/en\/about-claude\/pricing/);
-  assert.ok(!theirs[0]!.text.includes('acme'));
+  assert.ok(!theirs[0]!.text.replaceAll(w.dir, '').includes('acme'));
   // Both workspaces on one model.
   const codexOther = join(w.dir, 'codex-other');
   participant(w, 'o.1.helper', 'o.1', 'codex', codexOther);
@@ -729,7 +729,7 @@ test('[price] items stay with the workspace whose sessions used the model; the u
   w.setNow('2026-11-30T12:30:00Z');
   collectUsage(w.c);
   const scoped = priceItemsOf(w, 'other').find((i) => i.key === 'price:gpt-6-astra-mini')!;
-  assert.ok(scoped.text.includes(codexOther) && !scoped.text.includes('acme') && !scoped.text.includes(join(w.dir, 'codex') + ' '), scoped.text);
+  assert.ok(scoped.text.includes(codexOther) && !scoped.text.replaceAll(w.dir, '').includes('acme') && !scoped.text.includes(join(w.dir, 'codex') + ' '), scoped.text);
   const all = priceItemsOf(w).filter((i) => i.key === 'price:gpt-6-astra-mini');
   assert.equal(all.length, 1);
   assert.match(all[0]!.text, /acme[\s\S]*other/);
