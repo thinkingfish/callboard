@@ -287,6 +287,10 @@ export interface QuestionView {
   text: string;
   /** The participant that asked, when it is a session Callboard knows; its session is where the answer goes. */
   asker: string | null;
+  /** Who asked, by name: the session's agent, or what an asker Callboard does not know called itself; null when nobody is recorded. */
+  agent: string | null;
+  /** The asker is no session Callboard launched, so it cannot type the answer there: the developer replies where it runs. */
+  outside: boolean;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
   /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
@@ -867,7 +871,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   if (qn.task_id === null) {
     const agent = qn.raised_by ?? 'the delegate';
     return {
-      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, pr: null, delegate: qn.raised_by,
+      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, agent: qn.raised_by, outside: false, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
@@ -875,7 +879,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   }
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
-    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
+    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null, agent: asker?.agent_name ?? qn.raised_by, outside: !asker || asker.status === 'external',
     doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };

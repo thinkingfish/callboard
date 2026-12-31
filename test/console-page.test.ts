@@ -6204,3 +6204,19 @@ test('the answer dialog says to type at once, since its box has the focus, and h
   assert.doesNotMatch(dialog(p).text, /i or c edits your answer/);
 });
 
+test("a question from the writer, or another session with no pane here, names it and says the answer is typed into its session; one from outside says to reply there too", async () => {
+  const asks = (o: Record<string, unknown>) => ({ ...item('decision', 'decision:Q9', 'writer-acme', 'answer Q9 '), question: { ...prItem(9, 'plain').question, asker: 'writer-acme.writer', agent: 'claude-writer', outside: false, ...o } });
+  const open = (o: Record<string, unknown>) => { const p = loadPage(); p.run(`B = ${JSON.stringify({ ...BOARD, attention: [asks(o)] })}; runCommand(':attention'); S.focus = 0; render(); key('a');`); return p; };
+  const p = open({});
+  assert.match(dialog(p).text, /Q9 · answer claude-writer on/);
+  assert.match(dialog(p).text, /Send answer types your answer into claude-writer's session\./);
+  assert.doesNotMatch(dialog(p).text, /outside Callboard/);
+  type(areas(p)[0]!, 'Per request.');
+  button(p, 'Send answer')!.fire('click');
+  await settle(); await settle();
+  assert.match(String(p.run('S.msg')), /^Q9 answered: Callboard types it into claude-writer's session\./);
+  assert.deepEqual(p.panes().map((e) => e.dataset['key']), ['att:decision:Q9'], 'no conversation is promised');
+  const q = open({ asker: null, agent: 'my-codex', outside: true });
+  assert.match(dialog(q).text, /my-codex runs outside Callboard, so also reply in its terminal/);
+  assert.doesNotMatch(dialog(q).text, /types your answer into/);
+});
