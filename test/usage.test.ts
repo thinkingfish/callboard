@@ -5,7 +5,7 @@
 process.env['TZ'] = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { collectUsage, launchUsage } from '../src/agents.ts';
 import { useClockSource } from '../src/clock.ts';
@@ -238,7 +238,7 @@ test('turns: from each prompt until the next, labeled by the round it wrote or t
 
 test('coverage: of the turns in each group, the share that invoked the skill; a turn with no call is left out; --list-missing', () => {
   const turn = (id: string, role: string, phase: string, skills: string[], calls = 3, at = '2026-11-30T10:00:00Z'): Turn => ({
-    id, at: T(at), skills, calls, ended: null,
+    id, at: T(at), skills, read: [], calls, ended: null,
     attrs: { task: 'a.1', initiative: 'a', workspace: 'acme', role, agent: 'x', profile: '~/p', harness: 'claude', template: 'pair', phase, turn: id, prompt: 'launch', round: 'none' },
   });
   const turns = [
@@ -525,7 +525,7 @@ test('a launch older than a week is read once, a few a pass, so a report covers 
   w.setNow('2026-12-20T12:00:00Z');
   collectUsage(w.c);
   assert.equal(one(w.db, 'SELECT COUNT(*) AS n FROM usage_calls').n, 7, 'all three launches, read by the backfill');
-  assert.equal(one(w.db, "SELECT CAST(value AS INTEGER) AS v FROM settings WHERE key = 'usage_backfill_launch_v3'").v, 3);
+  assert.equal(one(w.db, "SELECT CAST(value AS INTEGER) AS v FROM settings WHERE key = 'usage_backfill_launch_v4'").v, 3);
   // Read once: what is appended later to an old session is not read again.
   appendFileSync(w.transcript, reply('msg_late', '2026-12-20T11:00:00.000Z', 'claude-opus-5-5', { input_tokens: 1 }));
   w.setNow('2026-12-20T12:01:00Z');
@@ -611,6 +611,28 @@ test('turns: built from launches and handoffs, ended by rounds and submissions; 
   assert.equal(bySkill.perSkill, true);
   assert.match(usageText(bySkill), /A turn's calls count under each skill invoked in it, so the skills add up to more than the total/);
   assert.throws(() => usageReport(w.db, { rows: ['model'], measure: 'coverage', where: { skill: ['pr-guide'] } }), /coverage counts turns, which have no model/);
+});
+
+test('a skill a Codex session read from its file counts in coverage, and the report and the export say it was read', (t) => {
+  const w = world(t);
+  withTurns(w);
+  collectUsage(w.c);
+  // As a version before this kept it: the file was read to its end, and the read left out.
+  appendFileSync(w.rollout, line({ timestamp: '2026-11-30T10:47:30.000Z', type: 'event_msg', payload: { type: 'item_completed', item: {
+    type: 'CommandExecution', id: 'exec-9', command: ['/bin/zsh', '-lc', 'cat /s/review-exchange/SKILL.md'], cwd: 'file:///w', status: 'completed', exit_code: 0, aggregated_output: 'RESULT TEXT',
+    parsed_cmd: [{ type: 'read', cmd: 'cat /s/review-exchange/SKILL.md', name: 'SKILL.md', path: '/s/review-exchange/SKILL.md' }] } } }));
+  run(w.db, "UPDATE session_usage SET offset = ?, state = json_set(state, '$.v', 3) WHERE path = ?", statSync(w.rollout).size, w.rollout);
+  w.setNow('2026-11-30T12:01:02Z');
+  collectUsage(w.c);
+  assert.deepEqual(all<{ how: string; source: string }>(w.db, "SELECT how, source FROM skill_uses WHERE participant_id = 'a.1.reviewer' ORDER BY id").map((r) => ({ ...r })),
+    [{ how: 'observed', source: 'rollout:call_1' }, { how: 'read', source: 'rollout:exec-9' }]);
+  const q = { where: { role: ['reviewer'], skill: ['review-exchange'] }, client: 'acme', measure: 'coverage' as const };
+  const cov = usageReport(w.db, q);
+  assert.deepEqual([cov.total.hits, cov.total.read, cov.total.turns], [2, 1, 2]);
+  assert.match(usageText(cov), /\nTotal: skill coverage 100% \(2 of 2 turns, 1 by reading the skill's file\)\n/);
+  assert.deepEqual(missingReport(w.db, q, 'review-exchange').missing, []);
+  const turns = usageExport(w.db, { client: 'acme', where: { role: ['reviewer'] } }, 'turns');
+  assert.deepEqual(turns.map((x) => [x['turn'], x['skills'], x['skills_read']]), [['a.1.reviewer#2', 'review-exchange', ''], ['a.1.reviewer#3', 'review-exchange', 'review-exchange']]);
 });
 
 test('the report across a column: token class across, filters, each measure; and the export, one row per call and class with every attribute', (t) => {

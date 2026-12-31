@@ -12,7 +12,8 @@
 //   events carry the cumulative and the latest usage, the model's context
 //   window, and the account's rate limits; turn_context carries the model
 //   and the reasoning effort. An McpToolCall of a skills server is a skill
-//   the session invoked (skill_uses); only the server and tool are read. A
+//   the session invoked (skill_uses); only the server and tool are read. So
+//   is a CommandExecution that read a skill's SKILL.md, kept as read. A
 //   task_complete that carries an error is a turn its provider ended (a
 //   content restriction, a refused request), for which Codex runs no notify
 //   (observed with 0.177.4): it is kept as Callboard's turn-failed event,
@@ -55,7 +56,7 @@ import { ago } from './view.ts';
 import { labelOf, recordObservedSkill } from './docs.ts';
 import { type AdvisorStanding, advisorLabel, advisorStanding } from './advisor.ts';
 import { writerWorkspace } from './writer.ts';
-import { codexSkillCall } from './core/docs.ts';
+import { type SkillUse, codexSkillUses } from './core/docs.ts';
 import { laneDirName } from './core/lanes.ts';
 import { fmt, viewOf } from './gate.ts';
 import { type Tokens, PRICE_PAGES, UNKNOWN_MODEL, claudeTokens, codexTokens, noTokens, sumTokens, CLASSES } from './core/usage.ts';
@@ -115,8 +116,8 @@ export interface Usage {
   work?: WorkState;
 }
 
-/** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. 3: Codex's skill calls are kept too (skill_uses). */
-export const USAGE_VERSION = 3;
+/** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. 3: Codex's skill calls are kept too (skill_uses). 4: so are its reads of a skill's SKILL.md. */
+export const USAGE_VERSION = 4;
 
 export function newUsage(): Usage {
   return { model: null, effort: null, context: null, window: null, at: null, limits: {}, prevTotal: 0, counts: 0, v: USAGE_VERSION };
@@ -522,16 +523,15 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
   const from = fresh ? 0 : row.offset;
   const calls: CallRecord[] = [];
   const onCall = (x: CallRecord) => calls.push(x);
-  // Codex's skills are MCP calls in the same rollout (Claude's reach Callboard through a hook).
-  const skills: { skill: string; source: string; at: string | null }[] = [];
+  // Codex's skills are MCP calls, and reads of a SKILL.md, in the same rollout (Claude's reach Callboard through a hook).
+  const skills: SkillUse[] = [];
   const failed: FailedTurn[] = [];
   // The session's own file says what in-harness work it waits on; a subagent's file does not.
   const work = main ? (u.work ??= newWorkState()) : null;
   const line = p.harness === 'codex'
     ? (s: string) => {
       codexLine(u, s, onCall);
-      const x = codexSkillCall(s);
-      if (x) skills.push(x);
+      skills.push(...codexSkillUses(s));
       if (work) codexWorkLine(work, s);
       const f = main ? codexFailedTurn(s) : null;
       if (f) failed.push(f);
@@ -557,7 +557,7 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
       run(db, `INSERT OR IGNORE INTO usage_models (client, model, profile, harness, seen_at)
         SELECT i.client, ?, ?, ?, ? FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?`, model, p.profile, p.harness, at, p.task_id);
     }
-    for (const x of skills) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? at);
+    for (const x of skills) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? at, x.how);
     // Once per turn: a file read again from the start finds the same ones.
     for (const f of failed) {
       run(db, "INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', ?, ?, ?)",

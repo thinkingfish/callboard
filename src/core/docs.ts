@@ -2,6 +2,7 @@
 // charter, and the skills each role uses), the built-in docs template's
 // text, and the parts of a briefing and a prompt that only docs tasks get.
 // Pure: no I/O.
+import { posix } from 'node:path';
 import { SKILL_WORK, valueOf, type Effective, type SkillWork } from './prefs.ts';
 
 export type Role = 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
@@ -176,6 +177,126 @@ export function codexSkillCall(line: string): { skill: string; source: string; a
   } catch {
     return null; // a partial last line
   }
+}
+
+/** A skill a Codex session used: observed, called as a tool; read, its SKILL.md read with a shell command. */
+export interface SkillUse {
+  skill: string;
+  how: 'observed' | 'read';
+  source: string;
+  at: string | null;
+}
+
+/** The commands that show a file's text; sed only when it does not edit the file. */
+const READERS = new Set(['cat', 'bat', 'head', 'tail', 'less', 'more', 'nl', 'sed']);
+/** What a reader's output is piped to when the file is searched or counted rather than read. */
+const SIFTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'wc']);
+
+/**
+ * A shell command line as its simple commands: each one's words, without
+ * what it redirects its output to, and whether its output is piped to the
+ * next. It stops at a here-document, whose text is no command.
+ */
+function simpleCommands(line: string): { words: string[]; piped: boolean }[] {
+  const out: { words: string[]; piped: boolean }[] = [];
+  let words: string[] = [];
+  let word: string | null = null;
+  let target = false; // the next word is where output goes
+  const endWord = () => {
+    if (word !== null && !target) words.push(word);
+    if (word !== null) target = false;
+    word = null;
+  };
+  const endCommand = (piped = false) => {
+    endWord();
+    if (words.length) out.push({ words, piped });
+    words = [];
+    target = false;
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === "'") {
+      const end = line.indexOf("'", i + 1);
+      if (end < 0) break;
+      word = (word ?? '') + line.slice(i + 1, end);
+      i = end;
+    } else if (c === '"') {
+      word ??= '';
+      for (i++; i < line.length && line[i] !== '"'; i++) word += line[i] === '\\' ? line[++i] ?? '' : line[i]!;
+    } else if (c === '\\') {
+      i++;
+      if (line[i] !== '\n') word = (word ?? '') + (line[i] ?? '');
+    } else if (c === '<' && line[i + 1] === '<') {
+      break;
+    } else if (c === '>') {
+      if (/^\d+$/.test(word ?? '')) word = null; // 2>
+      endWord();
+      while (line[i + 1] === '>' || line[i + 1] === '&' || line[i + 1] === '|') i++;
+      target = true;
+    } else if (c === '|') {
+      const or = line[i + 1] === '|';
+      endCommand(!or);
+      if (or) i++;
+    } else if (/[;&\n()]/.test(c)) {
+      endCommand();
+    } else if (/[\s<]/.test(c)) {
+      endWord();
+    } else word = (word ?? '') + c;
+  }
+  endCommand();
+  return out;
+}
+
+/** The files a command line reads, as it names them, from the directory it runs in. */
+function filesRead(line: string, cwd: string): string[] {
+  const out: string[] = [];
+  let dir = cwd;
+  const commands = simpleCommands(line);
+  commands.forEach(({ words, piped }, i) => {
+    const [name, ...args] = words;
+    if (name === 'cd' && args[0]) dir = posix.resolve(dir, args[0]);
+    if (!name || !READERS.has(name) || (name === 'sed' && args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a)))) return;
+    if (piped && SIFTERS.has(commands[i + 1]?.words[0] ?? '')) return;
+    out.push(...args.filter((a) => !a.startsWith('-')).map((a) => posix.resolve(dir, a)));
+  });
+  return out;
+}
+
+/** The skill whose SKILL.md a path names: its directory's name. */
+function skillOfPath(path: string): string | null {
+  const name = posix.basename(posix.dirname(path));
+  return posix.basename(path) === 'SKILL.md' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? name : null;
+}
+
+/**
+ * The skills whose SKILL.md a Codex rollout line records as read: an
+ * item_completed event whose item is a CommandExecution (Codex 0.179). Codex
+ * takes a simple command apart itself (parsed_cmd: read, list_files, search),
+ * and gives a longer one as unknown, or nothing of it, which is read here word
+ * by word. When the command failed, as one whose last part did, the skill's
+ * name at the head of the file has to be in its output.
+ */
+function codexSkillReads(line: string): SkillUse[] {
+  if (!line.includes('"CommandExecution"') || !line.includes('SKILL.md')) return [];
+  try {
+    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; cwd?: string; command?: string[]; exit_code?: number; aggregated_output?: string; parsed_cmd?: { type?: string; cmd?: string; path?: string }[] } } };
+    const it = o.payload?.item;
+    if (it?.type !== 'CommandExecution') return [];
+    const cwd = (it.cwd ?? '/').replace(/^file:\/\//, '');
+    const parts = it.parsed_cmd?.length ? it.parsed_cmd : [{ type: 'unknown', cmd: it.command?.at(-1), path: '' }];
+    const files = parts.flatMap((p) => (p.type === 'read' ? [posix.resolve(cwd, p.path ?? '')] : p.type === 'unknown' ? filesRead(p.cmd ?? '', cwd) : []));
+    const shown = (skill: string) => it.exit_code === 0 || (it.aggregated_output ?? '').split('\n').includes(`name: ${skill}`);
+    const skills = new Set(files.map(skillOfPath).filter((s) => s !== null).filter(shown));
+    return [...skills].map((skill) => ({ skill, how: 'read', source: `rollout:${it.id ?? o.timestamp}`, at: o.timestamp ?? null }));
+  } catch {
+    return []; // a partial last line
+  }
+}
+
+/** The skills a Codex rollout line records as used. A script that only names a skill or its tool (a custom_tool_call) is no use: each call it makes has a record of its own. */
+export function codexSkillUses(line: string): SkillUse[] {
+  const x = codexSkillCall(line);
+  return x ? [{ ...x, how: 'observed' }] : codexSkillReads(line);
 }
 
 /** A skill name as it matches another: a plugin prefix (plugin:skill) is ignored. */

@@ -8,7 +8,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { classify, sameCode, stripComments, syntaxFor } from '../src/core/textonly.ts';
-import { DOCS_SKILLS, checkSkills, codexSkillCall, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
+import { DOCS_SKILLS, checkSkills, codexSkillCall, codexSkillUses, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
 import { predict, type Assigned, type DocsBlock } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { briefing, convergedPrompt, findingsPrompt, firstReviewPrompt } from '../src/core/prompts.ts';
@@ -79,6 +79,58 @@ test('track specs, declared skills, and observed tool calls parse', () => {
   assert.equal(codexSkillCall(mcp({ id: 'call_3', server: 'codex_apps', tool: 'github.fetch_pr' })), null);
   assert.equal(codexSkillCall(mcp({ id: 'call_4', server: 'skills', tool: 'pr-guide', status: 'failed' })), null);
   assert.equal(codexSkillCall('{"type":"McpToolCall"'), null, 'a partial last line');
+});
+
+/** A Codex rollout's record of a shell command, as 0.179 writes it: with its own reading of what the command does. */
+const ran = (cmd: string, parsed: Record<string, unknown>[], o: Record<string, unknown> = {}) => JSON.stringify({ timestamp: '2026-12-31T10:00:00.000Z', type: 'event_msg', payload: { type: 'item_completed', item: {
+  type: 'CommandExecution', id: 'exec-1', command: ['/usr/bin/zsh', '-lc', cmd], cwd: 'file:///w/repo', parsed_cmd: parsed, status: 'completed', aggregated_output: 'OUTPUT TEXT', exit_code: 0, ...o } } });
+const unparsed = (cmd: string, o: Record<string, unknown> = {}) => ran(cmd, [{ type: 'unknown', cmd }], o);
+const names = (line: string) => codexSkillUses(line).map((x) => x.skill);
+
+test('a Codex session that reads a skill\'s SKILL.md used it, marked as read; one that lists, searches, or writes the file did not', () => {
+  const path = '/s/review-exchange/SKILL.md';
+  assert.deepEqual(codexSkillUses(ran(`cat ${path}`, [{ type: 'read', cmd: `cat ${path}`, name: 'SKILL.md', path }])),
+    [{ skill: 'review-exchange', how: 'read', source: 'rollout:exec-1', at: '2026-12-31T10:00:00.000Z' }]);
+  assert.deepEqual(names(ran('cat SKILL.md', [{ type: 'read', cmd: 'cat SKILL.md', name: 'SKILL.md', path: 'SKILL.md' }], { cwd: 'file:///s/pr-guide' })), ['pr-guide'], 'a relative path, from the command\'s directory');
+  assert.deepEqual(names(ran('ls s/pr-guide/SKILL.md', [{ type: 'list_files', cmd: 'ls s/pr-guide/SKILL.md', path: 'SKILL.md' }])), []);
+  assert.deepEqual(names(ran('rg -n hello s/pr-guide/SKILL.md', [{ type: 'search', cmd: 'rg -n hello s/pr-guide/SKILL.md', query: 'hello', path: 'SKILL.md' }])), []);
+  assert.deepEqual(names(ran('cat s/pr-guide/notes.md', [{ type: 'read', cmd: 'cat s/pr-guide/notes.md', name: 'notes.md', path: 's/pr-guide/notes.md' }])), [], 'another file of the skill');
+  assert.deepEqual(names(ran('cat s/pr-guide/SKILL.md', [{ type: 'read', cmd: '', name: 'SKILL.md', path: 's/pr-guide/SKILL.md' }], { status: 'failed', exit_code: 1 })), [], 'no such file');
+  assert.deepEqual(names('{"type":"CommandExecution","SKILL.md'), [], 'a partial last line');
+});
+
+test('a command Codex itself does not take apart is read word by word', () => {
+  const read: [string, string[]][] = [
+    ['cat /s/pr-guide/SKILL.md; git status --short', ['pr-guide']],
+    ["git status && sed -n '1,240p' '/s/pr-guide/SKILL.md'", ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md /s/review-exchange/SKILL.md\ndate', ['pr-guide', 'review-exchange']],
+    ['cd /s/pr-guide && cat SKILL.md 2>/dev/null; date', ['pr-guide']],
+    ['head -c 900 "/s/pr-guide/SKILL.md" | tr a b', ['pr-guide']],
+    // Named, and not read.
+    ["find / -ipath '*/review-exchange/SKILL.md' 2>/dev/null; date", []],
+    ['ls -la /s/pr-guide/SKILL.md; wc -l /s/pr-guide/SKILL.md', []],
+    ['grep -n x /s/pr-guide/SKILL.md; date', []],
+    ['echo "then cat /s/pr-guide/SKILL.md"; date', []],
+    ['cat notes.md > /s/pr-guide/SKILL.md; date', []],
+    ["sed -i 's/a/b/' /s/pr-guide/SKILL.md; date", []],
+    ['cat /s/*/SKILL.md; date', []],
+  ];
+  for (const [cmd, want] of read) assert.deepEqual(names(unparsed(cmd)), want, cmd);
+  assert.deepEqual(names(ran('cat ~/s/pr-guide/SKILL.md; date', [])), ['pr-guide'], 'a command Codex says nothing of');
+  // A later part of the line failed: the output says whether the file was there.
+  const failed = (output: string) => names(unparsed('cat /s/pr-guide/SKILL.md; find /none', { status: 'failed', exit_code: 1, aggregated_output: output }));
+  assert.deepEqual(failed('---\nname: pr-guide\ndescription: x\n---\nTEXT\nfind: /none: No such file or directory\n'), ['pr-guide']);
+  assert.deepEqual(failed('cat: /s/pr-guide/SKILL.md: No such file or directory\n'), []);
+});
+
+test('a script that names a skills server\'s tool and the skill, and calls neither, is no use of it', () => {
+  // How Codex 0.179 calls tools: a script, whose nested calls the rollout records as items of their own.
+  const script = (input: string) => JSON.stringify({ timestamp: '2026-12-31T10:00:00.000Z', type: 'response_item', payload: { type: 'custom_tool_call', id: 'ctc_1', call_id: 'call_1', name: 'exec', status: 'completed', input } });
+  assert.deepEqual(names(script("text(ALL_TOOLS.filter(x=>x.name.endsWith('skill_catalog')));text((await tools.exec_command({cmd:'find / -ipath \"*/review-exchange/SKILL.md\"'})).output)")), []);
+  assert.deepEqual(names(script("text(ALL_TOOLS.find(t=>t.name.endsWith('__review_exchange')).description)")), [], 'it reads the tool\'s entry in the list of tools');
+  assert.deepEqual(names(script('text(await tools.mcp__skills__review_exchange({}))')), [], 'the call it makes is counted from its own record, once');
+  const nested = JSON.stringify({ timestamp: '2026-12-31T10:00:01.000Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'McpToolCall', id: 'exec-2', server: 'skills', tool: 'review-exchange', arguments: {}, status: 'completed' } } });
+  assert.deepEqual(codexSkillUses(nested), [{ skill: 'review-exchange', how: 'observed', source: 'rollout:exec-2', at: '2026-12-31T10:00:01.000Z' }]);
 });
 
 test('templates: a saved one without the new fields keeps working; docs is Codex writing, Claude as editor', () => {

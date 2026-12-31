@@ -228,7 +228,7 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
   const turns: Turn[] = [];
   for (const p of parts) {
     const mine = byPart.get(p.id) ?? [];
-    const uses = all<{ skill: string; at: string }>(db, "SELECT skill, at FROM skill_uses WHERE participant_id = ? AND how = 'observed'", p.id);
+    const uses = all<{ skill: string; at: string; how: string }>(db, "SELECT skill, at, how FROM skill_uses WHERE participant_id = ? AND how IN ('observed', 'read')", p.id);
     // A participant with no call and no skill in range has no turn that did work in it. A skill with no call
     // still counts: its hook was recorded, and its transcript not (yet) read.
     if (!mine.length && !uses.some((u) => ms(u.at) >= since)) continue;
@@ -241,9 +241,12 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
     };
     const marks = phasesOf(p.task_id);
     const skills: Set<string>[] = spans.map(() => new Set());
+    const called: Set<string>[] = spans.map(() => new Set());
     for (const u of uses) {
       const i = spanAt(spans, ms(u.at));
-      if (i >= 0) skills[i]!.add(u.skill);
+      if (i < 0) continue;
+      skills[i]!.add(u.skill);
+      if (u.how !== 'read') called[i]!.add(u.skill);
     }
     const counts = spans.map(() => 0);
     const turnAttrs = spans.map((s) => ({ turn: `${p.id}#${s.n}`, prompt: s.prompt, round: s.round === null ? NONE : String(s.round) }));
@@ -267,7 +270,7 @@ export function usageData(db: DB, o: UsageQuery): { calls: Call[]; turns: Turn[]
     }
     spans.forEach((s, i) => {
       if (s.from < since || s.from >= until) return;
-      turns.push({ id: turnAttrs[i]!.turn, at: s.from, attrs: { ...base, phase: phaseAt(marks, s.from), ...turnAttrs[i]! }, skills: [...skills[i]!].sort(), calls: counts[i]!, ended: s.ended });
+      turns.push({ id: turnAttrs[i]!.turn, at: s.from, attrs: { ...base, phase: phaseAt(marks, s.from), ...turnAttrs[i]! }, skills: [...skills[i]!].sort(), read: [...skills[i]!].filter((x) => !called[i]!.has(x)).sort(), calls: counts[i]!, ended: s.ended });
     });
   }
   calls.sort((a, b) => a.at - b.at || a.key.localeCompare(b.key));
@@ -288,6 +291,8 @@ export interface UsageCell {
   /** Coverage: the turns in the group, those that invoked the skill, and their share (null with no turns). */
   turns: number;
   hits: number;
+  /** Of the hits, the turns that only read the skill's SKILL.md, and did not call it as a tool. */
+  read: number;
   coverage: number | null;
   /** The measure's value. */
   value: number | null;
@@ -392,7 +397,7 @@ export function usageReport(db: DB, o: UsageQuery): UsageReport {
     const share = spec.measure === 'coverage' || !whole || value === null || (spec.measure === 'cost' && c.cost.usd === 0 && c.cost.unpriced > 0) ? null : value / whole;
     return {
       calls: c.calls, tokens: sumTokens(c.tokens), byClass, cost: c.cost.usd, costByClass, unpriced: c.cost.unpriced,
-      turns: c.turns, hits: c.hits, coverage: c.turns ? c.hits / c.turns : null, value, share, classes: classShares(c.cost),
+      turns: c.turns, hits: c.hits, read: c.read, coverage: c.turns ? c.hits / c.turns : null, value, share, classes: classShares(c.cost),
     };
   };
   const toRow = (r: PivotRow): UsageRow => ({ keys: r.keys, ...toCell(r.total), cells: r.cells.map(toCell) });
@@ -465,7 +470,7 @@ function valueLabel(d: Dimension | undefined, v: string): string {
  * calls · 42k tokens", and what a partly priced estimate leaves out.
  */
 export function totalText(c: UsageCell, m: Measure): string {
-  if (m === 'coverage') return `skill coverage ${pct(c.coverage)} (${c.hits} of ${c.turns} turns)`;
+  if (m === 'coverage') return `skill coverage ${pct(c.coverage)} (${c.hits} of ${c.turns} turns${c.read ? `, ${c.read} by reading the skill's file` : ''})`;
   const cost = c.cost === 0 && c.unpriced > 0 ? 'no price' : `est. cost ${costText(c)}`;
   const parts = { cost, calls: `${c.calls} call${c.calls === 1 ? '' : 's'}`, tokens: `${tokens(c.tokens)} tokens` };
   const order: (keyof typeof parts)[] = m === 'cost' ? ['cost', 'calls', 'tokens'] : m === 'tokens' ? ['tokens', 'calls', 'cost'] : ['calls', 'tokens', 'cost'];
@@ -488,7 +493,7 @@ export function usageText(r: UsageReport): string {
     ...(Object.keys(r.where).length ? [`where ${whereText(r.where)}`] : []), ...(r.top ? [`top ${r.top}`] : [])];
   out.push(parts.join(' · '));
   if (m === 'cost') out.push('Costs are estimates from list prices per token class, not a bill: callboard config show lists the prices, and callboard config set price changes one.');
-  else if (m === 'coverage') out.push('Of the turns in each group, the share that invoked the skill. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out.');
+  else if (m === 'coverage') out.push('Of the turns in each group, the share that invoked the skill, or read its SKILL.md. A turn runs from the prompt that started it (a launch or a handoff) until the next; a turn with no call and no skill is left out.');
   if (r.collectedNote) out.push(r.collectedNote);
   const empty = m === 'coverage' ? !r.total.turns : !r.total.calls;
   if (empty) {
@@ -568,7 +573,7 @@ export function missingText(r: ReturnType<typeof missingReport>): string {
 export const EXPORT_CALL_COLUMNS = ['at', 'call', 'task', 'initiative', 'workspace', 'role', 'agent', 'profile', 'harness', 'model', 'template', 'phase', 'subagent',
   'turn', 'prompt', 'round', 'skills', 'day', 'week', 'class', 'tokens', 'est_cost_usd'] as const;
 export const EXPORT_TURN_COLUMNS = ['at', 'turn', 'task', 'initiative', 'workspace', 'role', 'agent', 'profile', 'harness', 'template', 'phase',
-  'prompt', 'round', 'ended', 'skills', 'day', 'week', 'calls'] as const;
+  'prompt', 'round', 'ended', 'skills', 'skills_read', 'day', 'week', 'calls'] as const;
 
 /**
  * callboard usage export: the slice's calls, one record per call and token
@@ -591,7 +596,7 @@ export function usageExport(db: DB, o: UsageQuery, what: 'calls' | 'turns'): Rec
       if (!(Object.keys(where) as Dimension[]).every((d) => has(vals(d), d))) continue;
       out.push({ at: new Date(t.at).toISOString(), turn: t.id, task: a['task']!, initiative: a['initiative']!, workspace: a['workspace']!, role: a['role']!, agent: a['agent']!,
         profile: a['profile']!, harness: a['harness']!, template: a['template']!, phase: a['phase']!, prompt: a['prompt']!, round: a['round']!, ended: t.ended,
-        skills: t.skills.join(';'), day: periodOf(t.at, 'day'), week: periodOf(t.at, 'week'), calls: t.calls });
+        skills: t.skills.join(';'), skills_read: t.read.join(';'), day: periodOf(t.at, 'day'), week: periodOf(t.at, 'week'), calls: t.calls });
     }
     return out;
   }

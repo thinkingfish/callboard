@@ -4653,7 +4653,10 @@ the queries in `src/usage.ts`.
   invoke: Claude's through the PostToolUse hook (the Skill tool, or a
   skills-mcp tool), Codex's from the MCP calls in its rollout
   (`item_completed` with an `McpToolCall` of a skills server), read by
-  the watcher with the token counts. A skills server's tools named as a
+  the watcher with the token counts. A Codex session that reads a skill's
+  `SKILL.md` with a shell command (a `CommandExecution`) used it too, kept
+  as `read`, and coverage says how many of its hits are only that; one that
+  lists or searches the file did not. A skills server's tools named as a
   skill is (kebab-case) count; its catalog and vault tools do not. The
   record's source is the hook event or the call's ID, so nothing counts
   twice. The skill dimension of a call is each skill invoked in its turn,
