@@ -47,18 +47,17 @@ each shell command as a `CommandExecution` item, with its own reading of a simpl
 command: `read`, `list_files`, or `search`. It gives a longer one, such as
 `cat SKILL.md; date`, as `unknown`, or with nothing.
 
-- A command that reads a skill's `SKILL.md` now counts, kept in `skill_uses` as
-  `read`. The command line is read word by word. A listing, a search, a count, a
-  write, or a copy to a file is none. Codex's own reading is not used: it does not
-  say how the parts of a longer line were joined.
-- The exit status is the whole line's. It shows a read only where `&&` alone joins
-  the commands, so `cat SKILL.md || true` or `cat SKILL.md; date` counts only
-  when the output holds the skill's `name:` line. Round 1 of the review found that
-  such a line counted for a missing file too.
-- Only commands known to show text count, with every command they are piped to:
-  `cat`, `head`, and the like, and `sed` that prints lines by number. Round 3 found
-  that `sed -n '/^name:/p'`, a search, counted, and so did a path in a comment.
-  A form not on the list is left uncounted.
+- A command that names a `SKILL.md` counts as a read, kept in `skill_uses` as
+  `read`, when its output shows the file: the whole front matter with the skill's
+  `name:`, and some text after it. A listing or a search shows less, and so does a
+  look over the skills' descriptions with `head`.
+- The first versions judged the command line instead. Rounds 1, 3, and 5 of the
+  review each found lines that such a reading credits and that show nothing of the
+  file (`cat SKILL.md || true` for a missing file, `sed -n '/^name:/p'`,
+  `sed 5q README.md SKILL.md`). A command line does not say what a session saw, so
+  that parser is gone.
+- Codex keeps a command's whole output: 13,780 characters for a file of that length.
+  A read that starts below the front matter is not counted.
 - The coverage total says how many hits are only reads, the `--turns` export has
   a `skills_read` column, and `docs show` says "read from its SKILL.md".
 - The usage reader's version goes up, so each log still kept is read once more
@@ -140,10 +139,10 @@ Each test failed before its change:
 | `e2e-workspace-rename`, "with a pair…", hook held back | `1 signal from workspace acme's sessions waits to be taken in` |
 | the same file, "the writer takes no input…", hook held back | the same message, status 2 where 70 is expected |
 | `home-cleanup`, "sessions are over only once…" | `true`, expected `false`: the wait ended with the hook still running |
-| `docs`, "a Codex session that reads…" and "a command Codex itself does not take apart…" | `[]`, where the skill is expected |
+| `docs`, "a Codex session whose command showed…" | `[]`, where the skill is expected |
 | `usage`, "a skill a Codex session read from its file…" | no `read` use recorded |
 | `testqueue`, "a workspace's view counts every run…" | `Test queue: 0 running, 1 waiting; other workspaces' runs…: 1 running` |
-| `docs`, "an exit status of 0 shows a read only where…", after round 1 | `cat /missing/pr-guide/SKILL.md 2>/dev/null \|\| true` counted as a read |
+| `docs`, "a command that lists, searches…", against the parser round 5 reviewed | the skill, where `[]` is expected |
 | `testqueue`, "in the console, whose times are whole minutes…", after round 1 | `past its usual 15m`, with 20 s left |
 | `testqueue`, "with nothing of the workspace…" and "a run in a worktree of no task…" | "No test run is in progress", and an empty list |
 | `console-page`, "the agents view lists the test queue…" | `2 running`, expected `3 running (1 not of this workspace)` |

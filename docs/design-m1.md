@@ -4654,7 +4654,8 @@ the queries in `src/usage.ts`.
   skills-mcp tool), Codex's from the MCP calls in its rollout
   (`item_completed` with an `McpToolCall` of a skills server), read by
   the watcher with the token counts. A Codex session that reads a skill's
-  `SKILL.md` with a shell command (a `CommandExecution`) used it too, kept
+  `SKILL.md` with a shell command (a `CommandExecution` whose output shows
+  the file's front matter and text after it) used it too, kept
   as `read`, and coverage says how many of its hits are only that; one that
   lists or searches the file did not. A skills server's tools named as a
   skill is (kebab-case) count; its catalog and vault tools do not. The

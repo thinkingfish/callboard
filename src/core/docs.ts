@@ -2,7 +2,6 @@
 // charter, and the skills each role uses), the built-in docs template's
 // text, and the parts of a briefing and a prompt that only docs tasks get.
 // Pure: no I/O.
-import { posix } from 'node:path';
 import { SKILL_WORK, valueOf, type Effective, type SkillWork } from './prefs.ts';
 
 export type Role = 'author' | 'reviewer' | 'worker' | 'advisor' | 'writer';
@@ -187,130 +186,41 @@ export interface SkillUse {
   at: string | null;
 }
 
-/** The commands that show the text they are given, whole or by lines. */
-const READERS = new Set(['cat', 'bat', 'head', 'tail', 'less', 'more', 'nl']);
-
-/** Whether a command shows the text it is given: a reader, or sed that prints lines by their numbers (1,200p; 40q). A sed that searches, edits, or rewrites does not count. */
-function shows([name, ...args]: string[]): boolean {
-  if (name !== 'sed') return READERS.has(name ?? '');
-  const flags = args.filter((a) => a.startsWith('-'));
-  const script = args.find((a) => !a.startsWith('-')) ?? '';
-  return flags.every((f) => /^-[nEer]+$/.test(f)) && /^(?:\s*\d+(?:,\s*(?:\d+|\$))?\s*[pq]\s*;?)+$/.test(script);
-}
-
-/** One command of a shell command line. */
-interface SimpleCommand {
-  words: string[];
-  /** Whether its output goes to a file. */
-  saved: boolean;
-  /** What stands between it and the next: '&&', '||', '|', ';', '&', a newline, a parenthesis; '' at the end. */
-  next: string;
-}
-
-/** A shell command line as its simple commands. It stops at a here-document, whose text is no command. */
-function simpleCommands(line: string): SimpleCommand[] {
-  const out: SimpleCommand[] = [];
-  let words: string[] = [];
-  let word: string | null = null;
-  let target = false; // the next word is where output goes
-  let saved = false;
-  const endWord = () => {
-    if (word !== null && !target) words.push(word);
-    if (word !== null) target = false;
-    word = null;
-  };
-  const endCommand = (next: string) => {
-    endWord();
-    if (words.length) out.push({ words, saved, next });
-    words = [];
-    target = saved = false;
-  };
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i]!;
-    if (c === "'") {
-      const end = line.indexOf("'", i + 1);
-      if (end < 0) break;
-      word = (word ?? '') + line.slice(i + 1, end);
-      i = end;
-    } else if (c === '"') {
-      word ??= '';
-      for (i++; i < line.length && line[i] !== '"'; i++) word += line[i] === '\\' ? line[++i] ?? '' : line[i]!;
-    } else if (c === '\\') {
-      i++;
-      if (line[i] !== '\n') word = (word ?? '') + (line[i] ?? '');
-    } else if (c === '#' && word === null) {
-      while (i + 1 < line.length && line[i + 1] !== '\n') i++; // a comment
-    } else if (c === '<' && line[i + 1] === '<') {
-      break;
-    } else if (c === '>') {
-      const fd = /^\d+$/.test(word ?? '') ? word : null; // 2>
-      if (fd !== null) word = null;
-      endWord();
-      while (line[i + 1] === '>' || line[i + 1] === '|') i++;
-      if (line[i + 1] === '&') i++; // 2>&1: still shown
-      else if (fd === null || fd === '1') saved = true;
-      target = true;
-    } else if (/[|&;\n()]/.test(c)) {
-      const twice = (c === '|' || c === '&') && line[i + 1] === c;
-      if (twice) i++;
-      endCommand(twice ? c + c : c);
-    } else if (/[\s<]/.test(c)) {
-      endWord();
-    } else word = (word ?? '') + c;
-  }
-  endCommand('');
-  return out;
-}
-
 /**
- * The files whose text a command line shows, as it names them, from the
- * directory it runs in; and whether its exit status of 0 says that each was
- * read. It does only where && alone joins the commands: otherwise the status
- * is a later command's.
+ * The skills whose files a command's output shows: a whole front matter with
+ * a skill's name in it, and some of the text after it. The front matter alone
+ * is what a look over the skills shows, and a search shows less.
  */
-function filesRead(line: string, cwd: string): { files: string[]; sure: boolean } {
-  const files: string[] = [];
-  let dir = cwd;
-  const commands = simpleCommands(line);
-  commands.forEach(({ words }, i) => {
-    const [name, ...args] = words;
-    if (name === 'cd' && args[0]) dir = posix.resolve(dir, args[0]);
-    // It, and each command its output goes on to, has to show what it is given: a search or a count among them shows something else.
-    let last = i;
-    while (commands[last]!.next === '|' && last + 1 < commands.length) last++;
-    if (!commands.slice(i, last + 1).every((x) => shows(x.words) && !x.saved)) return;
-    files.push(...args.filter((a) => !a.startsWith('-')).map((a) => posix.resolve(dir, a)));
+function skillsShown(output: string): string[] {
+  // nl and cat -n number the lines.
+  const lines = output.split('\n').map((l) => l.replace(/^\s*\d+\t/, '').trimEnd());
+  const out: string[] = [];
+  lines.forEach((l, i) => {
+    // A key follows the line that opens it: a rule in a text has none.
+    if (l !== '---' || !/^[\w-]+:/.test(lines[i + 1] ?? '')) return;
+    const end = lines.indexOf('---', i + 1);
+    const name = lines.slice(i + 1, end < 0 ? i + 1 : end).map((x) => /^name:\s*(["']?)([a-z0-9]+(?:-[a-z0-9]+)*)\1$/.exec(x)?.[2]).find(Boolean);
+    const text = lines.slice(end + 1).find((x) => x);
+    // head's own heading for the next file is no text of this one.
+    if (name && text && !text.startsWith('==> ')) out.push(name);
   });
-  return { files, sure: commands.every(({ next }, i) => next === '&&' || (i === commands.length - 1 && ['', ';', '\n'].includes(next))) };
-}
-
-/** The skill whose SKILL.md a path names: its directory's name. */
-function skillOfPath(path: string): string | null {
-  const name = posix.basename(posix.dirname(path));
-  return posix.basename(path) === 'SKILL.md' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ? name : null;
+  return [...new Set(out)];
 }
 
 /**
  * The skills whose SKILL.md a Codex rollout line records as read: an
- * item_completed event whose item is a CommandExecution (Codex 0.179). The
- * command line says which files it shows. Codex's own reading of it
- * (parsed_cmd) is not used: it gives a longer line as unknown, and does not
- * say how its parts were joined. Where the exit status does not show that the
- * file was read (filesRead), the skill's name at the head of the file has to
- * be in the output. Where the output is empty, nothing was read.
+ * item_completed event whose item is a CommandExecution (Codex 0.179) that
+ * names a SKILL.md and whose output shows one. The output decides, not the
+ * command, its exit status, or Codex's own reading of it (parsed_cmd): none
+ * of them says what the session saw. Nothing of the output is kept.
  */
 function codexSkillReads(line: string): SkillUse[] {
   if (!line.includes('"CommandExecution"') || !line.includes('SKILL.md')) return [];
   try {
-    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; cwd?: string; command?: string[]; exit_code?: number; aggregated_output?: string } } };
+    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; command?: string[]; aggregated_output?: string } } };
     const it = o.payload?.item;
-    if (it?.type !== 'CommandExecution') return [];
-    // ["/usr/bin/zsh", "-lc", "<the command line>"]
-    const { files, sure } = filesRead(it.command?.at(-1) ?? '', (it.cwd ?? '/').replace(/^file:\/\//, ''));
-    const output = (it.aggregated_output ?? '').split('\n').map((l) => l.replace(/^\s*\d+\s+/, '')); // nl and cat -n number the lines
-    const shown = (skill: string) => (sure && it.exit_code === 0 && output.some((l) => l.trim())) || output.includes(`name: ${skill}`);
-    const skills = new Set(files.map(skillOfPath).filter((s) => s !== null).filter(shown));
-    return [...skills].map((skill) => ({ skill, how: 'read', source: `rollout:${it.id ?? o.timestamp}`, at: o.timestamp ?? null }));
+    if (it?.type !== 'CommandExecution' || !it.command?.some((x) => x.includes('SKILL.md'))) return [];
+    return skillsShown(it.aggregated_output ?? '').map((skill) => ({ skill, how: 'read', source: `rollout:${it.id ?? o.timestamp}`, at: o.timestamp ?? null }));
   } catch {
     return []; // a partial last line
   }
