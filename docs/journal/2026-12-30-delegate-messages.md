@@ -198,6 +198,8 @@ All five criteria hold.
   sender, so a delegate's words read as the sender's. It now marks the copy as
   edited and points to the `message-delivering` event for who edited it, not to
   `decided_by`, which names the developer once they withdraw a delegate's edit.
+  The `callboard log` command it prints covers the newest 500 events, so it
+  also says to raise `-n` for an older one, which the review asked for.
   The test failed first. The console's dialog needed nothing: it shows only
   open messages, which nobody has edited yet.
 - Nothing reads the decision's event by task, so writing it on both changes

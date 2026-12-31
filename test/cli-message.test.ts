@@ -294,7 +294,7 @@ test("message list marks an edited copy as edited, and names the log that says w
   writeFileSync(join(e.dir, 'edited.md'), 'Rebase feat/two when you next submit.\n');
   e.cb('message', 'deliver', 'X1', '--file', join(e.dir, 'edited.md'), '--as', 'lead');
   e.cb('message', 'deliver', 'X2', '--as', 'lead');
-  const marked = /X1 .*\n {2}\(edited: not fake-author's own words; the message-delivering line for X1 in callboard log demo\.1 -n 500 says who edited it\)\n {2}Rebase feat\/two when you next submit\./;
+  const marked = /X1 .*\n {2}\(edited: not fake-author's own words; the message-delivering line for X1 in callboard log demo\.1 -n 500 says who edited it; if it is not there, raise -n\)\n {2}Rebase feat\/two when you next submit\./;
   const delivering = e.cb('message', 'list');
   assert.match(delivering, /X1 .* delivering\n/);
   assert.match(delivering, marked);
@@ -308,6 +308,14 @@ test("message list marks an edited copy as edited, and names the log that says w
   assert.match(all, /X1 .* declined\n/);
   assert.match(all, marked);
   for (const task of ['demo.1', 'demo.2']) assert.match(e.cb('log', task, '-n', '500'), /message-delivering +X1 to demo\.2\.author approved by lead under delegation \(messages\), edited/, task);
+
+  // Once 500 newer events push the line out of that window, a larger -n still finds it, as the list says.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) INSERT INTO events (at, task_id, kind, detail) SELECT '2026-12-31T00:00:00.000Z', 'demo.1', 'filler', 'later' FROM n");
+  assert.doesNotMatch(e.cb('log', 'demo.1', '-n', '500'), /message-delivering/);
+  assert.match(e.cb('message', 'list', '--all'), marked);
+  assert.match(e.cb('log', 'demo.1', '-n', '1000'), /message-delivering +X1 to demo\.2\.author approved by lead under delegation \(messages\), edited/);
 });
 
 test('a delegate declines a message: the sender is told who, and why; the developer\'s own decision is on both logs too', (t) => {
