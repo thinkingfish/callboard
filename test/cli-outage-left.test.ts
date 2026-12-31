@@ -1,6 +1,7 @@
 // A publish that GitHub could not be reached for, on a task that then
 // changes: [github] names it only while Callboard is to try it again, whether
-// GitHub answers by then or not, and names it again once it applies again. No
+// GitHub answers by then or not, and names it again once it applies again; and
+// so does [publish] for one that GitHub refused. No
 // session runs: the task converges seeded, with fake gh and a bare origin.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,6 +19,9 @@ const B = '## TL;DR\n\nA better text.\n';
 
 /** The [github] item's text, or '' while there is none. */
 const github = (e: Env) => /\[github\][^\n]*\n {3}([^\n]*)/.exec(e.cb('attention'))?.[1] ?? '';
+/** The [publish] item's text, or '' while there is none. */
+const publish = (e: Env) => /\[publish\][^\n]*\n {3}([^\n]*)/.exec(e.cb('attention'))?.[1] ?? '';
+const REFUSED = 'GraphQL: Resource not accessible by integration (updatePullRequest)';
 const ticks = (e: Env, n = 2) => {
   for (let i = 0; i < n; i++) e.cb('tick');
 };
@@ -195,6 +199,93 @@ test('a publish that waits for GitHub leaves [github] when the task changes', as
       s.submit();
       e.cb('tick');
       assert.match(e.cb('attention'), refused);
+    }],
+  ]);
+});
+
+test('a publish GitHub refused leaves [publish] once pr retry would do nothing, and comes back when it applies again', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e, { here: true });
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('config', 'set', 'pr-poll', '0');
+  const s = seededConverged(e, { task });
+  await e.tickUntil('the PR-body prompt', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length === 1);
+  s.askPrBody(A);
+  approve(e, 1);
+  await e.tickUntil('the PR opened and read', () => rows(e, 'SELECT 1 FROM prs WHERE body IS NOT NULL').length === 1);
+  const open = savedHome(t, e);
+  const stateIs = (state: string) => e.tickUntil('the PR read', () => rows(e, 'SELECT 1 FROM prs WHERE state = ?', state).length === 1);
+
+  await each(t, { e, gh, s }, { open }, [
+    ['open', 'an edit, while the PR is closed', async () => {
+      gh.failEdit(REFUSED);
+      approve(e, s.askPrBody(B).id);
+      ticks(e);
+      assert.match(publish(e), /could not set the body/);
+      gh.set(7, { state: 'CLOSED' });
+      await stateIs('CLOSED');
+      assert.equal(publish(e), '');
+      gh.set(7, { state: 'OPEN' });
+      // A closed PR is read every ten minutes.
+      advance(e, 601_000);
+      await stateIs('OPEN');
+      assert.match(publish(e), /could not set the body/);
+      gh.failEdit(null);
+      e.cb('pr', 'retry', task);
+      await e.tickUntil('the text', () => gh.view(7).body === B);
+      assert.equal(publish(e), '');
+    }],
+    ['open', 'an edit, once the PR merged', async () => {
+      gh.failEdit(REFUSED);
+      approve(e, s.askPrBody(B).id);
+      ticks(e);
+      assert.match(publish(e), /could not set the body/);
+      gh.set(7, { state: 'MERGED' });
+      await stateIs('MERGED');
+      assert.equal(publish(e), '');
+    }],
+    ['open', 'marking it ready, once the PR is closed', async () => {
+      gh.set(7, { isDraft: true });
+      ticks(e);
+      gh.failReady(REFUSED);
+      e.cb('pr', 'ready', task);
+      ticks(e, 3);
+      assert.match(publish(e), /could not mark PR #7 ready/);
+      gh.set(7, { state: 'CLOSED' });
+      await stateIs('CLOSED');
+      assert.equal(publish(e), '');
+    }],
+    ['open', 'a push, once a new submission reopened the review', () => {
+      failPush(e, 'ERROR: Permission to acme/demo.git denied to dev.');
+      s.commit('draft.md', 'draft v2\n');
+      s.submit();
+      s.review('converged');
+      ticks(e);
+      assert.match(publish(e), /could not push [0-9a-f]{10}, the converged commit/);
+      s.commit('draft.md', 'draft v3\n');
+      s.submit();
+      e.cb('tick');
+      assert.equal(publish(e), '');
+      failPush(e, null);
+      s.review('converged');
+      ticks(e);
+      assert.equal(publish(e), '', 'what converged then is pushed');
+      assert.equal(e.git('--git-dir', gh.remote, 'rev-parse', 'refs/heads/feat/demo'), e.git('rev-parse', 'feat/demo'));
+    }],
+    ['open', 'an edit refused behind a push that is refused too: the push comes first, and the edit after it', () => {
+      gh.failEdit(REFUSED);
+      approve(e, s.askPrBody(B).id);
+      ticks(e);
+      failPush(e, 'ERROR: Permission to acme/demo.git denied to dev.');
+      s.commit('draft.md', 'draft v2\n');
+      s.submit();
+      s.review('converged');
+      ticks(e);
+      assert.match(publish(e), /could not push/);
+      failPush(e, null);
+      e.cb('pr', 'retry', task);
+      ticks(e, 3);
+      assert.match(publish(e), /could not set the body/);
     }],
   ]);
 });

@@ -1224,14 +1224,15 @@ function headUnread(db: DB, task: TaskRow, commit: string): boolean {
 }
 
 /**
- * Whether Callboard is to try a publish that could not reach GitHub again:
- * nextPublish says so, once GitHub answers and its pause is over. What a pass
+ * Whether a failed publish still applies: Callboard is to try it again, as
+ * nextPublish says, once GitHub answers and its pause is over, or, for one
+ * GitHub refused, once the developer asks. What a pass
  * settles by itself on the way (a write under way, a read of GitHub) is taken
  * as settled, and so is what it refuses, which it records then. Views ask
  * this, so nothing here calls GitHub or writes.
  */
 function triedAgain(db: DB, task: TaskRow, r: PublishRow, x: PublishInput): boolean {
-  const { ask, approved } = factsOf({ db, out: () => {} }, task, x, { noted: true, pushed: false }, (a) => (unreached(a) ? 'retry' : attemptNow(a)));
+  const { ask, approved } = factsOf({ db, out: () => {} }, task, x, { noted: true, pushed: false }, (a) => (a?.status === 'failed' ? 'retry' : 'none'));
   const act = nextPublish({
     ...ask,
     writeUnderWay: () => false,
@@ -1262,20 +1263,19 @@ function triedAgain(db: DB, task: TaskRow, r: PublishRow, x: PublishInput): bool
 
 /**
  * What Callboard could not publish for the task, which waits on the
- * developer, or on GitHub to be reached (unreached), or undefined: the latest failure among the operations still
- * outstanding. Each operation (a push of one commit, opening the PR or
- * setting a body for one question) counts by its own latest attempt, so a
- * later success elsewhere (a push of a newer commit) never hides it. An
- * operation is no longer outstanding once its work is done, by Callboard or
- * by hand, or a newer approval or commit replaced it. One that waits for
- * GitHub is outstanding only while Callboard is to try it again. x: what a
- * pass would bring, read only for such a one; null when it cannot be read,
- * and no pass publishes.
+ * developer, or on GitHub to be reached (unreached), or undefined: the
+ * failure that keeps the next step from being done. Each operation (a push of
+ * one commit, opening the PR or setting a body for one question) counts by its
+ * own latest attempt. It is told of only while trying it again is what a pass
+ * would do (triedAgain): not once its work is done, by Callboard or by hand, a
+ * newer approval or commit replaced it, the PR closed, or a review reopened;
+ * and one behind another failure waits its turn. x: what a pass would bring,
+ * read only when something failed; null when it cannot be read, and no pass
+ * publishes.
  */
 export function publishProblem(db: DB, task: TaskRow, x: () => PublishInput | null): PublishRow | undefined {
   let input: PublishInput | null | undefined;
   const pr = q.pr(db, task.id);
-  const approved = approvedBody(db, task.id)?.qn.id;
   const failed = all<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND status = 'failed' ORDER BY id DESC", task.id);
   for (const r of failed) {
     if (latestLike(db, task.id, r)?.id !== r.id || !(waiting(r) || unreached(r))) continue;
@@ -1285,24 +1285,8 @@ export function publishProblem(db: DB, task: TaskRow, x: () => PublishInput | nu
       if (pr && samePr(pr.url, other)) continue;
       return r;
     }
-    if (unreached(r)) {
-      if (input === undefined) input = x();
-      if (input && triedAgain(db, task, r, input)) return r;
-      continue;
-    }
-    // A push stays outstanding until its commit is on origin, or Callboard pushed a later converged commit since.
-    if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND id > ?", task.id, r.id))) continue;
-    // With no approval, what the setting asked for is outstanding only while it is on.
-    if (approved === undefined && (r.step === 'push' || r.step === 'draft') && !draftAtConvergence(db, task)) continue;
-    if (r.step === 'retarget' && (!pr || pr.state !== 'OPEN' || r.commit_sha !== moveOf(db, task.id)?.target || pr.base_ref === baseOf(db, task).want)) continue;
-    if (r.step === 'draft' && (pr || approved !== undefined)) continue;
-    if (r.step === 'open' && (pr || r.question_id !== approved)) continue;
-    if (r.step === 'ready') {
-      const want = readyWanted(db, task.id);
-      if (!want || !pr || pr.draft === 0 || r.question_id !== want.question || r.at < want.at) continue;
-    }
-    if (r.step === 'body' && (pr?.body_question === r.question_id || r.question_id !== approved)) continue;
-    return r;
+    if (input === undefined) input = x();
+    if (input && triedAgain(db, task, r, input)) return r;
   }
   return undefined;
 }
