@@ -527,6 +527,41 @@ test('a dismissal holds for good: what was refused before it never counts again,
   assert.deepEqual(items(w), []);
 });
 
+test("a dismissal of an item the session's views never had changes nothing there, and once the session is told of every change the developer's item goes too (I466)", (t) => {
+  const row = (w: World, key: string) => one<{ id: number }>(w.db, 'SELECT id FROM rejected_signals WHERE spool_name = ? AND dismissed = 0', `${key}:demo.1.reviewer`)?.id;
+  const start = (outside: string) => {
+    const w = world(t);
+    run(w.db, "INSERT INTO clients (name) VALUES ('other')");
+    const own: string[][] = [];
+    const next = (command: string, lane: string, names?: object[]) => {
+      refusedAs('demo.1.reviewer')(command, lane, names);
+      ingestSpool(w.c);
+      sleepSync(5);
+      own.push(attention({ ...w.c, session: true }).filter((i) => i.kind === 'signal-rejected').map((i) => i.text));
+    };
+    const outsideRead = () => next('status', 'read', [{ kind: 'workspace', name: outside }]);
+    next('tick', 'developer');
+    outsideRead();
+    const id = row(w, 'lane');
+    assert.equal(id !== undefined, outside === 'other');
+    if (id) dismissRejection(w.db, id);
+    next('cap', 'developer');
+    next('ack', 'developer');
+    return { w, own, outsideRead };
+  };
+  // Were its count started over, the session would learn from the developer's dismissal that the name exists.
+  const { w, own } = start('other');
+  assert.deepEqual(own, start('nosuch').own);
+  assert.match(items(w)[0]!.text, /refused 2 commands .*: callboard cap, callboard ack\./, 'the developer dismissed the first');
+  dismissTold(w.db, row(w, 'lane-own')!);
+  assert.deepEqual(items(w), []);
+  // An outside read the session is never told of keeps the developer's.
+  const x = start('other');
+  x.outsideRead();
+  dismissTold(x.w.db, row(x.w, 'lane-own')!);
+  assert.match(items(x.w)[0]!.text, /refused 3 commands .*: callboard cap, callboard ack, callboard status\./);
+});
+
 test("the memory-maker's next batch says once what it was refused, and nothing of its tries at another workspace, which stay the developer's; a refused proposal of its own adds no notice (I466, I387)", (t) => {
   const w = world(t);
   const id = 'advisor-acme-memory.advisor';

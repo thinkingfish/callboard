@@ -6,7 +6,7 @@
 // ended; its task is closed; delivery is off; or it was told once and sent
 // the same again. Each row names its workspace and its task, so the item is
 // listed under them.
-import { type DB, logEvent, now, tx } from './db.ts';
+import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { all, one, q, run, type ParticipantRow } from './store.ts';
 import { SIGNAL_REJECTED, SIGNAL_WORDS, signalRejectedPrompt } from './core/prompts.ts';
 import { addHandoff } from './message.ts';
@@ -130,10 +130,23 @@ export interface Rejection { id: number; at: string; ini_name: string | null; ta
 export const laneKey = (participant: string): string => `lane:${participant}`;
 export const sessionLaneKey = (participant: string): string => `lane-own:${participant}`;
 
-/** Dismisses a refusal its session was told of itself; of its refused commands, the developer's item too, unless that counts more than the session was told. */
+/** The setting that keeps the time up to which refusals under a key were dismissed: they never count again. */
+export const dismissedUpTo = (key: string): string => `refusals_dismissed:${key}`;
+
+/**
+ * Dismisses a refusal its session was told of itself. Of its refused
+ * commands, the developer's item goes too, unless it counts a try at another
+ * workspace's work, of which the session is told nothing. The two can count
+ * different changes: the developer's dismissal of an item the session's
+ * views never had must not show there, so the session's count goes on.
+ */
 export function dismissTold(db: DB, id: number): void {
-  run(db, `UPDATE rejected_signals SET dismissed = 1 WHERE id = ?1 OR EXISTS (SELECT 1 FROM rejected_signals o
-    WHERE o.id = ?1 AND o.spool_name = 'lane-own:' || o.participant_id AND rejected_signals.spool_name = 'lane:' || o.participant_id AND rejected_signals.reason = o.reason)`, id);
+  run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', id);
+  const pid = one<{ pid: string }>(db, "SELECT participant_id AS pid FROM rejected_signals WHERE id = ? AND spool_name = 'lane-own:' || participant_id", id)?.pid;
+  if (!pid) return;
+  const key = laneKey(pid);
+  if (one(db, "SELECT 1 FROM events WHERE kind = 'read-outside' AND participant_id = ? AND at > ?", pid, getSetting(db, dismissedUpTo(key), ''))) return;
+  run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE spool_name = ?', key);
 }
 
 /** Dismisses a refused signal; of a session's refused commands, both the developer's item and the session's. */

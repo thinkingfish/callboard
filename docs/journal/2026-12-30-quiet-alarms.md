@@ -256,7 +256,9 @@ is still working on, since it starts its next input as soon as it is idle.
   left out when Callboard looks for a receipt in the transcript.
 - **A dismissal's time is kept beside the item** (a `refusals_dismissed:`
   setting). The item's row lost it once it was raised again, and older
-  refusals counted anew.
+  refusals counted anew. When the developer dismisses an item that a session's
+  views never had, the session's count goes on: starting it over would show
+  the session that the name it tried exists.
 - **The CLI sends what a refused read's arguments name, and the pass decides
   whose they are.** A session in a lane has no database to look them up in. A name
   nobody has counts for nothing, and neither does a bare record number, such

@@ -60,7 +60,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask, laneKey, sessionLaneKey } from './rejected.ts';
+import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask, dismissedUpTo, laneKey, sessionLaneKey } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -246,7 +246,7 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   const raise = (key: string, kinds: string[]) => {
     const prev = one<{ at: string; dismissed: number }>(c.db, 'SELECT at, dismissed FROM rejected_signals WHERE spool_name = ?', key);
     // After a dismissal, only refusals since it count again: kept apart, as the row says it only until the item is raised anew.
-    const boundary = `refusals_dismissed:${key}`;
+    const boundary = dismissedUpTo(key);
     if (prev?.dismissed) setSetting(c.db, boundary, prev.at);
     const since = getSetting(c.db, boundary, '');
     const recent = all<{ detail: string }>(c.db, `SELECT detail FROM events WHERE kind IN (${kinds.map((k) => `'${k}'`).join(', ')}) AND participant_id = ? AND at > ? ORDER BY id`, pid, since);
