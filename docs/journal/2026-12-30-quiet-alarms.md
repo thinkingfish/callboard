@@ -1,0 +1,199 @@
+---
+status: open
+opened: 2026-12-30
+updated: 2026-12-30
+prs: []
+---
+
+# Attention lists only what asks something of its reader
+
+Callboard task `callboard.254`. Single-PR lifecycle: the branch
+`quiet-alarms` merges it. **This is the plan. No code is written yet.**
+
+## Goal
+
+Attention listed sessions, refusals, and prompts that asked nothing of the
+developer, or that a delegate or the session itself should have been told
+of. Give each kind of news one reader who can act on it, and list nothing
+that clears by itself within its own limit.
+
+## Decision criteria
+
+Set before the work. Each has a test that fails on the code before its fix.
+
+1. No item for a session that owes nothing, for a command that only reads,
+   or for a launch still within its timeout.
+2. Every case that was rightly listed still is. Each fix has a test of the
+   nearest case that must stay.
+3. When Callboard cannot tell, it keeps today's answer: the hold, or the
+   item.
+4. A delegate gains no command it could not run before.
+
+## The rule
+
+| News | Reader |
+| --- | --- |
+| A session stopped, on a task under an `own-holds` delegation | that delegate, until it goes stale |
+| A session stopped, on any other task | the developer |
+| A session has nothing left to do | nobody |
+| A refused signal | the session that sent it; the developer if that session is gone, or repeats it |
+| Repeated refusals of commands that would change something | the developer |
+| A refused read | the session, in the refusal's own text; `callboard log` keeps it |
+| A message from another Claude session | nobody; `callboard log` keeps it |
+| A launch, or a prompt waiting on it, within the launch timeout | nobody |
+
+## Evidence
+
+Read in the code at `2751a14`, with the events Callboard recorded for the
+cases in the brief. The failing tests come with each fix.
+
+- **I272, a task parked on purpose: already fixed** by #140 (`f57c328`).
+  `parkedItem` returns nothing for one with no news, and
+  `test/cli-park-attention.test.ts` covers it and the cases that stay.
+  Left out.
+- **I462, nothing left to do.** `owesSignal` (`src/speakers.ts`) says an
+  `answer` owes a signal unless work was sent since the question. It never
+  asks whether the task is at rest.
+- **I462, the delegate.** `coverOf` (`src/delegate.ts`) has no case for
+  `stopped`, so no delegation covers it.
+- **I466, refused reads.** `ingestRefused` (`src/engine.ts`) counts every
+  refusal and raises the item at the second one. Reads and changes count
+  alike. One of the recorded items came from `status` twice, `ci`, and
+  `initiative`. `pref show --for <own task>` was allowed all along, but the
+  authors typed `pref list` and `pref`, whose refusal does not name it.
+- **I387.** `TOLD_ROLES` (`src/rejected.ts`) leaves out the advisor and the
+  writer.
+- **I423.** The hook got a prompt that is one `<cross-session-message ...>`
+  block. The session's transcript, which Claude Code writes, records the
+  same text with `origin.kind: "peer"`. It records typed prompts with
+  `origin.kind: "human"`. In the one case seen, the record was written just
+  after the hook ran. That message arrived in mid-turn. How one arrives at
+  an idle session has not been seen.
+- **I478, ages.** `turnBegan` (`src/engine.ts`) gives when a pass first saw
+  the turn, which can be before the park. The handoff item uses the
+  handoff's `created_at`. The pattern of holds that raise no item has
+  `working` and `idle`, not `launching`. `quietTurns` (`src/view.ts`) calls
+  every session that is not running external.
+
+## Plan
+
+One commit each, in this order, so that any can be left out.
+
+### 1. Nothing owed after an answer (I462)
+
+An `answer` owes no signal while the task is at rest, which means all of:
+
+- the review converged, and the branch's head is the commit the convergence
+  stands on, a journal close Callboard checked included;
+- the PR is open with a title and body the developer approved;
+- no journal entry of the branch is open (`journalState` with the PR's
+  number, as `ensureFollowUps` asks);
+- the PR has no failing check and no conflict that the author was, or is to
+  be, told of.
+
+Anything Callboard cannot read counts as not at rest. A turn the provider
+ended with an error is judged before this, so it is still listed.
+
+Tests: at rest, no item. Listed: the journal still open, a commit past the
+converged one, a turn of its own, a provider error.
+
+### 2. [stopped] goes to the delegate (I462, decided by the developer)
+
+- **The kind is `own-holds`**, since its `say` is how a delegate answers a
+  session. A delegate without it cannot answer, so the item stays the
+  developer's. With several, the one whose message was last goes first.
+- **What the delegate runs:** the item's `tmux capture-pane` command to read
+  the reply, then `callboard say`, or `callboard note` when the session
+  waits on purpose. It can run all three today.
+- **Back to the developer** as any delegated item: no covering delegation,
+  no status for `delegate-stale`, or `delegated take`.
+- **A question only the developer can answer** goes up as a question:
+  `callboard ask --as <delegate>`, which exists. The developer then gets the
+  question itself, not a hint that there may be one.
+- **A session told to wait: the existing note is enough.** With the item on
+  the delegate's list, `callboard note <task> "waits for #221 to merge"
+  --until 2h` records who, why, and until when, shows on the item and in
+  `status`, and goes stale as any note. A stop after the note is news it
+  does not cover. So there is no new command or table.
+- The text names what each reader can do: the delegate's line gives
+  `say` and `note`, the developer's gives typing into the session.
+
+`src/launchwaits.ts` reads whose the item is, so a stopped session of a
+delegate no longer counts as waiting on the developer. That matches its rule
+for other delegated items, and gets a test.
+
+### 3. Refused reads (I466)
+
+- The CLI's lane table marks which developer commands only read: `log`,
+  `config` with no change, the `show` and `list` forms, and a bare command
+  that prints its usage. They stay refused. The mark goes with the refusal.
+- A refused read, out of the session's workspace included, is logged under
+  an event of its own, and is never counted toward the item. Two refused
+  changes still raise it.
+- `pref list` becomes another name for `pref show`, and `initiative` alone
+  for `initiative list`. Both already have a scope for a session: its own
+  workspace. A refusal of `pref` names `pref show --for <task>`.
+- `AGENTS.md` says that this command shows `check.full`.
+
+For the reviewer: a session that keeps trying to read another workspace's
+work no longer raises an item. The brief asks for that, the reads still
+fail, and the log keeps them.
+
+### 4. A resumed task starts afresh (I478)
+
+- An open turn, and the items made from it, count from the task's latest
+  resume at the earliest. So does a handoff item's age.
+- A handoff held because its session is launching is no item. Past the
+  launch timeout the launch is `unconfirmed` or `failed`, and both the
+  launch's item and the handoff's are listed as now.
+- An idle turn is called external only for an external session. One whose
+  session is launching is not listed as idle.
+
+Test: parked for longer than `idle-after` with a review request pending,
+then resumed. Nothing is listed within the launch limit, and the launch is
+listed after it.
+
+### 5. Messages between Claude sessions (I423)
+
+- The hook marks a prompt that is nothing but such blocks, with the
+  sender's name and a hash of the text, never the text. It still reports it
+  as typed.
+- Ingest places no hold when the session's transcript has that text, at
+  that time, with `origin.kind: "peer"`. The text alone never decides, so a
+  person who types or pastes the wrapper keeps their hold.
+- With no record yet, the hold is placed as today, and a later pass lifts
+  it once the record is there. What held before is put back, so a hold of
+  the developer's from earlier typing is never lost.
+- `callboard log` records the message and the sender's name. The session
+  counts as working, and the message as its last prompt, so `[stopped]`
+  counts from it. It owes nothing itself.
+- First a probe: a throwaway session with a logging hook, sent a message
+  while idle. If its shape differs, that shape is added with the evidence
+  in `docs/agent-harnesses.md`. If it cannot be told apart, it holds.
+- Codex and agy: nothing seen in the records here, so they keep the hold,
+  and the same document says so.
+
+### 6. Refusals told to the advisor and the writer (I387)
+
+The refused signal's notice goes to them as to an author, tied to the launch
+that sent the signal. It is typed only while that launch is the session's
+latest. Otherwise it is cancelled, and the refusal is the developer's item
+as today. Their signals carry the launch where they do not yet.
+
+This one may prove larger: an advisor's session is judged finished, or given
+its next work, by its turns ending, and a notice adds a turn. If keeping
+those right needs more than a check that a notice is pending, this part goes
+back to the ideas and the rest ships without it.
+
+### Also
+
+The guide (`attention.md`, `waiting.md`, `delegation.md`), the design notes,
+and the `own-holds` help text change with the behavior they describe. The
+simulator's `stopped-item` invariant must hold unchanged. No change to the
+database schema is expected.
+
+## Appendix: Skills Invoked
+
+- `superpowers:using-superpowers`: loaded at the session's start.
+- `superpowers:systematic-debugging`: root cause of each case before a fix.
+- `engineering-journal`: this entry.
