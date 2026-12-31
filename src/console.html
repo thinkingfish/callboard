@@ -3420,6 +3420,7 @@ function openDialog(item) {
   // The briefing this form shows and Approve names, which Callboard then posts on the PR; null when it shows none that would go there.
   let shown = null;
   const reads = readCounter(item.task);
+  const earlier = new Map();
   const drawBriefing = () => {
     // The task and the question as the board has them now: what the advisor says while the dialog is open shows when the board refreshes.
     const now = task(item.task);
@@ -3433,11 +3434,13 @@ function openDialog(item) {
     postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.${b.comment ? ' The points the author fixed are left out: the comment is shown below the points.' : ''}` : '';
     postsLine.hidden = !shown;
     const points = b ? b.points : [];
-    briefingTop.hidden = !says && !look && !points.length;
+    for (const u of keepUnread(earlier, b)) reads(...u);
+    briefingTop.hidden = !says && !look && !points.length && !earlier.size;
     briefingEl.replaceChildren(
       ...(says ? [h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}`), MD.render(b.text)] : []),
       ...(look ? lookFound(look) : []),
       ...pointsAnswered(points),
+      ...earlierSaid(earlier),
       ...(shown && b.comment ? [heading('the comment, as Approve posts it'), MD.render(b.comment.replace(/^<!--.*-->\n/, ''))] : []));
     reads(says ? b.id : null, look ? look.id : null);
     for (const k of pointLooks(points)) reads(null, k);
@@ -4761,6 +4764,13 @@ function readCounter(taskId) {
 /** What the advisor's look at the PR's text found: a heading, then its findings. */
 const lookFound = (k) => [heading(`${k.second ? 'what its check of the fixes found' : "what it found in the PR's text"} (K${k.id})`), MD.render(k.findings)];
 
+/** Adds the earlier briefings and findings not read yet to those a dialog keeps, as the read it records takes each off the board while it is still before you; returns each as readCounter takes it. */
+const keepUnread = (kept, b) => ((b && b.unread) || []).map((u) => {
+  kept.set(u.ref, u);
+  return u.ref[0] === 'B' ? [u.ref.slice(1), null] : [null, u.ref.slice(1)];
+});
+const earlierSaid = (kept) => [...kept.values()].flatMap((u) => [heading(u.title), MD.render(u.text)]);
+
 /** The looks whose findings are among the points shown. */
 const pointLooks = (points) => [...new Set(points.map((p) => /^K(\d+)\./.exec(p.name)).filter(Boolean).map((m) => m[1]))];
 
@@ -4804,16 +4814,12 @@ function openBriefing(id) {
     ask.disabled = false;
     if (!r || !r.ok) err.textContent = (r && (r.error || r.output)) || 'callboard briefing ask failed';
   } }, 'Ask for a briefing');
-  // Earlier ones not read yet, kept once shown: the read this records takes each off the board while it is still before you.
   const earlier = new Map();
   const draw = () => {
     const b = (task(id) || t).briefing;
     const look = b && b.look;
     reads(b && b.text ? b.id : null, look ? look.id : null);
-    for (const u of (b && b.unread) || []) {
-      earlier.set(u.ref, u);
-      reads(u.ref[0] === 'B' ? u.ref.slice(1) : null, u.ref[0] === 'K' ? u.ref.slice(1) : null);
-    }
+    for (const u of keepUnread(earlier, b)) reads(...u);
     for (const k of pointLooks((b && b.points) || [])) reads(null, k);
     ask.hidden = !!b && !b.askable;
     meta.replaceChildren(...(b ? briefingMeta(id, b) : []));
@@ -4821,7 +4827,7 @@ function openBriefing(id) {
       b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
       ...(look ? lookFound(look) : []),
       ...pointsAnswered(b ? b.points : []),
-      ...[...earlier.values()].flatMap((u) => [heading(u.title), MD.render(u.text)]));
+      ...earlierSaid(earlier));
     panel.refresh();
   };
   d.refreshAdvice = draw;

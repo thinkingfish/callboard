@@ -398,6 +398,12 @@ are about the first 20 tasks after the merge, so none has a verdict yet.
   advisor sent it, not by when a pass takes it in.
 - **The author's answers stand once the check of the fixes begins.** Callboard
   refuses a later `advisor settle`; a later commit goes through review.
+- **A fix in the text counts only beside a text that has it.** A text that goes
+  back to the wording the point was made on shows the point as open, but waits
+  for no new answer. Only the commit of a fix outlasts a rebase.
+- **A finding that came too late for the author follows the PR's text.** When
+  another text replaces the one it was made on, the developer still sees it,
+  with the question it was about, until they read it.
 - **A close also deletes the copies** of the points: the comment kept with the
   question, and the prompts that quote them.
 
@@ -430,7 +436,8 @@ lost hook, before the advisor had any part; it does so without this option too.
 
 The tests of the rules and the points, `test/cli-advice.test.ts`, and
 `test/cli-routing.test.ts` failed before the code they test was written, on their
-assertions. So did seven tests of the faults that review round 6 found. The output goes with the first submission. The simulator, its seeds,
+assertions. So did seven tests of the faults that review round 6 found, and four of
+those of round 8. The output goes with the first submission. The simulator, its seeds,
 the digest test, and the console's test came after the code. The three faults
 above stand in for a failing run of the simulator's.
 
@@ -440,6 +447,6 @@ above stand in for a failing run of the simulator's.
   replaced its approval gates.
 - `engineering-journal`: opened this entry.
 - `technical-prose`: word pass over the plan.
-- `superpowers:receiving-code-review`, `review-exchange`: review rounds 1, 3, and
-  6.
+- `superpowers:receiving-code-review`, `review-exchange`: review rounds 1, 3, 6,
+  and 8.
 - `superpowers:test-driven-development`: the implementation's tests.

@@ -344,6 +344,11 @@ function adviceRules(w: World): Violation[] {
     if (p.kept !== 0 || !carried) out.push({ inv: 'advice', text: `${p.name} counts as fixed (${p.fix_commit?.slice(0, 10) ?? 'no commit'}${p.fix_text ? ', text' : ''}), and no question carried that` });
     else w.fixesJudged.add(claim);
   }
+  // The comment offered beside a text that goes back to the wording a point was made on has that point.
+  for (const x of all<{ id: number; offer_text: string; point: string; question_id: number; name: string }>(w.db, `SELECT x.id, x.offer_text, p.text AS point, p.question_id, p.name FROM questions x JOIN advisor_points p ON p.task_id = x.task_id
+    WHERE x.task_id = ? AND x.status = 'open' AND x.offer_text IS NOT NULL AND p.name LIKE 'B' || x.offer_briefing || '.%' AND p.fix_text = 1 AND p.text IS NOT NULL`, w.taskId)) {
+    if (text(x.id) === text(x.question_id) && !x.offer_text.includes(x.point.split('\n')[0]!)) out.push({ inv: 'advice', text: `${x.name} is left out of the comment beside Q${x.id}, whose text is the one it was made on` });
+  }
   return out;
 }
 

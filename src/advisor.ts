@@ -65,7 +65,7 @@ import {
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
 import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
-import { adviceStands, dropPointTexts, findingsLeft, heldByAdvice, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
+import { adviceStands, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY } from './core/routing.ts';
 import { briefOf, flagOf } from './core/digest.ts';
@@ -2289,7 +2289,8 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
       : k.status === 'clean' ? " It checked the PR's text and found nothing."
         : k.status === 'findings' ? ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
           : ` It could not check the PR's text: ${k.reason}.`;
-  return first + look + stands;
+  const passed = (qn ? passedLooks(db, qn) : []).map((x) => ` It also found ${plural(x.count ?? 0, 'thing')} in the text of Q${x.question_id}, which this one replaced${where === 'console' ? '' : `: ${show} K${x.id}`}.`).join('');
+  return first + look + stands + passed;
 }
 
 /**
@@ -2320,14 +2321,15 @@ export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
       out.push({ ref: `B${b.id}`, task: b.task_id, initiative: t.ini_name, at: b.written_at, text: ended(`${capital(saysText(db, b))}, on ${b.task_id} at round ${b.round}`), approved: !!t.approved, closed: !!t.closed });
     }
   }
-  for (const k of all<CheckRow & { ini_name: string; closed: number }>(db, `SELECT k.*, i.name AS ini_name, t.closed_at IS NOT NULL AS closed FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
+  for (const k of all<CheckRow & { ini_name: string; closed: number; replaced: number }>(db, `SELECT k.*, i.name AS ini_name, t.closed_at IS NOT NULL AS closed, x.approved_doc IS NULL AS replaced FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE k.purpose = 'look' AND k.status = 'findings' AND k.read_at IS NULL AND k.findings IS NOT NULL
-      AND (x.approved_doc IS NOT NULL OR (EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') AND ${approved})) ORDER BY k.id`)) {
+      AND (x.approved_doc IS NOT NULL OR (EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') AND ${approved})
+        OR EXISTS (SELECT 1 FROM questions y WHERE y.task_id = k.task_id AND y.kind = 'pr-body' AND y.approved_doc IS NOT NULL AND y.advice IS NOT NULL AND y.id > k.question_id)) ORDER BY k.id`)) {
     if (client && k.client !== client) continue;
     const left = findingsLeft(db, k);
     if (!left) continue;
     const more = left.n - 1;
-    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : `the text of ${k.task_id}'s PR`}: "${left.first}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
+    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : k.replaced ? `the text of Q${k.question_id}, which a later one replaced` : `the text of ${k.task_id}'s PR`}: "${left.first}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
   }
   return out;
 }
@@ -2381,14 +2383,16 @@ export function readBriefing(db: DB, taskId: string, briefing?: number, look?: n
 
 /** An earlier briefing or finding of the task's that waits for the developer's read, beside what is shown: its ref, a title, and its Markdown. */
 export function unreadBeside(db: DB, taskId: string, shown: readonly string[]): { ref: string; title: string; text: string }[] {
-  return unreadAdvice(db).filter((u) => u.task === taskId && !shown.includes(u.ref)).map((u) => {
-    const id = Number(u.ref.slice(1));
-    if (u.ref[0] === 'K') {
+  const qn = questionBeside(db, taskId);
+  const refs = new Set([...unreadAdvice(db).filter((u) => u.task === taskId).map((u) => u.ref), ...(qn?.status === 'open' ? passedLooks(db, qn).map((k) => `K${k.id}`) : [])]);
+  return [...refs].filter((ref) => !shown.includes(ref)).map((ref) => {
+    const id = Number(ref.slice(1));
+    if (ref[0] === 'K') {
       const k = one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id)!;
-      return { ref: u.ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${u.ref})`, text: k.findings! };
+      return { ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${ref})`, text: k.findings! };
     }
     const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', id)!;
-    return { ref: u.ref, title: `an earlier briefing you have not read (${u.ref}, on round ${b.round})`, text: b.text! };
+    return { ref, title: `an earlier briefing you have not read (${ref}, on round ${b.round})`, text: b.text! };
   });
 }
 

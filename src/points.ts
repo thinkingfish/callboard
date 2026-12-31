@@ -94,19 +94,19 @@ export function questionBeside(db: DB, taskId: string): QuestionRow | undefined 
 const textOf = (db: DB, question: number): string | undefined =>
   one<{ text: string }>(db, "SELECT text FROM documents WHERE question_id = ? AND by = 'agent' ORDER BY version DESC LIMIT 1", question)?.text;
 
-/** What a question carries of the fix a point's author named. */
+/** What a question carries of the fix a point's author named. A commit that counted once counts from then on, as a later rebase replaces the commit, not the fix; the wording is each text's own. */
 function carriedBy(db: DB, p: PointRow, qn: QuestionRow | undefined): Carried {
   if (!qn) return { hasCommit: false, newText: false };
   const repo = q.task(db, p.task_id)!.repo;
   const [then, asked] = [textOf(db, p.question_id), textOf(db, qn.id)];
   return {
-    hasCommit: !!p.fix_commit && !!qn.commit_sha && isAncestor(repo, p.fix_commit, qn.commit_sha),
+    hasCommit: !!p.fix_commit && (!!p.fixed_at || !!qn.commit_sha && isAncestor(repo, p.fix_commit, qn.commit_sha)),
     newText: qn.id > p.question_id && qn.created_at >= p.sent_at && then !== undefined && asked !== undefined && then !== asked,
   };
 }
 
-/** Whether a point is fixed beside a question. Once it was, it stays so: a later rebase replaces the commit, not the fix. */
-export const isFixed = (db: DB, p: PointRow, qn: QuestionRow | undefined): boolean => !!p.fixed_at || (p.kept === 0 && countsFixed(p, carriedBy(db, p, qn)));
+/** Whether a point is fixed beside a question. */
+export const isFixed = (db: DB, p: PointRow, qn: QuestionRow | undefined): boolean => p.kept === 0 && countsFixed(p, carriedBy(db, p, qn));
 
 /** The task's wait for the advisor ended with a question put before the developer: nothing of it holds a later one. */
 const isOver = (db: DB, taskId: string): boolean =>
@@ -246,7 +246,8 @@ function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const { db } = c;
   const points = pointsOf(db, task.id);
   if (!points.length) return end(db, qn, qn.advice && !HOLDS.includes(qn.advice) ? qn.advice : 'none');
-  if (points.some((p) => p.kept === null || (p.kept === 0 && !isFixed(db, p, qn)))) {
+  // A fix that counted once holds no later text, even one that lacks it: its answer stands (settleRead), and the point shows as open.
+  if (points.some((p) => p.kept === null || (p.kept === 0 && !p.fixed_at && !isFixed(db, p, qn)))) {
     const why = unreachable(db, task);
     if (!why) {
       if (qn.advice !== 'author') set(db, qn, { advice: 'author', advice_from: null });
@@ -291,8 +292,9 @@ export function behindSubmission(db: DB, qn: QuestionRow): { id: number; revisio
 /** What the second read checks: the points that count as fixed, with how, and the commits the change moved between. */
 export function secondRead(db: DB, k: CheckRow): { fixed: { name: string; text: string; words: string }[]; from: string; to: string } {
   const points = pointsOf(db, k.task_id);
-  const to = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id)?.commit_sha ?? points[0]!.commit_sha;
-  return { fixed: points.filter((p) => p.fixed_at).map((p) => ({ name: p.name, text: p.text ?? '', words: answerWords(p) })), from: points[0]!.commit_sha, to };
+  const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
+  const to = qn?.commit_sha ?? points[0]!.commit_sha;
+  return { fixed: points.filter((p) => p.fixed_at).map((p) => ({ name: p.name, text: p.text ?? '', words: standsAs(db, p, qn).words })), from: points[0]!.commit_sha, to };
 }
 
 // ---------------------------------------------------------------- the author's answers
@@ -383,10 +385,27 @@ export function adviceWait(db: DB, qn: QuestionRow): string {
 export function pointViews(db: DB, taskId: string): { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open' }[] {
   const qn = questionBeside(db, taskId);
   return pointsOf(db, taskId).map((p) => {
-    const fixed = isFixed(db, p, qn);
-    const at = p.kept === 0 && !fixed ? carriedBy(db, p, qn) : undefined;
-    return { name: p.name, text: p.text ?? '', words: answerWords({ ...p, fixed_at: fixed ? p.fixed_at ?? 'now' : null }, at), standing: fixed ? 'fixed' : p.kept ? 'kept' : 'open' };
+    const { fixed, words } = standsAs(db, p, qn);
+    return { name: p.name, text: p.text ?? '', words, standing: fixed ? 'fixed' : p.kept ? 'kept' : 'open' };
   });
+}
+
+/** What became of a point beside a question, in words. */
+function standsAs(db: DB, p: PointRow, qn: QuestionRow | undefined): { fixed: boolean; words: string } {
+  const at = carriedBy(db, p, qn);
+  const fixed = p.kept === 0 && countsFixed(p, at);
+  return { fixed, words: answerWords({ ...p, fixed_at: fixed ? p.fixed_at ?? 'now' : null }, at) };
+}
+
+/**
+ * The looks whose findings the developer has not read, at a text that the one
+ * before them replaced: nobody answered those, as they came too late for the
+ * author, so they stay before the developer.
+ */
+export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
+  if (qn.advice === null) return [];
+  return all<CheckRow>(db, `SELECT * FROM advisor_checks k WHERE k.task_id = ? AND k.purpose = 'look' AND k.status = 'findings' AND k.findings IS NOT NULL AND k.read_at IS NULL AND k.question_id < ?
+    AND NOT EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') ORDER BY k.id`, qn.task_id, qn.id);
 }
 
 /** The looks whose findings are among the task's points. */

@@ -291,6 +291,55 @@ it('the answers stand once the check of the fixes began: one that names another 
   assert.match(w.e.cb('briefing', 'show', w.task), /it says five now/);
 });
 
+for (const both of [false, true]) {
+  it(`a text that goes back to the wording the point was made on opens it again${both ? ', though the commit that was named with it stays' : ''}`, (w) => {
+    const b = w.brief(ONE);
+    w.look(null);
+    const fix = both ? w.s.commit('draft.md', 'v2\n', 'Fix') : null;
+    w.settle(`B${b}.1 fixed in ${fix ? `${fix} and text` : 'text'}: it says five now`);
+    if (both) {
+      w.s.submit();
+      w.s.review('converged');
+    }
+    const q2 = w.ask(NEW_TEXT);
+    assert.equal(w.question(q2).advice, 'check');
+    const q3 = w.ask(w.body);
+    assert.equal(w.question(q3).advice, 'check', 'it waits for no answer: the author has none left to give');
+    assert.equal(w.toAuthor().length, 1);
+    advance(w.e, 16 * MIN);
+    w.e.cb('tick');
+    assert.equal(w.question(q3).status, 'open');
+    assert.match(w.e.cb('attention'), /0 fixed, 0 kept, 1 open/);
+    assert.match(w.offer(q3)!, /Three tries is too few/);
+    w.e.cb('answer', `Q${q3}`, '--approve');
+    assert.match(w.e.cb('attention'), new RegExp(`\\[advisor\\][\\s\\S]*briefing show demo\\.1 B${b}`));
+    assert.match(w.e.cb('briefing', 'show', w.task), /open: the author says it is fixed, but not in this text: it says five now/);
+  });
+}
+
+it('a finding that came too late for the author stays before the developer when another text replaces the one it was made on', (w) => {
+  const b = w.brief(ONE);
+  advance(w.e, 16 * MIN);
+  const k = w.look(FINDING);
+  const fix = w.s.commit('draft.md', 'v2\n', 'Fix');
+  w.settle(`B${b}.1 fixed in ${fix}: five`);
+  w.s.submit();
+  w.s.review('converged');
+  const q2 = w.ask(w.body);
+  advance(w.e, 16 * MIN);
+  w.e.cb('tick');
+  assert.equal(w.question(q2).advice, 'unchecked');
+  assert.match(w.e.cb('attention').replace(/\s+/g, ' '), new RegExp(`It also found 1 thing in the text of Q${w.qn}, which this one replaced: callboard briefing show demo\\.1 K${k}\\.`));
+  assert.equal(w.toAuthor().length, 1);
+  assert.doesNotMatch(w.toAuthor()[0]!.prompt, /fully tested/);
+  const back = w.e.cb('briefing', 'show', w.task);
+  assert.match(back, new RegExp(`Also waiting for you, what it found in the PR's text for Q${w.qn}, which you have not read \\(K${k}\\)`));
+  w.e.cb('answer', `Q${q2}`, '--approve');
+  assert.match(w.e.cb('attention').replace(/\s+/g, ' '), new RegExp(`\\[advisor\\].*The advisor found 1 thing in the text of Q${w.qn}, which a later one replaced.*briefing show demo\\.1 K${k}`));
+  w.e.cb('briefing', 'show', w.task, `K${k}`);
+  assert.doesNotMatch(w.e.cb('attention'), /\[advisor\]/);
+});
+
 it('no look is taken while a review holds the question, and its 15 minutes start again after it', (w) => {
   w.brief(null);
   w.s.commit('draft.md', 'draft v2\n', 'More');

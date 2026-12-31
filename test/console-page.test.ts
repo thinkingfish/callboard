@@ -3919,6 +3919,19 @@ test("the PR-body dialog records one read of what it shows: the briefing, and wh
   assert.doesNotMatch(dialog(r).text, /what it found/);
 });
 
+test("the PR-body dialog shows a finding on the text this one replaced, records its read, and keeps it while the dialog is open", () => {
+  const p = loadPage();
+  const K6 = { ref: 'K6', title: "what it found in the PR's text for Q5, which you have not read (K6)", text: '- [overstated] "fully tested"' };
+  p.run(`B = ${approval(briefed({ nothing: true, offered: false, unread: [K6] }), 'x')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const top = dialog(p).all().find((e) => e.className === 'briefing-top')!;
+  assert.equal(top.hidden, false);
+  assert.match(top.text, /for Q5, which you have not read \(K6\)\[overstated\] "fully tested"/);
+  p.run(`applyBoard(${approval(briefed({ nothing: true, offered: false }), 'x')});`);
+  assert.equal(top.hidden, false);
+  assert.match(top.text, /fully tested/, 'read, so gone from the board, but still before you');
+  assert.deepEqual(p.sent.map((x: { args: string[] }) => x.args.join(' ')), ['read demo.1 K6']);
+});
+
 test("the briefing pane shows what the advisor found in the PR's text under the briefing, and one read counts both", async () => {
   const p = loadPage();
   p.run(`B = ${approval(briefed({ look: LOOK }), 'x')}; runCommand(':briefing demo.1');`);
