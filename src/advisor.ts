@@ -64,7 +64,7 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
-import { advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
+import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
 import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
 import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
@@ -644,6 +644,19 @@ function waitingUnits(db: DB, client: string): Unit[] {
       .map((k): Unit => ({ kind: 'check', k, task: k.task_id, item: `pr-body:Q${k.question_id}`, at: k.requested_at })),
   ];
   return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+/** Whether what gives a piece of work to its session is still to be typed there. */
+const untyped = (db: DB, key: string): boolean => ['case', key[0] === 'C' ? 'consult' : 'check'].some((kind) =>
+  !!one(db, "SELECT 1 FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status = 'pending'", `${kind}:${key}`));
+
+/** The work that sessions were given and, at a usage limit, have still to be told of. */
+function untoldUnits(db: DB, client: string): Unit[] {
+  return ([
+    ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client).map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
+    ...all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL ORDER BY id", client).map((x): Unit => ({ kind: 'consult', x, task: x.task_id, item: x.item, at: x.asked_at })),
+    ...all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL ORDER BY id", client).map((k): Unit => ({ kind: 'check', k, task: k.task_id, item: `pr-body:Q${k.question_id}`, at: k.requested_at })),
+  ] satisfies Unit[]).filter((u) => untyped(db, unitKey(u)));
 }
 
 /**
@@ -2166,7 +2179,7 @@ function driveMemory(c: Ctx, client: string): void {
     c.out(`${p.id}: starts for ${plural(waiting.length, 'proposal')} (${r.outcome})`);
     return;
   }
-  if (open || !deliverable(c, p!).ok) return;
+  if (open || !deliverable(c, p!).ok || advisorAtLimit(db, p!)) return;
   // Its turn is over: everything waiting goes, in order, those it left unsettled again, with what Callboard refused of it.
   const next = nextBatch(db, client, p!, latest!, waiting);
   if (!next.due) return;
@@ -3560,7 +3573,7 @@ export function advisorStopped(db: DB, client: string): { text: string; action: 
   const down = advisorDown(db, client);
   if (!down || (down.kind === 'start' && down.until !== null)) return null;
   const n = all(db, "SELECT 1 FROM advisor_proposals WHERE client = ? AND status = 'waiting'", client).length;
-  const waits = [...waitingUnits(db, client).map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
+  const waits = [...[...waitingUnits(db, client), ...(down.kind === 'limit' ? untoldUnits(db, client) : [])].map(unitWords), ...(n ? [`${plural(n, 'proposal')} for its memory`] : [])];
   if (!waits.length) return null;
   const list = waits.length > 1 ? `${waits.slice(0, -1).join(', ')} and ${waits.at(-1)}` : waits[0]!;
   const wait = waits.length === 1 && n < 2 ? 'waits' : 'wait';
@@ -3585,9 +3598,12 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
   const old = (at: string | null) => !!at && nowMs - Date.parse(at) > FLAG_AFTER_MS;
   const out: { key: string; task: string | null; client: string; participant: string | null; text: string; at: string }[] = [];
   // What waits while no session can work is in the workspace's one item (advisorStopped).
-  const isDown = (client: string) => !!advisorDown(db, client);
+  const waitsWith = (client: string, given: boolean, key: string) => {
+    const down = advisorDown(db, client);
+    return !!down && (!given || (down.kind === 'limit' && untyped(db, key)));
+  };
   for (const b of all<BriefingRow>(db, `SELECT b.* FROM briefings b JOIN tasks t ON t.id = b.task_id WHERE t.closed_at IS NULL AND b.status IN ('queued', 'briefing') ORDER BY b.id`)) {
-    if (b.status === 'queued' && isDown(b.client)) continue;
+    if (waitsWith(b.client, b.status === 'briefing', `B${b.id}`)) continue;
     // One in progress is late by its session's start: it may have waited hours for the network before.
     if (!old(b.status === 'briefing' ? b.started_at ?? b.created_at : b.created_at) || (b.status === 'queued' && b.reason?.startsWith(POOL_FULL))) continue;
     const waitsOn = one<{ id: number; asked_at: string }>(db, 'SELECT id, asked_at FROM advisor_questions WHERE briefing_id = ? AND answered_at IS NULL ORDER BY id LIMIT 1', b.id);
@@ -3599,7 +3615,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: waitsOn && author ? author.id : b.advisor, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. To call it off: callboard briefing skip ${b.task_id}` });
   }
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE status = 'waiting' ORDER BY id")) {
-    if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL) || (!x.advisor && isDown(x.client))) continue;
+    if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL) || waitsWith(x.client, !!x.advisor, `C${x.id}`)) continue;
     // Given to a session: what its handoff waits on, when it waits (a typed hold, a busy session).
     const held = x.advisor ? one<{ hold_reason: string | null; status: string }>(db, "SELECT hold_reason, status FROM handoffs WHERE trigger_key = ?1 OR trigger_key LIKE ?1 || '#%' ORDER BY id DESC LIMIT 1", `consult:C${x.id}`) : undefined;
     const why = x.reason ?? (!x.advisor ? 'waiting for an advisor session'
@@ -3608,7 +3624,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
     out.push({ key: `C${x.id}`, task: x.task_id, client: x.client, participant: x.advisor, at: x.asked_at, text: `your question C${x.id} on ${x.item} has waited ${ago(x.asked_at).replace(/ ago$/, '')}: ${why}` });
   }
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' AND purpose = 'edit' ORDER BY id")) {
-    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || (!k.advisor && isDown(k.client))) continue;
+    if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || waitsWith(k.client, !!k.advisor, `K${k.id}`)) continue;
     out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: callboard answer Q${k.question_id} --approve --body <file> --anyway` });
   }
   return out;

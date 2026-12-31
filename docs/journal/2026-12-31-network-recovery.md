@@ -92,6 +92,14 @@ Each case failed in a test before its fix.
   freed. It is dropped, and its work goes back to the queue. At a limit no PR
   text waits for a session still at work either, since all share the account.
 
+## What round 3 found
+
+**A session that ran on was still given work at a limit** that another session had
+found: a batch for the memory-maker, a question, and, not in the finding, the
+prompt to go on after a connection error. `sendHandoff` now types nothing into an
+advisor's session until the reset. A turn in progress may finish. Work handed out
+but not typed yet is in the workspace's one item.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.

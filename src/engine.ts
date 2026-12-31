@@ -2,7 +2,7 @@
 // and interrupted deliveries, read every task's thread, predict whose turn it
 // is, and (only for initiatives with delivery on) deliver handoffs.
 import { pauseStart } from './startagain.ts';
-import { noteStarted } from './advisordown.ts';
+import { advisorAtLimit, noteStarted } from './advisordown.ts';
 import { goOnPass } from './turnerrors.ts';
 import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -2640,6 +2640,11 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   const d = deliverable(c, target);
   if (!d.ok) {
     setHold(c, h, `waiting: ${d.why}`);
+    return false;
+  }
+  const spent = advisorAtLimit(c.db, target);
+  if (spent) {
+    setHold(c, h, `waiting: ${spent}`);
     return false;
   }
   // A preference set since the session last heard from Callboard reaches it here, and only here.

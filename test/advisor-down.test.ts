@@ -10,6 +10,7 @@ import { all, one, q, run, type LaunchRow } from '../src/store.ts';
 import { reconcileLaunches } from '../src/engine.ts';
 import { adviceComes, advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
 import { startWaiting } from '../src/launch.ts';
+import { goOnPass } from '../src/turnerrors.ts';
 import { attention } from '../src/view.ts';
 import { nowMs } from '../src/clock.ts';
 import type { Cleanup } from './helpers.ts';
@@ -176,12 +177,12 @@ test('advisor restart brings every briefing back on the harness, model, and prof
 });
 
 /** The advisor's session of a slot, idle at a prompt after its turn ended on this error, as src/agents.ts keeps it. */
-function hitsLimit(w: ReturnType<typeof world>, participant: string, text: string): void {
+function hitsLimit(w: ReturnType<typeof world>, participant: string, text: string, of: 'limit' | 'connection' = 'limit'): void {
   const l = w.launches().filter((x) => x.participant_id === participant).at(-1)!;
   run(w.db, "UPDATE launches SET status = 'confirmed', harness_session = ? WHERE id = ?", `s${l.id}`, l.id);
   run(w.db, "UPDATE participants SET status = 'running', state = 'idle', verified = 1, harness_session = ?, adapter_ref = ?, adapter_tag = 'tag' WHERE id = ?", `s${l.id}`, l.adapter_ref, participant);
   run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', 'turn-failed', ?, ?)",
-    `f${l.id}-${iso()}`, iso(), l.id, participant, `s${l.id}`, JSON.stringify({ turn: 't', error: text, of: 'limit' }));
+    `f${l.id}-${iso()}`, iso(), l.id, participant, `s${l.id}`, JSON.stringify({ turn: 't', error: text, of }));
 }
 
 /** "Jan 4 at 5:50 PM", this far from now, and as Callboard writes it. */
@@ -390,4 +391,50 @@ test('a session still at work when another finds the limit brings no advice befo
   w.pass();
   assert.equal(w.briefing('demo.2').status, 'briefing', 'it may still finish');
   assert.equal(adviceComes(w.db, w.briefing('demo.2')), false, 'but nothing waits for it');
+});
+
+/** What a running session reports: its turn began, or ended well. */
+function turn(w: ReturnType<typeof world>, participant: string, event: 'UserPromptSubmit' | 'Stop'): void {
+  const l = w.launches().filter((x) => x.participant_id === participant).at(-1)!;
+  run(w.db, "UPDATE launches SET status = 'confirmed', harness_session = ? WHERE id = ?", `s${l.id}`, l.id);
+  run(w.db, "UPDATE participants SET status = 'running', state = ?, verified = 1, harness_session = ?, adapter_ref = ?, adapter_tag = 'tag' WHERE id = ?", event === 'Stop' ? 'idle' : 'working', `s${l.id}`, l.adapter_ref, participant);
+  w.advance(1000);
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'fake', ?, ?, '{}')", `${event}${l.id}-${iso()}`, iso(), l.id, participant, event, `s${l.id}`);
+}
+
+test('a session that runs on is given nothing before the reset: a batch for the memory, a question, or a prompt to go on; each goes once after it', (t) => {
+  const w = world(t, 'demo.1', 'demo.2', 'demo.3');
+  const memory = 'advisor-acme-memory.advisor';
+  const propose = () => run(w.db, "INSERT INTO advisor_proposals (client, action, because, source, proposed_by, proposed_at, status) VALUES ('acme', 'add', 'x', 'advisor', 'a', ?, 'waiting')", iso());
+  propose();
+  w.pass();
+  turn(w, memory, 'Stop');
+  w.pass();
+  assert.equal(w.typed.length, 1, 'its first batch');
+  turn(w, memory, 'UserPromptSubmit');
+  turn(w, 'advisor-acme-2.advisor', 'UserPromptSubmit');
+  run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.2', 'demo.2', 'Why?', ?, 'waiting')", iso());
+  w.pass();
+  assert.equal(one<{ advisor: string }>(w.db, 'SELECT advisor FROM advisor_consults')!.advisor, 'advisor-acme-2.advisor', 'given, and waiting for its turn to end');
+
+  hitsLimit(w, 'advisor-acme-3.advisor', 'API Error: Connection lost.', 'connection');
+  hitsLimit(w, 'advisor-acme.advisor', `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  propose();
+  w.pass();
+  turn(w, memory, 'Stop');
+  turn(w, 'advisor-acme-2.advisor', 'Stop');
+  const pass = () => { w.pass(); goOnPass(w.c); };
+  for (const m of [1, 10, 60]) {
+    w.advance(m * MIN);
+    pass();
+  }
+  assert.deepEqual(w.typed.slice(1).map((x) => x.text.split('\n')[0]), []);
+  const items = w.items().filter((i) => i.key.startsWith('advisor-waiting:'));
+  assert.match(items.find((i) => i.key === 'advisor-waiting:down:acme')!.text, /your question C1 on brief:demo\.2.* and 2 proposals for its memory wait\./);
+  assert.ok(!items.some((i) => i.key === 'advisor-waiting:C1'), 'not told of twice');
+
+  w.advance(70 * 60 * MIN);
+  const refs = Object.fromEntries(w.launches().map((l) => [l.participant_id, l.adapter_ref]));
+  pass();
+  for (const p of [memory, 'advisor-acme-2.advisor', 'advisor-acme-3.advisor']) assert.equal(w.typed.slice(1).filter((x) => x.ref === refs[p]).length, 1, p);
 });

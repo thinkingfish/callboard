@@ -75,6 +75,13 @@ export function noteLimit(db: DB, client: string, p: ParticipantRow, says: strin
   logEvent(db, 'advisor-down', `${client}: ${downWords(d)}`, { task: p.task_id, participant: p.id });
 }
 
+/** Why nothing is typed into a session now, though it is idle: it is of an advisor whose account is at a usage limit, which another of its sessions may have found. Null for any other session. */
+export function advisorAtLimit(db: DB, p: ParticipantRow): string | null {
+  const client = advisorWorkspace(db, p);
+  const down = client ? advisorDown(db, client) : null;
+  return down?.kind === 'limit' ? downWords(down) : null;
+}
+
 /** Why the advisor's work waits, and until when, in words. */
 export function downWords(d: Down): string {
   if (d.kind === 'limit') return `the advisor is at a usage limit ("${d.why}"), which ${d.until ? `resets at ${localTime(d.until)}` : 'names no reset time'}`;
