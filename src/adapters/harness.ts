@@ -588,9 +588,11 @@ export interface Judgement {
  * One prompt judged: the nonces it carries unless it is harness-internal (a
  * background command's summary can quote one), whether it is neither
  * Callboard's nor the harness's own (typed), and whether it is
- * harness-internal. No text is kept.
+ * harness-internal. No text is kept. A block from another session is text
+ * whatever it quotes: typed, until the harness's record says otherwise.
  */
 function judgeOne(prompt: string): Judgement {
+  if (peerHash(prompt)) return { nonces: [], typed: true, internal: false };
   const internal = isHarnessInternal(prompt);
   const nonces = internal ? [] : extractNonces(prompt);
   return { nonces, typed: prompt.trim() !== '' && !internal && nonces.length === 0, internal };
@@ -732,6 +734,93 @@ export function queuedAt(transcript: string, prompt: string, at: number): string
     }
   }
   return [];
+}
+
+/** A prompt that is nothing but one message from another Claude session, as Claude Code wraps it: it runs the prompt hook once for each. */
+const PEER_BLOCK = /^<cross-session-message(?: [a-z-]+="[^"<>\n\r]*")*>\n[\s\S]*\n<\/cross-session-message>$/;
+
+/**
+ * A hash of a prompt that looks like a message from another Claude session,
+ * or null for any other. It proves nothing by itself, as anyone can type the
+ * wrapper: peerRecords finds the harness's own word for it.
+ */
+export function peerHash(prompt: string): string | null {
+  const text = prompt.trim();
+  return PEER_BLOCK.test(text) ? createHash('sha256').update(text).digest('hex') : null;
+}
+
+/**
+ * Whether a transcript holds a Callboard marker that no other session's
+ * message brought: a record of such a message counts for nothing, since it
+ * keeps the message outside its block too (origin.body), and neither does
+ * what stands in a block elsewhere, as in the queue's lines.
+ */
+export function carriesMarker(transcript: string, marker: string): boolean {
+  return transcript.split('\n').some((line) => {
+    if (!line.replace(/<cross-session-message.*<\/cross-session-message>/g, '').includes(marker)) return false;
+    try {
+      const d = JSON.parse(line) as { origin?: { kind?: unknown } | null; attachment?: { origin?: { kind?: unknown } | null } | null } | null;
+      return d?.origin?.kind !== 'peer' && d?.attachment?.origin?.kind !== 'peer';
+    } catch {
+      return !line.startsWith('{'); // A record still being written does not say yet whose it is: the next pass reads it whole.
+    }
+  });
+}
+
+/** Claude Code's record of a prompt that is one cross-session block: the message's ID, or null when a person sent it, and the sender's name. */
+export interface PeerRecord {
+  id: string | null;
+  name: string;
+}
+
+/** How far a prompt's own record, or its leaving the queue, may be from its hook (observed: 9 ms before, and 12 to 34 ms after). */
+const PEER_NEAR_MS = 10_000;
+
+/**
+ * The records in a Claude Code transcript of a block with this hash that the
+ * session took when a prompt hook ran at `at`, by their origin, which only
+ * Claude Code writes: "peer" for a message from another session, "human" for
+ * a prompt someone typed or pasted, the same text included; anything else
+ * counts as a person's. An idle session writes a user message with a line of
+ * Claude Code's around the block, just before the hook runs. One taken in
+ * mid-turn is an attachment dated when it was queued, which can be long
+ * before: the queue's remove line, just after the hook, says when it was
+ * taken, and without that line it is no record of this prompt. Checked with
+ * 2.1.358.
+ */
+export function peerRecords(transcript: string, hash: string, at: number): PeerRecord[] {
+  const near = (time: number) => Math.abs(time - at) <= PEER_NEAR_MS;
+  const queue: { at: string; text: string; left: number | null }[] = [];
+  const out: PeerRecord[] = [];
+  for (const l of logLines(transcript, '<cross-session-message')) {
+    const d = l as { type?: unknown; operation?: unknown; content?: unknown; timestamp?: unknown; origin?: unknown; message?: { content?: unknown }; attachment?: { type?: unknown; prompt?: unknown; origin?: unknown } };
+    if (typeof d.timestamp !== 'string') continue;
+    if (d.type === 'queue-operation') {
+      if (typeof d.content !== 'string') continue;
+      if (d.operation === 'enqueue') queue.push({ at: d.timestamp, text: d.content, left: null });
+      else if (d.operation === 'remove') {
+        const x = queue.find((e) => e.left === null && e.text === d.content);
+        if (x) x.left = Date.parse(d.timestamp);
+      }
+      continue;
+    }
+    const queued = d.type === 'attachment' && d.attachment?.type === 'queued_command';
+    const text = queued ? d.attachment!.prompt : d.type === 'user' ? d.message?.content : undefined;
+    if (typeof text !== 'string') continue;
+    const from = text.indexOf('<cross-session-message');
+    const close = '</cross-session-message>';
+    const to = text.lastIndexOf(close);
+    if (from < 0 || to < from || peerHash(text.slice(from, to + close.length)) !== hash) continue;
+    const taken = queued ? queue.find((e) => e.at === d.timestamp && e.text === text)?.left ?? null : Date.parse(d.timestamp);
+    const origin = (queued ? d.attachment!.origin : d.origin) as { kind?: unknown; msg_id?: unknown; name?: unknown } | undefined;
+    if (origin?.kind !== 'peer') {
+      // A person's that says not when it was taken still leaves doubt from when it was queued.
+      if (near(taken ?? Date.parse(d.timestamp))) out.push({ id: null, name: '' });
+    } else if (typeof origin.msg_id === 'string' && taken !== null && near(taken)) {
+      out.push({ id: origin.msg_id, name: typeof origin.name === 'string' ? origin.name : '' });
+    }
+  }
+  return out;
 }
 
 /** How far into a Codex thread Callboard has judged: the messages judged, and the chain hash of the last. */

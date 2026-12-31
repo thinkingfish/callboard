@@ -25,8 +25,36 @@ export class SignalRefused extends Error {
   }
 }
 
-/** The roles told of a refusal: a task's own sessions. The memory-maker is told with its next batch (nextBatch), and an advisor's or the writer's refusal is the developer's. */
-const TOLD_ROLES = new Set(['author', 'reviewer', 'worker']);
+/** The roles told of a refusal: a task's own sessions, the advisors, and the writer. The memory-maker is told with its next batch (nextBatch). */
+const TOLD_ROLES = new Set(['author', 'reviewer', 'worker', 'advisor', 'writer']);
+
+/** Of those, the roles whose next session takes up other work: only the session that sent the signal can act on its notice. */
+const STANDING_ROLES = new Set(['advisor', 'writer']);
+
+/**
+ * Whether the launch a signal names is its sender's current one. A signal
+ * that names none, as from a shell, is nobody's in particular. Codex may
+ * send one before Callboard has confirmed its launch, in its first turn.
+ * A launch that is no text or number names none: a session may write
+ * anything, and an error here would leave its signal in the spool, in the
+ * way of every later one.
+ */
+const fromCurrent = (db: DB, p: ParticipantRow, launch: unknown): boolean =>
+  (typeof launch === 'string' || typeof launch === 'number') && launch !== '' && q.latestLaunch(db, p.id)?.id === Number(launch) && ['launching', 'running'].includes(p.status);
+
+/** A refused signal's notice that has not been typed to an advisor or the writer yet: its session stays until it is. */
+export const noticeWaits = (db: DB, p: ParticipantRow): boolean =>
+  one(db, `SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = '${SIGNAL_REJECTED}' AND status IN ('pending', 'sending')`, p.id) !== undefined;
+
+/** Cancels the notices for an advisor or the writer whose session has been replaced or ended since: the refusal is then the developer's to see. */
+export function dropStaleNotices(db: DB, p: ParticipantRow): void {
+  for (const h of all<{ id: number; launch: string | number | null }>(db, `SELECT h.id, json_extract(r.payload, '$.launch') AS launch FROM handoffs h JOIN rejected_signals r ON r.id = (SELECT MIN(id) FROM rejected_signals WHERE handoff_id = h.id)
+      WHERE h.to_participant = ? AND h.kind = '${SIGNAL_REJECTED}' AND h.status = 'pending'`, p.id)) {
+    if (fromCurrent(db, p, h.launch)) continue;
+    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the session that sent the signal has ended' WHERE id = ?", h.id);
+    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: the session that sent the refused signal has ended`, { task: p.task_id, participant: p.id });
+  }
+}
 
 /** A session that a prompt still reaches: it runs, or is to start, or was lost and starts again (callboard resume). Not one planned, ended, failed, or external. */
 export const REACHABLE: readonly string[] = ['launching', 'running', 'offline'];
@@ -67,9 +95,6 @@ export const wordOf = (d: Record<string, unknown>, k: string): string => (typeof
 const SIGNAL_WAIT_MS = 10 * 60_000;
 const WAITS = 'signal-waits:';
 
-/** The command that sends a signal again, where SIGNAL_WORDS, for the sessions told of refusals, has none. */
-const SENT_BY: Readonly<Record<string, string>> = { 'writer-task': 'callboard writer task, with the same arguments' };
-
 /**
  * Notes that a signal waits for GitHub or origin; what each pass that could
  * not handle it calls. Null while it may go on waiting; past the limit, the
@@ -85,7 +110,7 @@ export function signalWaits(db: DB, spool: string, d: Record<string, unknown>, o
   }
   if (nowMs() - Date.parse(since) < SIGNAL_WAIT_MS) return null;
   const words = SIGNAL_WORDS[kind];
-  return new Error(`GitHub or origin has not answered for ${SIGNAL_WAIT_MS / 60_000} minutes (${why}), so this ${kind} signal is given up and nothing was done. Once it answers, send it again: ${words?.command ?? SENT_BY[kind] ?? 'with the command that sent it'}`);
+  return new Error(`GitHub or origin has not answered for ${SIGNAL_WAIT_MS / 60_000} minutes (${why}), so this ${kind} signal is given up and nothing was done. Once it answers, send it again: ${words ? `${words.command}, with the same arguments` : 'with the command that sent it'}`);
 }
 
 /** Forgets that a signal waited: it was handled, or refused. */
@@ -127,15 +152,16 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
       now(), spool, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null, told).lastId;
     const words = SIGNAL_WORDS[wordOf(d, 'kind')];
     const p = o.participant;
-    if (!words || !p || !TOLD_ROLES.has(p.role) || !REACHABLE.includes(p.status)) return;
+    if (!words || !p || !TOLD_ROLES.has(p.role) || p.id === `advisor-${o.client}-memory.advisor` || !REACHABLE.includes(p.status)) return;
     const task = q.task(db, p.task_id)!;
     const ini = q.initiative(db, task.initiative_id);
-    if (task.closed_at || ini?.lifecycle !== 'active' || !ini.delivery) return;
+    const standing = STANDING_ROLES.has(p.role);
+    if (standing ? !fromCurrent(db, p, d['launch']) : task.closed_at || ini?.lifecycle !== 'active' || !ini.delivery) return;
     // The same refusal, not typed yet, is told once.
     const queued = one<{ handoff_id: number }>(db, `SELECT r.handoff_id FROM rejected_signals r JOIN handoffs h ON h.id = r.handoff_id
       WHERE r.participant_id = ? AND r.reason = ? AND h.status = 'pending' LIMIT 1`, p.id, reason)?.handoff_id;
     const h = queued ?? addHandoff(db, task, `${SIGNAL_REJECTED}:${id}`, SIGNAL_REJECTED, p.id, (hid) => signalRejectedPrompt({
-      id: hid, task: task.id, what: words.what, to: d['kind'] === 'message' && typeof d['to'] === 'string' ? d['to'] : null, command: words.command, reason: told ?? reason,
+      id: hid, task: p.role === 'advisor' ? null : task.id, what: words.what, to: d['kind'] === 'message' && typeof d['to'] === 'string' ? d['to'] : null, command: words.command, reason: told ?? reason,
     }));
     run(db, 'UPDATE rejected_signals SET handoff_id = ? WHERE id = ?', h, id);
   });
@@ -143,13 +169,44 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
 
 export interface Rejection { id: number; at: string; ini_name: string | null; task_id: string | null; text: string }
 
+/** The keys a session's refused commands are kept under: the developer's item, and the one the session's own views show, which leaves out its tries at another workspace's work. */
+export const laneKey = (participant: string): string => `lane:${participant}`;
+export const sessionLaneKey = (participant: string): string => `lane-own:${participant}`;
+
+/** The setting that keeps the time up to which refusals under a key were dismissed: they never count again. */
+export const dismissedUpTo = (key: string): string => `refusals_dismissed:${key}`;
+
+/**
+ * Dismisses a refusal its session was told of itself. Of its refused
+ * commands, the developer's item goes too, unless it counts a try at another
+ * workspace's work, of which the session is told nothing. The two can count
+ * different changes: the developer's dismissal of an item the session's
+ * views never had must not show there, so the session's count goes on.
+ */
+export function dismissTold(db: DB, id: number): void {
+  run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', id);
+  const pid = one<{ pid: string }>(db, "SELECT participant_id AS pid FROM rejected_signals WHERE id = ? AND spool_name = 'lane-own:' || participant_id", id)?.pid;
+  if (!pid) return;
+  const key = laneKey(pid);
+  if (one(db, "SELECT 1 FROM events WHERE kind = 'read-outside' AND participant_id = ? AND at > ?", pid, getSetting(db, dismissedUpTo(key), ''))) return;
+  run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE spool_name = ?', key);
+}
+
+/** Dismisses a refused signal; of a session's refused commands, both the developer's item and the session's. */
+export function dismissRejection(db: DB, id: number): void {
+  run(db, `UPDATE rejected_signals SET dismissed = 1 WHERE id = ?1 OR (participant_id IS NOT NULL
+    AND spool_name IN ('lane:' || participant_id, 'lane-own:' || participant_id)
+    AND participant_id = (SELECT participant_id FROM rejected_signals WHERE id = ?1 AND spool_name IN ('lane:' || participant_id, 'lane-own:' || participant_id)))`, id);
+}
+
 /**
  * The refused signals the developer has to see, oldest first: not one its
  * sender has been told of, or is about to be, unless it had been told the
  * same before and sent it again. For one workspace, its own only, with
- * nothing in them of another's.
+ * nothing in them of another's. A session's views show its refused commands
+ * without its tries at another workspace's work.
  */
-export function rejectionsToSee(db: DB, client?: string): Rejection[] {
+export function rejectionsToSee(db: DB, client?: string, session = false): Rejection[] {
   // Rows from before they kept their sender: a lane refusal's key names it.
   return all<{ id: number; at: string; reason: string; told: string | null; ini_name: string | null; task_id: string | null; client: string | null }>(db,
     `SELECT r.id, r.at, r.reason, r.told, i.name AS ini_name, t.id AS task_id, COALESCE(r.client, i.client) AS client FROM rejected_signals r
@@ -158,7 +215,7 @@ export function rejectionsToSee(db: DB, client?: string): Rejection[] {
      LEFT JOIN initiatives i ON i.id = t.initiative_id
      LEFT JOIN handoffs h ON h.id = r.handoff_id
      LEFT JOIN participants s ON s.id = r.participant_id
-     WHERE r.dismissed = 0 AND NOT (
+     WHERE r.dismissed = 0 AND r.spool_name NOT GLOB '${session ? 'lane' : 'lane-own'}:*' AND NOT (
        h.id IS NOT NULL
        AND (h.status IN ('sending', 'uncertain', 'sent') OR (h.status = 'pending' AND i.delivery = 1 AND s.status IN (${REACHABLE.map((x) => `'${x}'`).join(', ')})))
        AND NOT EXISTS (SELECT 1 FROM rejected_signals e JOIN handoffs eh ON eh.id = e.handoff_id

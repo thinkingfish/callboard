@@ -18,10 +18,13 @@ If a message still says **delivering**, [check what holds it up and whether you 
    - **Another session holds the turn.** The idle session isn’t listed. For example, a resumed author waits during review.
    - **Nobody holds the turn.** An ordinary open question pauses the exchange. A session isn’t listed while its own question is unanswered or the answer awaits delivery, even across resume.
    - **The author has the turn after findings.** An open PR-body question alone no longer prevents **[stopped]**. The author still owes a reply.
+   - **Nothing is left for the author.** An answer needs no reply once the review has converged on the branch’s current commit, the PR is open with its approved text, the journal is closed, and the PR has no conflict or failed check. If you comment on a PR body instead of approving it, the author still owes a new request for approval, so the session is listed even then. A turn that ended with a provider error is still listed.
 
    In any case, a session isn’t listed if the developer gave it its last prompt or has a typing hold on it.
 
-   The developer handles a **[stopped]** item. Use the displayed `tmux capture-pane` command to read the last reply without taking over.
+   **Who handles it?** If you delegated `own-holds` for the task, the item is under **Delegated**, and the delegate reads the reply and answers with `callboard say`. If the session waits on purpose, the delegate posts what it waits for, for example `callboard note harvest.1 "waits for the merge of PR 7" --until 2h --as orchard-lead`. The item comes back to you if the delegate goes quiet, or if its delegation ended while its typing hold is still on the session.
+
+   Otherwise the item is yours. Use the displayed `tmux capture-pane` command to read the last reply without taking over.
 
    A question asked only in chat reaches nobody through Callboard. Use the displayed attach command to answer it. If the item quotes a Codex provider error, inspect the unfinished request and type into the session to have Codex try again. If you see `Reconnecting... waiting for network`, wait. Codex is still retrying the turn. A signal or your typing clears the item. [Release the typing hold](attention.md) when done (step 4).
 

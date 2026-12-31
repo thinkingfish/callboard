@@ -5,11 +5,12 @@
 // listed for the developer within minutes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
-import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
-import { deliverable, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { all, one, run, q, type HandoffRow, type ParticipantRow } from '../src/store.ts';
+import { deliverable, deliveryEvidence, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
@@ -17,7 +18,7 @@ import { briefing, speakersSection, type TaskCtx } from '../src/core/prompts.ts'
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { DOCS_SKILLS, resolveSkills } from '../src/core/docs.ts';
 import { BUILTIN_TEMPLATES } from '../src/launch.ts';
-import { checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
+import { addNote, checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
 import { attention, idleTurns } from '../src/view.ts';
 import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
@@ -226,10 +227,10 @@ test('a session that stops on its turn after Callboard\'s prompt, with no signal
   assert.equal(more.length, 0);
   assert.match(item!.text, /^codex-author stopped on its turn at .* after Callboard's briefing, with no submission, round, question, or report since it\. It may have asked something in its session/);
   assert.match(item!.action, /read its last reply without taking over: tmux capture-pane -p -J -S -80 -t '=ref:'; to answer, type in tmux attach -t '=ref'/);
-  assert.ok(isYours(item!), 'the developer\'s own item');
-  // Delegating every kind does not move it to a delegate.
+  assert.equal(item!.delegated?.kind, 'own-holds', 'claude-lead\'s, which can answer it with say');
+  // Every other kind delegated too does not change by which one.
   for (const k of ['converged', 'ready', 'cleanup']) run(w.db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', ?, 'initiative', 'demo', 'acme', '2026-01-01')", k);
-  assert.ok(isYours(stopped(w)[0]!));
+  assert.equal(stopped(w)[0]!.delegated?.kind, 'own-holds');
   // The 30-minute idle item does not list it a second time.
   minutes(w, 40);
   assert.equal(stopped(w).length, 1);
@@ -494,6 +495,178 @@ test('a comment on a PR body owes a new ask, though a revision came between the 
   // Approved instead, it owes nothing: Callboard publishes it.
   run(w.db, "UPDATE questions SET approved_doc = 1 WHERE id = 3");
   assert.deepEqual(stopped(w), []);
+});
+
+/** Gives another agent own-holds over the initiative, set after claude-lead's. */
+const alsoDelegate = (w: World, agent: string) =>
+  run(w.db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES (?, 'own-holds', 'initiative', 'demo', 'acme', '2026-01-02T00:00:00.000Z')", agent);
+const undelegate = (w: World, agent: string) => run(w.db, 'DELETE FROM delegations WHERE agent = ?', agent);
+
+test('a stopped session of a task under own-holds is its delegate\'s, with what the delegate runs; without a delegation, or once the delegate goes quiet, it is the developer\'s (I462)', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 3);
+  let item = stopped(w)[0]!;
+  assert.equal(isYours(item), false);
+  assert.equal(item.delegated?.agent, 'claude-lead');
+  assert.equal(item.delegated?.kind, 'own-holds');
+  const command = item.delegated!.command;
+  assert.ok(command.startsWith("tmux capture-pane -p -J -S -80 -t '=ref:'"), command);
+  assert.match(command, /callboard say demo\.1\.author --as claude-lead "<answer>"/);
+  assert.match(command, /callboard note demo\.1 "<what it waits for>" --until <time> --as claude-lead/);
+  assert.match(command, /callboard ask --as claude-lead "<question>"/);
+  // One that runs in a session Callboard launched asks on that session's own task: ask --as is refused there.
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('demo.2', 'demo', '/r', 'feat/lead', '2026-01-01')");
+  run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES ('demo.2.author', 'demo.2', 'author', 'claude', '/r', 'claude-lead', '/p/claude', 'running')");
+  assert.match(stopped(w)[0]!.delegated!.command, /callboard ask --task demo\.2 "<question>"$/);
+  run(w.db, "DELETE FROM participants WHERE id = 'demo.2.author'");
+
+  // Told to wait: the delegate's status holds it, for as long as it says.
+  addNote(w.db, 'demo.1', 'claude-lead', 'waits for the merge of PR #7', new Date(nowMs() + 120 * 60_000).toISOString());
+  minutes(w, 100);
+  item = stopped(w)[0]!;
+  assert.equal(isYours(item), false);
+  assert.equal(item.delegated?.note, 'waits for the merge of PR #7');
+  // Nobody followed up: the developer's again.
+  minutes(w, 60);
+  assert.equal(isYours(stopped(w)[0]!), true);
+
+  undelegate(w, 'claude-lead');
+  item = stopped(w)[0]!;
+  assert.equal(item.delegated, undefined);
+  assert.match(item.action, /to answer, type in tmux attach -t '=ref'/);
+  // Any other kind does not let its agent answer a session.
+  run(w.db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('codex-lead', 'converged', 'initiative', 'demo', 'acme', '2026-01-01')");
+  assert.equal(stopped(w)[0]!.delegated, undefined);
+});
+
+test('while a delegate\'s hold is on a stopped session the item is that delegate\'s alone: its grant gone, the developer\'s until the release, then another delegate\'s (I462)', (t) => {
+  const w = world(t);
+  alsoDelegate(w, 'codex-lead');
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  const said = say(w.c, author(w.db), 'codex-lead', 'Go on with the next step.');
+  assert.ok(!('refuse' in said));
+  turnEnds([w.sent.at(-1)!]);
+  tick(w.c);
+  minutes(w, 3);
+  assert.equal(stopped(w)[0]!.delegated?.agent, 'codex-lead', 'the one that holds it, not the one delegated first');
+
+  undelegate(w, 'codex-lead');
+  const item = stopped(w)[0]!;
+  assert.equal(item.delegated, undefined, 'claude-lead can neither say nor release there');
+  assert.match(item.action, /callboard release demo\.1\.author/, 'the developer hands it back');
+
+  releaseHold(w.db, author(w.db));
+  assert.equal(stopped(w)[0]!.delegated?.agent, 'claude-lead');
+  assert.doesNotMatch(stopped(w)[0]!.action, /callboard release/);
+  // With no hold, the delegate whose message was last comes first, then the one delegated first.
+  alsoDelegate(w, 'codex-lead');
+  assert.equal(stopped(w)[0]!.delegated?.agent, 'codex-lead');
+});
+
+/** The task's folder as a git repository, whose branch closes its journal entry in PR #7, converged in round 1 with that PR open: nothing is left for the author. */
+function atRest(w: World, entry = 'status: shipped\nprs: [7]'): { git: (...args: string[]) => string; commit: (file: string, text: string) => string } {
+  const repo = q.task(w.db, 'demo.1')!.repo;
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  const commit = (file: string, text: string) => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+    git('commit', '-q', '-m', file);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  commit('docs/journal/README.md', 'journal\n');
+  git('checkout', '-q', '-b', 'feat/demo');
+  const head = commit('docs/journal/2026-01-01-demo.md', `---\n${entry}\n---\n`);
+  converge(w, 1, head);
+  run(w.db, `INSERT INTO prs (task_id, url, repo, number, recorded_at, state, head_oid, mergeable, checks, due_at)
+             VALUES ('demo.1', 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, '2026-01-01', 'OPEN', ?, 'MERGEABLE', 'passing', '2999-01-01')`, head);
+  return { git, commit };
+}
+
+/** The reviewer converges on a commit in round n, as the bridge writes it. */
+function converge(w: World, n: number, commit: string): void {
+  const store = join(q.task(w.db, 'demo.1')!.repo, '.git', 'review-feedback');
+  const thread = join(store, 'threads', 'feat-demo');
+  mkdirSync(thread, { recursive: true });
+  writeFileSync(join(store, 'VERSION'), '4\n');
+  writeFileSync(join(thread, `${String(n).padStart(3, '0')}-me-reviewer-${commit.slice(0, 7)}.md`),
+    `---\nround:       ${n}\nagent:       me-reviewer\nrole:        reviewer\nverdict:     converged\nbranch:      feat/demo\nbase:        main\ncommit:      ${commit}\nmerge_base:  ${commit}\nwritten:     ${bridgeTime(nowMs())}\n---\n\nNothing.\n`);
+}
+
+/** The author asked Q3, got its answer (H9), and ended its turn with no signal. */
+function answered(w: World): void {
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (3, 'demo.1', 'demo.1.author', 'Is this CI run fine?', 'answered', ?)", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  answerArrives(w);
+}
+
+test('no stopped item after an answer once nothing is left to do: converged on the head, the approved PR open, the journal closed (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  assert.equal(stopped(w).length, 1, 'the answer owes a signal while the work goes on');
+  const { commit } = atRest(w);
+  assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
+  assert.deepEqual(stopped(w), []);
+
+  // Each of these leaves work owed.
+  const still = (why: string, sql: string, back: string) => {
+    run(w.db, sql);
+    assert.equal(stopped(w).length, 1, why);
+    run(w.db, back);
+    assert.deepEqual(stopped(w), [], `${why}: put back`);
+  };
+  still('the PR has placeholder text: its body is still to be asked for',
+    "INSERT INTO draft_prs (repo, number, task_id, url, own, opened_at) VALUES ('acme/demo', 7, 'demo.1', 'u', 1, '2026-01-01')", 'DELETE FROM draft_prs');
+  still('the PR conflicts with its base', "UPDATE prs SET mergeable = 'CONFLICTING'", "UPDATE prs SET mergeable = 'MERGEABLE'");
+  still('a check fails on it', "UPDATE prs SET checks = 'failing', failing_json = '[{\"name\":\"lint\",\"run\":null}]'", "UPDATE prs SET checks = 'passing', failing_json = NULL");
+  still('the PR is closed', "UPDATE prs SET state = 'CLOSED'", "UPDATE prs SET state = 'OPEN'");
+  still('the journal entry does not name the PR', 'UPDATE prs SET number = 8', 'UPDATE prs SET number = 7');
+  // A turn its provider ended with an error did not finish, whatever is owed.
+  const end = one<{ s: string; payload: string }>(w.db, "SELECT spool_name AS s, payload FROM hook_events WHERE event = 'agent-turn-complete' ORDER BY at DESC LIMIT 1")!;
+  run(w.db, "UPDATE hook_events SET event = 'turn-failed', payload = '{\"error\":\"no response\"}' WHERE spool_name = ?", end.s);
+  assert.match(stopped(w)[0]?.text ?? '', /Its provider ended the turn with an error/);
+  run(w.db, "UPDATE hook_events SET event = 'agent-turn-complete', payload = ? WHERE spool_name = ?", end.payload, end.s);
+  assert.deepEqual(stopped(w), []);
+  // A commit past the converged one is not reviewed yet.
+  commit('src.txt', 'more\n');
+  assert.equal(stopped(w).length, 1, 'the branch moved past the convergence');
+});
+
+test('a comment on a PR body owes a new ask, though the review converged, the journal is closed, and the PR is open with an approved text or by hand (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  atRest(w);
+  assert.deepEqual(stopped(w), [], 'any other answer');
+  run(w.db, "UPDATE questions SET kind = 'pr-body' WHERE id = 3");
+  assert.equal(stopped(w).length, 1, 'a PR opened by hand');
+  run(w.db, "INSERT INTO draft_prs (repo, number, task_id, url, own, opened_at, approved_at) VALUES ('acme/demo', 7, 'demo.1', 'u', 1, '2026-01-01', '2026-01-01')");
+  assert.equal(stopped(w).length, 1, 'a PR with an approved text');
+  // The author asks again: nothing more is owed.
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, kind) VALUES (4, 'demo.1', 'demo.1.author', 'PR body is ready', 'open', ?, 'pr-body')", new Date(nowMs()).toISOString());
+  assert.deepEqual(stopped(w), []);
+});
+
+test('an answer still owes a signal while the converged branch\'s journal entry is open (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  atRest(w, 'status: open\nprs: []');
+  assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
+  assert.equal(stopped(w).length, 1);
+});
+
+test('an answer still owes a signal when Callboard cannot read which journal entries the branch changed (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  const { git } = atRest(w, 'status: open\nprs: []');
+  git('branch', '-D', 'main');
+  assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
+  assert.equal(stopped(w).length, 1);
 });
 
 test('a Codex turn its provider ended with an error, which runs no notify, is a stop: listed, with the error (I43)', (t) => {
@@ -804,4 +977,258 @@ test('no session is called stopped while tmux does not answer: what it waits on 
   tick(w.c);
   assert.equal(stopped(w).length, 0);
   assert.equal(attention(w.c)[0]?.kind, 'tmux');
+});
+
+// ---------------------------------------------------------------- messages between Claude sessions (I423)
+
+/**
+ * The author as a Claude Code session with its transcript, and a colleague
+ * session that messages it. Records as Claude Code 2.1.358 writes them: a
+ * probe session logged its hooks and transcript, messaged while idle (a user
+ * record), in mid-turn (a queued_command attachment), and with the same text
+ * pasted by hand (docs/agent-harnesses.md).
+ */
+/** What Claude Code writes of a message it queued at one time and took in mid-turn at another. */
+function queued(append: (r: object) => void, text: string, origin: object, at: number, taken: number): void {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  append({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(at), content: text });
+  append({ type: 'queue-operation', operation: 'remove', timestamp: iso(taken), content: text });
+  append({ type: 'attachment', timestamp: iso(at), attachment: { type: 'queued_command', prompt: text, commandMode: 'prompt', origin, isMeta: true } });
+}
+
+function claudeWorld(t: Cleanup) {
+  const w = world(t);
+  const profile = join(tempDir(t), 'claude');
+  mkdirSync(join(profile, 'projects', 'demo'), { recursive: true });
+  const transcript = join(profile, 'projects', 'demo', 'thread-1.jsonl');
+  writeFileSync(transcript, '');
+  run(w.db, "UPDATE participants SET harness = 'claude', profile = ? WHERE id = 'demo.1.author'", profile);
+  const hook = (payload: object) => assert.equal(callboard(['hook', 'claude', '--launch', '1'], JSON.stringify({ ...payload, session_id: 'thread-1', transcript_path: transcript })).status, 0);
+  const at = () => new Date(nowMs()).toISOString();
+  const append = (r: object) => appendFileSync(transcript, `${JSON.stringify(r)}\n`);
+  const block = (text: string) => `<cross-session-message from="uds:/run/user/1000/cc-socks/1.sock" from-name="other task" from-mode="prompting">\n${text}\n</cross-session-message>`;
+  let n = 0;
+  const origin = (body: string) => ({ kind: 'peer', from: 'uds:/run/user/1000/cc-socks/1.sock', msg_id: `msg-${++n}`, name: 'other task', fromMode: 'prompting', body, verifiedLocal: true });
+  return {
+    ...w, block,
+    /** Claude Code's record of a peer's message: as an idle session writes it, or one taken in mid-turn. */
+    record: (text: string, midTurn = false) => (midTurn ? queued(append, block(text), origin(text), nowMs(), nowMs()) : append({ type: 'user', timestamp: at(), isMeta: true, promptSource: 'system', origin: origin(text), message: { role: 'user', content: `Another Claude session sent a message:\n${block(text)}\n\nThis came from another Claude session, not typed by your user.` } })),
+    recordTyped: (text: string) => append({ type: 'user', timestamp: at(), promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }),
+    /** The session takes a prompt, and ends its turn a second later. */
+    prompt: (text: string) => {
+      sleepSync(1000);
+      hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+      sleepSync(1000);
+      hook({ hook_event_name: 'Stop' });
+    },
+    held: () => typedHold(w.db, author(w.db)),
+  };
+}
+
+test('a message from another Claude session is not the developer\'s typing: it holds nothing, and the log says who sent it (I423)', (t) => {
+  for (const midTurn of [false, true]) {
+    const w = claudeWorld(t);
+    w.prompt(BRIEFING);
+    w.record('The base moved.', midTurn);
+    w.prompt(w.block('The base moved.'));
+    tick(w.c);
+    assert.equal(w.held(), null, midTurn ? 'in mid-turn' : 'idle');
+    const log = one<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'peer-message'")!;
+    assert.match(log.detail, /^codex-author got a message from another Claude session, "other task", at .*; delivery is not held/);
+    assert.equal(one(w.db, "SELECT 1 FROM events WHERE kind = 'typed'"), undefined);
+    // Its text stays in the session.
+    for (const r of all<{ payload: string }>(w.db, 'SELECT payload FROM hook_events')) assert.doesNotMatch(r.payload, /base moved/);
+  }
+});
+
+test('the wrapper alone never lifts a hold: typed by hand, with text beside it, or beside a record already used or outside the profile (I423)', (t) => {
+  let w = claudeWorld(t);
+  // Pasted by the developer: the transcript says a person typed it.
+  w.recordTyped(w.block('The base moved.'));
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.ok(w.held());
+  // A real message, then its text typed again: one record vouches for one prompt.
+  w = claudeWorld(t);
+  w.record('The base moved.');
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.equal(w.held(), null);
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.ok(w.held());
+  // Text beside the block.
+  w = claudeWorld(t);
+  w.record('The base moved.');
+  w.prompt(`${w.block('The base moved.')}\nand rebase`);
+  tick(w.c);
+  assert.ok(w.held());
+  // A transcript outside the session's profile proves nothing.
+  w = claudeWorld(t);
+  w.record('The base moved.');
+  run(w.db, "UPDATE participants SET profile = ? WHERE id = 'demo.1.author'", tempDir(t));
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.ok(w.held());
+});
+
+test('a peer\'s message whose record comes late is held first, then let go; what held before, and what the developer typed or released since, stands (I423)', (t) => {
+  const text = 'The base moved.';
+  // The record is there on the next pass.
+  let w = claudeWorld(t);
+  w.prompt(w.block(text));
+  const sentAt = nowMs();
+  tick(w.c);
+  assert.ok(w.held(), 'no record yet');
+  const late = (x: typeof w, to: number) => {
+    // Its timestamp is when it was queued, before the prompt hook ran.
+    const f = one<{ p: string }>(x.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+    queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), x.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: text }, to - 60_000, to);
+  };
+  late(w, sentAt);
+  tick(w.c);
+  assert.equal(w.held(), null);
+
+  // The developer typed before it: that hold is put back as it was.
+  w = claudeWorld(t);
+  w.prompt('Wait for me.');
+  tick(w.c);
+  const before = { ...author(w.db) };
+  w.prompt(w.block(text));
+  let when = nowMs();
+  tick(w.c);
+  assert.notEqual(author(w.db).typed_at, before.typed_at);
+  late(w, when);
+  tick(w.c);
+  assert.deepEqual([author(w.db).typed_at, author(w.db).typed_hook, author(w.db).hold_since], [before.typed_at, before.typed_hook, before.hold_since]);
+
+  // The developer typed after it: theirs, from their own typing.
+  w = claudeWorld(t);
+  w.prompt(w.block(text));
+  when = nowMs();
+  tick(w.c);
+  w.prompt('Wait for me.');
+  tick(w.c);
+  late(w, when);
+  tick(w.c);
+  assert.ok(w.held());
+  assert.ok(Date.parse(author(w.db).hold_since!) > when, 'it began with the developer, not the message');
+
+  // Released meanwhile: nothing comes back.
+  w = claudeWorld(t);
+  w.prompt(w.block(text));
+  when = nowMs();
+  tick(w.c);
+  releaseHold(w.db, author(w.db));
+  const released = author(w.db).released_at;
+  late(w, when);
+  tick(w.c);
+  assert.equal(w.held(), null);
+  assert.equal(author(w.db).released_at, released);
+});
+
+test('a peer\'s message is activity, not a speaker: it revives no obligation the developer took over, and a stop counts from after it (I423)', (t) => {
+  // The developer typed last and released; then a message, and quiet: still the developer's.
+  let w = claudeWorld(t);
+  w.prompt(BRIEFING);
+  w.prompt('Leave it, I will finish this.');
+  tick(w.c);
+  releaseHold(w.db, author(w.db));
+  minutes(w, 1);
+  w.record('The base moved.');
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  minutes(w, 5);
+  assert.deepEqual(stopped(w), []);
+
+  // No developer: the briefing is still owed, and the stop is the one after the message.
+  w = claudeWorld(t);
+  w.prompt(BRIEFING);
+  tick(w.c);
+  minutes(w, 10);
+  w.record('The base moved.');
+  const at = nowMs();
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  minutes(w, 1);
+  assert.deepEqual(stopped(w), [], 'it has just answered the message');
+  minutes(w, 2);
+  const item = stopped(w)[0]!;
+  assert.match(item.text, /after Callboard's briefing, with no submission/);
+  assert.ok(Date.parse(item.at!) > at);
+});
+
+test('a record vouches only for the prompt it was written for: an older one left unused, or a person\'s own record beside it, holds (I423)', (t) => {
+  const text = 'The base moved.';
+  // The message's hook was lost; much later the developer pastes the same block.
+  for (const midTurn of [false, true]) {
+    const w = claudeWorld(t);
+    w.record(text, midTurn);
+    minutes(w, 20);
+    w.recordTyped(w.block(text));
+    w.prompt(w.block(text));
+    tick(w.c);
+    assert.ok(w.held(), midTurn ? 'in mid-turn' : 'idle');
+  }
+  // The record came after Callboard stopped looking, and the hold was released by hand.
+  let w = claudeWorld(t);
+  w.prompt(w.block(text));
+  const taken = nowMs();
+  tick(w.c);
+  minutes(w, 6);
+  releaseHold(w.db, author(w.db));
+  const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+  queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: text }, taken - 60_000, taken);
+  w.prompt(w.block(text));
+  tick(w.c);
+  assert.ok(w.held());
+  // Both within seconds: which one the prompt was cannot be told.
+  w = claudeWorld(t);
+  w.record(text);
+  w.recordTyped(w.block(text));
+  w.prompt(w.block(text));
+  tick(w.c);
+  assert.ok(w.held());
+});
+
+test("a Callboard marker quoted in another session's message is text: it is neither Callboard's prompt nor a receipt, whoever sent the block (I423)", (t) => {
+  const quoting = 'Your briefing began [callboard launch L1], and H9 was [callboard handoff H9].';
+  // Pasted by a person: it holds, as their typing does.
+  let w = claudeWorld(t);
+  w.recordTyped(w.block(quoting));
+  w.prompt(w.block(quoting));
+  tick(w.c);
+  assert.ok(w.held());
+  for (const late of [false, true]) {
+    w = claudeWorld(t);
+    w.prompt(BRIEFING);
+    w.prompt('Leave it, I will finish this.');
+    tick(w.c);
+    releaseHold(w.db, author(w.db));
+    minutes(w, 1);
+    if (!late) w.record(quoting);
+    w.prompt(w.block(quoting));
+    const taken = nowMs();
+    tick(w.c);
+    if (late) {
+      assert.ok(w.held(), 'no record yet');
+      const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+      queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(quoting), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: quoting }, taken - 60_000, taken);
+      tick(w.c);
+    }
+    assert.equal(w.held(), null);
+    minutes(w, 5);
+    assert.deepEqual(stopped(w), [], 'the developer took it over; the quote briefs nobody');
+    // Nor does the transcript's copy say that H9 arrived.
+    run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, launch_id) VALUES (9, 'demo.1', 'x:9', 'signal-rejected', 'demo.1.author', 'feat/demo', 0, '', 'uncertain', '2026-01-01', 1)");
+    const h = one<HandoffRow>(w.db, 'SELECT * FROM handoffs WHERE id = 9')!;
+    assert.equal(deliveryEvidence(w.c, h, author(w.db), []), null);
+    const file = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+    const whole = readFileSync(file, 'utf8');
+    appendFileSync(file, '{"type":"user","origin":{"body":"[callboard handoff H9]');
+    assert.equal(deliveryEvidence(w.c, h, author(w.db), []), null, 'a record half written');
+    writeFileSync(file, whole);
+    w.recordTyped('[callboard handoff H9] Callboard refused it.');
+    assert.match(deliveryEvidence(w.c, h, author(w.db), [])!, /^received: /);
+  }
 });

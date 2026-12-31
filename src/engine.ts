@@ -19,7 +19,7 @@ import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OU
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, carriesMarker, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -60,7 +60,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { wordOf, conflictWith, originOf, REACHABLE, recordRejection, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
+import { wordOf, conflictWith, dismissedUpTo, laneKey, originOf, REACHABLE, recordRejection, sessionLaneKey, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -73,6 +73,8 @@ export interface Ctx {
   out: (line: string) => void;
   /** In a pass: whether tmux has stopped answering in it, after which it types nothing, though tmux may answer again. */
   stuck?: () => boolean;
+  /** A command a session Callboard launched runs: its views leave out what a session may not learn (rejectionsToSee). */
+  session?: boolean;
 }
 
 const sec = (iso: string | null) => (iso ? (nowMs() - Date.parse(iso)) / 1000 : Infinity);
@@ -236,12 +238,30 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   }
 }
 
+/** Whether a refused read named another workspace, or an initiative, a task, or a session of one: each name as what its argument stands for (namesIn in src/cli.ts). One query, however many it named. */
+function namesOutside(db: DB, p: ParticipantRow, names: unknown): boolean {
+  if (!Array.isArray(names)) return false;
+  return one(db, `WITH named AS (SELECT value ->> '$.kind' AS kind, value ->> '$.name' AS name FROM json_each(?1) WHERE type = 'object')
+    SELECT 1 FROM clients c JOIN named n ON n.name = c.name WHERE n.kind = 'workspace' AND c.name IS NOT ?2
+    UNION ALL SELECT 1 FROM named n JOIN initiatives i ON i.id = n.name WHERE n.kind = 'id' AND i.client IS NOT ?2
+    UNION ALL SELECT 1 FROM named n JOIN tasks t ON t.id = n.name JOIN initiatives i ON i.id = t.initiative_id WHERE n.kind = 'id' AND i.client IS NOT ?2
+    UNION ALL SELECT 1 FROM named n JOIN participants x ON x.id = n.name JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE n.kind = 'id' AND i.client IS NOT ?2
+    LIMIT 1`, JSON.stringify(names), workspaceOfTask(db, p.task_id) ?? null) !== undefined;
+}
+
 /** Refusals from one session before the developer is told. */
 export const LANE_REFUSALS_TO_ATTEND = 2;
 
 /**
  * A command the CLI refused to a session Callboard launched: it is logged,
  * and once one session has been refused repeatedly, the developer is told.
+ * A refused read changed nothing and showed nothing, so it is logged under a
+ * kind of its own and does not count, but for one that names another
+ * workspace's work, a boundary the developer set, and for any from a session
+ * Callboard does not know.
+ * Whether a name is another workspace's is not the session's to learn, so the
+ * item is kept twice: the developer's counts those reads, and the one a
+ * session's own views show (sessionLaneKey) is made as if none had been.
  * The item reuses a rejected signal keyed on the session, so dismissing it
  * (callboard signal dismiss) works as for any other; refusals after that
  * raise it again.
@@ -251,22 +271,29 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   const p = pid ? q.participant(c.db, pid) : undefined;
   const command = String(d['command'] ?? '');
   const who = p ? `${p.agent_name} (${p.role} on ${p.task_id})` : `a session claiming to be participant ${pid || '(none)'}`;
-  logEvent(c.db, 'lane-refused', `${who} ran callboard ${command}; refused: ${String(d['reason'] ?? '')}`, { task: p?.task_id ?? null, participant: pid || null });
-  const key = `lane:${pid}`;
-  const prev = one<{ at: string; dismissed: number }>(c.db, 'SELECT at, dismissed FROM rejected_signals WHERE spool_name = ?', key);
-  // After a dismissal, only refusals since it count again.
-  const since = prev?.dismissed ? prev.at : '';
-  const recent = all<{ detail: string }>(c.db, "SELECT detail FROM events WHERE kind = 'lane-refused' AND participant_id = ? AND at > ? ORDER BY id", pid, since);
-  // A participant Callboard does not know is told at once.
-  if (p && recent.length < LANE_REFUSALS_TO_ATTEND) return;
-  const commands = [...new Set(recent.map((e) => /ran callboard (.*?); refused/.exec(e.detail)?.[1] ?? '?'))];
-  const reason = `${who} was refused ${recent.length === 1 ? 'a command' : `${recent.length} commands`} that a session cannot run: ${commands.map((x) => `callboard ${x}`).join(', ')}. `
-    + 'A session reads only its own workspace\'s work and sends signals only for its own task. Look at what it is trying to do; if it needs one of these, answer it or run the command yourself.';
+  const kind = !p || d['lane'] !== 'read' ? 'lane-refused' : namesOutside(c.db, p, d['names']) ? 'read-outside' : 'read-refused';
+  logEvent(c.db, kind, `${who} ran callboard ${command}; refused: ${String(d['reason'] ?? '')}`, { task: p?.task_id ?? null, participant: pid || null });
+  if (kind === 'read-refused') return;
   const o = originOf(c.db, d, undefined);
-  run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id) VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0,
-               client = excluded.client, task_id = excluded.task_id, participant_id = excluded.participant_id`,
-    now(), key, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null);
+  const raise = (key: string, kinds: string[]) => {
+    const prev = one<{ at: string; dismissed: number }>(c.db, 'SELECT at, dismissed FROM rejected_signals WHERE spool_name = ?', key);
+    // After a dismissal, only refusals since it count again: kept apart, as the row says it only until the item is raised anew.
+    const boundary = dismissedUpTo(key);
+    if (prev?.dismissed) setSetting(c.db, boundary, prev.at);
+    const since = getSetting(c.db, boundary, '');
+    const recent = all<{ detail: string }>(c.db, `SELECT detail FROM events WHERE kind IN (${kinds.map((k) => `'${k}'`).join(', ')}) AND participant_id = ? AND at > ? ORDER BY id`, pid, since);
+    // A participant Callboard does not know is told at once.
+    if (p && recent.length < LANE_REFUSALS_TO_ATTEND) return;
+    const commands = [...new Set(recent.map((e) => /ran callboard (.*?); refused/.exec(e.detail)?.[1] ?? '?'))];
+    const reason = `${who} was refused ${recent.length === 1 ? 'a command' : `${recent.length} commands`} that a session cannot run: ${commands.map((x) => `callboard ${x}`).join(', ')}. `
+      + 'A session reads only its own workspace\'s work and sends signals only for its own task. Look at what it is trying to do; if it needs one of these, answer it or run the command yourself.';
+    run(c.db, `INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(spool_name) DO UPDATE SET at = excluded.at, reason = excluded.reason, payload = excluded.payload, dismissed = 0,
+                 client = excluded.client, task_id = excluded.task_id, participant_id = excluded.participant_id`,
+      now(), key, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null);
+  };
+  raise(laneKey(pid), ['lane-refused', 'read-outside']);
+  if (p && kind === 'lane-refused') raise(sessionLaneKey(pid), ['lane-refused']);
 }
 
 /** lane: the workspace whose lane sent it, null for a lane directory of none, undefined for the spool itself. */
@@ -292,6 +319,10 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A Codex turn's messages: only those past what was judged of the thread are the turn's.
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
+  // A message from another Claude session, which nobody typed: only the transcript's own record of it says so.
+  const peerHash = launch && event === 'UserPromptSubmit' && typeof d['peer'] === 'string' ? d['peer'] : null;
+  const peer = peerHash ? peerMessage(c, launch!, d['transcript_path'], peerHash, at) : null;
+  if (peer) typed = false;
   // When each was typed, where the harness's own record says: both harnesses can report a prompt long after.
   const times = !typed ? [] : (thread ? codexTypedTimes(c, launch!, session!, d['messages'] as ThreadMessage[], thread.from, at) : Array.isArray(d['typed_times']) ? d['typed_times'] as unknown[] : [])
     .map((x) => (typeof x === 'string' && Number.isFinite(Date.parse(x)) && x <= at && !timeReported(c, launchId, name, x) ? x : at));
@@ -309,7 +340,9 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}) }),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}),
+        // Its record not there yet: peersAgain looks again.
+        ...(peer ? { peer: peer.id } : peerHash ? { peer_hash: peerHash } : {}) }),
     );
     if (r.changes && thread) {
       run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
@@ -322,12 +355,65 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
         + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
         { task: p?.task_id ?? null, participant: launch!.participant_id });
     }
+    if (r.changes && peer) logPeer(c, launch!, peer, at);
     // A known subagent's prompt never holds; an unknown thread's holds until confirmation decides (otherThreadHold).
     if (r.changes && launch && typed && source !== 'subagent') noteTypedPrompt(c, name, at, launch, event, session, times.length ? times : [at]);
     return r;
   });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
+}
+
+/** How long Callboard looks for the record of a message that looks like another Claude session's (observed: under a second). */
+const PEER_RECORD_MS = 5 * 60_000;
+
+/**
+ * Claude Code's record of the message a session's prompt hook reported, in
+ * the session's transcript inside its profile, or null: a record of this very
+ * prompt, taken when the hook ran (peerRecords), that no other prompt of the
+ * launch has used. So one record vouches for one prompt, and an old one that
+ * nothing used vouches for none. A person's own record of the same text at
+ * that time leaves it in doubt, and it holds.
+ */
+function peerMessage(c: Ctx, launch: LaunchRow, transcript: unknown, hash: string, at: string): PeerRecord | null {
+  const p = q.participant(c.db, launch.participant_id);
+  if (p?.harness !== 'claude' || typeof transcript !== 'string' || !inside(transcript, resolve(p.profile))) return null;
+  const near = peerRecords(transcript, hash, Date.parse(at));
+  if (near.some((x) => x.id === null)) return null;
+  return near.find((x) => !one(c.db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND json_extract(payload, '$.peer') = ?", launch.id, x.id!)) ?? null;
+}
+
+function logPeer(c: Ctx, launch: LaunchRow, peer: PeerRecord, at: string): void {
+  const p = q.participant(c.db, launch.participant_id)!;
+  const from = peer.name.replace(/\p{C}+/gu, ' ').trim().slice(0, 80);
+  logEvent(c.db, 'peer-message', `${p.agent_name} got a message from another Claude session${from ? `, "${from}"` : ''}, at ${at}; delivery is not held`, { task: p.task_id, participant: p.id });
+}
+
+/**
+ * Looks again for the record of each recent prompt that looks like another
+ * Claude session's message and had none when it was reported: a session that
+ * takes one in mid-turn writes it just after its hook runs. Once found, the
+ * prompt is nobody's typing, and the hold is rebuilt from what else was
+ * typed since the last release, so the developer's own stands.
+ */
+function peersAgain(c: Ctx): void {
+  const since = new Date(nowMs() - PEER_RECORD_MS).toISOString();
+  for (const launch of all<LaunchRow>(c.db, "SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.harness = 'claude' AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id)")) {
+    for (const e of all<{ spool_name: string; at: string; path: string | null; hash: string }>(c.db,
+      `SELECT spool_name, at, json_extract(payload, '$.transcript_path') AS path, json_extract(payload, '$.peer_hash') AS hash FROM hook_events
+       WHERE launch_id = ? AND at > ? AND event = 'UserPromptSubmit' AND json_extract(payload, '$.peer_hash') IS NOT NULL ORDER BY at, spool_name`, launch.id, since)) {
+      const peer = peerMessage(c, launch, e.path, e.hash, e.at);
+      if (!peer) continue;
+      tx(c.db, () => {
+        run(c.db, "UPDATE hook_events SET payload = json_remove(json_set(payload, '$.peer', ?, '$.typed', json('false')), '$.peer_hash', '$.typed_times', '$.hold_from') WHERE spool_name = ?", peer.id!, e.spool_name);
+        logPeer(c, launch, peer, e.at);
+        const p = q.participant(c.db, launch.participant_id)!;
+        rebuildHold(c, launch, p,
+          "event = 'said' OR (event = 'UserPromptSubmit' AND json_extract(payload, '$.typed') = 1 AND (session_id IS NULL OR session_id = COALESCE(?, session_id)))",
+          [p.harness_session as string], 'the prompt that caused it was a message from another Claude session');
+      });
+    }
+  }
 }
 
 /**
@@ -1627,14 +1713,20 @@ function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, 
   c.out(`P${r.lastId} ${task.id}: ${describePrediction(p)}`);
 }
 
+/** A time from which something of a task waits, or its latest resume when that is later: nobody could work on it while it was parked. */
+export function sinceResume(task: Pick<TaskRow, 'resumed_at'> | undefined, at: string): string {
+  return task?.resumed_at && task.resumed_at > at ? task.resumed_at : at;
+}
+
 /**
  * When the turn a prediction says is open began: when a pass first saw it.
  * Null while no pass has: the thread, or an answer, moved the turn since the
- * last one, whose recorded time is the turn's before it.
+ * last one, whose recorded time is the turn's before it. A task parked with
+ * its turn open starts afresh when it is resumed: the turn counts from then.
  */
 export function turnBegan(db: DB, taskId: string, p: Prediction): string | null {
   const last = q.lastPrediction(db, taskId);
-  return last && last.key === predictionKey(p) ? last.at : null;
+  return last && last.key === predictionKey(p) ? sinceResume(q.task(db, taskId), last.at) : null;
 }
 
 export function describePrediction(p: Prediction): string {
@@ -2119,7 +2211,8 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
     }
   }
   const transcript = transcriptFor(target);
-  if (transcript && readFileSync(transcript, 'utf8').includes(nonce)) return `received: ${nonce} is in ${transcript}`;
+  // Another session's message can quote the marker; that is no receipt.
+  if (transcript && carriesMarker(readFileSync(transcript, 'utf8'), nonce)) return `received: ${nonce} is in ${transcript}`;
   return null;
 }
 
@@ -2442,6 +2535,7 @@ function pass(ctx: Ctx): void {
   };
   progress('taking in what sessions reported');
   ingestSpool(c);
+  peersAgain(c);
   progress('looking at the sessions');
   withTmux(() => void c.adapter.sessions());
   withTmux(() => reconcileLaunches(c));

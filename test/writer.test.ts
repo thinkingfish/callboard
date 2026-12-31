@@ -4,6 +4,7 @@
 // check over the repositories it tracks, a docs task started from an idea,
 // the lane it is held to, an input that fails and its retry, an input that
 // stalls, and writer restart.
+import { attention } from '../src/view.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
@@ -350,6 +351,22 @@ test('a signal whose sender or kind is no text is refused, and the ones after it
   assert.equal(statusOf(w.db, 1).status, 'closed');
 });
 
+test("a running writer's signal whose launch is no text or number is refused to the developer, not told to the writer, and the ones after it are taken in (I387)", (t) => {
+  for (const launch of [{ toString: 1 }, { toString: 1, valueOf: 1 }, [1], true]) {
+    const w = world(t);
+    const { from, take, refused, left } = askedWriter(w);
+    run(w.db, "UPDATE participants SET status = 'running', adapter_ref = 'r1' WHERE id = 'writer-acme.writer'");
+    writeSpool('writer-close', { ...from, launch, input: 'W9', because: 'the guide says it' });
+    writeSpool('writer-close', { ...from, input: 'W1', because: 'the guide says it' });
+    take();
+    assert.deepEqual(left(), []);
+    assert.equal(refused().length, 1);
+    assert.equal(rows(w.db, "SELECT 1 FROM handoffs WHERE kind = 'signal-rejected'").length, 0);
+    assert.equal(attention(w.c).filter((i) => i.kind === 'signal-rejected').length, 1);
+    assert.equal(statusOf(w.db, 1).status, 'closed');
+  }
+});
+
 test('a signal origin leaves unanswered past the limit is refused, with the command to send it again, and what waited behind it goes on', (t) => {
   const w = world(t);
   const { from, take, refused, left } = askedWriter(w);
@@ -378,6 +395,45 @@ test('a signal origin leaves unanswered past the limit is refused, with the comm
   assert.deepEqual(left(), []);
   assert.equal(statusOf(w.db, 1).status, 'closed');
   assert.equal(rows(w.db, "SELECT 1 FROM settings WHERE key LIKE 'signal-waits:%'").length, 0);
+});
+
+test('a docs task refused because origin stayed silent is told to the writer that asked, whose input stays in progress; the developer is asked nothing, unless that session has ended (I387)', (t) => {
+  for (const ended of [false, true]) {
+    const w = world(t);
+    const { from, take, refused } = askedWriter(w);
+    slowOrigin(t, w, []);
+    const clock = { at: nowMs(), nowMs: () => clock.at, sleep: () => {} };
+    useClockSource(clock);
+    t.after(() => useClockSource(null));
+    run(w.db, "UPDATE participants SET status = 'running', adapter_ref = 'r1' WHERE id = 'writer-acme.writer'");
+    run(w.db, "UPDATE launches SET harness_session = 's1' WHERE id = 1");
+    run(w.db, 'UPDATE writer_inputs SET started_at = ? WHERE id = 1', nowIso());
+    const busy = () => {
+      run(w.db, 'DELETE FROM github_calls');
+      for (let i = 0; i < 8; i++) run(w.db, "INSERT INTO github_calls (key, what, started_at) VALUES (?, 'a read', ?)", `other|${i}`, nowIso());
+    };
+    const told = () => rows(w.db, "SELECT prompt FROM handoffs WHERE kind = 'signal-rejected'").map((r) => String(r['prompt']));
+    const listed = () => attention(w.c).filter((i) => i.kind === 'signal-rejected' || i.kind === 'writer-waiting').map((i) => i.kind);
+    writeSpool('writer-task', { ...from, ...ask(w, {}) });
+    writeSpool('hook', { harness: 'codex', event: 'agent-turn-complete', launch: 1, session_id: 's1', at: new Date(nowMs() + 1000).toISOString() });
+    busy();
+    take();
+    driveWriter(w.c, 'acme');
+    assert.deepEqual([told(), listed(), statusOf(w.db, 1)], [[], [], { status: 'working', reason: null }], 'it waits');
+    if (ended) run(w.db, "UPDATE participants SET status = 'offline', state = 'exited' WHERE id = 'writer-acme.writer'");
+    clock.at += 11 * 60_000;
+    busy();
+    take();
+    assert.equal(refused().length, 1);
+    if (ended) {
+      assert.deepEqual([told(), listed()], [[], ['signal-rejected']]);
+      continue;
+    }
+    assert.equal(told().length, 1);
+    assert.match(told()[0]!, /Callboard refused the docs task you sent[^]*has not answered for 10 minutes[^]*callboard writer task, with the same arguments/);
+    driveWriter(w.c, 'acme');
+    assert.deepEqual([listed(), statusOf(w.db, 1)], [[], { status: 'working', reason: null }]);
+  }
 });
 
 test('a request the writer turns into a docs task becomes an idea labeled docs, filed by the writer', (t) => {

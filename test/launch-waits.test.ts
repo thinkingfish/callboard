@@ -8,7 +8,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, q, run } from '../src/store.ts';
-import type { Ctx } from '../src/engine.ts';
+import { taskSnapshot, type Ctx } from '../src/engine.ts';
+import { predictionKey } from '../src/core/predict.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention, attentionText, statusText, type AttentionItem } from '../src/view.ts';
 import { delegatedText } from '../src/view.ts';
@@ -275,6 +276,25 @@ test('when every place is held by work that waits on the developer, one item say
   // A session that works ends the item: it can free a place by itself.
   run(w.db, "UPDATE participants SET state = 'working' WHERE id = 'demo.1.worker'");
   assert.deepEqual(w.items(), []);
+});
+
+test("a stopped session counts as waiting on the developer only when its [stopped] item is theirs, not a delegate's (I462)", (t) => {
+  const w = world(t);
+  w.limit(1);
+  w.session('demo.1', { state: 'idle', idleMin: 10 });
+  // Its briefing arrived, and it ended its turn with no signal.
+  const launch = one<{ id: number }>(w.db, "SELECT id FROM launches WHERE participant_id = 'demo.1.worker'")!.id;
+  for (const [n, event, nonces] of [[1, 'UserPromptSubmit', [`[callboard launch L${launch}]`]], [2, 'Stop', []]] as const) {
+    run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES (?, ?, ?, 'demo.1.worker', 'fake', ?, ?)",
+      `h${n}`, ago(12 - n), launch, event, JSON.stringify({ nonces, typed: false, internal: false }));
+  }
+  // The pass that saw its turn begin.
+  const p = taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction;
+  run(w.db, "INSERT INTO predictions (task_id, at, rounds, next, reason, key) VALUES ('demo.1', ?, 0, ?, '', ?)", ago(12), p.next, predictionKey(p));
+  w.waits('demo.3', { roles: ['worker'], min: 20 });
+  assert.match(w.items().map((i) => i.text).join(), /demo\.1 \(its \[stopped\] item\)/);
+  w.delegate('own-holds');
+  assert.deepEqual(w.items(), [], 'claude-lead answers it, and it goes on');
 });
 
 test('a session just prompted, or just gone quiet, may still go on: no place is called stuck for it', (t) => {

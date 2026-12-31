@@ -387,6 +387,24 @@ of these forms lives in `src/adapters/harness.ts`, each with the harness
 version where it was seen. Nonces inside an internal prompt are ignored,
 since a notification can quote a command line that contains one.
 
+A message another Claude session sends (`SendMessage`) fires the hook too,
+as one `<cross-session-message …>` block. The block alone proves nothing,
+since anyone can paste it, so the hook sends its hash and still reports it
+as typed. Ingest looks for Claude Code's own record in the session's
+transcript, inside its profile: the same text with `origin.kind: "peer"`,
+where a typed or pasted prompt has `human` (`peerRecords`). The record must
+be of that very prompt: written within 10 s of the hook, or, for a message
+that waited in the queue, taken from it then. Each vouches for one prompt,
+by its `msg_id`, and a person's record of the same text at that time leaves
+the hold. A Callboard marker quoted in such a block is text: it makes the
+prompt neither Callboard's nor a receipt. With a record, nothing is held,
+and the log says who sent the message (`peer-message`). A session that
+takes a message in mid-turn writes its record just after the hook, so
+the prompt holds as typing does until a pass within five minutes finds the
+record; the hold is then rebuilt from what else was typed since the last
+release. Such a message is no speaker: it changes neither who spoke last
+nor what the session owes, and `[stopped]` counts from the stop after it.
+
 The hook passes on only the nonces, whether some prompt was typed, and
 whether some prompt was harness-internal; for Codex, also those three for
 each input message, with its chained hash. The stored hook event keeps only
@@ -527,6 +545,11 @@ earlier obligation. Use the latest remaining Callboard prompt.
   already sent a round, submission or report after asking. A later
   question alone doesn’t count. Use the round’s written timestamp
   when available. A stamp in the same second as the question is too early.
+- Nor does an ordinary answer once nothing is left for the author
+  (`atRest` in `src/speakers.ts`): the review converged on the branch's
+  current commit, the PR is open with its approved text, the journal
+  names it and is closed, and the PR has no conflict or failed check. A
+  turn that ended with a provider error is listed all the same.
 - Comments on a PR body require another ask even after intervening
   revisions. Approval tells the author to stop. Callboard publishes.
 
@@ -549,8 +572,18 @@ the main rollout’s `task_complete` error and records `turn-failed` as idle
 at the event timestamp. Detection can lag by roughly the 30-second read
 interval plus a watcher pass. The same eligibility and grace rules apply.
 
-Only the developer handles this item. It gives commands to read the
-screen without attaching (`tmux capture-pane`) and to attach and answer.
+The item goes to a delegate whose `own-holds` covers the task, since `say`
+lets it answer, and to the developer when there is none or it goes quiet
+(`stoppedCover` in `src/delegate.ts`). While a delegate's hold is on the
+session, only that delegate can type there: the item is that one's, or the
+developer's if its delegation is gone. With no hold, the delegate whose
+message was the session's last goes before the one delegated first. The
+delegate reads the reply, then answers with `say`, or posts what the
+session waits for with `note … --until`, which keeps the item delegated
+until then. It asks the developer only what it cannot decide.
+
+The developer's item gives commands to read the screen without attaching
+(`tmux capture-pane`) and to attach and answer.
 A signal, new prompt or developer typing clears the item. Any new prompt
 restarts the grace period. A delegate’s `say` or a delivered message
 between tasks leaves the earlier obligation in place, but the clock waits
@@ -1343,13 +1376,27 @@ checks them:
   Delegations).
 - **Refusals are recorded.** Each refusal writes a `refused` entry to the
   spool, which a sandboxed agent can write. The next pass logs it as a
-  `lane-refused` event with the participant. After two refusals from one
+  `lane-refused` event with the participant. A refused read of the session's
+  own workspace, or a general one, is logged as `read-refused` instead and
+  counts toward nothing: a developer command that only reads (`reads` in
+  `LANES`), or a command alone that prints its usage. One that names another
+  workspace, or an initiative, task, or session of one, is a try at a
+  boundary the developer set, is logged as `read-outside`, and counts
+  (`namesOutside` in `src/engine.ts`; the CLI sends what each argument
+  names, by the lane table's `names`). Whether such a name exists is not
+  the session's to learn, so views a session runs show an item of their own,
+  made as if those reads had never been. After two refusals from one
   session, attention shows a `[signal-rejected]` item under that
   session's initiative and task, so `--workspace` for that workspace shows it
   too. `callboard signal dismiss` clears the item, and two more refusals
   raise it again. A refusal from a participant Callboard does not know
-  raises the item at once. The spool records only the command and its
-  subcommand, never the text passed with them.
+  raises the item at once. The spool records the command and its
+  subcommand, and never the text passed with them, but for a refused read:
+  then also the values of `--workspace`, `--initiative`, `--for`, and
+  `--task`, its first argument where the lane table says it names a
+  workspace, a task, a session, or an initiative, and every argument its
+  scope check judged, as each task given to `status`. The item's row keeps the
+  last such signal, and no view prints these values.
 - **Briefings and prompts.** A briefing or a handoff carries only its own
   workspace's data. `test/e2e-lanes.test.ts` runs an exchange next to
   another workspace's question, preferences, and derived task, and checks
@@ -1711,8 +1758,8 @@ carries what they would read instead:
   --nothing`). `briefing submit` checks this before it spools, and ingest
   checks it again (`briefingProblems` in `src/core/advisor.ts`). If it
   refuses the briefing, nothing was queued: correct the file and repeat
-  the command. If the watcher refuses it, the developer gets
-  `[signal-rejected]` and must relay the reason to the advisor.
+  the command. If the watcher refuses it, the session that sent it is told
+  why once its turn ends (see "Refused signals").
 
   What a PR changes is in the PR's own text, which opens with a TL;DR of
   at most three sentences and 75 words, then what the developer must
@@ -1976,7 +2023,7 @@ Each kind names the items it covers and the actions it allows:
 | --- | --- | --- |
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The author drafts the PR body. The developer approves it and chooses readiness, Callboard publishes (see [A draft at convergence](#a-draft-at-convergence)), and the delegate follows the developer’s merge policy. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
-| `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
+| `own-holds` | `[typed]` for a hold the delegate caused, and `[stopped]` | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
 | `park` | `[parked]` and `[session-ended]` | `park <task>` and `resume <task>` without `--force` |
 | `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
@@ -2462,8 +2509,14 @@ kept in `rejected_signals` with its workspace, its task, and its sender.
 - **The developer sees only what no session will act on.** `[signal-rejected]`
   is listed when the sender is unknown, external, or ended, when its task is
   closed, when delivery is off, and when a session that had been told sent
-  the same again. So are a handoff note's refusal, since the park that asked
-  for the note ends its session, and an advisor's or the writer's.
+  the same again. So is a handoff note's refusal, since the park that asked
+  for the note ends its session.
+- **An advisor and the writer are told too,** but only the session that sent
+  the signal, by the launch it named: a later session of theirs is on other
+  work. While the notice waits, that session is not replaced or given other
+  work, and a writer that ended its turn is not listed as undecided. Once the session is gone, the notice is cancelled and the item is the
+  developer's (`dropStaleNotices`). The memory-maker is told with its next
+  batch.
 - **It is listed under its task,** and in a view narrowed to its workspace.
   A signal from a lane is that lane's workspace's, whatever it names.
 - **A workspace never reads what another holds.** A lane's signal that names
@@ -2494,6 +2547,8 @@ removed and names `relay show`.
 looks wrong", after that section's other items: a launched session idle on its turn for more than `idle-after`
 minutes (default 30, `callboard config set idle-after <minutes>`) with no
 new round or signal, or an external session's turn open that long.
+Time before a task's latest resume never counts, and a session that is
+still launching is not listed.
 Callboard cannot see an external session, so for those it reports only
 how long the turn has been open, counted from your relay in shadow mode.
 A turn still waiting for your relay is listed as a relay, not as idle.

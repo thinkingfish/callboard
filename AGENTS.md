@@ -662,7 +662,8 @@ stands. CI runs everything either way.
 - Each submission or round states, for its exact commit, the command, the
   test files, and the result, in `--note`, the round, or a recorded check.
 - The preference `check.full` says who runs the full check. It is not in
-  the repository, so your briefing says which holds.
+  the repository, so your briefing says which holds, and
+  `callboard pref show --for <task>` shows it.
   - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
     once the review converges, and nobody runs it here. Between commits, the
     author runs `npm run test:changed`. For each submission or round they make

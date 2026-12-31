@@ -20,7 +20,7 @@ const CLOSED = new Set(['shipped', 'no-go', 'abandoned', 'superseded']);
 
 export type JournalState =
   | { kind: 'none' }
-  | { kind: 'no-entry' }
+  | { kind: 'no-entry'; unread?: true }
   | { kind: 'closed' }
   | { kind: 'open'; entries: string[] };
 
@@ -58,15 +58,16 @@ export function changedEntries(repo: string, fork: string, ref: string): string[
 
 /**
  * The journal entries the branch adds or changes, as of `commit`: none when
- * the repository keeps no journal, no-entry when the branch changes none,
+ * the repository keeps no journal, no-entry when the branch changes none
+ * (unread when git could not say which it changes),
  * and open with the ones whose status does not close them, or, given the
  * task's PR, whose prs: does not name it.
  */
 export function journalState(repo: string, base: string, commit: string, pr?: number): JournalState {
   if (git(repo, ['cat-file', '-e', `${commit}:${JOURNAL}`]) === null) return { kind: 'none' };
   const fork = forkPoint(repo, base, commit);
-  if (!fork) return { kind: 'no-entry' };
-  const changed = changedEntries(repo, fork, commit) ?? [];
+  const changed = fork ? changedEntries(repo, fork, commit) : null;
+  if (!changed) return { kind: 'no-entry', unread: true };
   if (!changed.length) return { kind: 'no-entry' };
   const open = changed.filter((f) => {
     const text = git(repo, ['show', `${commit}:${f}`]) ?? '';

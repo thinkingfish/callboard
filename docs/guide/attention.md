@@ -55,21 +55,21 @@ On the open task, look for **[session-ended]** if another session still runs, or
 
 **[signal-rejected]** under **Something looks wrong** means Callboard refused a command. Check who can correct it.
 
-For a queued signal there’s usually no item. Callboard tells the sending author, reviewer or worker why it refused `submit`, `ask`, `done`, `derive`, `message send`, `pr`, `idea propose` or `advisor answer` in a `signal-rejected` handoff. The sender should correct the command and retry it. This needs an open task in an active initiative with delivery on. Launching, running and offline sessions qualify. Delivery can wait for resume. Repeated refusals for the same reason from one participant share a pending notice.
+For a queued signal there’s usually no item. Callboard tells the sending author, reviewer or worker why it refused `submit`, `ask`, `done`, `derive`, `message send`, `pr`, `idea propose` or `advisor answer` in a `signal-rejected` handoff. The sender should correct the command and retry it. An advisor or the writer is told the same way, as long as the session that sent the signal still runs. For the others, this needs an open task in an active initiative with delivery on. Launching, running and offline sessions qualify. Delivery can wait for resume. Repeated refusals for the same reason from one participant share a pending notice.
 
-A slow GitHub is no refusal. If a writer’s request for a docs task needs an answer from origin, it waits with that session’s later signals behind it, and each pass tries again. The `writer task` command says so when it could not ask origin about the branch itself. After 10 minutes Callboard refuses it and gives the command to send it again.
+A slow GitHub is no refusal. If a writer’s request for a docs task needs an answer from origin, it waits with that session’s later signals behind it, and each pass tries again. The `writer task` command says so when it could not ask origin about the branch itself. After 10 minutes Callboard refuses it and tells the writer, with the command to send it again. If the session that asked has ended, you get the item instead.
 
 Look for an item when any of the following applies.
 
 - **The sender was told and the same reason came up again.** The repeat appears even if another notice goes out.
 - **No session can be told.** The sender is unknown, external or ended, the task is closed or delivery is off. Ending the session or disabling delivery exposes pending notices. Sent notices stay hidden.
-- **The refusal always comes to you.** This includes a refused `handoff-note` or any signal from an advisor or writer.
-- **A session tried commands it can’t run**, such as a developer command. The item names the commands after two refusals from the same session, or after one if Callboard doesn’t know the session.
+- **The refusal always comes to you.** This is a refused `handoff-note`.
+- **A session tried commands it can’t run**, such as a developer command. The item names the commands after two refusals from the same session, or after one if Callboard doesn’t know the session. A refused command that only reads the session’s own workspace, such as `callboard log`, stays refused and shows in `callboard log <task>`, but doesn’t count. One that names another workspace, or its initiative or task, does.
 
 Read the reason before asking anyone to retry.
 
 - **The command needs permission.** Check what the session is trying to do. Answer the session or run the command yourself if appropriate.
-- **The sender is still running.** Check whether it has already corrected the problem. If it hasn’t, ask it to fix the cause and retry. For a queued signal from an advisor or writer, tell that session the reason yourself. Callboard sends it no refusal notice.
+- **The sender is still running.** Check whether it has already corrected the problem. If it hasn’t, ask it to fix the cause and retry.
 - **The sender has ended, is unknown or its task is closed.** Nothing retries the command automatically. If the work still matters, have a current session authorized for that task take it up.
 
 Then clear the item with the displayed `callboard signal dismiss N`. Dismissal doesn’t retry the command.

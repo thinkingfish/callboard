@@ -48,6 +48,7 @@ import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
+import { dismissTold, dropStaleNotices, laneKey, noticeWaits } from './rejected.ts';
 import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
@@ -765,6 +766,7 @@ function busyReason(c: Ctx, p: ParticipantRow): string | null {
   const k = one<{ id: number; question_id: number; purpose: string }>(db, "SELECT id, question_id, purpose FROM advisor_checks WHERE advisor = ? AND status = 'waiting' ORDER BY id LIMIT 1", p.id);
   if (k?.purpose === 'look') return `it is checking the PR's text for Q${k.question_id} (K${k.id})`;
   if (k) return `it is checking your PR body for Q${k.question_id} (K${k.id})`;
+  if (noticeWaits(db, p)) return 'it is about to be told of a signal Callboard refused';
   if (waitOf(db, p.id)) return 'its launch waits for memory';
   const held = typedHold(db, p);
   if (held) return `you typed into it at ${held.at}; release it to hand it back: callboard release ${p.id}`;
@@ -1316,6 +1318,7 @@ function deliverOwn(c: Ctx, client: string): void {
     const task = q.task(db, p.task_id);
     if (!task) continue;
     settleHandoffs(c, task);
+    dropStaleNotices(db, p);
     for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
   }
 }
@@ -2019,7 +2022,7 @@ function driveMemory(c: Ctx, client: string): void {
   createHandoff(db, task!, assignmentKey(db, `memory:L${latest!.id}`), MEMORY_KIND, p!, 0,
     (id) => proposalsPrompt({ id, client, memory: notesOf(db, client), batch, refused: next.refused.map((r) => r.reason) }));
   // Told to the memory-maker itself, its refused signals leave the developer's attention.
-  for (const r of next.refused) run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', r.id);
+  for (const r of next.refused) dismissTold(db, r.id);
 }
 
 /**
@@ -2035,7 +2038,8 @@ function nextBatch(db: DB, client: string, p: ParticipantRow, launch: LaunchRow,
   const since = one<{ at: string | null }>(db, `SELECT MAX(created_at) AS at FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND to_participant = ? AND created_at >= ?`,
     p.task_id, p.id, launch.requested_at)?.at ?? null;
   if (!since) return { due: true, refused: [], since };
-  const refused = all<{ id: number; reason: string; payload: string }>(db, 'SELECT id, reason, payload FROM rejected_signals WHERE dismissed = 0 AND at >= ? ORDER BY id', since)
+  const refused = all<{ id: number; reason: string; payload: string }>(db, 'SELECT id, reason, payload FROM rejected_signals WHERE dismissed = 0 AND at >= ? AND spool_name != ? ORDER BY id', since, laneKey(p.id))
+    // Of its refused commands, the item its own views show: the developer's can count tries it may not learn the outcome of.
     .filter((r) => (JSON.parse(r.payload) as { participant?: string }).participant === p.id);
   const fresh = waiting.some((x) => x.taken_by !== launch.id);
   const settled = !!one(db, 'SELECT 1 FROM advisor_proposals WHERE client = ? AND settled_by = ? AND settled_at >= ?', client, launch.id, since);

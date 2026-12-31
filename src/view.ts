@@ -10,7 +10,7 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, submissionOwed, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, sinceResume, submissionOwed, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
@@ -406,6 +406,8 @@ export interface AttentionItem {
    * taken up yet. Unset: the task as a whole, whose author or worker acts on it.
    */
   participant?: string | null;
+  /** The command that reads the session's last reply without taking it over: a [stopped] item's. */
+  read?: string;
   /** What it asks of the developer, the heading attention lists it under (attentionSection). */
   section?: AttentionSection;
 }
@@ -931,7 +933,8 @@ export function sessionName(db: DB, part: ParticipantRow): string {
  * A launched session that stopped on its turn without a signal, after a
  * prompt from Callboard or a delegate: it may have asked something in its
  * chat, which nothing reads. Listed once it has sat stopped-after minutes.
- * The developer's own item: no delegation covers it.
+ * Its own-holds delegate's, which can answer it with callboard say, or the
+ * developer's when there is none (stoppedCover in src/delegate.ts).
  */
 export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: ParticipantRow, procs: () => Procs): AttentionItem | null {
   const stop = unsignalledStop(c, part, procs);
@@ -940,14 +943,17 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
+  const read = c.adapter.readCommand(part.adapter_ref!);
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
         ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
         : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`),
-    action: `read its last reply without taking over: ${c.adapter.readCommand(part.adapter_ref!)}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
-      `The item clears when it sends a signal or you type into it`,
+    read,
+    // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
+    action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
+      `The item clears when it sends a signal or you type into it${typedHold(c.db, part) ? `. To let Callboard type there again: callboard release ${part.id}` : ''}`,
   };
 }
 
@@ -1096,13 +1102,13 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
-      } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+      } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle|launching)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // One for a session whose own launch waits goes once that starts: the launch's item says so when that needs someone (src/launchwaits.ts).
         if (heldLaunch(c.db, to.id) && /^waiting: .* is (planned|failed|offline)$/.test(h.hold_reason)) continue;
         const owed = submissionOwed(c.db, h);
         if (owed?.seenTo) continue;
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
-        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`,
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: sinceResume(t, h.created_at), participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`,
           action: owed ? `have ${owed.author ? sessionName(c.db, owed.author) : 'the author'} run, in its worktree: ${owed.command}` : `callboard handoff show H${h.id}` });
       }
     }
@@ -1236,8 +1242,10 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     });
   }
   // Signals Callboard refused that no session will act on; the rest their senders are told of (src/rejected.ts).
-  for (const r of rejectionsToSee(c.db, client)) {
-    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.text, action: `callboard signal dismiss ${r.id}` });
+  for (const r of rejectionsToSee(c.db, client, c.session)) {
+    items.push({ key: `signal-rejected:${r.id}`, kind: 'signal-rejected', initiative: r.ini_name ?? '-', task: r.task_id ?? '-', at: r.at, text: r.text,
+      // Its number would tell a session how many refusals were recorded before it.
+      action: c.session ? 'the developer dismisses it: callboard signal dismiss' : `callboard signal dismiss ${r.id}` });
   }
   // Predictable order: decisions, relays, launch problems and typed holds, then
   // the rest, and converged, finished, and no-go tasks last: they are news, not
@@ -1349,6 +1357,9 @@ export function waitingTurns(c: Ctx, client?: string, procs: () => Procs = lazyP
   return quietTurns(c, client, procs).waiting;
 }
 
+/** The states of a participant with no session. */
+const NOT_THERE = new Set(['planned', 'offline', 'failed']);
+
 /** Every launched or external session quiet on its turn: those listed as idle turns, and those waiting on their own work. */
 export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(c)): { idle: AttentionItem[]; waiting: WaitingTurn[] } {
   const limitMs = idleAfterMinutes(c.db) * 60_000;
@@ -1372,7 +1383,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
-    const since = relayed ?? turnBegan(c.db, t.id, p);
+    const since = relayed ? sinceResume(t, relayed) : turnBegan(c.db, t.id, p);
     if (!since) continue; // It began since the last pass: whoever holds it has been idle on another's turn, not on this one.
     const who = sessionName(c.db, part);
     if (part.adapter_ref && part.status === 'running') {
@@ -1405,13 +1416,15 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
             : `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
         action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
-    } else if (p.trigger) {
-      // An external session: Callboard cannot see it, only how long the turn has been open.
+    } else if (p.trigger && part.status !== 'launching') {
+      // An external session, which Callboard cannot see, or one that is not running: only how long the turn has been open. One that is
+      // launching works soon, or its launch is listed once it takes too long.
       if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({
         key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since, section: 'wrong',
-        text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
-        action: 'check the session yourself',
+        text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). ${part.status === 'external' ? 'It is an external session, so Callboard cannot tell whether it is working'
+          : NOT_THERE.has(part.status) ? `Its session is ${part.status}, so nothing works on it` : `Its session is ${part.status}, so Callboard cannot tell whether it is working`}.`,
+        action: NOT_THERE.has(part.status) ? `see what it waits for: callboard status ${t.id}` : 'check the session yourself',
       });
     }
   }
