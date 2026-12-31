@@ -512,6 +512,10 @@ text. Change it here, not in a harness-specific copy.
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's
   `[stopped]` item).
+- `src/turnerrors.ts` has a session go on by itself after a turn that ended on
+  an error (`src/agents.ts` reads it from the session's log into a
+  `turn-failed` event), and at a usage limit once it resets;
+  `src/core/turnerrors.ts` tells the kinds apart and reads the reset time.
 - `src/agents.ts` holds the agents view's data: what the watcher reads
   from sessions' transcripts (subagents' too) and rollouts, including each
   response's tokens by class (`usage_calls`) and the skills a Codex

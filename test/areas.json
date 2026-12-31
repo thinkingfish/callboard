@@ -33,13 +33,13 @@
       "name": "talking",
       "about": "typing into sessions and hearing from them: prompts held, messages, signals, the tick lock, notices",
       "source": [
-        "src/core/attention.ts", "src/message.ts", "src/notify.ts", "src/rejected.ts", "src/speakers.ts", "src/spool.ts", "src/stdin.ts",
+        "src/core/attention.ts", "src/message.ts", "src/notify.ts", "src/rejected.ts", "src/speakers.ts", "src/core/turnerrors.ts", "src/turnerrors.ts", "src/spool.ts", "src/stdin.ts",
         "src/ticklock.ts", "test/lock-contender.ts", "test/lock-holder.ts"
       ],
       "tests": [
         "test/attention-sections.test.ts", "test/cli-alerts.test.ts", "test/cli-db-lock.test.ts", "test/cli-message.test.ts",
         "test/cli-notify.test.ts", "test/cli-withdraw.test.ts", "test/e2e-message.test.ts", "test/e2e-receipt.test.ts", "test/e2e-say.test.ts", "test/e2e-tick-lock.test.ts",
-        "test/e2e-typed.test.ts", "test/e2e-typing-release.test.ts", "test/engine-refusals.test.ts", "test/message.test.ts", "test/speakers.test.ts",
+        "test/e2e-typed.test.ts", "test/e2e-typing-release.test.ts", "test/engine-refusals.test.ts", "test/message.test.ts", "test/speakers.test.ts", "test/turn-errors.test.ts", "test/e2e-turn-error.test.ts",
         "test/ticklock.test.ts", "test/typed-hold.test.ts", "test/typing-release.test.ts", "test/wait.test.ts", "test/waiting.test.ts"
       ]
     },

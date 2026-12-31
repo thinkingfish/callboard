@@ -28,6 +28,8 @@ import { stackItems } from './stacktrouble.ts';
 import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
+import { localTime } from './ideas.ts';
+import { goesOnAt, type TurnError } from './turnerrors.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
@@ -115,6 +117,8 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     if (ask) return `asked for its handoff note (H${ask.id}): ${ask.hold_reason ?? 'ready to send'}`;
   }
   if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
+  const again = part.status === 'running' && part.state === 'idle' ? goesOnAt(db, part) : null;
+  if (again && !mine) return `its turn ended on ${again.e.of === 'limit' ? 'a usage limit' : 'an error'} ("${again.e.error}"); Callboard asks it to go on at ${clock(again.at)}`;
   if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
   const sent = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'sent' ORDER BY id DESC LIMIT 1", part.id);
@@ -1010,6 +1014,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const stop = unsignalledStop(c, part, procs);
   // Without tmux, what a session waits on in the background cannot be seen, so none is called stopped.
   if (!stop || procsUnknown(c, procs) || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
+  // Callboard asks it to go on by itself. A usage limit is said meanwhile: it may take days.
+  if (stop.error && stop.error.of !== 'limit' && goesOnAt(c.db, part)) return null;
   const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
@@ -1018,7 +1024,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
-        ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
+        ? errorText(c.db, part, stop.error)
         : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
       (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
@@ -1026,6 +1032,14 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
       `The item clears when it sends a signal or you type into it${typedHold(c.db, part) ? `. To let Callboard type there again: callboard release ${part.id}` : ''}`,
   };
+}
+
+/** What [stopped] says of a session whose turn ended on an error. */
+function errorText(db: DB, part: ParticipantRow, e: TurnError): string {
+  const again = goesOnAt(db, part);
+  const why = e.of === 'limit' ? 'Its account is at a usage limit' : `Its turn ended on an error from its provider${e.n > 1 ? `, ${e.n} times in a row` : ''}`;
+  return `${why}, so it did not finish what was asked: "${e.error}"${/[.!?…]$/.test(e.error) ? '' : '.'} ` +
+    (again ? `Callboard asks it to go on once the limit resets, at ${localTime(again.at)}.` : 'Typing into the session has it try again.');
 }
 
 /** Whether tmux does not answer, so a session's background work is unknown. Asks procs only once the caller has. */

@@ -629,6 +629,15 @@ the main rollout’s `task_complete` error and records `turn-failed` as idle
 at the event timestamp. Detection can lag by roughly the 30-second read
 interval plus a watcher pass. The same eligibility and grace rules apply.
 
+A turn that ended on an API or connection error is asked to go on by
+Callboard itself (`src/turnerrors.ts`), by the shared rule for trying again:
+after 5 minutes, 30 minutes, and 2 hours, then **[stopped]** says that it
+ended on this error. Claude Code's transcript gives the error's class.
+Codex's is told by its words; one Callboard does not know is not tried again.
+A usage limit waits for the reset its message names. The prompt, handoff kind
+`go-on`, owes no signal of its own: what the session owed before, it still
+owes. A turn that ends well, or any other prompt, starts the count again.
+
 The item goes to a delegate whose `own-holds` covers the task, since `say`
 lets it answer, and to the developer when there is none or it goes quiet
 (`stoppedCover` in `src/delegate.ts`). While a delegate's hold is on the

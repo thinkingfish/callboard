@@ -3,6 +3,7 @@
 // is, and (only for initiatives with delivery on) deliver handoffs.
 import { pauseStart } from './startagain.ts';
 import { noteStarted } from './advisordown.ts';
+import { goOnPass } from './turnerrors.ts';
 import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -1479,12 +1480,12 @@ const CLAUDE_STATE: Record<string, string> = {
  * The state one hook event puts a session in, or undefined when it says
  * nothing about it. delivered (a handoff) and said (callboard say) are
  * Callboard's own records of typing a prompt in; turn-failed its record of
- * a turn that ended with no hook to say so.
+ * a turn that ended on an error, which no hook says.
  */
 export const TURN_FAILED = 'turn-failed';
 export function stateOfEvent(harness: string, event: string, payload: string): string | undefined {
   if (event === 'delivered' || event === 'said') return 'working';
-  // Callboard's record of a Codex turn its provider ended with an error, which runs no notify (src/agents.ts).
+  // Callboard's record of a turn that ended on an error, for which Codex runs no notify and Claude Code no Stop hook (src/agents.ts).
   if (event === TURN_FAILED) return 'idle';
   if (harness === 'codex') return event === 'agent-turn-complete' ? 'idle' : event === 'approval-requested' ? 'permission' : undefined;
   if (event === 'Notification') {
@@ -2605,7 +2606,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
     // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them. Nor is a refused signal's notice.
-    if (ADVISOR_KINDS.has(h.kind) || h.kind === P.SIGNAL_REJECTED || h.kind === P.STACK_NOTE ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
+    if (ADVISOR_KINDS.has(h.kind) || h.kind === P.SIGNAL_REJECTED || h.kind === P.STACK_NOTE || h.kind === P.GO_ON ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
         continue;
@@ -2856,7 +2857,7 @@ function pass(ctx: Ctx): void {
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
   // Those marked tmux start, end, or judge sessions, so they wait for a tmux that answers.
-  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['questions the advisor held', '', () => openAdvised(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['copies', '', () => copiesPass(nowMs())], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
+  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['questions the advisor held', '', () => openAdvised(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['copies', '', () => copiesPass(nowMs())], ['usage', '', () => collectUsage(c)], ['turns that ended on an error', 'tmux', () => goOnPass(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
     progress(`doing its housekeeping (${what})`);
     try {
       if (needs) withTmux(step);

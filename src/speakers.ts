@@ -25,6 +25,7 @@ import { failedChecks } from './cigate.ts';
 import { commitAt } from './conflicts.ts';
 import { journalState, type JournalState } from './followup.ts';
 import { unapproved } from './prwatch.ts';
+import { turnError, type TurnError } from './turnerrors.ts';
 
 /** Who gave a session a prompt. */
 export type Speaker =
@@ -243,8 +244,8 @@ export interface Stop {
    * saw background work it waited on making progress.
    */
   at: string;
-  /** Its provider ended the turn with this error (a Codex turn that ran no notify). */
-  error?: string;
+  /** The error its turn ended on, and the turns in a row that did. */
+  error?: TurnError;
   /** The draft it wrote in its harness's plan folder since that prompt, which nobody is told of. */
   draft?: string;
 }
@@ -296,7 +297,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   // Work that just ended: the harness is about to give the agent its result, so the wait counts from then.
   // Nor does a stop on its own turn count from before that turn began.
   const at = [stop.at, p.background_live_at, turn.who === 'own' ? turn.began : null].filter((x): x is string => !!x).sort().at(-1)!;
-  const error = stop.event === TURN_FAILED ? (JSON.parse(stop.payload) as { error?: string }).error : undefined;
+  const error = stop.event === TURN_FAILED ? turnError(c.db, p, launch) : null;
   const draft = draftSince(c.db, p, promptStart(c.db, p, launch, owed));
   return { last, owed, at, ...(error ? { error } : {}), ...(draft ? { draft } : {}) };
 }

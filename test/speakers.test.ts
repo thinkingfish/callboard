@@ -689,7 +689,7 @@ test('no stopped item after an answer once nothing is left to do: converged on t
   // A turn its provider ended with an error did not finish, whatever is owed.
   const end = one<{ s: string; payload: string }>(w.db, "SELECT spool_name AS s, payload FROM hook_events WHERE event = 'agent-turn-complete' ORDER BY at DESC LIMIT 1")!;
   run(w.db, "UPDATE hook_events SET event = 'turn-failed', payload = '{\"error\":\"no response\"}' WHERE spool_name = ?", end.s);
-  assert.match(stopped(w)[0]?.text ?? '', /Its provider ended the turn with an error/);
+  assert.match(stopped(w)[0]?.text ?? '', /Its turn ended on an error from its provider/);
   run(w.db, "UPDATE hook_events SET event = 'agent-turn-complete', payload = ? WHERE spool_name = ?", end.payload, end.s);
   assert.deepEqual(stopped(w), []);
   // A commit past the converged one is not reviewed yet.
@@ -759,7 +759,7 @@ test('a Codex turn its provider ended with an error, which runs no notify, is a 
   const [item, ...more] = stopped(w);
   assert.equal(more.length, 0);
   assert.match(item!.text, /^codex-author stopped on its turn at .* after Callboard's prompt H8 \(findings\)/);
-  assert.match(item!.text, /Its provider ended the turn with an error, so it did not finish what was asked: ".*This content can't be shown/);
+  assert.match(item!.text, /Its turn ended on an error from its provider, so it did not finish what was asked: ".*This content can't be shown/);
 });
 
 test('a session whose turn an API error ended is listed as stopped, not as waiting on a background task it had stopped itself (I302)', (t) => {

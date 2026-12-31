@@ -1,0 +1,193 @@
+// A turn that ended on an error from the API: Callboard asks the session to
+// go on by itself, after a pause that grows, and [stopped] says so once it no
+// longer does. A usage limit waits for its reset instead.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { all, run } from '../src/store.ts';
+import { tick } from '../src/engine.ts';
+import { attention, statusText } from '../src/view.ts';
+import { nowMs } from '../src/clock.ts';
+import { claudeFailedTurn, codexFailedTurn } from '../src/agents.ts';
+import { limitReset, turnErrorKind } from '../src/core/turnerrors.ts';
+import type { Cleanup } from './helpers.ts';
+import { stubWorld } from './stub-sessions.ts';
+
+const MIN = 60_000;
+const iso = () => new Date(nowMs()).toISOString();
+const LOST = 'API Error: Connection lost mid-response. The response above may be incomplete.';
+
+/** The line Claude Code 2.1.358 writes when a turn ends on an error. */
+const errorLine = (text: string, error = 'server_error', at = iso()) => `${JSON.stringify({
+  type: 'assistant', uuid: `u-${at}`, timestamp: at, isSidechain: false, isApiErrorMessage: true, error, apiError: error === 'server_error' ? 'connection_failed' : undefined,
+  message: { id: `m-${at}`, model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text }], usage: { input_tokens: 0, output_tokens: 0 } },
+})}\n`;
+
+/** A solo task whose worker runs, got its briefing, and writes its transcript. */
+function world(t: Cleanup) {
+  const w = stubWorld(t);
+  const { db } = w;
+  const at = iso();
+  const log = join(w.profile, 's1.jsonl');
+  writeFileSync(log, '');
+  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/one', 'A chore', ?)", w.repo, at);
+  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, state, state_at, adapter_ref, adapter_tag, harness_session, verified)
+    VALUES ('demo.1.worker', 'demo.1', 'worker', 'fake', ?, 'fake-worker', ?, 'running', 'working', ?, 'r1', 'tag', 's1', 1)`, w.repo, w.profile, at);
+  run(db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (1, 'demo.1.worker', 'confirmed', 'r1', 's1', ?, ?)", at, at);
+  w.panes.set('r1', { launchId: 1, alive: true, screen: '❯', argv: [] });
+  let n = 0;
+  const hook = (event: string, payload: object) => {
+    w.advance(1000);
+    run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, 1, 'demo.1.worker', 'fake', ?, 's1', ?)",
+      `h${n++}`, iso(), event, JSON.stringify({ transcript_path: log, ...payload }));
+  };
+  hook('UserPromptSubmit', { nonces: ['[callboard launch L1]'], typed: false });
+  return {
+    ...w, hook,
+    fails: (text = LOST, error?: string) => { w.advance(1000); appendFileSync(log, errorLine(text, error)); },
+    /** Two passes, half a minute after the last one: the first reads the transcript again, and the second finds the session idle. */
+    pass: () => { w.advance(30_000); tick(w.c); w.advance(1000); tick(w.c); },
+    stopped: () => attention(w.c).filter((i) => i.kind === 'stopped'),
+  };
+}
+type World = ReturnType<typeof world>;
+
+/** The session takes the last prompt typed, as its hook reports it. */
+const takes = (w: World) => w.hook('UserPromptSubmit', { nonces: [/^\[callboard handoff H\d+\]/.exec(w.typed.at(-1)!.text)![0]], typed: false });
+
+test('a turn that ends on a connection error is asked to go on after 5 minutes, 30 minutes, and 2 hours; then [stopped] says it ended on this error', (t) => {
+  const w = world(t);
+  w.fails();
+  w.pass();
+  let n = 0;
+  for (const pause of [5, 30, 120]) {
+    w.advance(3 * MIN);
+    assert.deepEqual(w.stopped(), [], 'nothing to do while Callboard asks');
+    assert.match(statusText(w.c), /its turn ended on an error \("API Error: Connection lost.*"\); Callboard asks it to go on at \d\d:\d\d/);
+    w.advance((pause - 3) * MIN - 32_000);
+    tick(w.c);
+    assert.equal(w.typed.length, n, `not before ${pause} minutes`);
+    w.advance(2000);
+    tick(w.c);
+    assert.equal(w.typed.length, ++n, `after ${pause} minutes`);
+    assert.match(w.typed.at(-1)!.text, /^\[callboard handoff H\d+\]\nYour last turn on task demo\.1 ended on an error from the service your harness runs on, not on anything you did: "API Error: Connection lost[^"]*"\.\nGo on/);
+    takes(w);
+    tick(w.c);
+    w.fails();
+    w.pass();
+  }
+  w.advance(24 * 60 * MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 3);
+  const [item, ...more] = w.stopped();
+  assert.deepEqual(more, []);
+  assert.match(item!.text, /Its turn ended on an error from its provider, 4 times in a row, so it did not finish what was asked: "API Error: Connection lost mid-response\. The response above may be incomplete\."/);
+  assert.doesNotMatch(item!.text, /asked something/);
+});
+
+test('a turn that ends well starts the count again, and a prompt the session got meanwhile takes the place of the one to go on', (t) => {
+  const w = world(t);
+  w.fails();
+  w.pass();
+  w.advance(5 * MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 1);
+  takes(w);
+  w.hook('Stop', {});
+  w.pass();
+  w.hook('UserPromptSubmit', { nonces: ['[callboard launch L1]'], typed: false });
+  w.fails();
+  w.pass();
+  w.advance(4 * MIN);
+  tick(w.c);
+  w.advance(MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 2, 'after 5 minutes again, not 30');
+  takes(w);
+  w.fails();
+  w.pass();
+  // The developer types into it: it is theirs.
+  w.hook('UserPromptSubmit', { nonces: [], typed: true });
+  w.fails();
+  w.pass();
+  w.advance(24 * 60 * MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 2);
+});
+
+test('nothing is typed where delivery is off, or into a parked task', (t) => {
+  const w = world(t);
+  w.fails();
+  w.pass();
+  run(w.db, 'UPDATE initiatives SET delivery = 0');
+  w.advance(10 * MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 0);
+  assert.match(w.stopped()[0]!.text, /Its turn ended on an error from its provider, so/, 'so the developer is told');
+});
+
+test('a turn that ends at a usage limit waits for the reset it names, and [stopped] says when that is', (t) => {
+  const w = world(t);
+  const at = new Date(nowMs() + 5 * 60 * MIN);
+  const h = at.getHours() % 12 || 12;
+  w.fails(`You've hit your session limit · resets ${h}:${String(at.getMinutes()).padStart(2, '0')}${at.getHours() < 12 ? 'am' : 'pm'}`, 'rate_limit');
+  w.pass();
+  w.advance(3 * 60 * MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 0, 'not on the pauses of an error');
+  assert.match(w.stopped()[0]!.text, /Its account is at a usage limit, so it did not finish what was asked: "You've hit your session limit · resets .*"\. Callboard asks it to go on once the limit resets, at \d{4}-/);
+  w.advance(2 * 60 * MIN + MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 1);
+});
+
+test('a usage limit with no reset time asks the developer at once', (t) => {
+  const w = world(t);
+  w.fails("You've hit your usage limit.", 'rate_limit');
+  w.pass();
+  w.advance(24 * 60 * MIN);
+  tick(w.c);
+  assert.equal(w.typed.length, 0);
+  assert.match(w.stopped()[0]!.text, /Its account is at a usage limit, .*Typing into the session has it try again\./);
+});
+
+test("which of a harness's lines say a turn ended on an error, and of which kind", () => {
+  const at = '2026-12-31T06:30:13.779Z';
+  assert.deepEqual(claudeFailedTurn(errorLine(LOST, 'server_error', at)), { turn: `u-${at}`, at, error: LOST, of: 'connection' });
+  assert.equal(claudeFailedTurn(errorLine("You've hit your weekly limit · resets Jan 4, 5pm (Europe/Paris)", 'rate_limit', at))!.of, 'limit');
+  // Claude Code goes on by itself after this one.
+  assert.equal(claudeFailedTurn(errorLine('too long', 'max_output_tokens', at)), null);
+  // A subagent's error, a reply that quotes one, and a line cut short end no turn.
+  assert.equal(claudeFailedTurn(errorLine(LOST, 'server_error', at).replace('"isSidechain":false', '"isSidechain":true')), null);
+  assert.equal(claudeFailedTurn(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '"isApiErrorMessage":true' }] } })), null);
+  assert.equal(claudeFailedTurn(errorLine(LOST).slice(0, 80)), null);
+  const codex = (message: string) => codexFailedTurn(JSON.stringify({ type: 'event_msg', timestamp: at, payload: { type: 'task_complete', turn_id: 't1', error: { message } } }))!.of;
+  assert.equal(codex("You've hit your usage limit. Upgrade to Pro or try again at Jan 4th, 2027 5:50 PM."), 'limit');
+  assert.equal(codex('stream disconnected before completion: error sending request for url (https://x.invalid/)'), 'connection');
+  assert.equal(codex('The model gpt-x does not exist'), 'other');
+  assert.equal(turnErrorKind('unexpected status 503 Service Unavailable'), 'connection');
+  assert.equal(turnErrorKind('exceeded retry limit, last status: 429 Too Many Requests'), 'connection', 'a rate, not a quota: it passes by itself');
+});
+
+test('when a limit resets, as each harness says it, in local time', () => {
+  const from = new Date(2026, 11, 31, 14, 0).getTime();
+  const reads = (text: string) => { const at = limitReset(text, from); return at && new Date(at).toString().slice(4, 21); };
+  assert.equal(reads("You've hit your session limit · resets 3:45pm"), 'Dec 31 2026 15:45');
+  assert.equal(reads("You've hit your session limit · resets 2am (Europe/Paris)"), 'Jan 01 2027 02:00', 'tomorrow, once that hour has passed');
+  assert.equal(reads("You've hit your weekly limit · resets Jan 4, 5pm (Europe/Paris)"), 'Jan 04 2027 17:00', 'the next such day');
+  assert.equal(reads("You've hit your usage limit. Upgrade to Pro or try again at Jan 4th, 2027 5:50 PM."), 'Jan 04 2027 17:50');
+  assert.equal(reads("You've hit your usage limit. Try again at 5:50 PM."), 'Dec 31 2026 17:50');
+  assert.equal(reads('Wait until quota resets Jan 4 at 5:50 PM'), 'Jan 04 2027 17:50');
+  assert.equal(reads('Wait until quota resets at 12:05 AM'), 'Jan 01 2027 00:05');
+  for (const none of ["You've hit your usage limit.", 'resets soon', 'try again at 99:99 PM', 'try again at Feb 31st, 2027 5:50 PM']) assert.equal(limitReset(none, from), null, none);
+});
+
+test('each error is one row, however often its file is read', (t) => {
+  const w = world(t);
+  w.fails();
+  w.pass();
+  run(w.db, 'DELETE FROM session_usage');
+  w.pass();
+  assert.equal(all(w.db, "SELECT 1 FROM hook_events WHERE event = 'turn-failed'").length, 1);
+});
