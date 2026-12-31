@@ -83,8 +83,8 @@ in with one rename. Slowed the same way, the test passed three times in three.
 
 One file used 101.3 s of CPU time beside other runs and 66.9 s alone, as I450
 measured. The idea offered to judge the limit only when the CPU gate held
-nothing back. Of 420 commits with recorded checks here, 380 have one whose gate
-held files back, so that rule would nearly switch the limit off.
+nothing back. The gate held files back in 381 of the 406 recorded runs here that
+printed a summary, so that rule would nearly switch the limit off.
 
 Instead, in a run whose gate held a file back, a file fails only past one and a
 half times its limit, which is the growth measured. Between the two, the run
