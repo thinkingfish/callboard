@@ -122,5 +122,10 @@ test('a server just ended, which still listens at the first look, is not left: a
     pids.push(Number(r.stdout));
     rmSync(serverSocket(name));
   }
-  assert.deepEqual(await leftServers(root, [tag], 30_000, end), { servers: [], claims: [] });
+  // They are gone before the first look returns. With no wait at all, that look has used it up, as one at many tags can: it is still not the last.
+  const gone = () => {
+    end();
+    while (tmuxListeners((path) => path.startsWith(`${root}/`) || path.startsWith(`${homes}/`)).length) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  };
+  assert.deepEqual(await leftServers(root, [tag], 0, gone), { servers: [], claims: [] });
 });

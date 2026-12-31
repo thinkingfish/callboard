@@ -54,7 +54,7 @@ What changed:
 - The leftovers check finds servers by the sockets they listen on: at a run's
   tags, and anywhere under the run's root. It names each with its process ID. A
   server that was just ended can listen for a moment more, so it looks again for
-  up to 2 s before it fails.
+  2 s after its first look, and only a look begun after that fails the run.
 
 ## What the leak explains (I458, I459, I432)
 
@@ -107,7 +107,7 @@ Each test failed before its change:
 | `tag-claims`, "a home does not take a tag whose tmux server runs on" | the home took it |
 | `leftovers`, "the check fails for a server whose socket file is gone" | the check's status was 0, expected 1 |
 | the leftovers check, after `tmux-unreachable` and `e2e-tmux-stuck` | named `cb-lost (pid …)` and `cb-test-cb9c7f (pid …)` |
-| `leftovers`, "a server just ended … is not left" | with one look at each tag, the tag's server was reported |
+| `leftovers`, "a server just ended … is not left" | with one look at each tag, the tag's server was reported; with the wait counted from before a first look that outlasts it, both were |
 | `tmux-unreachable`, "a kill tmux refuses is counted" | the words were an earlier call's |
 | `tmux-unreachable`, "the event … keeps tmux's own words" | the event had only the general words |
 | `runner-place`, "a run that keeps more in memory", fixture slowed | `keeps 4.1 MiB`, where the test wants 6 |

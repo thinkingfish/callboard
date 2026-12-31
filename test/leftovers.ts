@@ -78,8 +78,10 @@ function entryText(path: string): string {
  * their cleanup lets go of. Each tag is looked at while the run holds it:
  * once its home let go, another run's home may have claimed it and run a
  * server under its name. A server that was just ended listens for a moment
- * more, so what is found is looked at again until it has gone, or ms have
- * passed. `looked` is for a test that ends a server after the first look.
+ * more, so what is found is looked at again until it has gone. Only a look
+ * begun ms after the first one ended says that it is left: a look at many
+ * tags can itself take longer than ms. `looked` is for a test that ends a
+ * server after the first look.
  */
 export async function leftServers(root: string, tags: string[], ms: number, looked?: () => void): Promise<{ servers: string[]; claims: string[] }> {
   const named = (l: Listener) => `${l.path} (pid ${l.pid ?? 'unknown'})`;
@@ -98,12 +100,14 @@ export async function leftServers(root: string, tags: string[], ms: number, look
     return left;
   };
   for (const t of tags) holdingTag(t, root, (home) => void (home && claims.push(`${t} (${home})`)));
-  const until = Date.now() + ms;
+  let until: number | null = null;
   for (let pending = tags; ; ) {
+    const began = Date.now();
     const tagged = pending.map((t) => ({ t, left: at(t) })).filter((x) => x.left.length);
     const servers = [...tmuxListeners((path) => path.startsWith(under)).map(named), ...tagged.flatMap((x) => x.left)];
     looked?.();
-    if (!servers.length || Date.now() >= until) return { servers, claims };
+    if (!servers.length || (until !== null && began >= until)) return { servers, claims };
+    until ??= Date.now() + ms;
     pending = tagged.map((x) => x.t);
     await new Promise((r) => setTimeout(r, 50));
   }
