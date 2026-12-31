@@ -28,7 +28,7 @@ import { attemptIn, type CiJob, type CiPass, errorsOf, ownRun, readEndedRun, run
 import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
 import { type BaseCommit, RUNS_AT_ONCE, stackedOn, type Tip } from './core/retest.ts';
 import { ciDecides } from './prefs.ts';
-import { ciJobs, pollAgain, prInterval, readingDue } from './prwatch.ts';
+import { ciJobs, isWatched, pollAgain, prInterval, readingDue } from './prwatch.ts';
 import { all, one, type PrRow, q, run } from './store.ts';
 
 /** The version of GitHub's API whose answer to a request names the run it started. */
@@ -163,10 +163,13 @@ function step(c: Ctx, r: CiRunRow): void {
   }
   if (!r.sent_at) {
     if (r.moot !== null) return finish(c, r, 'cancelled', `was not sent, since ${r.moot}`);
-    // Forgotten, not ended: once the stop ends, it is asked for again if it is still wanted.
-    if (r.asked_by === BY_CALLBOARD && refusal(c.db, r.repo)) return void run(c.db, 'DELETE FROM ci_runs WHERE id = ?', r.id);
-    // It names what the PRs were when last polled, and is sent for the branch as it is now: a newer read has the word first.
-    if (r.asked_by === BY_CALLBOARD && [r.task_id, r.after_task].some((t) => t !== null && readingDue(q.pr(c.db, t)!))) return;
+    if (r.asked_by === BY_CALLBOARD) {
+      const named = [r.task_id, r.after_task].filter((t) => t !== null);
+      // Forgotten, not ended, while requests are stopped or a PR it names is no longer read: it is made again if it is wanted once that changes.
+      if (refusal(c.db, r.repo) || !named.every((t) => isWatched(c.db, t))) return void run(c.db, 'DELETE FROM ci_runs WHERE id = ?', r.id);
+      // It names what the PRs were when last polled, and is sent for the branch as it is now: a newer read has the word first.
+      if (named.some((t) => readingDue(q.pr(c.db, t)!))) return;
+    }
     return send(c, r);
   }
   // Its own request is still on its way: until that ends, no list says it is lost.
@@ -206,9 +209,9 @@ function mootBy(db: DB, r: CiRunRow): string | null {
   return null;
 }
 
-/** Whether a stacked run may yet count for the base's new tip, which it is then not dropped for: the tip has the tested base as its one parent, or is not read yet. Only where Callboard reads tips (readTip). */
+/** Whether a stacked run already sent may yet count for the base's new tip, which it is then not dropped for (one not sent would cost what the ordinary run does): the tip has the tested base as its one parent, or is not read yet. Only where Callboard reads tips (readTip). */
 function mayCount(db: DB, r: CiRunRow, pr: PrRow): boolean {
-  if (r.after_commit === null || pr.base_ref !== r.base_ref || !pr.base_oid || !ciDecides(db, q.task(db, r.task_id)!)) return false;
+  if (r.after_commit === null || !r.sent_at || pr.base_ref !== r.base_ref || !pr.base_oid || !ciDecides(db, q.task(db, r.task_id)!)) return false;
   return ['may', 'unread'].includes(stackedOn({ base: r.base, tree: null, outcome: null }, tipIs(db, r.repo, pr.base_oid)));
 }
 
