@@ -95,7 +95,8 @@ Written before the work. Over the first 20 tasks that converge after the merge:
 1. The advisor reads a task's change at most twice without being asked by the
    developer. A third such read refutes this.
 2. Points go back to an author at most once a task.
-3. No question waits for the advisor longer than 15 minutes.
+3. No question waits for one read of the advisor longer than 15 minutes, counted
+   from when neither a review nor CI holds it.
 4. The developer pastes no advisor's point into an answer. One pasted point
    means that something that matters still goes along instead of going back.
 5. Of the skipped changes that are read anyway, at most 1 in 5 has a point that
@@ -155,35 +156,61 @@ developer.
 
 1. At the convergence, the briefing and the author's writing of the text start
    side by side, as today.
-2. When the author asks for approval, the question waits while the advisor
-   finishes, 15 minutes at most from the asking. It is the existing `waiting`
-   state, with its reason shown.
-3. With no points, the question opens at once.
-4. With points, the author gets them all in one prompt. They answer each one
-   with `callboard advisor settle --task T --file F`: `B459.1 fixed: <how>`, or
-   `B459.1 kept: <why>`. The prompt tells them to check each point in the code
-   first, to change code only for a fault that someone would meet, and to
-   propose the rest as an idea.
-5. What happens then depends on the answers:
+2. When the author asks for approval, the question waits for the advisor. It is
+   the existing `waiting` state, with its reason shown. The 15 minutes start
+   when nothing else holds the question: neither a review nor CI.
+3. **The batch closes** as soon as the briefing and the look have both ended,
+   by a result, a failure, or a call-off, and at the 15 minutes in any case. It
+   holds every point received by then. A bug the briefing reported at minute 3
+   goes to the author even if the look times out or fails.
+4. An empty batch opens the question at once. Otherwise the question now waits
+   for the author, who gets the whole batch in one prompt.
+5. The author answers each point with
+   `callboard advisor settle --task T --file F`: `B459.1 fixed: <how>`, or
+   `B459.1 kept: <why>`. An answer that leaves a point out is refused. The
+   prompt tells them to check each point in the code first, to change code only
+   for a fault that someone would meet, and to propose the rest as an idea.
+6. What happens then depends on the answers:
    - **All kept:** the question opens, with both sides of each point.
-   - **Only the text changed:** the author asks again with the new text.
-   - **Code changed:** the author submits it. Callboard withdraws the waiting
-     question, since its text describes the older commit, and asks for a text
-     again after the review converges.
+   - **Only the text changed:** the author asks again with the new text, which
+     replaces the question.
+   - **Code changed:** the author submits it. A submission made after the
+     batch was sent withdraws the question if it is unanswered, since its text
+     describes the older commit. After the review converges, Callboard asks for a text again.
+
+A closed batch never opens again. What comes later goes along with the question
+and is not sent to the author.
+
+**`fixed` is a claim until something carries it.** A point counts as fixed only
+beside a question that was asked after the batch was sent, and whose text or
+commit differs from the one the point was made on. The order of `settle` and
+the new text or submission does not matter; the new question waits for the
+answers. If the old question opens instead, because the author's session ended
+or the developer called the wait off, each point shows as open there, with
+"the author says it is fixed, but not in this text and commit". Such a point
+also counts as open for the PR comment and for `[advisor]`.
+
+**The look during the wait.** Today a look is asked for only when the question
+is `open`, starts only after a written briefing, and is dropped without one
+(`requestLooks`, `waitingUnits`, and `driveAdvisor` in `src/advisor.ts`). It
+becomes due as well when the question waits for the advisor, but not while it
+waits for a review or CI. A look alone, on a skipped change whose text has a
+figure, needs no briefing: a session gets the change's case and then the text.
 
 ### 3. When it stops
 
 | | Holds the question | Goes along with it |
 |---|---|---|
-| Points of the first read, in time | until the author has answered each | then shown with the answer |
+| Points in the batch | until the author has answered each | then shown with the answer |
 | Points of the second read | no | yes |
-| Anything after the 15 minutes | no | yes, or as an `[advisor]` item once approved |
+| Anything after the batch closed | no | yes, or as an `[advisor]` item once approved |
 | The bigger picture | no | yes |
 
-- **The second read** happens only if the author fixed something. It is narrow:
-  is each fixed point fixed, and is anything wrong in what changed since? The
-  question waits for it under the same 15 minutes, but its points never go back
-  by themselves.
+- **The second read** happens only once a fix counts, in a new text or commit.
+  It is narrow: is each fixed point fixed, and is anything wrong in what changed
+  since? The new question waits for it, with 15 minutes of its own, but its
+  points never go back by themselves. If it does not end in time, the question
+  says that the fixes were not checked.
 - **There is no third.** After a comment by the developer, a merge of main, or
   a rebase, the question says which round the advisor read and how many files
   changed since. `briefing ask` gets another read.
@@ -192,19 +219,29 @@ developer.
 
 ### 4. When the advisor or the author cannot answer
 
-- No session, a used-up quota, a failed or called-off briefing: the question
-  opens in the same pass, and says that nobody read the change.
+- No session, a used-up quota, a failed or called-off briefing: that read has
+  ended, so the batch closes with what was received. With nothing received, the
+  question opens in the same pass and says that nobody read the change.
 - The author's session is gone, the task is parked, or delivery is off: the
-  points go along with the question instead.
+  question opens, with its points shown as open.
 - `callboard briefing skip <task>` opens a waiting question now, whether it
   waits for the advisor or for the author's answers. The waiting task's line
   names the command.
 
 ### 5. What else this touches
 
-- **The PR comment.** A fixed point is not posted. A kept one is posted with the
-  author's reason. With nothing left, no comment is offered.
-- **`[advisor]` items.** A fixed point raises none.
+- **The PR comment** stays within the bounds #220 set:
+  - Only a briefing goes on the PR, and only when the approval names it with
+    `--briefing`. An approval without it posts nothing.
+  - Findings of the look are never posted, whatever the author answered.
+  - The author's reasons are never posted either: they were written for the
+    developer and can hold what does not belong in public.
+  - What changes is that points of that briefing which count as fixed are left
+    out. The approval shows the comment as it would be posted. That text is
+    stored with the question when the briefing is first offered there: at the
+    opening, or when a late briefing arrives. It is what goes out, so nothing
+    that comes later can change it. With nothing left, no comment is offered.
+- **`[advisor]` items.** A point that counts as fixed raises none.
 - **`advisor briefings`** shows why each change was read or skipped, and how
   many points were fixed or kept: the evidence for the criteria.
 - **Notes for the docs.** 44 of the 161 briefings left one. Six of those were on
@@ -247,7 +284,7 @@ same parts:
 |---|---|---|
 | The briefing's form and prompt | a list of points | the PR's place in the stack |
 | The question's advisor pane | points with answers | the overview and its diagram |
-| What is posted on the PR | leaves out fixed points | what of the overview may go public |
+| What is posted on the PR | leaves out a briefing's fixed points | what of the overview may go public |
 
 This task should go first. It decides when a briefing exists and what a point
 is. `callboard.239` can then say that a PR which no longer matches the overview
@@ -260,8 +297,11 @@ where the author's own fix of a point moves the change. The rest stays an idea.
 
 ## Schema
 
-- `advisor_points`: the point's name, its task, its text, `fixed` or `kept`, the
-  author's answer, and the times it was sent and answered.
+- `advisor_points`: the point's name, its task, its text, the question and commit
+  it was made on, `fixed` or `kept`, the author's answer, and the times it was
+  sent and answered.
+- `questions` gains when its wait for the advisor began, when its batch closed,
+  and the briefing's comment that its approval offers.
 - `briefings` gains why it was read or skipped, whether it was picked at random,
   and whether it is a first or a second read. A skipped change gets a row too,
   with a new status `skipped`.
@@ -275,15 +315,26 @@ implementation.
 - **Unit:** `routeOf` in every combination of its facts, with each rule taken
   out in turn, as `test/publish-decision.test.ts` does; the reviewer's line; the
   list of points; the `advisor` part of `check-scope.json`.
-- **CLI:** a question that waits, opens at the limit, and opens when a briefing
-  fails or is called off; points answered, kept, and fixed in the text or in
-  code; no third read; a refused answer that leaves a point out; the comment
-  without fixed points; the digest's count.
+- **CLI, the batch:** a briefing's point in time with a look that times out, and
+  with one that fails; a late point that goes along and restarts nothing; a look
+  that starts and ends while the question waits; a look alone on a skipped
+  change whose text has a figure; no look while a review or CI holds the
+  question; opening when a briefing fails or is called off.
+- **CLI, the answers:** kept, fixed in the text, and fixed in code; a refused
+  answer that leaves a point out; no third read. For both kinds of fix, the
+  author's session ends, or the developer calls the wait off, between `settle`
+  and the new text or submission: the old question shows the point as open.
+- **CLI, the comment:** a batch with kept points of a briefing and of a look,
+  where only the briefing's is offered and no reason is; an approval without
+  `--briefing`, which posts nothing; a point that comes after the question
+  opened, which changes no comment.
+- **CLI, the digest:** the count of skipped changes.
 - **End to end:** points reach the author's session, and the question opens with
   the answers.
 - **Simulator:** authors that fix, keep, and ignore points. New invariants: at
   most two reads by themselves and one return a task, and no question waits for
-  the advisor past its limit.
+  the advisor past its limit, and no point is shown as fixed beside the text and
+  commit it was made on.
 
 The guide's pages `advisor.md`, `review.md`, `publication.md`, and
 `attention.md` change with it, as do `AGENTS.md` and `docs/design-m1.md`.
@@ -309,3 +360,4 @@ Open: the plan is under review.
   replaced its approval gates.
 - `engineering-journal`: opened this entry.
 - `technical-prose`: word pass over the plan.
+- `superpowers:receiving-code-review`, `review-exchange`: review round 1.
