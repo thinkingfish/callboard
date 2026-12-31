@@ -67,8 +67,8 @@ nothing: it asks GitHub to test commits it has.
   known I400, 2 stalled, 2 failed. Seed 148 failed in the simulator's own
   merge, which the third change fixes: it closes now. Seed 129 breaks a rule
   about advice, on main without this change too, and is proposed as an idea.
-  1 to 40 with `--drafts`: 38 closed, 2 stalled, none failed. The stalls were
-  not compared with main.
+  1 to 40 with `--drafts`: 38 closed, 2 stalled, none failed. All four
+  stalls happen the same way on main.
 
 ## Known limits
 
