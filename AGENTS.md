@@ -582,6 +582,15 @@ text. Change it here, not in a harness-specific copy.
   tasks that have not started, and moving one; `src/core/stacks.ts` its pure
   rules: which linked tasks make a stack, the order the views show, and
   where a move or a wait turned into a place puts a task.
+- `src/rename.ts` is `callboard workspace rename`: what refuses it, and the
+  one transaction that changes every row. `src/core/rename.ts` lists the
+  columns that hold a workspace's name, an ID made from it, or a path under
+  its folders. A new text column goes there or in the list of columns that
+  hold none in `test/workspace-rename.test.ts`, which fails until it does.
+  `src/renamemoves.ts` moves the folders after the commit (a pass or the next
+  command finishes what a crash left), holds the workspace until they have
+  moved (attention's `[rename]` item), and resolves former names
+  (`former_workspaces`), which `--workspace` still takes.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard), and to an initiative's name and goal;

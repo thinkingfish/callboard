@@ -46,6 +46,7 @@ import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
+import { renameHolds } from './renamemoves.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
 import { dismissTold, dropStaleNotices, laneKey, noticeWaits } from './rejected.ts';
@@ -563,6 +564,7 @@ export function advise(c: Ctx): void {
     ORDER BY client`);
   forgetRead(c.db);
   for (const { client } of clients) {
+    if (renameHolds(c.db, client)) continue; // Its folder has still to move: a session now would make another.
     try {
       driveAdvisor(c, client);
     } catch (e) {
@@ -821,6 +823,13 @@ function freeSlot(c: Ctx, client: string): { slot: number } | { busy: string[] }
 /** Whether a slot's session is on standby: started with the memory and no case, and given no work yet. */
 function onStandby(st: ReturnType<typeof slotState>): boolean {
   return st.ours && st.live && st.s?.item === 'standby';
+}
+
+/** What a pool session does now, for a rename that needs it ended: it waits on standby, is busy (why), or is done with what it had. */
+export function poolSession(c: Ctx, p: ParticipantRow): { state: 'standby' | 'done' } | { state: 'busy'; why: string } {
+  const why = busyReason(c, p);
+  if (why) return { state: 'busy', why };
+  return { state: onStandby(slotState(c, p)) ? 'standby' : 'done' };
 }
 
 /** The workspace's standby sessions that work can take now (not typed into), those ready at their prompt first, then the oldest. */

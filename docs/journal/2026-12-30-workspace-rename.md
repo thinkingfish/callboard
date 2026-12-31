@@ -323,3 +323,61 @@ Each step starts with its failing test.
 - **A console left on the old name** shows an empty board until restarted.
   The output names it.
 - **Changes to schema and engine** need the full check, which CI runs here.
+
+## Outcome
+
+`callboard workspace rename <old> <new>` and `callboard workspace forget
+<old>` do what the plan says.
+
+The command-line tests and the schedule's were written before the code and
+failed on it. The tests of the rules, of every table, and with sessions were
+written after the code they cover, which departs from the plan. For the
+guards against a crossing start and an unfinished move, taking each guard
+out shows that a test needs it (the table below).
+
+What the tests found:
+
+- The search of every table for the old name, with a neighbour workspace
+  named like the memory-maker, found the first advisor's task still titled
+  `Advisor for workspace <old>`. The rule for titles had matched too short a
+  prefix.
+- Taking each fence out in turn showed one that no test needed: a waiting
+  launch held standby back by itself. The test now also runs a pass with no
+  launch waiting.
+
+| Taken out | What then fails |
+|---|---|
+| The launch's second look at its workspace | The crossing start starts a session |
+| The fence on waiting launches | `L1` is recorded while a folder has still to move |
+| The fence on the advisor | Standby starts while a folder has still to move |
+
+Changes from the plan, all small:
+
+- An agent that names another workspace's former name is refused as before
+  and is not told the new one. The plan resolved the name for every caller,
+  which would have shown one workspace's name to another's session.
+- A folder whose place does not change (`./east` renamed to `east`) is not
+  moved, so that rename is not refused for a folder that is its own.
+- `lanes run <old>` takes the old name too, as `lanes show` does.
+- While a rename is unfinished, a schedule's due time in that workspace
+  waits. Its task would otherwise be queued and refused a start, and nothing
+  would start it later.
+
+The tests are in `test/workspace-rename.test.ts` (the rules, every table,
+every kind of session), `test/cli-workspace-rename.test.ts` (refusals, the
+old name, crashes, a folder that cannot move), and
+`test/e2e-workspace-rename.test.ts` (real sessions ended by the printed
+commands alone, and a start that crosses a rename in a lane).
+
+Not covered: a command from an older Callboard running beside the rename,
+and a preference written under the old name in the instant the rename
+commits.
+
+## Appendix: Skills Invoked
+
+- `superpowers:writing-plans`: its scope and self-review steps shaped the
+  plan. Its file location and hand-off to subagents do not apply here.
+- `superpowers:receiving-code-review`: each of the plan's four review
+  findings was checked against the code before the plan changed.
+- `superpowers:test-driven-development`: followed for the command line and
+  the schedule, not for the rest (see Outcome).

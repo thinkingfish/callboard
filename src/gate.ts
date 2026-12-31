@@ -15,6 +15,7 @@ import { formatBytes, layerName, parseBytes, valueOf, winningRow, type Effective
 import { diskUsage, processTable, procPaths, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
 import { unlessStuck } from './adapters/tmux.ts';
 import { taskSnapshot, type Ctx } from './engine.ts';
+import { pendingRename, RENAME_ACTION, renameLeftText } from './renamemoves.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
 import { deferring } from './park.ts';
 import { ago, clock, idleAfterMinutes, plural, type AttentionItem } from './view.ts';
@@ -963,6 +964,11 @@ export function resourceItems(c: Ctx, client?: string): AttentionItem[] {
   }
   const tmux = tmuxItem(c);
   if (tmux) items.push(tmux);
+  // A workspace renamed whose folders have not all moved: nothing of it starts until they have.
+  const renamed = pendingRename(c.db);
+  if (renamed && (v.client === null || v.client === renamed.to)) {
+    items.push({ key: `rename:${renamed.at}`, kind: 'rename', initiative: '-', task: '-', at: renamed.at, text: `${renameLeftText(renamed)}. Until it has, no session of ${renamed.to} starts, and commands that change anything are refused.`, action: RENAME_ACTION });
+  }
   const t = viewThresholds(c.db, v);
   let m: Measured | null = null;
   const lowNow = (mm: Memory) => mm.available !== null && mm.available < t.minAvailable;

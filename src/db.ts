@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS clients (
   color          TEXT              -- the console's color picked for it, kept (src/colors.ts); workspace.color goes before it
 );
 
+-- The names a workspace had before callboard workspace rename: each still
+-- names it, until callboard workspace forget frees the name.
+CREATE TABLE IF NOT EXISTS former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS initiatives (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,

@@ -1,0 +1,328 @@
+// What a workspace's rename changes in the database: the rules for each form
+// its name takes (src/core/rename.ts), that every column is sorted by them,
+// and the transaction itself (src/rename.ts) against a database with every
+// table filled for two workspaces, one named like the other's memory-maker.
+import { type TestContext, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { movedPath, RENAME_COLUMNS, renameKey, renamePrompt, renameTitle, standingId, standingIds } from '../src/core/rename.ts';
+import { ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
+import { type DB, openDb, setSetting } from '../src/db.ts';
+import type { Ctx } from '../src/engine.ts';
+import { renameProblems, renameWorkspace } from '../src/rename.ts';
+import { finishRename, pendingRename } from '../src/renamemoves.ts';
+import { all, one, run } from '../src/store.ts';
+import { ensureWriter } from '../src/writer.ts';
+import { tempDir } from './helpers.ts';
+
+/** The TEXT columns that hold no workspace's name, or hold it only as history, prose, or a harness's own record. A column in neither list fails the test below: sort it here or in RENAME_COLUMNS. */
+const NO_NAME: Record<string, string> = {
+  acks: 'commit_sha via by_agent',
+  advisor_checks: 'comment status reason findings decision purpose',
+  advisor_consults: 'item question status reason answer',
+  advisor_memory_log: 'action before after prompted_by item',
+  advisor_memory_signals: 'spool_name',
+  advisor_notes: 'kind topic text source',
+  advisor_proposals: 'action kind topic text because source words item status declined',
+  advisor_questions: 'section text answer',
+  advisor_sessions: 'item checkout commit_sha',
+  briefings: 'commit_sha status reason checkout text depth docs_note docs_none docs_dropped audience posted_url post_error brief flagged asked_by',
+  ci_runs: 'request repo branch head base_ref base after_commit after_tree asked_by run moot outcome why jobs_json error',
+  cleanup_findings: 'key kind subject detail',
+  clients: 'claude_profile codex_profile fake_profile color',
+  delegate_handoffs: 'agent seen',
+  delegate_notes: 'agent text good_until',
+  delegations: 'agent kind layer',
+  derivations: 'repo remote branch base title note inputs_json status reason',
+  digest_cuts: 'day',
+  digest_inputs: 'to_rev status',
+  digests: 'day until body',
+  docs_checked: 'repo rev',
+  docs_checks: 'kind subject detail identity problems',
+  docs_decisions: 'kind subject decision note',
+  docs_reads: 'helped note',
+  documents: 'by source path text',
+  draft_prs: 'repo url',
+  events: 'kind detail',
+  github_calls: 'key step what ctx_json',
+  handoff_notes: 'text',
+  handoffs: 'trigger_key kind branch commit_sha round_hash status hold_reason prefs receipt',
+  hook_events: 'spool_name harness event session_id payload',
+  idea_answers: 'question answer',
+  idea_labels: 'label',
+  ideas: 'title brief brief_path blocker_kind blocker first_discussed source status drop_reason',
+  initiatives: 'goal progress lifecycle',
+  launch_waits: 'via requested_by requested_agent reason short_since',
+  launches: 'status adapter_ref harness_session cause prefs temp_dir requested_by requested_agent',
+  messages: 'to_agent spool_name text sent_text status reason decided_by',
+  notified: 'kind how',
+  participants: 'role harness model permission_mode agent_name profile context_json status adapter adapter_ref adapter_tag harness_session state typed_hook hold_since',
+  predictions: 'next agent profile reason key mark mark_reason mark_note',
+  prefs: 'layer key value because basis_json',
+  price_dismissals: 'model',
+  private_checks: 'commit_sha names_key remote visibility why hits_json',
+  prompt_cursors: 'session_id head',
+  prs: 'url repo state merge_commit head_oid base_oid mergeable checks failing_json review_decision fingerprint pushed_oid error linear_history body head_repo head_ref base_ref unsettled_json ci_json ci_passed_json title',
+  publishes: 'step commit_sha status error command before_json',
+  question_files: 'source path text',
+  questions: 'text status answer answered_via kind commit_sha title',
+  readers: 'text',
+  rejected_signals: 'reason payload told',
+  relays: 'trigger_key',
+  repo_folders: 'path address',
+  reports: 'text acked_via outcome',
+  repos: 'path',
+  rounds: 'agent role verdict commit_sha hash written',
+  says: 'agent text receipt',
+  schedule_runs: 'until status reason merge_head merge_error bare_head bare_since',
+  schedules: 'name title brief every tz template repo base branch_prefix model pr_policy catch_up readers_json counts_from',
+  scope: 'pattern',
+  session_logs: 'files kept dirs',
+  session_usage: 'path state',
+  settings: 'value',
+  skill_uses: 'skill how source',
+  standing: 'agent kind topic text source source_on tasks_json ended_by',
+  standing_log: 'action by because before after',
+  standing_uses: 'agent note',
+  submissions: 'revision commit_sha inputs_json note warning rebase_of carry carry_from carry_note',
+  take_backs: 'agent',
+  tasks: 'branch base name origin brief outcome close_reason template parked_how park_reason park_by skills_off plugins_off',
+  tracked: 'repo rev paths pinned',
+  tracked_worktrees: 'repo path rev',
+  typing_claims: 'agent',
+  usage_calls: 'key path model',
+  usage_models: 'model profile harness',
+  usage_subagents: 'path agent_type description',
+  verdict_overrides: 'verdict',
+  worknotes: 'agent kind text done_note',
+  writer_inputs: 'kind repo from_rev to_rev text status reason',
+  writer_memory_log: 'action before after prompted_by',
+  writer_notes: 'kind topic text',
+  writer_repos: 'repo why checked_rev result',
+  former_workspaces: 'name',
+};
+
+/** Times say nothing of a workspace. */
+const isTime = (c: string) => /(_at|^at|^since)$/.test(c);
+
+interface Column { name: string; type: string; notnull: number; pk: number; dflt_value: string | null }
+const tablesOf = (db: DB) => all<{ name: string }>(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((r) => r.name);
+const columnsOf = (db: DB, t: string) => all<Column>(db, `PRAGMA table_info(${t})`);
+
+test('every text column of the schema is sorted: it holds a workspace\'s name in a form a rename knows, or it holds none', () => {
+  const db = openDb(':memory:');
+  const sorted = new Set([
+    ...Object.entries(RENAME_COLUMNS).flatMap(([t, cs]) => Object.keys(cs).map((c) => `${t}.${c}`)),
+    ...Object.entries(NO_NAME).flatMap(([t, cs]) => cs.split(' ').map((c) => `${t}.${c}`)),
+  ]);
+  const there = tablesOf(db).flatMap((t) => columnsOf(db, t).filter((c) => !['INTEGER', 'REAL'].includes(c.type) && !isTime(c.name)).map((c) => `${t}.${c.name}`));
+  assert.deepEqual(there.filter((c) => !sorted.has(c)), [], 'sort each in RENAME_COLUMNS (src/core/rename.ts) or NO_NAME');
+  assert.deepEqual([...sorted].filter((c) => !there.includes(c)), [], 'no longer in the schema');
+  assert.deepEqual(Object.entries(RENAME_COLUMNS).flatMap(([t, cs]) => Object.keys(cs).filter((c) => (NO_NAME[t] ?? '').split(' ').includes(c))), []);
+  db.close();
+});
+
+test('a standing ID, a key, a path, a title, and a prompt under the new name', () => {
+  for (const [id, want] of [['advisor-acme', 'advisor-globex'], ['advisor-acme-2.advisor', 'advisor-globex-2.advisor'], ['advisor-acme-memory', 'advisor-globex-memory'], ['writer-acme.writer', 'writer-globex.writer'],
+    ['advisor-acmes', 'advisor-acmes'], ['acme.1', 'acme.1'], ['acme', 'acme']] as const) assert.equal(standingId(id, 'acme', 'globex'), want);
+  // acme's advisor takes the memory-maker's old ID, so the memory-maker goes first; and the other way round.
+  assert.deepEqual(standingIds(['advisor-acme', 'advisor-acme-memory'], 'acme', 'acme-memory'), [['advisor-acme-memory', 'advisor-acme-memory-memory'], ['advisor-acme', 'advisor-acme-memory']]);
+  assert.deepEqual(standingIds(['advisor-x-memory', 'advisor-x-memory-memory'], 'x-memory', 'x'), [['advisor-x-memory', 'advisor-x'], ['advisor-x-memory-memory', 'advisor-x-memory']]);
+
+  const ids = new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme.advisor', 'advisor-globex.advisor']]);
+  const key = (k: string) => renameKey(k, 'acme', 'globex', ids);
+  assert.equal(key('advisor-full:acme'), 'advisor-full:globex');
+  assert.equal(key('writer-repo:acme:/src/acme'), 'writer-repo:globex:/src/acme');
+  assert.equal(key('policy:repo:acme:github.com/acme/app:check.full:2026'), 'policy:repo:globex:github.com/acme/app:check.full:2026');
+  assert.equal(key('policy:client::acme:check.full:2026'), 'policy:client::globex:check.full:2026');
+  assert.equal(key('refusals_dismissed:lane:advisor-acme.advisor'), 'refusals_dismissed:lane:advisor-globex.advisor');
+  for (const same of ['ready:acme', 'advisor-full:acme-memory', 'template:acme', 'price:acme', 'writer-repo:other:acme']) assert.equal(key(same), same);
+
+  const moves = [{ from: '/h/advisors/acme', to: '/h/advisors/globex' }];
+  assert.equal(movedPath('/h/advisors/acme/cases/x', moves), '/h/advisors/globex/cases/x');
+  assert.equal(movedPath('/h/advisors/acme-memory', moves), '/h/advisors/acme-memory');
+
+  assert.equal(renameTitle('Advisor 2 for workspace acme', 'acme', 'globex'), 'Advisor 2 for workspace globex');
+  assert.equal(renameTitle('Advisor for workspace acme', 'acme', 'globex'), 'Advisor for workspace globex');
+  assert.equal(renameTitle('Writer for acme', 'acme', 'globex'), 'Writer for globex');
+  assert.equal(renameTitle('Talk to acme', 'acme', 'globex'), 'Talk to acme');
+
+  assert.equal(
+    renamePrompt('Read /h/advisors/acme/cases/x.md. You are advisor-acme.advisor; run callboard ask --task advisor-acme. Not advisor-acme-memory, /src/advisor-acme, /h/advisors/acme-memory, or acme.', ids, moves),
+    'Read /h/advisors/globex/cases/x.md. You are advisor-globex.advisor; run callboard ask --task advisor-globex. Not advisor-acme-memory, /src/advisor-acme, /h/advisors/acme-memory, or acme.');
+});
+
+/** A context whose tmux runs the sessions named: enough for what a rename asks of it. */
+function context(db: DB, up: Record<string, number> = {}): Ctx {
+  const adapter = {
+    timeouts: 0,
+    sessions: () => new Map(Object.keys(up).map((n) => [n, { pid: 1, path: '/' }])),
+    status: (n: string) => (n in up ? { alive: true, launchId: up[n] } : null),
+  };
+  return { db, adapter: adapter as unknown as Ctx['adapter'], out: () => {} };
+}
+
+/** A home of its own for this process, with a workspace that has every standing seat, for each name. */
+function home(t: TestContext, ...names: string[]): { dir: string; db: DB } {
+  const dir = tempDir(t);
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir;
+  const db = openDb(join(dir, 'callboard.db'));
+  t.after(() => {
+    db.close();
+    if (was === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = was;
+  });
+  for (const n of names) {
+    run(db, 'INSERT INTO clients (name, fake_profile) VALUES (?, ?)', n, dir);
+    for (const k of ['advisor.harness', 'writer.harness']) run(db, "INSERT INTO prefs (layer, client, scope, key, value, set_at) VALUES ('client', '', ?, ?, 'fake', '')", n, k);
+  }
+  return { dir, db };
+}
+
+/**
+ * Adds a row to every table for the workspace, with its name in every column
+ * that can hold one, and the bare name in every other text column a check
+ * does not limit: what a rename may not touch there.
+ */
+function fill(db: DB, client: string, n: number): void {
+  const id: Record<string, string> = { initiative: `advisor-${client}`, task: `advisor-${client}`, participant: `advisor-${client}.advisor` };
+  const idFor = (t: string, c: string) => {
+    const ref = all<{ from: string; table: string }>(db, `PRAGMA foreign_key_list(${t})`).find((f) => f.from === c)?.table;
+    return ref === 'initiatives' || c === 'initiative' ? id['initiative']! : ref === 'participants' || /participant|advisor$|_by$/.test(c) ? id['participant']! : id['task']!;
+  };
+  db.exec('PRAGMA foreign_keys = OFF');
+  for (const table of tablesOf(db)) {
+    if (['clients', 'initiatives', 'tasks', 'participants', 'former_workspaces'].includes(table)) continue;
+    const forms = RENAME_COLUMNS[table] ?? {};
+    const values: Record<string, string | number> = {};
+    for (const c of columnsOf(db, table)) {
+      const f = forms[c.name];
+      if (c.type === 'INTEGER' || c.type === 'REAL') values[c.name] = 900 + n;
+      else if (f === 'name' || f === 'scope') values[c.name] = client;
+      else if (f === 'id') values[c.name] = idFor(table, c.name);
+      else if (f === 'key') values[c.name] = `refusals_dismissed:lane:advisor-${client}.advisor`;
+      else if (f === 'path') values[c.name] = join(process.env['CALLBOARD_HOME']!, 'advisors', client, 'cases', 'x');
+      else if (f === 'unsent') values[c.name] = `You are advisor-${client}.advisor`;
+      else if (isTime(c.name)) values[c.name] = '2026-12-01T09:00:00.000Z';
+      else values[c.name] = `prose of ${n}`;
+    }
+    if (table === 'handoffs') values['status'] = 'pending';
+    if (table === 'prefs' || table === 'delegations') values['layer'] = 'client';
+    const cols = Object.keys(values);
+    run(db, `INSERT INTO ${table} (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...Object.values(values));
+  }
+  db.exec('PRAGMA foreign_keys = ON');
+}
+
+const everything = (db: DB) => new Map(tablesOf(db).map((t) => [t, all<Record<string, unknown>>(db, `SELECT rowid AS _row, * FROM ${t} ORDER BY rowid`)]));
+
+test('a rename changes every row of the workspace and none of another\'s, though the other is named like its memory-maker', (t) => {
+  const { db } = home(t, 'acme', 'acme-memory');
+  ensureAdvisor(db, 'acme', 1);
+  ensureAdvisor(db, 'acme', 2);
+  ensureWriter(db, 'acme');
+  for (const f of [(c: string) => ensureAdvisor(db, c, 1), (c: string) => ensureMemoryMaker(db, c), (c: string) => ensureWriter(db, c)]) f('acme-memory');
+  fill(db, 'acme', 1);
+  fill(db, 'acme-memory', 2);
+  // History: a launch's tmux name and what was sent keep the name they had.
+  run(db, "UPDATE launches SET adapter_ref = 'cb0000-advisor-acme-advisor-L901' WHERE id = 901");
+  const copied = columnsOf(db, 'handoffs').map((c) => ({ id: '903', trigger_key: "'other'", status: "'sent'" } as Record<string, string>)[c.name] ?? `"${c.name}"`);
+  run(db, `INSERT INTO handoffs SELECT ${copied.join(', ')} FROM handoffs WHERE id = 901`);
+  const before = everything(db);
+  const hasOld = (v: unknown) => typeof v === 'string' && /(?<![\w])acme(?!-memory)/.test(v);
+  assert.ok([...before].filter(([, rs]) => rs.some((r) => Object.values(r).some(hasOld))).length > 60, 'the tables are filled');
+
+  assert.deepEqual(renameProblems(context(db), 'acme', 'globex'), []);
+  renameWorkspace(context(db), 'acme', 'globex');
+  assert.equal(finishRename(db), null);
+  assert.deepEqual(all(db, 'PRAGMA foreign_key_check'), []);
+
+  const after = everything(db);
+  const left: string[] = [];
+  for (const [table, rs] of after) for (const r of rs) for (const [c, v] of Object.entries(r)) if (hasOld(v)) left.push(`${table}.${c}`);
+  assert.deepEqual(left.sort(), ['events.detail', 'events.detail', 'events.detail', 'former_workspaces.name', 'handoffs.prompt', 'launches.adapter_ref'].sort());
+  for (const [table, rs] of before) {
+    const now = after.get(table)!;
+    assert.equal(now.length, rs.length + (table === 'events' || table === 'former_workspaces' ? 1 : 0), `rows of ${table}`);
+    for (const r of rs.filter((x) => !Object.values(x).some(hasOld))) assert.deepEqual(now.find((x) => x['_row'] === r['_row']), r, `a row of ${table} that is not acme's`);
+  }
+  assert.equal(one<{ title: string }>(db, "SELECT title FROM tasks WHERE id = 'advisor-globex-2'")!.title, 'Advisor 2 for workspace globex');
+});
+
+test('a name one inside the other renames both ways, each ID moving before its new one is taken', (t) => {
+  const { db } = home(t, 'acme');
+  for (const f of [ensureAdvisor, ensureMemoryMaker, ensureWriter]) f(db, 'acme');
+  const ids = () => all<{ id: string }>(db, 'SELECT id FROM tasks ORDER BY id').map((r) => r.id);
+  const was = ids();
+  renameWorkspace(context(db), 'acme', 'acme-memory');
+  finishRename(db);
+  assert.deepEqual(ids(), ['advisor-acme-memory', 'advisor-acme-memory-memory', 'writer-acme-memory']);
+  renameWorkspace(context(db), 'acme-memory', 'acme');
+  finishRename(db);
+  assert.deepEqual(ids(), was);
+});
+
+test('a live or launching session of any role refuses it, each with its own way out; a signal left in the spool does too', (t) => {
+  const { dir, db } = home(t, 'acme');
+  const at = new Date().toISOString();
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?)", at);
+  const pair = (id: string, extra = '') => {
+    run(db, `INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, 'demo', '/r', ?, 'main', ?, ?)`, id, id, id, at);
+    if (extra) run(db, `UPDATE tasks SET ${extra} WHERE id = ?`, id);
+    run(db, `INSERT INTO participants (id, task_id, role, harness, model, permission_mode, worktree, agent_name, profile, status) VALUES (?, ?, 'author', 'fake', '', '', '/w', 'a', '/p', 'running')`, `${id}.author`, id);
+  };
+  let n = 0;
+  const up: Record<string, number> = {};
+  const launch = (participant: string, status = 'confirmed') => {
+    n++;
+    run(db, 'INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at) VALUES (?, ?, ?, ?, ?)', n, participant, status, `s${n}`, at);
+    run(db, "UPDATE participants SET status = 'running', state = 'idle' WHERE id = ?", participant);
+    if (status === 'confirmed') up[`s${n}`] = n;
+    return n;
+  };
+  pair('demo.1');
+  pair('demo.2');
+  pair('demo.3', `closed_at = '${at}', outcome = 'done'`);
+  pair('demo.4');
+  launch('demo.1.author');
+  launch('demo.2.author', 'requested');
+  launch('demo.3.author');
+  // Its session is gone: it holds nothing.
+  delete up[`s${launch('demo.4.author')}`];
+  ensureMemoryMaker(db, 'acme');
+  launch('advisor-acme-memory.advisor');
+  for (const k of [1, 2]) {
+    const p = ensureAdvisor(db, 'acme', k);
+    run(db, 'INSERT INTO advisor_sessions (participant, client, item, launch_id, assigned_at) VALUES (?, ?, ?, ?, ?)', p.id, 'acme', k === 1 ? 'standby' : 'briefing:demo.1', launch(p.id), at);
+  }
+  run(db, "INSERT INTO prefs (layer, client, scope, key, value, set_at) VALUES ('client', '', 'acme', 'writer', 'on', ?)", at);
+  launch(ensureWriter(db, 'acme').id);
+
+  const [text, ...more] = renameProblems(context(db, up), 'acme', 'globex');
+  assert.deepEqual(more, []);
+  const line = (who: string) => text!.split('\n').find((l) => l.startsWith(`  ${who} `)) ?? '';
+  assert.match(line('demo.1.author'), /running\): callboard park demo\.1$/);
+  assert.match(line('demo.2.author'), /starting\): callboard park demo\.2$/);
+  assert.match(line('demo.3.author'), /callboard close demo\.3$/);
+  assert.equal(line('demo.4.author'), '');
+  assert.match(line('advisor-acme-memory.advisor'), /memory-maker: it ends by itself/);
+  assert.match(line('advisor-acme.advisor'), /on standby: callboard pref set --workspace acme advisor\.standby 0; the next pass then ends it/);
+  assert.match(line('advisor-acme-2.advisor'), /advisor\.standby 0, then callboard advisor free advisor-acme-2\.advisor/);
+  assert.match(line('writer-acme.writer'), /callboard pref set --workspace acme writer off; it finishes its input/);
+  // What was set comes back as it was set, and what was not is unset again.
+  assert.match(text!, /callboard pref unset --workspace <new> advisor\.standby\n {2}callboard pref set --workspace <new> writer on$/);
+  assert.throws(() => renameWorkspace(context(db, up), 'acme', 'globex'), /callboard park demo\.1/);
+  assert.equal(pendingRename(db), null);
+
+  // With the sessions gone and the launch settled, only the signal is left.
+  run(db, "UPDATE launches SET status = 'failed' WHERE status = 'requested'");
+  const file = join(dir, 'spool', 'acme');
+  mkdirSync(file, { recursive: true });
+  writeFileSync(join(file, '000000000000001-pr-00000000.json'), JSON.stringify({ kind: 'pr', task: 'demo.1' }));
+  assert.match(renameProblems(context(db), 'acme', 'globex').join('\n'), /1 signal from workspace acme's sessions waits/);
+  run(db, 'DELETE FROM launches');
+  assert.throws(() => renameWorkspace(context(db), 'acme', 'globex'), /1 signal/);
+  setSetting(db, 'unrelated', 'acme');
+});

@@ -97,6 +97,9 @@ import {
 } from './core/advisor.ts';
 import { dismissRejection } from './rejected.ts';
 import { prTextProblems } from './core/prtext.ts';
+import { finishRename, formerNames, type PendingRename, pendingRename, RENAME_ACTION, renameLeftText, workspaceNow } from './renamemoves.ts';
+import { renameWorkspace, RenameRefused } from './rename.ts';
+import { crashPoint } from './faults.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -109,6 +112,10 @@ callboard ask --task <your task> "<what you need>".
 Setup
   workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a workspace to profiles
   workspace list
+  workspace rename <old> <new>          give a workspace another name, and keep all it has: tasks, history,
+                                        preferences, ideas, memory. None of its sessions may be running; it
+                                        names those that are, and how to end each. --workspace <old> still works
+  workspace forget <old>                free a workspace's former name: --workspace <old> stops working
   initiative [list] [--workspace W]     the active initiatives: id, name, workspace, delivery, open tasks
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
@@ -899,19 +906,58 @@ function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
     return;
   }
   try {
-    githubBudget(c.db, () => {
-      progress('taking in what sessions reported');
-      ingestSpool(c);
-      progress('looking at the sessions');
-      reconcileLaunches(c);
-      refreshParticipants(c);
-    });
+    freshen(c);
   } catch (e) {
     if (!(e instanceof TmuxTimeout)) throw e;
     say(`sessions not brought up to date first: ${e.message}; going on with what the last pass recorded`);
   } finally {
     lock.release();
   }
+}
+
+/** A pass's first steps, with the tick lock held: what sessions reported, and how each stands. */
+function freshen(c: Ctx): void {
+  githubBudget(c.db, () => {
+    progress('taking in what sessions reported');
+    ingestSpool(c);
+    progress('looking at the sessions');
+    reconcileLaunches(c);
+    refreshParticipants(c);
+  });
+}
+
+/** callboard workspace rename, under the tick lock from its first check to its last move, so no pass sees the state between. */
+function renameCommand(c: Ctx, from: string, to: string, say: (s: string) => void): void {
+  const lock = tickLock(c.db, 'callboard workspace rename', say);
+  if ('heldBy' in lock) die(`nothing was renamed. ${notTaken(c.db, lock.heldBy)}`);
+  try {
+    freshen(c);
+    const lines = renameWorkspace(c, from, to);
+    crashPoint('rename-after-commit');
+    const left = finishRename(c.db);
+    for (const l of lines) say(l);
+    if (left) die(`${renameLeftText(left)}. ${RENAME_ACTION[0]!.toUpperCase()}${RENAME_ACTION.slice(1)}`);
+  } catch (e) {
+    if (e instanceof RenameRefused) die(e.message);
+    throw e;
+  } finally {
+    lock.release();
+  }
+}
+
+/** Finishes a rename that a crash cut short before a command that changes anything runs, or refuses the command while a folder cannot move. */
+function finishRenameFirst(db: DB, argv: string[]): void {
+  if (!pendingRename(db) || laneOf(argv)?.spec.lane === 'read' || onlyReads(argv) || ['tick', 'watch', 'console'].includes(argv[0]!)) return;
+  // One still running holds the lock: this waits for it.
+  const lock = tickLock(db, `callboard ${commandWords(argv)}`, (s) => process.stderr.write(`${s}\n`));
+  if ('heldBy' in lock) die(notTaken(db, lock.heldBy));
+  let left: PendingRename | null;
+  try {
+    left = finishRename(db);
+  } finally {
+    lock.release();
+  }
+  if (left) die(`${renameLeftText(left)}. Until then only commands that read work. ${RENAME_ACTION[0]!.toUpperCase()}${RENAME_ACTION.slice(1)}`);
 }
 
 /** Removes test temp directories last touched more than this long ago. */
@@ -2832,6 +2878,43 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
   return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
 }
 
+/**
+ * The arguments with a workspace's former name as it is called now, where
+ * --workspace gives one (or lanes show), and a line that says so. It goes
+ * before the lane gate, so every command takes the name. In a namespaced
+ * lane the database is absent and nothing takes --workspace. An agent is
+ * told only of its own workspace: another's names are not its to learn.
+ */
+function formerArgs(argv: string[]): { argv: string[]; note: string | null } {
+  const at: { i: number; eq: boolean; name: string }[] = [];
+  for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
+    const t = argv[i]!;
+    if (t === '--workspace' && i + 1 < argv.length) at.push({ i: ++i, eq: false, name: argv[i]! });
+    else if (t.startsWith('--workspace=')) at.push({ i, eq: true, name: t.slice('--workspace='.length) });
+  }
+  if (argv[0] === 'lanes' && (argv[1] === 'show' || argv[1] === 'run') && argv[2] !== undefined && !argv[2].startsWith('-')) at.push({ i: 2, eq: false, name: argv[2] });
+  if (!at.length || process.env[LANE_ENV] !== undefined || !existsSync(dbPath())) return { argv, note: null };
+  const out = [...argv];
+  const notes = new Set<string>();
+  let db: DB | null = null;
+  try {
+    // Only read: a session's sandbox may not write Callboard's home. The command itself says what is wrong with a database this cannot read.
+    db = io.db ?? openDbReadOnly(dbPath());
+    const who = resolveCaller(db);
+    for (const { i, eq, name } of at) {
+      const now = workspaceNow(db, name);
+      if (!now || (who.kind === 'agent' && who.client !== now)) continue;
+      out[i] = eq ? `--workspace=${now}` : now;
+      notes.add(`workspace ${name} is now ${now}; use the new name.`);
+    }
+  } catch {
+    return { argv, note: null };
+  } finally {
+    if (db && db !== io.db) db.close();
+  }
+  return { argv: out, note: notes.size ? [...notes].join(' ') : null };
+}
+
 /** Other words for a command: pref list is pref show, and initiative alone, or with only --workspace, is initiative list. */
 function sameCommand(argv: string[]): string[] {
   const [cmd, sub, ...rest] = argv;
@@ -2856,7 +2939,9 @@ function dispatch(argv: string[], given: CliIo): void {
   self = null;
   const renamed = renamedArgs(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
-  argv = laneGate(sameCommand(renamed.argv));
+  const former = formerArgs(sameCommand(renamed.argv));
+  if (former.note) process.stderr.write(`callboard: ${former.note}\n`);
+  argv = laneGate(former.argv);
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     process.stdout.write(USAGE);
@@ -3127,17 +3212,40 @@ function dispatch(argv: string[], given: CliIo): void {
   const db = io.db ?? openOwn();
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
+  finishRenameFirst(db, argv);
 
   switch (cmd) {
     case 'workspace': {
       const [sub, name] = rest;
       if (sub === 'list') {
         for (const r of all<Record<string, string | null>>(db, 'SELECT * FROM clients ORDER BY name')) {
-          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}`);
+          const former = formerNames(db, r['name']!);
+          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}${former.length ? ` (formerly ${former.join(', ')})` : ''}`);
         }
         return;
       }
-      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]');
+      if (sub === 'rename') {
+        const a = args(rest.slice(1), {});
+        const [from, to, extra] = a.positionals;
+        if (!from || to === undefined || extra !== undefined) die('usage: workspace rename <old> <new>');
+        renameCommand(c, from, to, say);
+        return;
+      }
+      if (sub === 'forget') {
+        const a = args(rest.slice(1), {});
+        const [old, extra] = a.positionals;
+        if (!old || extra !== undefined) die('usage: workspace forget <old name>');
+        const now = workspaceNow(db, old);
+        if (!now) die(q.client(db, old) ? `${old} is a workspace, not a former name of one` : `${old} is not a former name of a workspace`);
+        run(db, 'DELETE FROM former_workspaces WHERE name = ?', old);
+        logEvent(db, 'workspace-forgotten', `${old} no longer names workspace ${now}`);
+        say(`the name ${old} is free: --workspace ${shellWord(old)} no longer goes to ${now}, and a workspace may take it`);
+        return;
+      }
+      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR] | workspace rename <old> <new> | workspace forget <old> | workspace list');
+      // A script that still has the old name would make a second workspace, empty, and fill it.
+      const nowCalled = workspaceNow(db, name);
+      if (nowCalled) die(`${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`);
       const a = args(rest.slice(2), { claude: { type: 'string' }, codex: { type: 'string' }, fake: { type: 'string' } });
       const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
       run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)

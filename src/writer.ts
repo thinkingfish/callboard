@@ -30,6 +30,7 @@ import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, heldLaunch, waitOf, waitText } from './gate.ts';
 import { laneOn, otherWorkspacesRepo, realPath } from './lanes.ts';
 import { clearDeadPane } from './close.ts';
+import { renameHolds } from './renamemoves.ts';
 import { within } from './core/lanes.ts';
 import { ago, plural } from './view.ts';
 import { addTracked, setReaders } from './docs.ts';
@@ -868,6 +869,7 @@ export function writers(c: Ctx): void {
     .filter((cl) => writerOn(c.db, cl) || !!one(c.db, `SELECT 1 FROM writer_inputs WHERE client = ? AND (status = 'working' OR (started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed')))`, cl)
       || !!liveLaunch(c.db, writerOf(c.db, cl)));
   for (const client of clients) {
+    if (renameHolds(c.db, client)) continue; // Its folder has still to move: a session now would make another.
     try {
       driveWriter(c, client);
     } catch (e) {

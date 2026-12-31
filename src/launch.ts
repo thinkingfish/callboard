@@ -19,7 +19,8 @@ import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.
 import { partCtx, taskCtx } from './engine.ts';
 import { briefingFile, callboardBin, callboardHome, expandHome } from './paths.ts';
 import { checksDirFor } from './check.ts';
-import { crashPoint } from './faults.ts';
+import { crashPoint, pausePoint } from './faults.ts';
+import { pendingRename, RENAME_ACTION, renameHolds, renameLeftText } from './renamemoves.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask } from './gate.ts';
@@ -602,6 +603,8 @@ export interface LaunchOpts {
 class Refused extends Error {}
 /** A launch its task's switches refuse (switchRefusal). */
 class SwitchRefused extends Error {}
+/** A launch whose workspace was renamed after it read it. */
+class WorkspaceRenamed extends Error {}
 
 /** Why a participant's harness cannot start with the task's switches, with what to do; null when it can. */
 function switchRefusal(p: ParticipantRow, switches: ReturnType<typeof parseSwitches>, servers: CodexServers | 'not asked yet'): string | null {
@@ -659,11 +662,20 @@ function closedRefusal(db: DB, taskId: string): string | null {
   return t?.closed_at ? `refused: task ${taskId} is closed (${t.outcome}); reopen it first: callboard reopen ${taskId}` : null;
 }
 
+/** Why a workspace whose folders a rename has still to move starts nothing, or null. */
+function renameLeft(db: DB, p: ParticipantRow): string | null {
+  const r = pendingRename(db);
+  return r && workspaceOfTask(db, q.task(db, p.task_id)!) === r.to ? `refused: ${renameLeftText(r)}. First ${RENAME_ACTION}` : null;
+}
+
 /** Whether the task's branch exists in its repository. */
 const branchThere = (task: TaskRow) => gitOk(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`]) !== null;
 
 export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow, o: LaunchOpts = {}): StartResult {
   if (p.status === 'external') return { participant: p.id, launch: null, outcome: EXTERNAL };
+  // Before anything changes, so a launch that waits goes on waiting.
+  const left = renameLeft(db, p);
+  if (left) return { participant: p.id, launch: null, outcome: left };
   const closed = closedRefusal(db, p.task_id);
   if (closed) {
     dropWait(db, p.id);
@@ -820,8 +832,14 @@ function launchIn(
   // Record intent before asking the adapter, so a restart can reconcile. A
   // command tmux could not send is refused here, and nothing is recorded.
   let made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null };
+  pausePoint('launch-prepared');
   try {
     made = tx(db, () => {
+      // callboard start takes no tick lock, so a rename may have committed since this launch read its workspace and its lane.
+      const as = one<{ client: string }>(db, 'SELECT i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', p.id);
+      if (as?.client !== client) throw new WorkspaceRenamed(`workspace ${client} was renamed${as ? ` to ${as.client}` : ''} while this started, so nothing was started`);
+      // Or it committed just before this read the workspace, and its folders are not all moved.
+      if (renameHolds(db, client)) throw new WorkspaceRenamed(`${renameLeftText(pendingRename(db)!)}, so nothing was started`);
       // The switches are read in the transaction that records the launch, so a change either lands before it
       // and reaches this launch, or finds the launch recorded and is refused (setSwitches).
       const switches = parseSwitches(q.task(db, p.task_id)!);
@@ -878,6 +896,11 @@ function launchIn(
       return { launchId: r.lastId, cmd, file, scratch };
     });
   } catch (e) {
+    if (e instanceof WorkspaceRenamed) {
+      // A standing seat has another ID now, and starts by itself.
+      const task = q.task(db, p.task_id);
+      return { participant: p.id, launch: null, outcome: `refused: ${e.message}${task ? `. Run it again: ${p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`}` : ''}` };
+    }
     if (e instanceof SwitchRefused) {
       logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
       return { participant: p.id, launch: null, outcome: `blocked: ${e.message}` };
@@ -957,6 +980,7 @@ export function startWaiting(c: Ctx): void {
     if (deferring(task)) continue;
     const client = workspaceOfTask(c.db, task);
     if (full.has(client) && !isStanding(c.db, task)) continue;
+    if (renameHolds(c.db, client)) continue; // It keeps its place; the other workspaces' go on.
     const r = launchParticipant(c.db, c.adapter, p, { via: 'watcher' });
     if (r.waitsOnPolicy) {
       full.add(client);

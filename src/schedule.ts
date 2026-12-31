@@ -22,6 +22,7 @@ import { existsSync } from 'node:fs';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { closeTask } from './close.ts';
+import { renameHolds } from './renamemoves.ts';
 import { setReaders } from './docs.ts';
 import { TmuxTimeout } from './adapters/tmux.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
@@ -213,7 +214,8 @@ export function schedulePass(c: Ctx): void {
       for (const r of all<RunRow>(c.db, "SELECT r.* FROM schedule_runs r JOIN tasks t ON t.id = r.task_id WHERE r.schedule_id = ? AND r.status = 'queued' AND t.closed_at IS NULL", s.id)) mergeStep(c, s, r);
       settle(c, s);
       const ini = q.initiative(c.db, s.initiative_id);
-      if (!s.removed_at && !s.paused_at && ini?.lifecycle === 'active') dueStep(c, s);
+      // While a rename has still to move the workspace's folders, its run could not start, and nothing would start it later: the due time waits.
+      if (!s.removed_at && !s.paused_at && ini?.lifecycle === 'active' && !renameHolds(c.db, ini.client)) dueStep(c, s);
     } catch (e) {
       if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       // GitHub has not answered yet: a later pass goes on.

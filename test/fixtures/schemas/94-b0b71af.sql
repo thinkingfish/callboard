@@ -402,6 +402,12 @@ CREATE TABLE events (
   detail         TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
+);
+
 CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
@@ -693,7 +699,7 @@ CREATE TABLE publishes (
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
   at          TEXT NOT NULL,
-  retry_at    TEXT                 -- failed: the developer asked Callboard to try again
+  retry_at    TEXT                 -- failed: when the developer asked Callboard to try again, or when it does by itself
 , before_json TEXT);
 
 CREATE TABLE question_files (

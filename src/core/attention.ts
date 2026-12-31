@@ -25,11 +25,11 @@ export type AttentionSection = (typeof ATTENTION_SECTIONS)[number]['key'];
 /** Work that ended and waits for you to read it, then acknowledge it or close the task. */
 const FINISHED = new Set(['converged', 'finished', 'no-go', 'merged', 'digest']);
 
-/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock, tmux. */
+/** Something that did not go as it should: a session, a launch, a prompt, a signal, the watcher, the tick lock, tmux, a rename not finished. */
 const WRONG = new Set([
   'watcher', 'lock', 'tmux', 'stopped', 'idle', 'signal-rejected', 'profile', 'session-ended', 'submission-warning', 'round-changed',
   'close-left', 'close-waits', 'memory', 'advisor-waiting', 'advisor-full', 'pr-watch', 'github', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'ci',
-  'schedule-error', 'schedule-skipped', 'schedule-merge', 'price',
+  'schedule-error', 'schedule-skipped', 'schedule-merge', 'price', 'rename',
 ]);
 
 /** Routine steps that keep work moving: a prompt to relay, a session to hand back, a task to start or resume, space or a place under the session limit to free, a policy to look at again. */

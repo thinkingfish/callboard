@@ -9,14 +9,21 @@
 // CALLBOARD_CRASH_AT=after-log-unlink exits right after the session-log
 //                                   sweep deletes a file, before the rest
 //                                   of its launch's files go.
+// CALLBOARD_CRASH_AT=rename-before-commit exits with a workspace's rename
+//                                   written and not committed.
+// CALLBOARD_CRASH_AT=rename-after-commit exits once it is committed, before
+//                                   any folder moves.
+// CALLBOARD_CRASH_AT=rename-between-moves exits after the first folder moved.
 // CALLBOARD_CRASH_ROLE=<role>       limits the crash to one role.
 // And pause points, for reproducing a race inside one command: a test in
 // the same process sets a hook (onPausePoint), which runs at each point. The
 // simulator lets the world act there.
 // close-checked                     a close found every session ready for
 //                                   /exit, and has not ended any yet.
+// launch-prepared                   a launch made its worktree, and has not
+//                                   recorded itself yet.
 
-export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink';
+export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves';
 
 export function crashPoint(point: CrashPoint, role?: string): void {
   if (process.env['CALLBOARD_CRASH_AT'] !== point) return;
@@ -26,7 +33,7 @@ export function crashPoint(point: CrashPoint, role?: string): void {
   process.exit(70);
 }
 
-export type PausePoint = 'close-checked';
+export type PausePoint = 'close-checked' | 'launch-prepared';
 
 let hook: ((point: PausePoint) => void) | null = null;
 

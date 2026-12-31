@@ -9,7 +9,6 @@ import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { copiesPass } from './copies.ts';
 import { readSpool, removeSpool } from './spool.ts';
-import { laneDirName } from './core/lanes.ts';
 import {
   type ParticipantRow, type TaskRow, type HandoffRow, type LaunchRow, type QuestionRow, type PrRow,
   all, one, q, run, submissionRefs, withVerdicts,
@@ -61,6 +60,7 @@ import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, note
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
 import { wordOf, conflictWith, dismissedUpTo, laneKey, originOf, REACHABLE, recordRejection, sessionLaneKey, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
+import { finishRename, RENAME_ACTION, renameLeftText, workspacesByLaneDir } from './renamemoves.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -95,7 +95,7 @@ export function receiptTimeout(db: DB): number {
 // ---------------------------------------------------------------- spool
 
 export function ingestSpool(c: Ctx): void {
-  const lanes = new Map(all<{ name: string }>(c.db, 'SELECT name FROM clients').map((r) => [laneDirName(r.name), r.name]));
+  const lanes = workspacesByLaneDir(c.db);
   // The sessions one of whose signals waits for GitHub: their later ones wait behind it.
   const behind = new Set<string>();
   for (const { name, data, lane } of readSpool()) {
@@ -2499,6 +2499,9 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
 
 /** One watcher pass: each thread is read at most once in it (threadPass), however many steps ask for it. */
 export function tick(c: Ctx): void {
+  // First a rename a crash cut short: until its folders have moved, the pass would look for them where they are not.
+  const left = finishRename(c.db);
+  if (left) c.out(`${renameLeftText(left)}; ${RENAME_ACTION}`);
   githubBudget(c.db, () => threadPass(() => pass(c)));
 }
 
