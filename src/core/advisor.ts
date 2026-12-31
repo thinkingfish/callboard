@@ -4,7 +4,7 @@
 // advisors' proposals. This is the text they and the author receive, the
 // briefing's fixed sections, and how the memory and the proposals read.
 // Pure: no I/O.
-import { ADDS, DESIGN, DIAGRAM, ENTRY, LABEL, OVERVIEW_WORDS, PURPOSE, SVG_LIMIT } from './overview.ts';
+import { isStackPoint, ADDS, DESIGN, DIAGRAM, ENTRY, LABEL, OVERVIEW_WORDS, PURPOSE, SVG_LIMIT } from './overview.ts';
 import { handoffNonce } from './prompts.ts';
 import { listItems, SETTLE_FORM } from './points.ts';
 import { words } from './prose.ts';
@@ -857,6 +857,7 @@ export function pointsPrompt(a: { id: number; taskId: string; question: number; 
     `${handoffNonce(a.id)}\n` +
     `The developer's advisor read your change on task ${a.taskId} and the PR's text you asked about (Q${a.question}), and holds this against them. The question waits for your answers, and the developer then sees each point with yours:\n\n` +
     a.points.map((p) => `${p.name}: ${p.text}\n`).join('\n') +
+    (a.points.some((p) => isStackPoint(p.text)) ? `\nA point marked [stack] is about the other PRs of your stack. Change this PR for it only where this PR is the one that is wrong; otherwise keep it, and say which task takes it up. It is never posted.\n` : '') +
     `\n1. Check each point in the code first: the advisor can be wrong.\n` +
     `2. Change the code only for a fault that someone would meet. Propose what is worth doing but not in this task: callboard idea propose --task ${a.taskId} "<title>" --note-file <file>. Correct the PR's text where it misleads.\n` +
     `3. Answer every point in a file, one line each, then run: callboard advisor settle --task ${a.taskId} --file <file>\n` +

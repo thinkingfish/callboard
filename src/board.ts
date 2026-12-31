@@ -40,7 +40,8 @@ import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
-import { offeredBriefing, offeredText, saysNothing } from './briefingpost.ts';
+import { offeredBriefing, offeredText, publicText, saysNothing } from './briefingpost.ts';
+import { stackNote } from './overview.ts';
 import { pointViews, textLeft } from './points.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
@@ -205,6 +206,8 @@ export interface TaskView {
   pr: { summary: string; url: string; ref: string | null } | null;
   /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
   briefing: BriefingView | null;
+  /** Its place in its stack, in one line, and the overview's version; null for a task in none. */
+  stack: { id: string; place: string; version: number | null; changed: boolean } | null;
   /** Which advisor has taken in the task, what it read, and the item to ask it about; null when none has (the dialogs then say nothing of it). */
   advisor: AdvisorHold | null;
   /** While the task is being parked or is parked: status's Parked line, and each session's handoff note. */
@@ -734,6 +737,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     peek: `git -C ${t.repo} review-feedback --as ${OBSERVER} --branch ${t.branch} --all --peek`,
     pr: prOf(c, t),
     briefing: briefingView(c, t.id, null),
+    stack: stackNote(c.db, t.id),
     advisor: advisorHold(c.db, t.id),
     parked: parkedView(c, t),
   };
@@ -792,7 +796,7 @@ function briefingView(c: Ctx, taskId: string, round: number | null): BriefingVie
     bySection: bySectionOf(qs.map((a) => a.section)),
     written: b.written_at ? ago(b.written_at) : '', read: !!b.read_at, advisor: advisor?.agent_name ?? null,
     nothing: b.status === 'written' && saysNothing(b), offered,
-    comment: offered && b.text && textLeft(c.db, b) !== b.text.trim() ? offeredText(c.db, b) : null, points: pointViews(c.db, taskId),
+    comment: offered && b.text && publicText(textLeft(c.db, b)) !== b.text.trim() ? offeredText(c.db, b) : null, points: pointViews(c.db, taskId),
     look: look?.status === 'findings' && look.findings ? { id: look.id, question: look.question_id, findings: look.findings, read: !!look.read_at, second: !!look.second } : null,
     askable: round !== null && (b.round < round || ['failed', 'off', 'skipped'].includes(b.status)),
     unread: unreadBeside(c.db, taskId, [`B${b.id}`, look ? `K${look.id}` : '']),

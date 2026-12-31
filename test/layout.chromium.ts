@@ -10,7 +10,12 @@
 // non-zero when a rule fails: three panes side by side and six as 3×2 on the
 // laptop, thirteen in a scrolling grid with no column under 60 characters,
 // and one pane on 4K no wider than 120, or filling the width with columns.
+//
+// It also opens a stack's overview whose drawing is a hostile SVG, fitted and
+// at full size: nothing in it may run or ask for anything, though the same
+// file opened by itself does both.
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -108,6 +113,38 @@ try {
   check(rows(s) === 1 && s.panes.every((p) => p.w <= 121), 'three panes, each capped at 120', s);
   s = await shot(13);
   check(s.area.scrollH <= s.area.h + 1 && s.panes.every((p) => p.w >= 60), 'thirteen panes fit without scrolling', s);
+
+  console.log("a stack's drawing that would run and fetch");
+  const asked: string[] = [];
+  let hostile = '';
+  const trap = createServer((req, res) => {
+    asked.push(req.url!);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'image/svg+xml');
+    res.end(req.url === '/alone.svg' ? hostile : '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  });
+  await new Promise<void>((r) => trap.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${(trap.address() as { port: number }).port}`;
+  hostile = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 200" onload="fetch('${at}/onload')">` +
+    `<style>@import url('${at}/import.css'); rect { fill: url('${at}/fill.svg#a'); }</style><script>window.RAN = 1; if (window.top) window.top.RAN = 1; fetch('${at}/script');</script>` +
+    `<rect width="400" height="200"/><image href="${at}/image.png" width="9" height="9"/><use xlink:href="${at}/use.svg#a"/>` +
+    `<foreignObject width="99" height="99"><img xmlns="http://www.w3.org/1999/xhtml" src="${at}/foreign.png"/></foreignObject></svg>`;
+  const answer = { ok: true, stack: { id: 'O1', task: 'demo.1', place: '', order: ['main'], version: 1, written: '', text: '## The finished design', svg: hostile, work: null, changed: null } };
+  const withStack = { ...board(1), tasks: [{ id: 'demo.1', initiative: 'demo', title: 'x', sessions: [], thread: [], stack: { id: 'O1', place: 'In the stack. Overview: s', version: 1, changed: false } }] };
+  await ev(`applyBoard(${JSON.stringify(withStack)}); getJson = async () => (${JSON.stringify(answer)}); runAction = async () => ({ ok: true }); openStack('demo.1'); 1`);
+  await sleep(1000);
+  await ev("[...document.querySelectorAll('.stack-view button')].find((b) => b.textContent === 'full size').click(); 1");
+  await sleep(500);
+  const drawn = await ev<boolean>("(() => { const i = document.querySelector('.stack-view img'); return !!i && i.complete && i.getBoundingClientRect().width > 100; })()");
+  const inert = !(await ev<boolean>('!!window.RAN')) && asked.length === 0;
+  await send('Page.navigate', { url: `${at}/alone.svg` });
+  await sleep(1000);
+  const bites = asked.includes('/script') && asked.includes('/onload') && asked.includes('/image.png');
+  for (const [ok, what] of [[drawn, 'it is drawn'], [inert, 'nothing in it ran, and it asked for nothing'], [bites, `opened by itself it does both (${asked.length} requests)`]] as const) {
+    if (!ok) failures++;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  }
+  trap.close();
   sock.close();
 } finally {
   chrome.kill();

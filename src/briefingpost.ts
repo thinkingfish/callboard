@@ -24,6 +24,7 @@ import { gh } from './privacy.ts';
 import { privateInBody, prRemote, remoteHead } from './publish.ts';
 import { unapproved } from './prwatch.ts';
 import { postedText, postMarker } from './core/advisor.ts';
+import { withoutStackPoints } from './core/overview.ts';
 import { all, one, q, run, type PrRow, type QuestionRow, type TaskRow } from './store.ts';
 import type { BriefingRow } from './advisor.ts';
 import { textLeft } from './points.ts';
@@ -36,17 +37,24 @@ export const POST_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 /** Whether a written briefing has nothing to add, so there is nothing to post or to put before the developer. One from before briefings were short always says something. */
 export const saysNothing = (b: Pick<BriefingRow, 'disagrees' | 'bigger'>): boolean => b.disagrees === 0 && b.bigger === 0;
 
+/** What of a briefing's text may go on the PR: all but its points about the stack, which name work that is not public yet; null for none. */
+export const publicText = (text: string | null): string | null => (text && withoutStackPoints(text).trim()) || null;
+
 /** Why a written briefing stays off its PR, or null when it may be posted, or may still be: no approval has named one or left it out yet. */
 export function keptHere(db: DB, b: BriefingRow): string | null {
   if (b.audience !== 'pr') return 'it was written for you alone, before Callboard posted briefings on PRs';
   if (saysNothing(b)) return 'it has nothing to add';
+  if (!publicText(b.text)) return 'it is about the stack alone, which is never posted';
   // When the developer approved each body: for an edited one whose approval the advisor's clean check sent, when they
   // asked for that check, not when it went (answered_at). What came while the check ran was never shown to them.
   const approvals = all<{ at: string; briefing_id: number | null }>(db,
     `SELECT COALESCE((SELECT MAX(k.requested_at) FROM advisor_checks k WHERE k.question_id = x.id AND k.decision = 'sent'), x.answered_at) AS at, x.briefing_id
      FROM questions x WHERE x.task_id = ? AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL ORDER BY at, x.id`, b.task_id);
   const last = approvals.at(-1);
-  if (!last) return textLeft(db, b) === null ? 'the author fixed every point in it, so nothing is left to post' : null;
+  if (!last) {
+    const left = textLeft(db, b);
+    return left === null ? 'the author fixed every point in it, so nothing is left to post' : publicText(left) ? null : 'what the author did not fix in it is about the stack, which is never posted';
+  }
   const named = approvals.map((x) => x.briefing_id).filter((x) => x !== null).at(-1);
   if (named !== undefined) return named === b.id ? null : `you approved the PR's text with another briefing, B${named}`;
   if (last.at >= getSetting(db, 'approvals_name_briefings_since', '')) return "you approved the PR's text without it";
@@ -78,7 +86,7 @@ export function offeredBriefing(db: DB, taskId: string): BriefingRow | null {
     return b && b.text && !b.deleted_at && !b.posted_url ? b : null;
   }
   const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', taskId);
-  return b && b.status === 'written' && b.text && !b.deleted_at && !b.posted_url && b.audience === 'pr' && !saysNothing(b) ? b : null;
+  return b && b.status === 'written' && b.text && !b.deleted_at && !b.posted_url && b.audience === 'pr' && !saysNothing(b) && publicText(b.text) ? b : null;
 }
 
 /** The briefing an approval names (--briefing B<n>), checked: its ID. Throws, saying why, when it cannot go on this task's PR. */
@@ -89,7 +97,11 @@ export function namedBriefing(db: DB, taskId: string, ref: string): number {
   if (b.status !== 'written' || !b.text) throw new Error(`--briefing ${ref}: that briefing is not written, so there is nothing to post; leave the flag out`);
   if (b.audience !== 'pr' || saysNothing(b)) throw new Error(`--briefing ${ref}: ${b.audience !== 'pr' ? 'it was written for you alone' : 'it has nothing to add'}, so it is not posted; leave the flag out`);
   const qn = pending(db, taskId);
-  if (qn && qn.advice !== null && qn.offer_briefing !== b.id) throw new Error(`--briefing ${ref}: ${b.id === latestOf(db, taskId) ? 'the author fixed every point in it, so there is nothing left to post' : 'a later briefing took its place'}; leave the flag out`);
+  const offers = !qn || qn.advice === null || qn.offer_briefing === b.id;
+  if (!offers && b.id !== latestOf(db, taskId)) throw new Error(`--briefing ${ref}: a later briefing took its place; leave the flag out`);
+  const left = offers ? b.text : textLeft(db, b);
+  if (left && !publicText(left)) throw new Error(`--briefing ${ref}: what is left of it is about the stack, which is never posted; leave the flag out`);
+  if (!offers) throw new Error(`--briefing ${ref}: the author fixed every point in it, so there is nothing left to post; leave the flag out`);
   return b.id;
 }
 
@@ -104,9 +116,9 @@ function commentHeader(db: DB, b: BriefingRow): string {
   ].join('\n');
 }
 
-/** The comment's text: its header, then the briefing as posted (postedText). */
+/** The comment's text: its header, then the briefing as posted (postedText), without its points about the stack. */
 export function commentText(db: DB, b: BriefingRow): string {
-  return [commentHeader(db, b), '', postedText(b.text ?? ''), ''].join('\n');
+  return [commentHeader(db, b), '', postedText(withoutStackPoints(b.text ?? '')), ''].join('\n');
 }
 
 /** Where the briefing stands on the PR, in a few words for briefing show, status, and attention; null when no PR is in the picture. */

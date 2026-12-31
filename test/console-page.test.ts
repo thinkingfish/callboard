@@ -6706,3 +6706,117 @@ test('while two forms of one page hold drafts of the same thing, the first one s
   p.run("closeDialog(); runCommand(':advisor I3'); render();");
   assert.equal(areas(p)[0]!.value, 'second');
 });
+
+// ---------------------------------------------------------------- a stack's overview
+
+const DRAWN = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>steal()</script><rect width="10" height="10"/></svg>';
+const stackAnswer = (o: Record<string, unknown> = {}) => ({
+  ok: true, stack: {
+    id: 'O1', task: 'demo.1', place: 'In the stack, 1 of 2: adds "queue"; later "branch" (not started).', order: ['main', '└─ demo.1  queue   PR #7 open   ← this PR', '   └─ demo.2  branch  not started'],
+    version: 2, written: '3m ago by fake-advisor', text: '## What it is for\n\nWork starts early.\n\n## The finished design\n\n```\nqueue (demo.1) -> branch (demo.2)\n```\n', svg: null, work: null, changed: null, ...o,
+  },
+});
+const stacked = (o: { answer?: unknown; changed?: boolean; version?: number | null } = {}): Page => {
+  const p = loadPage({ fetch: (url) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/stack') ? o.answer ?? stackAnswer() : { ok: false }) }) });
+  const tasks = [{ ...taskView('demo.1'), stack: { id: 'O1', place: `In the stack, 1 of 2: adds "queue"; later "branch" (not started). Overview${o.changed ? ', changed since you read it' : ''}: s`, version: o.version === undefined ? 2 : o.version, changed: !!o.changed } }, taskView('demo.3')];
+  p.run(`B = ${JSON.stringify({ ...QBOARD, tasks })}; runCommand(':attention'); S.focus = 1; render();`);
+  return p;
+};
+const stackEl = (p: Page) => dialog(p).all().find((e) => e.className === 'stack-view')!;
+
+test('the PR text\'s question says its place in the stack, and s opens the overview there and goes back, with the edits kept', async () => {
+  const p = stacked();
+  p.run("key('a');");
+  assert.match(dialog(p).text, /In the stack, 1 of 2: adds "queue"/);
+  const [body] = areas(p);
+  type(body!, 'my edits');
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.deepEqual(views(p).pressed, ['stack']);
+  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/stack')), ['/api/stack?task=demo.1']);
+  assert.match(stackEl(p).text, /← this PR/);
+  assert.match(stackEl(p).text, /Work starts early\./);
+  assert.match(stackEl(p).text, /queue \(demo\.1\) -> branch \(demo\.2\)/);
+  assert.deepEqual(p.sent.at(-1), { cmd: 'stack', args: ['read', 'demo.1', '2'] }, 'opening it is your read of that version');
+  keydown(p, 's', dialog(p).children[0]!);
+  assert.equal(body!.value, 'my edits');
+  assert.equal(stackEl(p).hidden, true);
+});
+
+test('a drawing is an image, never part of the page, at its full size too', async () => {
+  const p = stacked({ answer: stackAnswer({ svg: DRAWN }) });
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  const all = () => stackEl(p).all();
+  const check = () => {
+    const imgs = all().filter((e) => e.tagName === 'IMG');
+    assert.equal(imgs.length, 1);
+    assert.match(imgs[0]!.attrs['src']!, /^data:image\/svg\+xml;charset=utf-8,%3Csvg/);
+    assert.ok(!all().some((e) => ['SVG', 'IFRAME', 'OBJECT', 'EMBED', 'SCRIPT'].includes(e.tagName)));
+  };
+  check();
+  all().find((e) => e.tagName === 'BUTTON' && e.text === 'full size')!.fire('click');
+  check();
+});
+
+test('a changed overview opens with what changed since you read it', async () => {
+  const changed = { since: 1, whys: ['demo.2 dropped its own queue.'], changes: [{ section: 'What it is for', lines: [{ sign: '-', text: 'Work waits.' }, { sign: '+', text: 'Work starts early.' }] }], svg: null, drawn: false };
+  const p = stacked({ changed: true, answer: stackAnswer({ changed }) });
+  p.run("key('a');");
+  assert.match(dialog(p).text, /Overview, changed since you read it/);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  const text = stackEl(p).text;
+  assert.ok(text.indexOf('demo.2 dropped its own queue.') < text.indexOf('← this PR'), 'the change comes first');
+  assert.match(text, /− Work waits\.\+ Work starts early\./);
+});
+
+test('before the first version, the view says when one comes, and records no read; one that cannot be read is asked for again', async () => {
+  const p = stacked({ version: null, answer: stackAnswer({ version: null, text: null, work: 'It is due; an advisor session takes it next' }) });
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /not written yet\. It is due/);
+  assert.match(stackEl(p).text, /← this PR/, 'the order shows all the same');
+  assert.equal(p.sent.length, 0);
+  const bad = stacked({ answer: { ok: false, error: 'no such stack' } });
+  bad.run("key('a');");
+  keydown(bad, 's', dialog(bad).children[0]!);
+  await settle();
+  assert.match(stackEl(bad).text, /no such stack/);
+  keydown(bad, 's', dialog(bad).children[0]!);
+  keydown(bad, 's', dialog(bad).children[0]!);
+  await settle();
+  assert.equal(bad.fetched.filter((u) => u.startsWith('/api/stack')).length, 2);
+});
+
+test(':stack opens the overview on its own with the advisor beside it, asks for an update, and says so for a task in none', async () => {
+  const p = stacked();
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  assert.match(stackEl(p).text, /Work starts early\./);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O1');
+  button(p, 'Ask for an update')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'stack', args: ['ask', 'demo.1'] });
+  button(p, 'Close')!.fire('click');
+  p.run("runCommand(':stack demo.3');");
+  assert.equal(dialog(p).hidden, true);
+});
+
+test('a task in no stack has no line, no button, and no key for one in its question', () => {
+  const p = withQuestions();
+  p.run("key('a');");
+  assert.doesNotMatch(dialog(p).text, /In the stack/);
+  assert.equal(button(p, 'stack'), undefined);
+  keydown(p, 's', dialog(p).children[0]!);
+  assert.equal(p.fetched.some((u) => u.startsWith('/api/stack')), false);
+});
+
+test('the comment is said to leave out points about the stack, where it leaves any out', () => {
+  const p = withQuestions();
+  const b = { id: 4, round: 1, commit: 'c0ffee1234', status: 'written', line: '', text: '## Where I disagree\n\n- [stack] x\n- y\n', questions: 0, bySection: [], written: '', read: true, advisor: null, nothing: false, offered: true, comment: '## Where I disagree\n\n- y\n', points: [], look: null, askable: false, unread: [], forDocs: null };
+  p.run(`B.tasks = ${JSON.stringify([{ ...taskView('demo.1'), briefing: b }])}; key('a');`);
+  assert.match(dialog(p).text, /The points the author fixed, and those about the stack, are left out/);
+});

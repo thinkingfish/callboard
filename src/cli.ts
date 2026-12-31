@@ -90,7 +90,7 @@ import {
   ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, askBriefing, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, readBriefing, itemText, memoryText,
   docsNoteProblem, evidenceText, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
-import { answerProblem, askStack, readStack, showStack, skipStack } from './overview.ts';
+import { answerProblem, askStack, readStack, showStack, skipStack, stackProblem } from './overview.ts';
 import { svgProblems } from './core/overview.ts';
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
@@ -2639,6 +2639,20 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
   }
 }
 
+/** What a check of the database says, or null where a lane hides it: ingest makes the check again. */
+function unlessUnread<T>(check: (db: DB) => T): T | null {
+  try {
+    const db = openDbReadOnly(dbPath());
+    try {
+      return check(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 /** stack submit and stack same: the overview of a stack, from the advisor session that has it. Checked here where the database can be read, so it hears at once, and again in the pass. */
 function stackSignal(argv: string[]): void {
   const [, sub, ...rest] = argv as [string, string, ...string[]];
@@ -2658,15 +2672,7 @@ function stackSignal(argv: string[]): void {
     }
   };
   const handed = same ? null : { text: read(v.file!), svg: v.svg === undefined ? null : read(v.svg), why: v.why! };
-  let problem: string | null = handed?.svg ? svgProblems(handed.svg).join(' ') || null : null;
-  try {
-    const rdb = openDbReadOnly(dbPath());
-    try {
-      problem = answerProblem(rdb, participant, v.from, handed) ?? problem;
-    } finally {
-      rdb.close();
-    }
-  } catch { /* ingest checks it */ }
+  const problem = unlessUnread((db) => answerProblem(db, participant, v.from!, handed)) ?? (handed?.svg ? svgProblems(handed.svg).join(' ') || null : null);
   if (problem) die(`stack ${sub}: nothing is recorded. ${problem}`);
   writeSpool('stack-overview', { participant, launch: process.env['CALLBOARD_LAUNCH'] || null, at: now(), from: v.from, ...(handed ?? { same: true }) });
   process.stdout.write(`${same ? 'your word that the overview still holds' : 'the overview'} queued; Callboard stores it on its next pass. End your turn.\n`);
@@ -2744,6 +2750,8 @@ function advisorSignal(argv: string[]): void {
     } else {
       const body = text();
       const problems = briefingProblems(body);
+      const stack = problems.length ? null : unlessUnread((db) => stackProblem(db, v.task!, body));
+      if (stack) problems.push(stack);
       if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
       if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
       writeSpool('briefing', { ...base, task: v.task, text: body });

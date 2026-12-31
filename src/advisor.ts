@@ -64,14 +64,14 @@ import {
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
-import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
+import { keptHere, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
 import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
 import { briefOf, flagOf, sampleTally, type SampleResult } from './core/digest.ts';
 import { readInDigest } from './digest.ts';
 import {
-  type OverviewRow, caseTask, dueOverviews, givenOverviews, giveOverview, ingestOverview, noteOverview, overviewItem, overviewLost, overviewOf, stackedWorkspaces, stackLine, syncOverviews, takeBack, takeReading, writeStack,
+  type OverviewRow, caseTask, dueOverviews, givenOverviews, giveOverview, ingestOverview, noteOverview, overviewItem, overviewLost, overviewOf, stackedWorkspaces, stackLine, stackProblem, syncOverviews, takeBack, takeReading, writeStack,
 } from './overview.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
@@ -1898,6 +1898,8 @@ export function ingestBriefing(c: Ctx, d: Record<string, unknown>): void {
   if (!text || Buffer.byteLength(text) > BRIEFING_LIMIT) throw new Error(`briefing submit: the briefing is empty or larger than ${BRIEFING_LIMIT / 1024} KiB`);
   const problems = nothing ? [] : briefingProblems(text);
   if (problems.length) throw new Error(`briefing submit: ${problems.join(' ')}`);
+  const stack = nothing ? null : stackProblem(c.db, taskId, text);
+  if (stack) throw new Error(`briefing submit: ${stack}`);
   const facts = nothing ? { disagrees: false, bigger: false, words: 0 } : briefingFacts(text);
   const launch = q.latestLaunch(c.db, p!.id);
   setBriefing(c.db, b, 'written', null, {
@@ -2527,6 +2529,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   const bySection = bySectionOf(qs.map((x) => x.section));
   return [
     `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
+    ...[stackLine(db, taskId, `callboard stack show ${taskId}`)].filter((x) => x !== null),
     ...(qs.length ? [`It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`] : []),
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
     ...(task.closed_at ? [] : [`To ask about it: callboard advisor consult briefing:${taskId} "<question>"`]),
@@ -2565,10 +2568,10 @@ function pointLines(db: DB, taskId: string): string[] {
   const views = pointViews(db, taskId);
   if (!views.length) return [];
   const b = offeredBriefing(db, taskId);
-  const text = b && b.text && textLeft(db, b) !== b.text.trim() ? offeredText(db, b) : null;
+  const text = b && b.text && publicText(textLeft(db, b)) !== b.text.trim() ? offeredText(db, b) : null;
   return ['', 'What became of each point the author was asked to answer first:', '',
     ...views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`),
-    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed:`, '', text] : [])];
+    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed or about the stack:`, '', text] : [])];
 }
 
 /** callboard briefing skip: the developer calls off a briefing they do not want, its look at the PR's text with it, and a question that waits for either, or for the author's answers, comes to them now. */

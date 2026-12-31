@@ -22,7 +22,7 @@ import type { Ctx } from './engine.ts';
 import { advisorOn, advisorWorkspace, cancelOwn, heldUnstarted, isMemoryMaker, latestBriefing } from './advisor.ts';
 import {
   type Change, type IndexMember, type StackMember, WHY_LIMIT,
-  below, membership, orderTree, overviewChanges, overviewPage, overviewProblems, parseOverview, placeLine, stackIndex,
+  below, membership, namesHeld, orderTree, overviewChanges, overviewPage, overviewProblems, parseOverview, placeLine, stackIndex, stackPoints,
 } from './core/overview.ts';
 
 export interface OverviewRow {
@@ -560,6 +560,12 @@ export function stackLine(db: DB, taskId: string, open: string): string | null {
   return o ? placeLine({ members: stackMembers(db, o), me: taskId, open: toCome(db, o) ? open : null, written: !!latest(db, o.id), changed: unreadChange(db, o) }) : null;
 }
 
+/** The same for the console, whose key s opens the overview beside the question; with the version and whether it changed since the developer read it. */
+export function stackNote(db: DB, taskId: string): { id: string; place: string; version: number | null; changed: boolean } | null {
+  const o = overviewOf(db, taskId);
+  return o ? { id: `O${o.id}`, place: stackLine(db, taskId, 's')!, version: latest(db, o.id)?.n ?? null, changed: unreadChange(db, o) } : null;
+}
+
 /** How an update of the overview stands; null when none is under way. */
 function workLine(db: DB, o: OverviewRow): string | null {
   if (o.work === 'given') return `${q.participant(db, o.advisor!)?.agent_name ?? 'An advisor session'} is ${latest(db, o.id) ? 'going over it' : 'writing it'} since ${ago(o.given_at)}`;
@@ -698,8 +704,15 @@ export function overviewItem(db: DB, ref: string): { o: OverviewRow; task: TaskR
   return { o, task, title: `Overview ${ref} of the stack of ${rowsOf(db, o.id).map((m) => m.task_id).join(', ')}${v ? `, version ${v.n}` : ''}`, text: `${order}\n\n${v?.text ?? 'No overview is written yet.'}${v?.svg ? `\n\nIts diagram, as SVG:\n\n${v.svg}` : ''}` };
 }
 
+/** What is wrong with a briefing for the stack its task is in, or for being in none; null for nothing. */
+export function stackProblem(db: DB, taskId: string, text: string): string | null {
+  if (!overviewOf(db, taskId)) return stackPoints(text).length ? `${taskId} is in no stack: leave out [stack], and say what the point is about.` : null;
+  const names = namesHeld(text, membersHeld(db, taskId));
+  return names.length ? `the briefing names ${names.join(', ')}, which has no PR yet, where the PR's readers would see it. Leave the name and the plan out there, or say it in a point that starts with [stack], which is never posted.` : null;
+}
+
 /** The members of a task's stack that have no PR of their own, besides the task: their names stay off GitHub. */
-export function membersHeld(db: DB, taskId: string): { id: string; branch: string; title: string }[] {
+function membersHeld(db: DB, taskId: string): { id: string; branch: string; title: string }[] {
   const o = overviewOf(db, taskId);
   return o ? rowsOf(db, o.id).filter((m) => m.task_id !== taskId && !q.pr(db, m.task_id)).flatMap((m) => q.task(db, m.task_id) ?? []).map((t) => ({ id: t.id, branch: t.branch, title: t.title })) : [];
 }

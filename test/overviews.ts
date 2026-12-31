@@ -117,6 +117,8 @@ export function brief(w: OverviewWorld, task: string, text: string | null): numb
   const { e } = w;
   const b = rows<{ id: number; advisor: string | null; status: string }>(e, 'SELECT id, advisor, status FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', task)[0];
   assert.ok(b?.advisor, `a session has the briefing on ${task}`);
+  // As its session's start marks it.
+  w.sql("UPDATE briefings SET audience = 'pr' WHERE id = ?", b.id);
   const file = join(e.dir, 'briefing.md');
   if (text !== null) writeFileSync(file, text);
   const r = e.cbRaw({ CALLBOARD_PARTICIPANT: b.advisor }, 'briefing', 'submit', '--task', task, ...(text === null ? ['--nothing'] : ['--file', file]));

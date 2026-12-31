@@ -26,6 +26,7 @@
 // come from a foreign Origin. Any page the developer visits can send requests
 // to localhost; the token and the Origin check are what stop it.
 import { digestView } from './digest.ts';
+import { type StackView, stackView } from './overview.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type ChildProcess, execFile } from 'node:child_process';
@@ -516,6 +517,14 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
       throw new HttpError(400, 'usage: briefing read <task> [B<n>] [K<n>], briefing ask <task>, or briefing skip <task>');
     }
     return { argv: ['briefing', sub!, task, ...which], target: { kind: 'task', id: task } };
+  },
+  // The overview of a task's stack: showing a version is your read of it.
+  stack: (a) => {
+    const [sub, task, n, ...rest] = a;
+    if (!task || !ID.test(task) || rest.length || !(sub === 'read' ? /^\d{1,9}$/.test(n ?? '') : (sub === 'ask' || sub === 'skip') && n === undefined)) {
+      throw new HttpError(400, 'usage: stack read <task> <version>, stack ask <task>, or stack skip <task>');
+    }
+    return { argv: ['stack', sub!, task, ...(n === undefined ? [] : [n])], target: { kind: 'task', id: task } };
   },
   // The digest dialog: opening it is your read; Record gives your docs answers in one step; :digest skip leaves it unread.
   digest: (a) => {
@@ -1272,6 +1281,20 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
       checkScope({ kind: 'task', id });
       const t = q.task(db, id)!;
       sendJson(res, 200, { ok: true, task: id, title: t.title || t.branch, brief: t.brief });
+      return;
+    }
+    if (route === 'GET /api/stack') {
+      // The overview of the stack a task is in, with what changed since the developer read it. The page shows its drawing as an image, never as part of itself. Fetching it records no read.
+      const id = u.searchParams.get('task') ?? '';
+      if (!ID.test(id)) throw new HttpError(400, 'name a task: task=<id>');
+      checkScope({ kind: 'task', id });
+      let stack: StackView;
+      try {
+        stack = stackView(db, id);
+      } catch (e) {
+        throw new HttpError(404, (e as Error).message);
+      }
+      sendJson(res, 200, { ok: true, stack });
       return;
     }
     if (route === 'GET /api/repos') {
