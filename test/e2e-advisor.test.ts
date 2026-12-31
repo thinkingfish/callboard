@@ -285,7 +285,7 @@ test("turning the advisor off, or a workspace that cannot run one, skips the bri
   }
   // acme's memory-maker writes the proposal, the developer's own words; beta's memory gets nothing.
   await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
-  assert.match(String(rows<{ reason: string }>(e, "SELECT reason FROM rejected_signals WHERE spool_name NOT LIKE 'lane:%'")[0]?.reason), /advisor propose: other\.1 is not a task of workspace acme/);
+  assert.match(String(rows<{ reason: string }>(e, "SELECT reason FROM rejected_signals WHERE spool_name NOT LIKE 'lane%'")[0]?.reason), /advisor propose: other\.1 is not a task of workspace acme/);
   assert.match(e.cb('advisor', 'memory', '--workspace', 'acme'), /The project:\n- N1 \[lanes\] Each workspace is a lane of its own\. \(the developer's own words\)\n?$/);
   assert.match(e.cb('advisor', 'memory', '--workspace', 'beta'), /No notes yet/);
   assert.match(e.cb('advisor', 'status', '--workspace', 'beta'), /Advisor for workspace beta: codex-advisor on codex, up to 3 sessions at once, 2 kept on standby\n  cannot start: workspace beta has no codex profile binding/);

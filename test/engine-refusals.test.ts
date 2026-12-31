@@ -489,3 +489,34 @@ test("the writer's refused signal is told to its session, which the next input d
   tick(w.c);
   assert.notEqual(live(w), 'confirmed');
 });
+
+test("the memory-maker's next batch says once what it was refused, and nothing of its tries at another workspace, which stay the developer's; a refused proposal of its own adds no notice (I466, I387)", (t) => {
+  const w = world(t);
+  const id = 'advisor-acme-memory.advisor';
+  standing(w, 'advisor');
+  run(w.db, "UPDATE briefings SET status = 'off'");
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme-memory', 'advisor-acme', '/r', 'y', ?)", AT);
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, adapter_ref, adapter_tag, harness_session, verified)
+             VALUES (?, 'advisor-acme-memory', 'advisor', 'claude', '/r', 'claude-memory-maker', '/p/claude', 'running', 'ref', 'tag', 'sess-10', 1)`, id);
+  run(w.db, "UPDATE participants SET status = 'offline', adapter_ref = NULL WHERE id = 'advisor-acme.advisor'");
+  run(w.db, 'UPDATE launches SET participant_id = ? WHERE id = 10', id);
+  run(w.db, 'UPDATE hook_events SET participant_id = ? WHERE launch_id = 10', id);
+  run(w.db, "INSERT INTO clients (name) VALUES ('other')");
+  run(w.db, "INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, proposed_by, status, taken_by, proposed_at) VALUES ('acme', 'add', 'project', 'x', 'y', 'z', 'advisor', 'advisor-acme.advisor', 'waiting', 10, ?)", AT);
+  run(w.db, `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, sent_at, launch_id)
+             VALUES ('advisor-acme-memory', 'memory:L10', 'memory-proposals', ?, 'y', 0, '', 'received', ?, ?, 10)`, id, AT, AT);
+  const refused = (command: string, lane: string, names: object[] = []) =>
+    writeSpool('refused', { participant: id, task: 'advisor-acme-memory', launch: '10', lane, command, reason: 'no', names });
+  refused('status', 'read', [{ kind: 'workspace', name: 'other' }]);
+  refused('tick', 'developer');
+  refused('cap', 'developer');
+  signal('advisor-propose', id, { note_kind: 'project', topic: 'x', text: 'y', because: 'z' });
+  hook(w, id, 'Stop');
+  tick(w.c);
+  const batch = w.sent.join('\n');
+  assert.equal(batch.match(/was refused/g)?.length, 1, batch);
+  assert.match(batch, /was refused 2 commands that a session cannot run: callboard tick, callboard cap\./);
+  assert.match(batch, /you are the memory-maker/);
+  assert.equal(one(w.db, "SELECT 1 FROM handoffs WHERE kind = 'signal-rejected'"), undefined);
+  assert.deepEqual(items(w).map((i) => /refused 3 commands .*: callboard status, callboard tick, callboard cap\./.test(i.text)), [true]);
+});

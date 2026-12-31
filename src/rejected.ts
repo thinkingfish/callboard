@@ -109,7 +109,7 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
       now(), spool, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null, told).lastId;
     const words = SIGNAL_WORDS[String(d['kind'] ?? '')];
     const p = o.participant;
-    if (!words || !p || !TOLD_ROLES.has(p.role) || !REACHABLE.includes(p.status)) return;
+    if (!words || !p || !TOLD_ROLES.has(p.role) || p.id === `advisor-${o.client}-memory.advisor` || !REACHABLE.includes(p.status)) return;
     const task = q.task(db, p.task_id)!;
     const ini = q.initiative(db, task.initiative_id);
     const standing = STANDING_ROLES.has(p.role);
@@ -129,6 +129,12 @@ export interface Rejection { id: number; at: string; ini_name: string | null; ta
 /** The keys a session's refused commands are kept under: the developer's item, and the one the session's own views show, which leaves out its tries at another workspace's work. */
 export const laneKey = (participant: string): string => `lane:${participant}`;
 export const sessionLaneKey = (participant: string): string => `lane-own:${participant}`;
+
+/** Dismisses a refusal its session was told of itself; of its refused commands, the developer's item too, unless that counts more than the session was told. */
+export function dismissTold(db: DB, id: number): void {
+  run(db, `UPDATE rejected_signals SET dismissed = 1 WHERE id = ?1 OR EXISTS (SELECT 1 FROM rejected_signals o
+    WHERE o.id = ?1 AND o.spool_name = 'lane-own:' || o.participant_id AND rejected_signals.spool_name = 'lane:' || o.participant_id AND rejected_signals.reason = o.reason)`, id);
+}
 
 /** Dismisses a refused signal; of a session's refused commands, both the developer's item and the session's. */
 export function dismissRejection(db: DB, id: number): void {
