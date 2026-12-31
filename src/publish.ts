@@ -497,8 +497,8 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     finish(() => recordFailure(c, task, { step: x.step, commit_sha: commit, question_id: x.question, error, command, before }, lost, event, said));
   /** One that did not get through to GitHub, which is tried again by itself. */
   const unsent = (error: string, lost: string) => fail(withoutCredentials(error), x.byHand, null, undefined, undefined, lost);
-  /** draft: what it opened is a draft with the placeholder text, whichever attempt opened it. */
-  const opened = (url: string, how = 'opened', draft = x.step === 'draft') => finish(() => {
+  /** draft: what it opened is a draft with the placeholder text, whichever attempt opened it. carries: the approval whose text it has, and whether it is a draft. */
+  const opened = (url: string, how = 'opened', draft = x.step === 'draft', carries = { question: x.question, asDraft: x.asDraft }) => finish(() => {
     const pr = parsePrUrl(url)!;
     if (draft) recordDraft(c, task, { ...pr, url }, true);
     const had = q.pr(c.db, task.id);
@@ -513,16 +513,16 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     run(c.db, 'DELETE FROM prs WHERE task_id = ?', task.id);
     // Its head is the branch Callboard pushed, in the repository it opened it in.
     run(c.db, "INSERT INTO prs (task_id, url, repo, number, recorded_at, recorded_by, body_question, head_repo, head_ref, draft) VALUES (?, ?, ?, ?, ?, 'callboard', ?, ?, ?, ?)",
-      task.id, url, pr.repo, pr.number, now(), draft ? null : x.question, x.slug, task.branch, draft || x.asDraft ? 1 : 0);
-    record(c, task, { step: draft ? 'draft' : 'open', commit_sha: draft ? x.commit : null, question_id: draft ? null : x.question, status: 'done', error: null, command: null });
+      task.id, url, pr.repo, pr.number, now(), draft ? null : carries.question, x.slug, task.branch, draft || carries.asDraft ? 1 : 0);
+    record(c, task, { step: draft ? 'draft' : 'open', commit_sha: draft ? x.commit : null, question_id: draft ? null : carries.question, status: 'done', error: null, command: null });
     if (draft) {
       logEvent(c.db, 'pr', `Callboard ${how} draft PR #${pr.number} for ${task.branch}, whose text waits for your approval: ${url}; Callboard watches it`, { task: task.id });
       c.out(`${task.id}: opened draft PR #${pr.number} (${url})`);
       return;
     }
     // Opened ready, so a request to mark it ready is done.
-    if (!x.asDraft && readyWanted(c.db, task.id)?.question === x.question) record(c, task, { step: 'ready', commit_sha: x.commit, question_id: x.question, status: 'done', error: null, command: null });
-    logEvent(c.db, 'pr', `Callboard ${how} PR #${pr.number}${x.asDraft ? ', a draft,' : ''} with the body you approved in Q${x.question}: ${url}; Callboard watches it`, { task: task.id });
+    if (!carries.asDraft && readyWanted(c.db, task.id)?.question === carries.question) record(c, task, { step: 'ready', commit_sha: x.commit, question_id: carries.question, status: 'done', error: null, command: null });
+    logEvent(c.db, 'pr', `Callboard ${how} PR #${pr.number}${carries.asDraft ? ', a draft,' : ''} with the body you approved in Q${carries.question}: ${url}; Callboard watches it`, { task: task.id });
     c.out(`${task.id}: opened PR #${pr.number} (${url})`);
   });
   const url = end.code === 0 ? end.out.split('\n').map((l) => l.trim()).reverse().find((l) => parsePrUrl(l)) : undefined;
@@ -563,9 +563,9 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     return lost ? unsent(error, lost) : fail(error);
   }
   if (!since.length) return cut ? unsent(said, cut) : fail(said);
-  // An attempt before the approval may have opened a draft: that one is the task's PR, and the approved text goes on it next.
-  const own = lostOpen(since, { slug: x.slug, branch: task.branch, commit: x.commit, login, step: x.step, drafted: x.drafted, title: x.title, body: x.body });
-  if (own) return opened(own.pr.url, 'found the answer it lost: it opened', own.draft);
+  // An attempt before the approval may have opened a draft, or one under an earlier approval the PR with its text: that one is the task's PR, and the approved text goes on it next.
+  const own = lostOpen(since, { slug: x.slug, branch: task.branch, commit: x.commit, login, step: x.step, drafted: x.drafted, title: x.title, body: x.body, earlier: x.question === null ? [] : approvedBefore(c.db, task, x.question) });
+  if (own) return opened(own.pr.url, 'found the answer it lost: it opened', own.draft, own.text && { question: own.text.question, asDraft: own.pr.isDraft === true });
   // A PR that may be a draft of Callboard's own counts as one if the developer records it.
   if (x.step === 'draft' || x.drafted) for (const p of since) recordDraft(c, task, { ...parsePrUrl(p.url)!, url: p.url }, false);
   const listed = since.map((p) => `#${p.number}`).join(', ');
@@ -639,7 +639,7 @@ function settleRetarget(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (
 function setBody(c: Out, task: TaskRow, pr: PrRow, a: Approval): void {
   const approved: PrText = { title: prTitle(task, a.qn), body: a.doc.text };
   const earlier = beforeOf(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))?.text ?? null;
-  const expected = !earlier && unapproved(c.db, pr) ? [draftText(task.branch), ...approvedBefore(c.db, task, a.qn)] : null;
+  const expected = !earlier && unapproved(c.db, pr) ? [draftText(task.branch), ...approvedBefore(c.db, task, a.qn.id)] : null;
   // Never read yet, it has the text it was opened with, as far as Callboard knows.
   const on = bodyOnPr(c.db, pr);
   const known = expected ? null : pr.title !== null && pr.body !== null ? { title: pr.title, body: pr.body } : on ? { title: prTitle(task, on.qn), body: on.doc.text } : null;
@@ -654,10 +654,10 @@ function setBody(c: Out, task: TaskRow, pr: PrRow, a: Approval): void {
   settlePublishes(c, task.id);
 }
 
-/** The texts the developer approved for the task before this question: an edit whose answer was lost may have put one on the PR. */
-function approvedBefore(db: DB, task: TaskRow, qn: QuestionRow): PrText[] {
-  return all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL AND id < ? ORDER BY id", task.id, qn.id)
-    .map((x) => ({ title: prTitle(task, x), body: one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', x.approved_doc!)!.text }));
+/** The texts the developer approved for the task before this question, the oldest first: a write whose answer was lost may have put one on the PR. */
+function approvedBefore(db: DB, task: TaskRow, question: number): (PrText & { question: number })[] {
+  return all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL AND id < ? ORDER BY id", task.id, question)
+    .map((x) => ({ question: x.id, title: prTitle(task, x), body: one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', x.approved_doc!)!.text }));
 }
 
 const viewText = (url: string) => ['pr', 'view', url, '--json', 'title,body'];

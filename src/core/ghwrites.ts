@@ -53,12 +53,13 @@ export interface ListedPr extends PrText {
   number: number;
   url: string;
   headRefOid: string;
+  isDraft?: boolean;
   author: { login?: string } | null;
   headRepository: { name?: string } | null;
   headRepositoryOwner: { login?: string } | null;
 }
 
-export const LISTED_FIELDS = 'number,url,title,body,headRefOid,author,headRepository,headRepositoryOwner';
+export const LISTED_FIELDS = 'number,url,title,body,headRefOid,isDraft,author,headRepository,headRepositoryOwner';
 
 /** Whether a PR is the one a create of Callboard's asked for: the same repository, commit, account, title, and body. */
 export function ownPr(p: ListedPr, o: { slug: string; commit: string; login: string | null } & PrText): boolean {
@@ -82,13 +83,18 @@ export const openedSince = (listed: readonly ListedPr[], newest: number): Listed
  * among those opened since; null when none is, or when more than one was
  * opened, since Callboard cannot tell then. draft: it carries the placeholder
  * text, from an attempt before the approval (drafted: there was one), so the
- * approved text is still to go on it.
+ * approved text is still to go on it. earlier: the texts approved for the task
+ * before this one, any of which an attempt then may have opened it with; the
+ * one it has is given back as text.
  */
-export function lostOpen(since: readonly ListedPr[], o: { slug: string; branch: string; commit: string; login: string | null; step: 'draft' | 'open'; drafted: boolean } & PrText): { pr: ListedPr; draft: boolean } | null {
+export function lostOpen<T extends PrText>(since: readonly ListedPr[], o: { slug: string; branch: string; commit: string; login: string | null; step: 'draft' | 'open'; drafted: boolean; earlier: readonly T[] } & PrText): { pr: ListedPr; draft: boolean; text?: T } | null {
   const [pr, ...others] = since;
   if (!pr || others.length) return null;
   const { slug, commit, login, title, body } = o;
   if (ownPr(pr, { slug, commit, login, title, body })) return { pr, draft: o.step === 'draft' };
+  // The latest first: the same text may have been approved twice.
+  const text = o.earlier.findLast((t) => ownPr(pr, { slug, commit, login, title: t.title, body: t.body }));
+  if (text) return { pr, draft: false, text };
   return o.drafted && ownPr(pr, { slug, commit, login, ...draftText(o.branch) }) ? { pr, draft: true } : null;
 }
 

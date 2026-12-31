@@ -261,8 +261,32 @@ on('asked', "an open under a new approval is guarded by what an earlier approval
   gh.failList(null);
   approve(e, s.askPrBody(B).id);
   await e.tickUntil('the second attempt', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'open'").length === 2);
+  ticks(e);
   assert.equal(calls(gh, 'pr create'), 1);
-  assert.match(item(e, 'publish'), /an earlier attempt may have opened one.*#7/);
+  assert.match(item(e, 'pr-closed'), /PR #7 .*was closed without merging/);
+  assert.equal(count(e, 'publish'), 0);
+});
+
+on('asked', 'a PR that an open lost under an earlier approval made is recorded with that text, and the newer one goes on it', async ({ e, gh, s }) => {
+  gh.failAfter('create', 'HTTP 403: Forbidden');
+  gh.failList('headRefOid', 'HTTP 403: Forbidden');
+  approve(e, 1);
+  await e.tickUntil('the failure', () => count(e, 'publish') === 1);
+  gh.failAfter('create', null);
+  gh.failList(null);
+  // The edit waits, so what the PR was recorded with shows.
+  gh.failEdit('GraphQL: Something is not right (updatePullRequest)');
+  const newer = s.askPrBody(B).id;
+  approve(e, newer);
+  await e.tickUntil('the PR', () => opened(e));
+  assert.deepEqual(rows<{ number: number; body_question: number }>(e, 'SELECT number, body_question FROM prs').map((r) => [r.number, r.body_question]), [[7, 1]], 'with the text it has');
+  gh.failEdit(null);
+  e.cb('pr', 'retry', s.task);
+  await e.tickUntil('the newer text', () => gh.view(7).body === B);
+  ticks(e);
+  assert.equal(calls(gh, 'pr create'), 1);
+  assert.equal(count(e, 'publish') + count(e, 'pr-body-edited'), 0);
+  assert.deepEqual(rows<{ q: number }>(e, 'SELECT body_question AS q FROM prs').map((r) => r.q), [newer]);
 });
 
 const DROPPED = 'Post "https://api.github.com/graphql": unexpected EOF';
