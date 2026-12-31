@@ -21,7 +21,7 @@ import { EXIT_CONFIRM_KEY, exitConfirmation, pathSlug } from './adapters/harness
 import { diskUsage } from './resources.ts';
 import { fmt } from './gate.ts';
 import { removeTracked } from './docs.ts';
-import { briefingFile } from './paths.ts';
+import { briefingFile, previousReportFile } from './paths.ts';
 import { isScratchPath } from './lanes.ts';
 import { branchHasCommits } from './followup.ts';
 import { releaseCommand } from './delegate.ts';
@@ -833,6 +833,8 @@ function shutDown(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): CloseRe
   // A launch that waited for memory never starts now.
   run(c.db, 'DELETE FROM launch_waits WHERE participant_id IN (SELECT id FROM participants WHERE task_id = ?)', task.id);
   for (const id of endedIds) removeTempDirs(c, task, q.participant(c.db, id)!, lines);
+  // The last run's report that a scheduled run's sessions read: a session started after a reopen gets it again.
+  rmSync(previousReportFile(task.id), { force: true });
   const pub = publishedOf(c.db, task);
   for (const p of q.participantsOf(c.db, task.id)) {
     if (p.status === 'external' || !q.latestLaunch(c.db, p.id) || !mine(p.id)) continue;

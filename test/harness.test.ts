@@ -190,6 +190,8 @@ test('a briefing in a file: both harnesses get the same first prompt naming it, 
   assert.ok(!first.includes('xxxx'), 'the briefing itself is not on the command line');
   const settings = JSON.parse(claude.argv[claude.argv.indexOf('--settings') + 1]!) as { permissions?: { allow: string[] } };
   assert.deepEqual(settings.permissions?.allow, ['Read(//h/briefings/L12.md)']);
+  const more = buildLaunch({ ...spec, harness: 'claude', profile: '/p/claude', readableFiles: ['/h/previous-reports/t.1.md'] });
+  assert.deepEqual(JSON.parse(more.argv[more.argv.indexOf('--settings') + 1]!).permissions.allow, ['Read(//h/briefings/L12.md)', 'Read(//h/previous-reports/t.1.md)'], 'and a file its launch names besides');
   const adapter = new TmuxAdapter();
   assert.equal(adapter.commandProblem('cb1a2b-t-1-author-L12', claude), null);
   assert.equal(adapter.commandProblem('cb1a2b-t-1-author-L12', codex), null);
