@@ -344,3 +344,20 @@ test('a branch merged by hand into a main origin does not have brings no private
   d.dev({ act: 'by-hand' });
   d.until('the PR to open', () => !!one(d.w.db, 'SELECT 1 FROM prs'));
 });
+
+test('a question that waits for the advisor as its task closes waits for nobody, and a reopened task takes its wait up again within its limit', (t) => {
+  const d = new Drive(t, { prFlow: true });
+  const question = () => one<{ status: string; advice: string | null }>(d.w.db, "SELECT status, advice FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id DESC LIMIT 1", d.w.taskId);
+  d.until('the PR text to wait for the advisor', () => question()?.status === 'waiting' && question()!.advice === 'advisor');
+  settled(d);
+  assert.deepEqual({ ...question()! }, { status: 'waiting', advice: 'advisor' });
+  d.dev({ act: 'close' });
+  assert.ok(d.task().closed_at, 'closed');
+  d.do({ k: 'jump', ms: 16 * 60_000 });
+  d.tick();
+  assert.equal(question()!.status, 'waiting', 'no pass settles a question of a closed task');
+  assert.ok(!d.items().some((i) => i.kind === 'decision'), 'nor does it ask anything of the developer');
+  d.dev({ act: 'reopen' });
+  d.tick();
+  assert.notEqual(question()!.advice, 'advisor', 'its 15 minutes passed: the first pass after the reopening lets it go');
+});
