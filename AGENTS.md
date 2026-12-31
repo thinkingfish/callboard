@@ -370,7 +370,9 @@ text. Change it here, not in a harness-specific copy.
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
   passes, and the watcher lock, which keeps one watcher at a time. Its
   holder reports each step it starts (`progress`), which tells a slow holder
-  from a stuck one.
+  from a stuck one. `callboard start` takes neither lock: its launch records
+  its process (`processMark`), and a pass leaves a requested launch alone
+  while that process runs (`launcherRuns` in `src/launch.ts`).
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`). Each reason a launch waits is a shortage
@@ -387,7 +389,9 @@ text. Change it here, not in a harness-specific copy.
   `test/publish-pass.test.ts` checks when a pass reads each thing, and that an
   open goes where its check looked.
 - `src/publish.ts` reads those facts and does what it says: what Callboard publishes once the developer approves
-  a PR body: each converged commit pushed (never forced), the PR opened, a
+  a PR body: each converged commit pushed (forced only for a
+  stacked task, after a rebase Callboard asked for, over the commit it is known
+  to have pushed or one the developer named), the PR opened, a
   newly approved body set on it, the PR marked ready, failures and an edited
   body raised to the developer; and, where `pr.draft-at-convergence` is on, a
   draft with placeholder text opened at convergence, before any approval
@@ -401,8 +405,9 @@ text. Change it here, not in a harness-specific copy.
   one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
   function (`test/cli-gh-here.test.ts` holds both to the same answers).
 - `src/carry.ts` is the check that keeps a review's convergence on one more
-  commit in place of a reviewer: the journal's close or, on a docs task, the
-  editor's notes from the converged round, word for word. It reads git, and
+  commit in place of a reviewer: the journal's close; on a docs task, the
+  editor's notes from the converged round, word for word; or, in a stack, a
+  clean rebase that leaves the task's own changes the same. It reads git, and
   `src/core/carry.ts` judges the text. The submission's row records it
   (`carry`), and `settleCarries` in `src/core/predict.ts` says whether it
   still counts. What it cannot read, it refuses, and the commit is reviewed.
@@ -592,7 +597,33 @@ text. Change it here, not in a harness-specific copy.
 - `src/queue.ts` holds what a task waits for, the order of an initiative's
   tasks that have not started, and moving one; `src/core/stacks.ts` its pure
   rules: which linked tasks make a stack, the order the views show, and
-  where a move or a wait turned into a place puts a task.
+  where a move or a wait turned into a place puts a task. `src/merged.ts`
+  reads whether a task's branch is in its base; whether a task is done for
+  those that wait for it, by its PR too, is `doneText` in `src/stackwork.ts`.
+- `src/stackwork.ts` holds what a stacked task builds on: the branch below, the
+  commit of it to stand on, each move from one to another (`stack_moves`), the
+  commit its own changes start from (its cut), the rebase it owes, and why its
+  PR waits. Anything that measures a task's change asks `measuredFrom`, not
+  `task.base`. `src/core/stackwork.ts` holds the pure rules, and `src/cut.ts`
+  the cut for a check or `submit` in a sandbox, from the list a pass keeps
+  beside the recorded checks (`stacks.json`). `src/stacktrouble.ts` tells those
+  above, the developer, and delegates of a task below that is parked,
+  abandoned, or rethought (`[stack]`). `test/stack.ts` and
+  `test/stack-three.ts` set a stack up for the tests
+  (`test/cli-stack-*.test.ts`).
+- `src/rename.ts` is `callboard workspace rename`: what refuses it, and the
+  one transaction that changes every row. `src/core/rename.ts` lists the
+  columns that hold a workspace's name, an ID made from it, or a path under
+  its folders. A new text column goes there or in the list of columns that
+  hold none in `test/workspace-rename.test.ts`, which fails until it does.
+  So does an attention item's key made from a task's or participant's ID: its
+  kind goes in `KEY_FIELDS`. A command that writes a row naming a workspace no
+  foreign key checks does it in `inWorkspace` (`src/renamemoves.ts`), since a
+  rename may have come between.
+  `src/renamemoves.ts` moves the folders after the commit (a pass or the next
+  command finishes what a crash left), holds the workspace until they have
+  moved (attention's `[rename]` item), and resolves former names
+  (`former_workspaces`), which `--workspace` still takes.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard), and to an initiative's name and goal;

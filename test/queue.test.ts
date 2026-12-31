@@ -15,7 +15,8 @@ import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
 import { launchGate } from '../src/gate.ts';
 import { setPref } from '../src/prefs.ts';
-import { addAfter, mergedInto, moveTask } from '../src/queue.ts';
+import { mergedInto } from '../src/merged.ts';
+import { addAfter, moveTask } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
 import { ROOT, fileTempDir, meminfo } from './helpers.ts';
 
@@ -64,7 +65,7 @@ test('a queued task is queued and dimmed in the console, with no attention item 
   assert.deepEqual(itemsFor('cb.17'), []);
   const t = boardTask('cb.17');
   assert.deepEqual([t.state, t.who, t.stage], ['queued', 'queued', 'queued after cb.16']);
-  assert.match(t.start!, /^waits for cb\.16 to close or merge/);
+  assert.match(t.start!, /^waits for cb\.16's review to converge/);
   assert.equal(boardTask('cb.16').start, null, 'a started task has no Start line');
 });
 
@@ -258,7 +259,7 @@ test('another workspace\'s task is said only as one', () => {
   addAfter(db, 'cb.40', 'gx.1');
   const mine = buildBoard(c, { client: 'acme' });
   assert.equal(mine.tasks.find((t) => t.id === 'cb.40')!.queue.needs, 'a task of another workspace');
-  assert.doesNotMatch(JSON.stringify(mine) + statusText(c, { client: 'acme' }), /gx\.1|hush/i);
+  assert.doesNotMatch((JSON.stringify(mine) + statusText(c, { client: 'acme' })).replaceAll(dir, ''), /gx\.1|hush/i);
   assert.equal(boardTask('cb.40').queue.needs, 'gx.1, of initiative gx');
 });
 

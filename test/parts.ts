@@ -1,6 +1,6 @@
 // How CI divides the test files among its jobs (.github/workflows/check.yml):
-// six parts, the first three of the unit and CLI files and the last three of
-// the end-to-end files. The list comes from the checkout, so a new file is in
+// six parts, the first four of the unit and CLI files and the last two of
+// the end-to-end files, as each kind's work asks. The list comes from the checkout, so a new file is in
 // a part from its first run; the times only make the parts even.
 //
 //   node test/parts.ts <part> <parts>   prints the part's files, one a line
@@ -24,7 +24,7 @@ const E2E = 'end-to-end';
 const UNIT = 'unit and CLI';
 
 /** What each part runs, part 1 first. */
-export const PARTS: readonly string[] = [UNIT, UNIT, UNIT, E2E, E2E, E2E];
+export const PARTS: readonly string[] = [UNIT, UNIT, UNIT, UNIT, E2E, E2E];
 
 /** The project's file of each test file's time in CI, in ms. */
 export const CI_TIMES = 'test/ci-times.json';

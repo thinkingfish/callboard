@@ -6,11 +6,13 @@
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
+import { stackHold } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { holdingQuestions, releaseHold, taskSnapshot, typedHold, type Ctx } from './engine.ts';
 import { notReadyReason, readyItem } from './queue.ts';
 import { resourceItems } from './gate.ts';
 import { waitingRunTask } from './testqueue.ts';
+import { inWorkspace } from './renamemoves.ts';
 import { CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type AttentionItem, blockedByQuestion } from './view.ts';
 import { messageOf, parseMessageRef, type MessageRow } from './message.ts';
@@ -156,27 +158,32 @@ export function scopeOf(db: DB, f: { workspace?: string; initiative?: string; re
   throw new Error('name what it covers: --workspace W, --initiative I, or --repo PATH. A delegation never covers every workspace at once');
 }
 
+/** What a delegation covers, which must still have its name when it is written. */
+const placed = (s: DelegationScope) => ({ client: s.client, initiative: s.layer === 'initiative' ? s.scope : undefined });
+
 export function addDelegation(db: DB, agent: string, kinds: DelegationKind[], s: DelegationScope): string {
-  const at = now();
-  const added: string[] = [];
-  for (const k of kinds) {
-    const r = run(db, 'INSERT OR IGNORE INTO delegations (agent, kind, layer, scope, client, set_at) VALUES (?, ?, ?, ?, ?, ?)', agent, k, s.layer, s.scope, s.client, at);
-    if (r.changes) added.push(k);
-  }
+  const added = inWorkspace(db, placed(s), () => {
+    const at = now();
+    const fresh = kinds.filter((k) => run(db, 'INSERT OR IGNORE INTO delegations (agent, kind, layer, scope, client, set_at) VALUES (?, ?, ?, ?, ?, ?)', agent, k, s.layer, s.scope, s.client, at).changes);
+    if (fresh.length) logEvent(db, 'delegation', `developer delegated ${fresh.join(', ')} to ${agent} for ${scopeLabel(s)}`);
+    return fresh;
+  });
   if (!added.length) return `${agent} already holds ${kinds.join(', ')} for ${scopeLabel(s)}`;
-  logEvent(db, 'delegation', `developer delegated ${added.join(', ')} to ${agent} for ${scopeLabel(s)}`);
   const had = kinds.filter((k) => !added.includes(k));
   return `${agent} now handles ${added.join(', ')} for ${scopeLabel(s)}${had.length ? ` (already held: ${had.join(', ')})` : ''}`;
 }
 
 export function removeDelegation(db: DB, agent: string, kinds: DelegationKind[] | null, s: DelegationScope | null): string {
-  const rows = all<DelegationRow>(db, 'SELECT * FROM delegations WHERE agent = ? ORDER BY id', agent)
-    .filter((d) => (!kinds || kinds.includes(d.kind)) && (!s || (d.layer === s.layer && d.scope === s.scope && d.client === s.client)));
+  const rows = inWorkspace(db, s ? placed(s) : {}, () => {
+    const found = all<DelegationRow>(db, 'SELECT * FROM delegations WHERE agent = ? ORDER BY id', agent)
+      .filter((d) => (!kinds || kinds.includes(d.kind)) && (!s || (d.layer === s.layer && d.scope === s.scope && d.client === s.client)));
+    for (const d of found) {
+      run(db, 'DELETE FROM delegations WHERE id = ?', d.id);
+      logEvent(db, 'delegation', `developer removed ${d.kind} from ${agent} for ${scopeLabel(d)}`);
+    }
+    return found;
+  });
   if (!rows.length) return `${agent} holds no such delegation; nothing changed`;
-  for (const d of rows) {
-    run(db, 'DELETE FROM delegations WHERE id = ?', d.id);
-    logEvent(db, 'delegation', `developer removed ${d.kind} from ${agent} for ${scopeLabel(d)}`);
-  }
   return `removed ${rows.map((d) => `${d.kind} for ${scopeLabel(d)}`).join('; ')} from ${agent}`;
 }
 
@@ -757,6 +764,9 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       for (const id of tasks) {
         const s = prediction(id);
         if (!s) return { refuse: `${cmd}: ${id} is not an open task whose thread Callboard can read` };
+        const pr = q.pr(db, id);
+        const below = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(db, q.task(db, id)!) : null;
+        if (below && mine('converged', id)) return { refuse: `${cmd}: ${id} is not done: its PR #${pr!.number} ${below.replace(/^it /, '')}` };
         if (s.p.next === 'converged' && mine('converged', id)) continue;
         // cleanup closes an ended task only while attention lists its sessions as sitting idle.
         if (cmd === 'close' && (s.p.next === 'converged' || s.p.next === 'finished') && mine('cleanup', id)

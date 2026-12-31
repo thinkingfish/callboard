@@ -23,10 +23,10 @@ export interface SubmissionRef {
   carry?: CarryRef | null;
 }
 
-/** journal: the commit closes the branch's journal entries. notes: it takes the editor's notes of a converged docs round. */
-export type CarryKind = 'journal' | 'notes';
+/** journal: the commit closes the branch's journal entries. notes: it takes the editor's notes of a converged docs round. rebase: a task of a stack stands on another commit, its own changes the same. */
+export type CarryKind = 'journal' | 'notes' | 'rebase';
 
-/** A commit Callboard accepted by its own check: the converged round whose verdict carries over to it, and the commit that stood before, its parent. */
+/** A commit Callboard accepted by its own check: the converged round whose verdict carries over to it, and the commit that stood before: its parent, or for a rebase the old head. */
 export interface CarryRef {
   kind: CarryKind;
   round: number;
@@ -335,8 +335,8 @@ function requestContext(rounds: Round[], submissions: SubmissionRef[]): Pick<Tur
  * Tells the submissions that carried a convergence over from the ones a
  * reviewer has to see. A carry counts only while what it was accepted on
  * holds: its round is the last one before it, an accepted convergence, and
- * not of a plan; nothing was submitted for review in between; and its parent
- * is the commit the convergence stood on. Any other submission is ordinary.
+ * not of a plan; nothing was submitted for review in between; and it was
+ * made from the commit the convergence stood on. Any other submission is ordinary.
  * The rest of the exchange is judged on the ordinary ones alone: a carried
  * one asks nobody for anything.
  */
@@ -357,8 +357,19 @@ export function settleCarries(rounds: Round[], submissions: SubmissionRef[]): { 
   return { ordinary, carried };
 }
 
+/**
+ * The commit the latest accepted convergence of an implementation stands on,
+ * whatever was submitted since: what another task may build on. Null while
+ * there is none.
+ */
+export function lastConvergence(rounds: Round[], submitted: SubmissionRef[]): string | null {
+  const { ordinary, carried } = settleCarries(rounds, submitted);
+  const r = rounds.findLast((x, i) => acceptedConvergence(rounds, ordinary, x) && !reviewedPlan(ordinary, i));
+  return r ? carried.get(r.n)?.at(-1)?.commit ?? r.commit : null;
+}
+
 /** What a carried commit did, in words: "the journal close 6f7a8b9c0d". */
-export const carriedAs = (s: SubmissionRef): string => `the ${s.carry?.kind === 'notes' ? "commit taking the editor's notes" : 'journal close'} ${short(s.commit)}`;
+export const carriedAs = (s: SubmissionRef): string => `the ${s.carry?.kind === 'notes' ? "commit taking the editor's notes" : s.carry?.kind === 'rebase' ? 'rebase' : 'journal close'} ${short(s.commit)}`;
 
 /** How a convergence came to stand on a commit no reviewer saw, or '' when it stands on the reviewer's own. */
 export function carriedWords(c: Pick<Convergence, 'carried'>): string {
@@ -573,12 +584,18 @@ export function predict(input: PredictInput): Prediction {
 
   // Last round is the author's.
   const convergedBefore = [...rounds].reverse().find((r) => r.role === 'reviewer');
-  if (convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore) && !submissionIsLatest) {
-    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore.n}; submit a new revision to reopen review`);
+  const reopens = !!convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore);
+  const first = isFirstReview(rounds, submissions);
+  const context = requestContext(rounds, submissions);
+  // The first review, and one after a convergence, need a submission. One no review has covered still counts after the
+  // author signs a round on its commit, as to pass a remark on; a round on another commit is of work nobody submitted.
+  const uncovered = first || reopens ? context.covers?.at(-1) : undefined;
+  const standing = uncovered?.commit === last.commit ? uncovered : null;
+  if (reopens && !submissionIsLatest && !standing) {
+    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore!.n}; submit a new revision to reopen review`);
   }
   if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
   if (capped) return capped;
-  const first = isFirstReview(rounds, submissions);
   // A submission after the author's round is a newer event with its own
   // trigger when it asks for another review: of a different commit, or of the
   // implementation where the round's was of the plan (or the reverse).
@@ -591,23 +608,19 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: last,
       submission,
-      ...requestContext(rounds, submissions),
+      ...context,
       reason: `author submitted ${submitted(submission)} for review after round ${last.n}`,
     };
   }
-  const context = requestContext(rounds, submissions);
-  // The first review needs a submission. One no review has covered still counts after the author signs a round on its
-  // commit, as to pass a remark on; a round on another commit is of work nobody submitted.
-  const standing = first ? context.covers?.at(-1) : undefined;
   return {
     next: 'reviewer',
     trigger: `round:${last.n}`,
     kind: first ? 'first-review' : 're-review',
     target: reviewer,
     round: last,
-    submission: submissionIsLatest ? submission : standing?.commit === last.commit ? standing : null,
+    submission: submissionIsLatest ? submission : standing,
     ...context,
-    reason: `author round ${last.n} answers the review`,
+    reason: standing && !submissionIsLatest ? `author submitted ${submitted(standing)} for review, then signed round ${last.n} on it` : `author round ${last.n} answers the review`,
   };
 }
 

@@ -135,6 +135,23 @@ test("the first review's submission still counts after an author round on its co
   assert.ok(replaced.next === 'reviewer' && replaced.submission === null, JSON.stringify(replaced));
 });
 
+test('a submission no review has covered still counts after an author round on its commit, though an earlier round converged', () => {
+  const change = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const next = { id: 2, revision: 'B', commit: 'B', roundsBefore: 1 };
+  const converged = round(1, 'reviewer', { verdict: 'converged', commit: 'A' });
+  const after = (first: typeof change & { plan?: boolean }, commit: string, ...more: Round[]) =>
+    predict({ ...base, rounds: [converged, round(2, 'author', { commit }), ...more], submission: next, submissions: [first, next] });
+  const built = after({ ...change, plan: true }, 'B');
+  assert.ok(built.next === 'reviewer' && built.kind === 'first-review' && built.trigger === 'round:2' && built.submission === next && built.implementsPlan, JSON.stringify(built));
+  const reopened = after(change, 'B');
+  assert.ok(reopened.next === 'reviewer' && reopened.kind === 're-review' && reopened.trigger === 'round:2' && reopened.submission === next, JSON.stringify(reopened));
+  assert.deepEqual(reopened.covers, [next]);
+  assert.equal(after(change, 'B', round(3, 'reviewer', { verdict: 'converged', commit: 'B' })).next, 'converged');
+  // Nothing new submitted: the round is on a commit nobody submitted, or the submission was reviewed.
+  const held = [after(change, 'C'), after(change, 'B', round(3, 'reviewer', { verdict: 'converged', commit: 'B' }), round(4, 'author', { commit: 'B' }))];
+  for (const p of held) assert.ok(p.next === 'waiting-on-yao' && p.why === 'after-convergence', JSON.stringify(p));
+});
+
 test('a converged round signed after the branch moved asks the reviewer to catch up', () => {
   const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
   const moved = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: sub });

@@ -634,7 +634,7 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     'SELECT id, revision, commit_sha, inputs_json, note, created_at, warning, plan FROM submissions WHERE task_id = ? ORDER BY id', t.id)) {
     const carried = over.get(s.id)?.carry;
     if (carried) {
-      const did = carried.kind === 'notes' ? "took the editor's notes" : 'closed the journal';
+      const did = carried.kind === 'notes' ? "took the editor's notes" : carried.kind === 'rebase' ? 'was rebased, its own changes the same' : 'closed the journal';
       rows.push({ label: `S${s.id}`, text: `${did} at ${s.commit_sha.slice(0, 10)}; checked by Callboard, round ${carried.round}'s convergence carries over`, tone: 'go', at: s.created_at });
       continue;
     }

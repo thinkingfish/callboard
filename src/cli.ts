@@ -16,9 +16,12 @@ import { writeSpool } from './spool.ts';
 import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
-import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
+import { pollAgain } from './prwatch.ts';
+import { measuredFrom, startPoint } from './stackwork.ts';
+import { checkBase } from './cut.ts';
+import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
-import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
+import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester, type TaskRow } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, peerHash, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
@@ -54,7 +57,7 @@ import { addAfter, afterOf, clearAfter, isTaskHeld, makeLater, moveTask, nextInQ
 import type { Where as QueuePlace } from './core/stacks.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
+import { allowOver, askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
@@ -97,6 +100,9 @@ import {
 } from './core/advisor.ts';
 import { dismissRejection } from './rejected.ts';
 import { prTextProblems } from './core/prtext.ts';
+import { finishRename, formerNames, type PendingRename, pendingRename, RENAME_ACTION, renameLeftText, workspaceNow } from './renamemoves.ts';
+import { renameWorkspace, RenameRefused } from './rename.ts';
+import { crashPoint, pausePoint } from './faults.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -109,6 +115,10 @@ callboard ask --task <your task> "<what you need>".
 Setup
   workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a workspace to profiles
   workspace list
+  workspace rename <old> <new>          give a workspace another name, and keep all it has: tasks, history,
+                                        preferences, ideas, memory. None of its sessions may be running; it
+                                        names those that are, and how to end each. --workspace <old> still works
+  workspace forget <old>                free a workspace's former name: --workspace <old> stops working
   initiative [list] [--workspace W]     the active initiatives: id, name, workspace, delivery, open tasks
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
@@ -478,7 +488,8 @@ Decisions
                                         --resend also sends again a handoff an earlier session of its recipient received
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
-  pr retry <task>                       Callboard tries again what it could not publish: a push, the PR, or its body ([publish])
+  pr retry <task> [--over <commit>]     Callboard tries again what it could not publish: a push, the PR, or its body ([publish]).
+                                        --over lets the push of a rebased branch replace that one commit on GitHub
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
@@ -740,11 +751,19 @@ function repoWorkspace(db: DB, repo: string): string {
 }
 
 function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
+  let a;
   try {
-    return parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
   } catch (e) {
     die((e as Error).message);
   }
+  nameNow(a.values);
+  return a;
+}
+
+/** Puts the workspace that parsed flags name under the name it has now. */
+function nameNow(values: { workspace?: unknown }): void {
+  if (typeof values.workspace === 'string') values.workspace = calledNow(values.workspace);
 }
 
 /** An argument a view does not use, refused with what does what was asked: never dropped, which would show something else than was asked for. */
@@ -767,6 +786,7 @@ function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view:
   if (empty) die(`${view}: --${empty} was given no value: name one, or leave out --${empty}`);
   const extra = a.positionals[words];
   if (extra !== undefined) unusedArg(view, `"${extra}"`, instead);
+  nameNow(a.values);
   return a;
 }
 
@@ -903,19 +923,58 @@ function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
     return;
   }
   try {
-    githubBudget(c.db, () => {
-      progress('taking in what sessions reported');
-      ingestSpool(c);
-      progress('looking at the sessions');
-      reconcileLaunches(c);
-      refreshParticipants(c);
-    });
+    freshen(c);
   } catch (e) {
     if (!(e instanceof TmuxTimeout)) throw e;
     say(`sessions not brought up to date first: ${e.message}; going on with what the last pass recorded`);
   } finally {
     lock.release();
   }
+}
+
+/** A pass's first steps, with the tick lock held: what sessions reported, and how each stands. */
+function freshen(c: Ctx): void {
+  githubBudget(c.db, () => {
+    progress('taking in what sessions reported');
+    ingestSpool(c);
+    progress('looking at the sessions');
+    reconcileLaunches(c);
+    refreshParticipants(c);
+  });
+}
+
+/** callboard workspace rename, under the tick lock from its first check to its last move, so no pass sees the state between. */
+function renameCommand(c: Ctx, from: string, to: string, say: (s: string) => void): void {
+  const lock = tickLock(c.db, 'callboard workspace rename', say);
+  if ('heldBy' in lock) die(`nothing was renamed. ${notTaken(c.db, lock.heldBy)}`);
+  try {
+    freshen(c);
+    const lines = renameWorkspace(c, from, to);
+    crashPoint('rename-after-commit');
+    const left = finishRename(c.db);
+    for (const l of lines) say(l);
+    if (left) die(`${renameLeftText(left)}. ${RENAME_ACTION[0]!.toUpperCase()}${RENAME_ACTION.slice(1)}`);
+  } catch (e) {
+    if (e instanceof RenameRefused) die(e.message);
+    throw e;
+  } finally {
+    lock.release();
+  }
+}
+
+/** Finishes a rename that a crash cut short before a command that changes anything runs, or refuses the command while a folder cannot move. */
+function finishRenameFirst(db: DB, argv: string[]): void {
+  if (!pendingRename(db) || laneOf(argv)?.spec.lane === 'read' || onlyReads(argv) || ['tick', 'watch', 'console'].includes(argv[0]!)) return;
+  // One still running holds the lock: this waits for it.
+  const lock = tickLock(db, `callboard ${commandWords(argv)}`, (s) => process.stderr.write(`${s}\n`));
+  if ('heldBy' in lock) die(notTaken(db, lock.heldBy));
+  let left: PendingRename | null;
+  try {
+    left = finishRename(db);
+  } finally {
+    lock.release();
+  }
+  if (left) die(`${renameLeftText(left)}. Until then only commands that read work. ${RENAME_ACTION[0]!.toUpperCase()}${RENAME_ACTION.slice(1)}`);
 }
 
 /** Removes test temp directories last touched more than this long ago. */
@@ -1343,13 +1402,13 @@ function recordedPrs(repo: string): Map<string, number> {
     return found;
   }
   try {
-    const rows = all<{ repo: string; base: string; branch: string; number: number; head_oid: string | null }>(rdb,
-      'SELECT t.repo, t.base, t.branch, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
+    const rows = all<TaskRow & { number: number; head_oid: string | null }>(rdb,
+      'SELECT t.*, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
     for (const x of rows) {
       if (commonDir(x.repo) !== mine) continue;
       // The branch as it is; once it is gone (merged and deleted), the PR's head as last polled.
-      const entries = branchEntries(x.repo, x.base, x.branch);
-      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, x.base, x.head_oid)) found.set(f, x.number);
+      const entries = branchEntries(x.repo, measuredFrom(rdb, x, x.branch), x.branch);
+      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, measuredFrom(rdb, x, x.head_oid), x.head_oid)) found.set(f, x.number);
     }
   } catch {
     /* an older database without these tables: nothing recorded */
@@ -1393,7 +1452,7 @@ const NAMING_FLAGS = { workspace: 'workspace', initiative: 'id', for: 'id', task
 /** What an argument names, by what it stands for; an item other than a briefing or a brief names none of these. */
 function named(kind: NonNullable<LaneSpec['names']>, arg: string | undefined): Named[] {
   if (!arg) return [];
-  if (kind !== 'item') return [{ kind, name: arg }];
+  if (kind !== 'item') return [{ kind, name: kind === 'workspace' ? calledNow(arg) : arg }];
   const item = parseItem(arg);
   return item?.kind === 'brief' || item?.kind === 'briefing' ? [{ kind: 'id', name: item.id }] : [];
 }
@@ -1433,6 +1492,9 @@ function flagValues(tokens: string[], name: string): string[] {
   return out;
 }
 
+/** Every workspace given with --workspace, by the name it has now. */
+const workspacesNamed = (tokens: string[]) => flagValues(tokens, 'workspace').map(calledNow);
+
 /**
  * Who runs this command. The developer when CALLBOARD_PARTICIPANT is unset;
  * otherwise the participant and its task, and, given the database, its
@@ -1464,7 +1526,7 @@ const STATUS_OPTIONS = { all: { type: 'boolean' }, workspace: { type: 'string' }
 
 /** The default scope: the agent's own workspace, and never another's. */
 const workspaceScope: Scope = (args, who) => {
-  const named = flagValues(args, 'workspace');
+  const named = workspacesNamed(args);
   if (named.some((c) => c !== who.client)) {
     return { refuse: `you can read only your own workspace's work (workspace ${who.client}); leave out --workspace, or pass --workspace ${who.client}` };
   }
@@ -1502,7 +1564,7 @@ function gcScope(args: string[], who: Agent & { client: string }, db: DB): Retur
 function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const mine = { refuse: `you can read only your own workspace's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
   if (flagValues(args, 'repo').length) return mine;
-  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return mine;
+  if (workspacesNamed(args).some((c) => c !== who.client)) return mine;
   // Another workspace's task or initiative is refused just as one that does not exist.
   for (const t of flagValues(args, 'for')) {
     if (one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t)?.client !== who.client) return mine;
@@ -1536,7 +1598,7 @@ function parkShowScope(args: string[], who: Agent & { client: string }, db: DB):
 
 /** idea show I<n>: only an idea of the agent's own workspace; another workspace's is refused as one that does not exist. */
 function ownIdeaScope(args: string[], who: Agent & { client: string }): ReturnType<Scope> {
-  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
+  if (workspacesNamed(args).some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
   return [...args, '--workspace', who.client];
 }
 
@@ -1728,7 +1790,7 @@ let self: Self | null = null;
  */
 function delegateSelf(db: DB, argv: string[], agent: string, client?: string): Self | { refuse: string } {
   const words = commandWords(argv);
-  const named = flagValues(argv, 'workspace');
+  const named = workspacesNamed(argv);
   if (named.length > 1) return { refuse: `${words}: name one workspace` };
   if (client !== undefined) {
     if (named.length && named[0] !== client) return { refuse: `${words}: this session works in workspace ${client}, and reaches no other; leave out --workspace` };
@@ -2008,7 +2070,13 @@ function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void): void
   const named = a.positionals[0];
   if (self) {
     if (named !== undefined && named !== self.agent) die(`delegate handoff: a delegate reads its own handoff; the developer reads ${named}'s`);
-    process.stdout.write(delegateHandoffText(c, self.client, self.agent, !a.values.peek));
+    let text: string;
+    try {
+      text = delegateHandoffText(c, self.client, self.agent, !a.values.peek);
+    } catch (e) {
+      die((e as Error).message);
+    }
+    process.stdout.write(text);
     return;
   }
   if (named === undefined) die('delegate handoff names the delegate: callboard delegate handoff <agent> [--workspace W]');
@@ -2846,6 +2914,38 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
   return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
 }
 
+/** The former names this command was given and has said the new name of. */
+let formerSaid = new Set<string>();
+
+/**
+ * A workspace by the name it has now, given one a command reads as a
+ * workspace: the value of its --workspace, or the word lanes show takes. A
+ * former name gives the new one, and says so once on standard error. The
+ * arguments themselves are never changed: only the command knows which of
+ * them are flags and which are the words of an answer or a note. In a
+ * namespaced lane the database is absent and nothing takes a workspace. An
+ * agent is told only of its own: another's names are not its to learn.
+ */
+function calledNow(name: string): string {
+  if (process.env[LANE_ENV] !== undefined || !existsSync(dbPath())) return name;
+  let db: DB | null = null;
+  let now: string | null;
+  try {
+    // Only read: a session's sandbox may not write Callboard's home. The command itself says what is wrong with a database this cannot read.
+    db = io.db ?? openDbReadOnly(dbPath());
+    now = workspaceNow(db, name);
+    const who = now === null ? null : resolveCaller(db);
+    if (now === null || (who?.kind === 'agent' && who.client !== now)) return name;
+  } catch {
+    return name;
+  } finally {
+    if (db && db !== io.db) db.close();
+  }
+  if (!formerSaid.has(name)) process.stderr.write(`callboard: workspace ${name} is now ${now}; use the new name.\n`);
+  formerSaid.add(name);
+  return now;
+}
+
 /** Other words for a command: pref list is pref show, and initiative alone, or with only --workspace, is initiative list. */
 function sameCommand(argv: string[]): string[] {
   const [cmd, sub, ...rest] = argv;
@@ -2868,6 +2968,7 @@ function dispatch(argv: string[], given: CliIo): void {
   io = given;
   acting = null;
   self = null;
+  formerSaid = new Set();
   const renamed = renamedArgs(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
   argv = laneGate(sameCommand(renamed.argv));
@@ -2915,7 +3016,7 @@ function dispatch(argv: string[], given: CliIo): void {
     });
     const shown = at.commit.startsWith(a.values.revision) ? at.commit.slice(0, 12) : `${a.values.revision} = ${at.commit.slice(0, 12)}`;
     process.stdout.write(`submission of ${shown}${a.values.plan ? ' as a plan' : ''} queued for ${a.values.task} (${name}); Callboard validates it on its next pass\n`);
-    const against = defaultBase(process.cwd());
+    const against = checkBase(process.cwd(), a.values.task);
     const ci = ciTask(process.cwd(), a.values.task);
     const nv = needView(process.cwd(), at.commit, against, against, false, ci?.passed);
     process.stdout.write(`${submitCheckLine(at.commit, standingWith(process.cwd(), at.commit, nv), checkCommandAt(process.cwd(), at.commit), nv, a.values.task, ci ? { quick: nv !== null } : null)}\n`);
@@ -2928,7 +3029,7 @@ function dispatch(argv: string[], given: CliIo): void {
     if (a.values.base !== undefined && !a.values.quick) die('--base goes with --quick: the full check runs everything, whatever the base');
     const by = process.env['CALLBOARD_PARTICIPANT'] || a.values.as || null;
     const cwd = process.cwd();
-    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? defaultBase(cwd), a.positionals);
+    const plan = checkPlan(cwd, a.values.task, a.values.quick === true, a.values.base ?? checkBase(cwd, a.values.task), a.positionals);
     let running: Promise<CheckRecord>;
     try {
       running = runCheck({ cwd, task: a.values.task, by, echo: (chunk) => process.stdout.write(chunk), ...plan }, (s) => {
@@ -3142,23 +3243,52 @@ function dispatch(argv: string[], given: CliIo): void {
   const db = io.db ?? openOwn();
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
+  finishRenameFirst(db, argv);
 
   switch (cmd) {
     case 'workspace': {
       const [sub, name] = rest;
       if (sub === 'list') {
         for (const r of all<Record<string, string | null>>(db, 'SELECT * FROM clients ORDER BY name')) {
-          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}`);
+          const former = formerNames(db, r['name']!);
+          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}${former.length ? ` (formerly ${former.join(', ')})` : ''}`);
         }
         return;
       }
-      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]');
+      if (sub === 'rename') {
+        const a = args(rest.slice(1), {});
+        const [from, to, extra] = a.positionals;
+        if (!from || to === undefined || extra !== undefined) die('usage: workspace rename <old> <new>');
+        renameCommand(c, from, to, say);
+        return;
+      }
+      if (sub === 'forget') {
+        const a = args(rest.slice(1), {});
+        const [old, extra] = a.positionals;
+        if (!old || extra !== undefined) die('usage: workspace forget <old name>');
+        const now = workspaceNow(db, old);
+        if (!now) die(q.client(db, old) ? `${old} is a workspace, not a former name of one` : `${old} is not a former name of a workspace`);
+        run(db, 'DELETE FROM former_workspaces WHERE name = ?', old);
+        logEvent(db, 'workspace-forgotten', `${old} no longer names workspace ${now}`);
+        say(`the name ${old} is free: --workspace ${shellWord(old)} no longer goes to ${now}, and a workspace may take it`);
+        return;
+      }
+      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR] | workspace rename <old> <new> | workspace forget <old> | workspace list');
       const a = args(rest.slice(2), { claude: { type: 'string' }, codex: { type: 'string' }, fake: { type: 'string' } });
       const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
-      run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
-               ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
-               codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
-        name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+      // A script that still has the old name would make a second workspace, empty, and fill it. Looked at and saved in one
+      // transaction: a rename that came between would leave the name free of both.
+      const nowCalled = tx(db, () => {
+        const renamed = workspaceNow(db, name);
+        if (renamed) return renamed;
+        pausePoint('workspace-checked');
+        run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
+                 codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
+          name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+        return null;
+      });
+      if (nowCalled) die(`${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`);
       assignColors(db);
       say(`workspace ${name} saved`);
       return;
@@ -3747,6 +3877,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const use = branchUse(t.repo, t.branch);
       // Where a new branch would start, as origin was last fetched: the start fetches it again (branchStart).
       const from = (fetched: string) => {
+        const below = startPoint(db, t);
+        if (below) return below.text;
         const at = branchStart(t.repo, t.base, { fetch: false });
         if (!at) return `${t.base}, which names no commit here yet`;
         return `${at.text}${hasOrigin(t.repo) ? fetched : ''}`;
@@ -3796,7 +3928,8 @@ function dispatch(argv: string[], given: CliIo): void {
     case 'lanes': {
       const [sub, ...more] = rest;
       if (sub === 'show') {
-        const [client, extra] = more;
+        const [given, extra] = more;
+        const client = given === undefined ? undefined : calledNow(given);
         if (extra !== undefined) die('usage: lanes show [<workspace>]');
         if (client !== undefined && !q.client(db, client)) die(`no workspace ${client}`);
         say(lanesShowText(db, client));
@@ -3806,7 +3939,8 @@ function dispatch(argv: string[], given: CliIo): void {
         // As the developer, in a terminal: what the workspace's sessions would see. Its exit status is the command's.
         const dash = more.indexOf('--');
         const a = args(dash < 0 ? more : more.slice(0, dash), { cwd: { type: 'string' } });
-        const [client] = a.positionals;
+        const [given] = a.positionals;
+        const client = given === undefined ? undefined : calledNow(given);
         const cmd = dash < 0 ? [] : more.slice(dash + 1);
         if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <workspace> [--cwd DIR] -- <command> [args...]');
         if (!q.client(db, client)) die(`no workspace ${client}`);
@@ -4607,6 +4741,16 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|ready|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
       if (rest[0] === 'retry') {
+        const { positionals: more, values } = args(rest.slice(2), { over: { type: 'string' } });
+        if (more.length) die('usage: pr retry <task> [--over <commit>]');
+        if (values.over !== undefined) {
+          if (acting) die('only the developer lets a push replace a commit on GitHub (pr retry --over)');
+          try {
+            allowOver(db, t.id, values.over);
+          } catch (e) {
+            die((e as Error).message);
+          }
+        }
         const n = retryPublish(db, t.id) + retryPosts(db, t.id) + (sayGone(db, t.id) ? 1 : 0);
         if (!n) {
           say(`${t.id}: Callboard has nothing it could not publish; nothing changed`);
@@ -4628,6 +4772,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const pr = q.pr(db, t.id);
       if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
+      // A closed PR is read seldom, and this often follows its being reopened.
+      pollAgain(db, 'task_id = ?', t.id);
       logEvent(db, 'pr-seen', `the developer saw PR #${pr.number}'s activity`, { task: t.id });
       say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
       return;
@@ -4987,14 +5133,21 @@ function dispatch(argv: string[], given: CliIo): void {
       } catch (e) {
         die((e as Error).message);
       }
+      const changed = (f: () => string): void => {
+        try {
+          say(f());
+        } catch (e) {
+          die((e as Error).message);
+        }
+      };
       if (sub === 'add') {
         // Decisions are recorded by name: a delegate of this one would read as the developer.
         if (agent.trim().toLowerCase() === 'developer') die('delegate add: Callboard records you by the name developer, so no delegate can have it; choose another');
-        say(addDelegation(db, agent, kinds!, scope!));
+        changed(() => addDelegation(db, agent, kinds!, scope!));
         for (const k of kinds!) say(`  ${k}: ${KIND_HELP[k]}`);
         say(`Never delegated: delivery on|off, workspace and profile settings, preferences, answers to a task's question, verdicts, and another workspace's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
       } else {
-        say(removeDelegation(db, agent, kinds, scope));
+        changed(() => removeDelegation(db, agent, kinds, scope));
       }
       return;
     }

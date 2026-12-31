@@ -1,4 +1,5 @@
 // Launch plans, the explicit Start, and single-role retry.
+import { addMove, startPoint, waitsOpen } from './stackwork.ts';
 import { deferring, markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
 import { clearDeadPane } from './close.ts';
 import { execFileSync } from './spawn.ts';
@@ -19,7 +20,9 @@ import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.
 import { partCtx, taskCtx } from './engine.ts';
 import { briefingFile, callboardBin, callboardHome, expandHome } from './paths.ts';
 import { checksDirFor } from './check.ts';
-import { crashPoint } from './faults.ts';
+import { crashPoint, pausePoint } from './faults.ts';
+import { processMark, processRuns } from './ticklock.ts';
+import { pendingRename, RENAME_ACTION, renameHolds, renameLeftText } from './renamemoves.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
 import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask } from './gate.ts';
@@ -538,7 +541,7 @@ function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
  * Creates the participant's worktree if it is missing, and records whether
  * Callboard created it: callboard close removes only worktrees it created.
  */
-function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: string): string | null {
+export function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: string): string | null {
   if (existsSync(p.worktree)) {
     // A worker works only in its own worktree: never in whatever else sits at its path.
     if (p.role === 'worker') checkWorkerWorktree(task, p);
@@ -550,7 +553,9 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: str
   if (p.worktree.startsWith(join(root, '.callboard-worktrees'))) ensureExclude(root);
   const hasBranch = branchThere(task);
   // A new branch starts from the base as origin has it, fetched now (branchStart); given as a commit, so it tracks nothing.
+  const below = hasBranch ? null : startPoint(db, task);
   const start = () => {
+    if (below) return below;
     const at = branchStart(task.repo, task.base, { fetch: true, fetched });
     if (!at) throw new Error(`the base ${task.base} names no commit in ${task.repo}`);
     return at;
@@ -561,6 +566,9 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: str
     else {
       const at = start();
       git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, at.commit]);
+      // One that starts before a task it is to build on moves onto its branch later.
+      if (below) addMove(db, task.id, below.on, below.commit);
+      else if (waitsOpen(db, task)) addMove(db, task.id, null, at.commit, true);
       note = `branch ${task.branch} started from ${at.text}`;
       logEvent(db, 'branch-started', `${task.branch} started from ${at.text}`, { task: task.id, participant: p.id });
     }
@@ -602,6 +610,8 @@ export interface LaunchOpts {
 class Refused extends Error {}
 /** A launch its task's switches refuse (switchRefusal). */
 class SwitchRefused extends Error {}
+/** A launch whose workspace was renamed after it read it. */
+class WorkspaceRenamed extends Error {}
 
 /** Why a participant's harness cannot start with the task's switches, with what to do; null when it can. */
 function switchRefusal(p: ParticipantRow, switches: ReturnType<typeof parseSwitches>, servers: CodexServers | 'not asked yet'): string | null {
@@ -659,11 +669,20 @@ function closedRefusal(db: DB, taskId: string): string | null {
   return t?.closed_at ? `refused: task ${taskId} is closed (${t.outcome}); reopen it first: callboard reopen ${taskId}` : null;
 }
 
+/** Why a workspace whose folders a rename has still to move starts nothing, or null. */
+function renameLeft(db: DB, p: ParticipantRow): string | null {
+  const r = pendingRename(db);
+  return r && workspaceOfTask(db, q.task(db, p.task_id)!) === r.to ? `refused: ${renameLeftText(r)}. First ${RENAME_ACTION}` : null;
+}
+
 /** Whether the task's branch exists in its repository. */
 const branchThere = (task: TaskRow) => gitOk(task.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`]) !== null;
 
 export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRow, o: LaunchOpts = {}): StartResult {
   if (p.status === 'external') return { participant: p.id, launch: null, outcome: EXTERNAL };
+  // Before anything changes, so a launch that waits goes on waiting.
+  const left = renameLeft(db, p);
+  if (left) return { participant: p.id, launch: null, outcome: left };
   const closed = closedRefusal(db, p.task_id);
   if (closed) {
     dropWait(db, p.id);
@@ -820,17 +839,23 @@ function launchIn(
   // Record intent before asking the adapter, so a restart can reconcile. A
   // command tmux could not send is refused here, and nothing is recorded.
   let made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null };
+  pausePoint('launch-prepared');
   try {
     made = tx(db, () => {
+      // callboard start takes no tick lock, so a rename may have committed since this launch read its workspace and its lane.
+      const as = one<{ client: string }>(db, 'SELECT i.client FROM participants p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE p.id = ?', p.id);
+      if (as?.client !== client) throw new WorkspaceRenamed(`workspace ${client} was renamed${as ? ` to ${as.client}` : ''} while this started, so nothing was started`);
+      // Or it committed just before this read the workspace, and its folders are not all moved.
+      if (renameHolds(db, client)) throw new WorkspaceRenamed(`${renameLeftText(pendingRename(db)!)}, so nothing was started`);
       // The switches are read in the transaction that records the launch, so a change either lands before it
       // and reaches this launch, or finds the launch recorded and is refused (setSwitches).
       const switches = parseSwitches(q.task(db, p.task_id)!);
       const refusal = switchRefusal(p, switches, servers);
       if (refusal) throw new SwitchRefused(refusal);
-      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
-                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
+      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at, launcher)
+                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?, ?)`,
         // A lane's temp files are in its scratch, recorded below once the session has its name.
-        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
+        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now(), processMark());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
       // A task's session may write its repository's check records (callboard check); outside a lane, its harness's sandbox is told so.
       const checks = advisor || writer ? null : checksDirFor(root);
@@ -878,6 +903,11 @@ function launchIn(
       return { launchId: r.lastId, cmd, file, scratch };
     });
   } catch (e) {
+    if (e instanceof WorkspaceRenamed) {
+      // A standing seat has another ID now, and starts by itself.
+      const task = q.task(db, p.task_id);
+      return { participant: p.id, launch: null, outcome: `refused: ${e.message}${task ? `. Run it again: ${p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`}` : ''}` };
+    }
     if (e instanceof SwitchRefused) {
       logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
       return { participant: p.id, launch: null, outcome: `blocked: ${e.message}` };
@@ -888,9 +918,34 @@ function launchIn(
     const briefed = inline && !laned ? '' : ' (the briefing already goes in a file)';
     return { participant: p.id, launch: null, outcome: `blocked: ${e.message}. Shorten those${briefed}, then run: ${again}` };
   }
+  launching.add(made.launchId);
+  try {
+    return askForSession(db, adapter, p, text, made);
+  } finally {
+    launching.delete(made.launchId);
+  }
+}
+
+/** The launches this process has recorded and not yet had an answer on. */
+const launching = new Set<number>();
+
+/**
+ * Whether the process that recorded a launch is still asking tmux for its
+ * session. Until it has its answer, that there is no session says nothing.
+ * This process's own marks are told by `launching`: its pid lives on after a
+ * launch that ended.
+ */
+export function launcherRuns(l: LaunchRow): boolean {
+  if (!l.launcher) return false;
+  return parseInt(l.launcher, 10) === process.pid ? launching.has(l.id) : processRuns(l.launcher, Date.parse(l.requested_at));
+}
+
+/** Asks the adapter for a recorded launch's session, and records how that went. */
+function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: string, made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null }): StartResult {
   const { launchId, cmd, file, scratch } = made;
   const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
   let tag: string;
+  pausePoint('launch-recorded');
   try {
     if (file) {
       mkdirSync(dirname(file), { recursive: true });
@@ -903,6 +958,7 @@ function launchIn(
     if (e instanceof TmuxTimeout) {
       // It may be coming up, and would read its briefing file and write its scratch: the launch stays requested, which
       // refuses another, until a pass tmux answers finds the session or records that none started (reconcileLaunches).
+      run(db, 'UPDATE launches SET launcher = NULL WHERE id = ?', launchId);
       logEvent(db, 'launch-unanswered', `L${launchId} ${p.role}: ${cause}; the next pass that tmux answers looks for ${launch.adapter_ref}`, { task: p.task_id, participant: p.id });
       return { participant: p.id, launch: launchId, outcome: `started ${launch.adapter_ref}, perhaps: ${cause}. Callboard looks for the session once tmux answers; do not start it again meanwhile` };
     }
@@ -957,6 +1013,7 @@ export function startWaiting(c: Ctx): void {
     if (deferring(task)) continue;
     const client = workspaceOfTask(c.db, task);
     if (full.has(client) && !isStanding(c.db, task)) continue;
+    if (renameHolds(c.db, client)) continue; // It keeps its place; the other workspaces' go on.
     const r = launchParticipant(c.db, c.adapter, p, { via: 'watcher' });
     if (r.waitsOnPolicy) {
       full.add(client);

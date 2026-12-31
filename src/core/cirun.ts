@@ -160,6 +160,8 @@ export interface AskedRun {
   /** The task whose PR's head `after` was, and that PR's number. */
   afterTask: string | null;
   afterPr: number | null;
+  /** The branch builds on that task's, so nothing was merged first: the base it ran on, which is not the PR's. */
+  within?: { baseRef: string; base: string };
   /** A stacked run whose first merge is what the base's tip now is (stackedOn): its result is one on that tip. */
   matches?: boolean;
   askedAt: string;
@@ -171,8 +173,10 @@ export interface AskedRun {
 
 /** What the Check line says of a request: only a pass that is not stacked, or whose first merge is what the base now is, stands in for the check before merging. */
 export function askedSentence(r: AskedRun, t: CiTarget): string {
-  const after = r.after ? ` after ${r.afterPr === null ? 'another PR' : `PR #${r.afterPr}`}'s ${r.after.slice(0, 12)}` : '';
-  const on = `it merged with ${t.baseRef} at ${t.base.slice(0, 12)}${r.after && !r.matches ? after : ''}`;
+  const { baseRef, base } = r.within ?? t;
+  const first = r.after ? `${r.afterPr === null ? 'another PR' : `PR #${r.afterPr}`}'s ${r.after.slice(0, 12)}` : '';
+  const after = first ? ` after ${first}` : '';
+  const on = `it merged with ${baseRef} at ${base.slice(0, 12)}${r.within ? ` with ${first} in it` : r.matches ? '' : after}`;
   const asked = `asked for at ${r.askedAt}`;
   const what = r.run === null ? '' : ` (run ${r.run}, ${asked}${r.matches ? `, which tested it${after} before that merged` : ''}${r.jobs.length ? `: ${eachJob(r.jobs)}` : ''})`;
   switch (r.outcome) {

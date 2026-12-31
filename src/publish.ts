@@ -5,7 +5,9 @@
 // the developer's own git and gh credentials, so an author in a lane, parked,
 // or gone needs none. Where pr.draft-at-convergence is on, it pushes and
 // opens the PR at the convergence, before the approval, as a draft whose text
-// says nothing of the task (draftText). A push is never forced. Every attempt is a row in
+// says nothing of the task (draftText). A push is forced only for a rebase that
+// Callboard asked for in a stack (src/stackwork.ts), and only over a commit it
+// put there itself. Every attempt is a row in
 // publishes; a failed one waits for the developer (attention shows the error
 // and the command to run by hand) until they retry it or do it by hand. One
 // that could not reach GitHub needs neither: it is tried again by itself
@@ -22,19 +24,21 @@
 // What to do next is one pure function's to say (nextPublish,
 // src/core/publish.ts): publishPass reads the facts it asks for and does it.
 import { fileURLToPath } from 'node:url';
+import { fetchBase } from './launch.ts';
 import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { hasCommits, isAncestor } from './followup.ts';
-import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
+import { blocks, checkCommit, checkedCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
-import { nextPublish, type Act, type Ask, type Attempt } from './core/publish.ts';
-import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { nextTry, publishesForward, readsForward, unreached } from './outage.ts';
+import { nextPublish, NOT_THERE, type Act, type Ask, type Attempt } from './core/publish.ts';
+import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
+import { nextTry, publishesForward, readsForward, unreached, unsent } from './outage.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
+import { baseOf, belowBranch, goingInto, groundOf, measuredFrom, moveOf, movePending, rebaseOwed, stackHold } from './stackwork.ts';
 import { storeVersion } from './documents.ts';
 import { copiesArgs } from './copies.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
@@ -106,7 +110,12 @@ function pushEnv(repo: string): NodeJS.ProcessEnv {
   return env;
 }
 
-const pushArgs = (commit: string, branch: string) => ['push', 'origin', `${commit}:refs/heads/${branch}`];
+/** lease: the commit on GitHub that the push may replace, and no other. */
+const pushArgs = (commit: string, branch: string, lease: string | null = null) =>
+  ['push', '--porcelain', ...(lease ? [`--force-with-lease=refs/heads/${branch}:${lease}`] : []), 'origin', `${commit}:refs/heads/${branch}`];
+
+/** Whether git said, with --porcelain, that this push moved the branch: a commit that was there already is not one it put there. */
+const movedBranch = (out: string, branch: string) => out.split('\n').some((l) => /^[ +*]\t/.test(l) && l.split('\t')[1]!.endsWith(`:refs/heads/${branch}`));
 
 /** git's own lines about what went wrong with a push. */
 function pushError(stderr: string): string {
@@ -115,11 +124,12 @@ function pushError(stderr: string): string {
   return withoutCredentials((told.length ? told : lines).slice(0, 4).join(' ') || 'git push failed');
 }
 
-function record(c: Out, task: TaskRow, row: Omit<PublishRow, 'id' | 'task_id' | 'at' | 'retry_at' | 'before_json'> & { before?: WriteRead | null; retryAt?: string }): void {
+function record(c: Out, task: TaskRow, row: Pick<PublishRow, 'step' | 'commit_sha' | 'question_id' | 'status' | 'error' | 'command'> & { before?: WriteRead | null; retryAt?: string; to?: { slug: string; confirmed: boolean } }): void {
   // It could not reach GitHub before, and now it did: the others need not wait out their pauses. Any other success says nothing new.
   if (row.status === 'done' && unreached(latestLike(c.db, task.id, row))) publishesForward(c.db);
-  run(c.db, 'INSERT INTO publishes (task_id, step, commit_sha, question_id, status, error, command, at, before_json, retry_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, row.step, row.commit_sha, row.question_id, row.status, row.error, row.command, now(), row.before ? JSON.stringify(row.before) : null, row.retryAt ?? null);
+  run(c.db, 'INSERT INTO publishes (task_id, step, commit_sha, question_id, status, error, command, at, before_json, retry_at, repo, ref, confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    task.id, row.step, row.commit_sha, row.question_id, row.status, row.error, row.command, now(), row.before ? JSON.stringify(row.before) : null, row.retryAt ?? null,
+    row.to?.slug ?? null, row.to ? task.branch : null, row.to?.confirmed ? 1 : 0);
 }
 
 /**
@@ -149,15 +159,15 @@ function lastAttempt(db: DB, taskId: string, step: PublishRow['step'], key: { co
     : one<PublishRow>(db, 'SELECT * FROM publishes WHERE task_id = ? AND step = ? AND question_id = ? ORDER BY id DESC LIMIT 1', taskId, step, key.question);
 }
 
-/** The latest attempt at what this one was for: one commit's push, one question's open, edit, or ready, or any draft. */
+/** The latest attempt at what this one was for: one commit's push or base change, one question's open, edit, or ready, or any draft. */
 function latestLike(db: DB, taskId: string, r: Pick<PublishRow, 'step' | 'commit_sha' | 'question_id'>): PublishRow | undefined {
-  return lastAttempt(db, taskId, r.step, r.step === 'push' ? { commit: r.commit_sha! } : r.step === 'draft' ? 'any' : { question: r.question_id! });
+  return lastAttempt(db, taskId, r.step, r.step === 'push' || r.step === 'retarget' ? { commit: r.commit_sha! } : r.step === 'draft' ? 'any' : { question: r.question_id! });
 }
 
 /** A failed attempt that is not to be made again now: the developer has not asked for it, or its next try by itself is not due. */
 const waiting = (r: PublishRow | undefined) => !!r && r.status === 'failed' && (!r.retry_at || r.retry_at > now());
 
-const attemptOf = (r: PublishRow | undefined): Attempt => (r?.status !== 'failed' ? 'none' : waiting(r) ? 'failed' : 'retry');
+const attemptNow = (r: PublishRow | undefined): Attempt => (r?.status !== 'failed' ? 'none' : waiting(r) ? 'failed' : 'retry');
 
 /**
  * Whether the converged commit is published already: Callboard pushed it, or
@@ -249,11 +259,26 @@ export const withoutCredentials = (text: string) => text.replace(/\b([a-z][a-z0-
 const localPath = (url: string) => /^(\/|\.\.?\/|~\/|file:\/\/)/.test(url.trim());
 
 /** Why Callboard does not push the converged commit, which waits for the developer: origin is no repository it can publish to, or only a force push would do. */
-function refusePush(c: Out, task: TaskRow, commit: string, why: { problem: string } | { head: string }): void {
+function refusePush(c: Out, task: TaskRow, commit: string, why: { problem: string } | { protected: string } | { head: string; slug: string }): void {
   if ('problem' in why) {
     record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: why.problem, command: null });
     logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: origin is not a repository Callboard can publish to`, { task: task.id });
     c.out(`${task.id}: not pushed: origin is not a repository Callboard can publish to`);
+    return;
+  }
+  if ('protected' in why) {
+    const error = `${task.branch} was rebased as Callboard asked, so it has to be pushed over what GitHub has, and ${why.protected}`;
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: null });
+    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: ${error}`, { task: task.id });
+    c.out(`${task.id}: not pushed: ${error}`);
+    return;
+  }
+  if (movePending(c.db, task.id)) {
+    const head = why.head.slice(0, 10);
+    const error = `${task.branch} was rebased as Callboard asked, but it is at ${head} on GitHub, which Callboard cannot tell is a commit it pushed itself (someone else pushed it, or GitHub's answer to the push was lost), so it does not replace it`;
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error, command: null, before: { head: why.head }, to: { slug: why.slug, confirmed: false } });
+    logEvent(c.db, 'publish-failed', `did not push ${commit.slice(0, 10)} to ${task.branch}: ${error}`, { task: task.id });
+    c.out(`${task.id}: not pushed: ${error}`);
     return;
   }
   const error = `the converged commit ${commit.slice(0, 10)} does not descend from ${why.head.slice(0, 10)}, the head of ${task.branch} on origin (the branch was rebased, or someone else pushed to it); Callboard never force-pushes`;
@@ -262,12 +287,12 @@ function refusePush(c: Out, task: TaskRow, commit: string, why: { problem: strin
   c.out(`${task.id}: not pushed: ${error}`);
 }
 
-/** Pushes the converged commit, never forced; true when that ended well within the pass's wait. */
-function push(c: Out, task: TaskRow, commit: string, to: { slug: string; local: boolean }): boolean {
-  const ctx: PushCtx = { commit, slug: to.slug, local: to.local };
+/** Pushes the converged commit, forced only over the commit given as the lease; true when that ended well within the pass's wait. */
+function push(c: Out, task: TaskRow, commit: string, to: { slug: string; local: boolean }, lease: string | null = null): boolean {
+  const ctx: PushCtx = { commit, slug: to.slug, local: to.local, lease };
   startWrite(c.db, {
     task: task.id, step: 'push', what: `pushing ${commit.slice(0, 10)} to ${task.branch} for ${task.id}`, ctx,
-    command: () => ({ file: 'git', args: pushArgs(commit, task.branch), cwd: task.repo, env: pushEnv(task.repo) }),
+    command: () => ({ file: 'git', args: pushArgs(commit, task.branch, lease), cwd: task.repo, env: pushEnv(task.repo) }),
   });
   settlePublishes(c, task.id);
   return !writeOf(c.db, task.id) && lastAttempt(c.db, task.id, 'push', { commit })?.status === 'done';
@@ -278,10 +303,12 @@ interface PushCtx {
   commit: string;
   slug: string;
   local: boolean;
+  /** The commit it may replace; none for a push that is not forced. */
+  lease?: string | null;
 }
 
 function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: () => void) => void): void {
-  const { commit, slug, local } = JSON.parse(r.ctx_json!) as PushCtx;
+  const { commit, slug, local, lease } = JSON.parse(r.ctx_json!) as PushCtx;
   const failed = (error: string, command: string | null, event: string, said: string, lost: string | null) =>
     finish(() => recordFailure(c, task, { step: 'push', commit_sha: commit, question_id: null, error, command }, lost, event, said));
   const ok = end.code === 0;
@@ -298,11 +325,16 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     }
   }
   if (!ok && there !== commit) {
-    // Its process went with no word: pushed again, on this pass or the next. It is never forced, so git refuses if the branch has other commits.
-    if (end.how === 'gone') return finish(() => logEvent(c.db, 'publish', `the push of ${commit.slice(0, 10)} to ${task.branch} was interrupted; Callboard pushes it again`, { task: task.id }));
+    // Its process went with no word: pushed again, on this pass or the next. Forced or not, git refuses if the branch has other commits than it was read with.
+    if (end.how === 'gone') return finish(() => {
+      // Recorded as one to try again: from here on, GitHub may have the branch.
+      record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'failed', error: 'interrupted', command: null });
+      run(c.db, 'UPDATE publishes SET retry_at = at WHERE id = last_insert_rowid()');
+      logEvent(c.db, 'publish', `the push of ${commit.slice(0, 10)} to ${task.branch} was interrupted; Callboard pushes it again`, { task: task.id });
+    });
     const lost = lostWrite('git push', end);
-    const error = lost ? withoutCredentials(lost) : pushError(end.err);
-    return failed(error, pushCommand(task, commit), `git push of ${commit.slice(0, 10)} to ${task.branch} failed: ${error}`, `git push failed: ${error}`, lost);
+    const error = lost ? withoutCredentials(lost) : pushError(`${end.err}\n${end.out}`);
+    return failed(error, pushCommand(task, commit, lease ?? undefined), `git push of ${commit.slice(0, 10)} to ${task.branch} failed: ${error}`, `git push failed: ${error}`, lost);
   }
   if (ok && local && there !== commit) {
     // Not done. origin/<branch> is left as git set it (a fetch elsewhere may move it at any time): pushed() does not trust it here.
@@ -316,8 +348,8 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     // origin/<branch> is git's to move (a fetch elsewhere may move it at any time); the watcher polls the PR at once instead.
     pollAgain(c.db, 'task_id = ?', task.id);
     readsForward(c.db);
-    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'done', error: null, command: null });
-    logEvent(c.db, 'publish', `Callboard pushed ${commit.slice(0, 10)} to ${task.branch} on origin`, { task: task.id });
+    record(c, task, { step: 'push', commit_sha: commit, question_id: null, status: 'done', error: null, command: null, to: { slug, confirmed: ok && !local && movedBranch(end.out, task.branch) } });
+    logEvent(c.db, 'publish', `Callboard pushed ${commit.slice(0, 10)} to ${task.branch} on origin${lease ? `, in place of ${lease.slice(0, 10)}, which it had pushed before the rebase` : ''}`, { task: task.id });
     c.out(`${task.id}: pushed ${commit.slice(0, 10)} to origin/${task.branch}`);
   });
 }
@@ -358,7 +390,7 @@ type Opening = Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 
 /** The PR to open with the approved title and body, or, with none approved, as a draft with the placeholder text; in the repository given, the one checked (null: origin names none on GitHub). */
 function openingOf(db: DB, task: TaskRow, a: Approval | undefined, slug: string | null): Opening {
   const argv = (title: string, args: string[]) =>
-    ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, ...args];
+    ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', baseOf(db, task).want, '--head', task.branch, '--title', title, ...args];
   const drafted = newestFound(db, task.id, 'draft');
   if (!a) {
     const { title, body } = draftText(task.branch);
@@ -366,7 +398,8 @@ function openingOf(db: DB, task: TaskRow, a: Approval | undefined, slug: string 
     return { step: 'draft', question: null, title, body, drafted: drafted !== null, after: drafted, argv: argv(title, ['--body', body, '--draft']), byHand: null };
   }
   const title = prTitle(task, a.qn);
-  const asDraft = a.qn.pr_ready === 0;
+  // One that waits for a task below it opens as a draft too, whatever was asked: a request to mark it ready then waits for the bottom of the stack.
+  const asDraft = a.qn.pr_ready === 0 || stackHold(db, task) !== null;
   const create = argv(title, ['--body-file', a.doc.path, ...(asDraft ? ['--draft'] : [])]);
   return {
     step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: newestFound(db, task.id, 'open') ?? drafted, asDraft,
@@ -425,7 +458,7 @@ function open(c: Out, task: TaskRow, commit: string, slug: string, o: Opening): 
     task: task.id, step: o.step, what: `opening ${noun(o.step, task.branch)} of ${task.id}`, ctx,
     ...guarded(task, {
       kind: 'open', push: pushArgs(commit, task.branch), head: ['api', githubRefPath(slug, task.branch), '--jq', '.object.sha'],
-      list: listArgs(slug, task.branch, task.base, 'number'), commit, after: o.after, create: argv,
+      list: listArgs(slug, task.branch, baseOf(c.db, task).want, 'number'), commit, after: o.after, create: argv,
     }),
   });
   settlePublishes(c, task.id);
@@ -519,7 +552,7 @@ function settleOpen(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   let since: ListedPr[];
   let login: string | null;
   try {
-    since = openedSince(JSON.parse(gh(listArgs(x.slug, task.branch, task.base, LISTED_FIELDS), task.repo)) as ListedPr[], newest);
+    since = openedSince(JSON.parse(gh(listArgs(x.slug, task.branch, baseOf(c.db, task).want, LISTED_FIELDS), task.repo)) as ListedPr[], newest);
     login = since.length ? viewerLogin(c.db) : null;
   } catch (e) {
     letPending(e);
@@ -545,6 +578,61 @@ function recordDraft(c: Out, task: TaskRow, pr: { repo: string; number: number; 
   run(c.db, `INSERT INTO draft_prs (repo, number, task_id, url, own, opened_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (repo, number) DO UPDATE SET own = MAX(own, excluded.own)`, pr.repo, pr.number, task.id, pr.url, own ? 1 : 0, now());
   if (own) dropOthersDrafts(c);
+}
+
+/** What setting the PR's base was for. */
+interface RetargetCtx { url: string; number: number; to: string; from: string[]; target: string; byHand: string }
+
+/** Sets the branch the PR merges into, only from one the task no longer builds on. */
+function retarget(c: Out, task: TaskRow, pr: PrRow): void {
+  const { want, leaving } = baseOf(c.db, task);
+  const edit = ['pr', 'edit', pr.url, '--base', want];
+  startWrite(c.db, {
+    task: task.id, step: 'retarget', what: `setting PR #${pr.number} of ${task.id} to merge into ${want}`,
+    ctx: { url: pr.url, number: pr.number, to: want, from: leaving, target: moveOf(c.db, task.id)!.target, byHand: command(['gh', ...edit]) } satisfies RetargetCtx,
+    // Into another task's branch, only a draft goes: GitHub would let anyone merge a ready one there.
+    ...guarded(task, { kind: 'base', view: ['pr', 'view', pr.url, '--json', 'baseRefName,isDraft'], to: want, from: leaving, draft: want !== task.base, edit }),
+  });
+  settlePublishes(c, task.id);
+}
+
+/** Someone set the PR to merge into a branch that is none of the task's: it stays, and the developer is told. */
+const otherBase = (number: number, base: string, want: string) => `PR #${number} merges into ${base}, which someone chose, not ${want}, so Callboard left it as it is`;
+
+function settleRetarget(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: () => void) => void): void {
+  const x = JSON.parse(r.ctx_json!) as RetargetCtx;
+  const read = readOf(r);
+  const stop = end.code === STOPPED ? read?.stop : undefined;
+  /** The error that says GitHub was not reached: the base is then set again by itself. */
+  const lost = stop?.at === 'view' ? unreachable(stop.error) : stop ? null : lostWrite('gh pr edit', end);
+  let error: string | null = null;
+  if (stop?.at === 'changed') error = otherBase(x.number, read!.base!, x.to);
+  else if (stop?.at === 'not a draft') error = `PR #${x.number} is ready for review, so it could be merged into ${x.to} at once. Make it a draft first: gh pr ready --undo ${x.url}`;
+  else if (stop?.at === 'view') error = firstLine(stop.error) ?? 'gh failed';
+  else if (end.code !== 0 && !stop) {
+    // GitHub may have taken it all the same: read it back.
+    error = writeError('gh pr edit', end);
+    try {
+      if ((JSON.parse(gh(['pr', 'view', x.url, '--json', 'baseRefName'], task.repo)) as { baseRefName?: string }).baseRefName === x.to) error = null;
+    } catch (e) {
+      letPending(e);
+    }
+    // Its process went with no word: set again, on this pass or the next, and only from the branches it may leave.
+    if (error !== null && end.how === 'gone') return finish(() => logEvent(c.db, 'publish', `setting PR #${x.number} to merge into ${x.to} was interrupted; Callboard does it again`, { task: task.id }));
+  }
+  finish(() => {
+    if (error === null) pollAgain(c.db, 'task_id = ?', task.id);
+    const pr = q.pr(c.db, task.id);
+    if (error === null && pr && samePr(pr.url, x.url)) run(c.db, 'UPDATE prs SET base_ref = ? WHERE task_id = ?', x.to, task.id);
+    const row = { step: 'retarget' as const, commit_sha: x.target, question_id: null };
+    if (error !== null) {
+      return recordFailure(c, task, { ...row, error: lost ?? error, command: stop?.at === 'changed' || stop?.at === 'not a draft' ? null : x.byHand }, lost,
+        `could not set PR #${x.number} to merge into ${x.to}: ${lost ?? error}`, `PR #${x.number}'s base not set: ${lost ?? error}`);
+    }
+    record(c, task, { ...row, status: 'done', error, command: null });
+    logEvent(c.db, 'publish', `PR #${x.number} merges into ${x.to} now`, { task: task.id });
+    c.out(`${task.id}: PR #${x.number} merges into ${x.to}`);
+  });
 }
 
 /** Sets a newly approved title and body on the open PR. */
@@ -828,15 +916,17 @@ export function askReady(db: DB, task: TaskRow): string {
     run(db, 'UPDATE questions SET pr_ready = 1, pr_ready_at = ? WHERE id = ?', now(), a.qn.id);
     logEvent(db, 'publish', `the developer asked for PR #${pr.number} to be marked ready for review`, { task: task.id });
   });
+  const hold = stackHold(db, task);
+  if (hold) return `Callboard marks PR #${pr.number} ready for review once nothing below it is left to merge: ${hold}`;
   return `Callboard marks PR #${pr.number} ready for review on its next pass, or once the latest review of ${task.id} has converged and that commit is on the PR`;
 }
 
 /** Records the outcome of each push, open, edit, and ready that ended, of one task or of all, closed ones too. */
 export function settlePublishes(c: Out, taskId: string | null = null): void {
-  settleWrites(c.db, ['push', 'draft', 'open', 'body', 'ready'], taskId, (r, end, finish) => {
+  settleWrites(c.db, ['push', 'draft', 'open', 'body', 'ready', 'retarget'], taskId, (r, end, finish) => {
     const task = q.task(c.db, r.task_id!);
     if (!task) return finish(() => {});
-    (r.step === 'push' ? settlePush : r.step === 'body' ? settleBody : r.step === 'ready' ? settleReady : settleOpen)(c, task, r, end, finish);
+    (r.step === 'push' ? settlePush : r.step === 'body' ? settleBody : r.step === 'ready' ? settleReady : r.step === 'retarget' ? settleRetarget : settleOpen)(c, task, r, end, finish);
   });
 }
 
@@ -865,6 +955,75 @@ interface Found {
   /** origin/<branch>, as read for whether the commit descends from it. */
   head?: string | null;
   places?: string[];
+  /** Why a forced push may not go there. */
+  protected?: string | null;
+}
+
+/** Logs what a task waits for once, not in every pass: again only after something else of that kind. */
+export function logOnce(db: DB, kind: string, text: string, task: string): void {
+  const last = one<{ detail: string }>(db, 'SELECT detail FROM events WHERE task_id = ? AND kind LIKE ? ORDER BY id DESC LIMIT 1', task, `${kind.split('-')[0]}%`);
+  if (last?.detail !== text) logEvent(db, kind, text, { task });
+}
+
+/** GitHub could not be read, so what depends on it waits for a later pass; nothing else of the task does. */
+class Unread extends Error {}
+
+/**
+ * Records that the next step for a task did not go, as GitHub could not be
+ * read first: the push, or, with that done, the opening of its PR. It is
+ * tried again as a write that failed the same way is (recordFailure).
+ */
+function recordUnread(c: Out, task: TaskRow, x: PublishInput, pushedNow: boolean, approved: Approval | undefined, e: Unread): void {
+  const commit = x.converged?.commit ?? null;
+  const toPush = commit !== null && !pushedNow && !pushed(c.db, task, commit);
+  const error = withoutCredentials(firstLine(e.message) ?? 'gh failed');
+  const lost = gotNoAnswer(e) ? unreachable(error) ?? error : null;
+  const step = toPush ? 'push' : approved ? 'open' : 'draft';
+  const what = toPush ? `push ${commit.slice(0, 10)} to ${task.branch}` : `open a PR for ${task.branch}`;
+  recordFailure(c, task, {
+    step, commit_sha: toPush ? commit : null, question_id: step === 'open' ? approved!.qn.id : null, command: null, before: { unread: true },
+    error: lost ?? `GitHub does not say what it has there, which Callboard reads first: ${error}`,
+  }, lost, `did not ${what}: GitHub could not be read first: ${error}`, `did not ${what}: GitHub could not be read first: ${error}`);
+}
+
+/** Whether what the task publishes next waits, as GitHub could not be read first: until its next try, or for the developer. */
+export function unreadHeld(db: DB, task: TaskRow, x: PublishInput): boolean {
+  const r = publishProblem(db, task, () => x);
+  return unsent(r) && waiting(r);
+}
+
+/** What could not reach GitHub, and is due, no longer waits for that: GitHub was read since, and the task waits for something else. It is tried again once that is over. */
+function settleReached(db: DB, taskId: string): void {
+  run(db, "UPDATE publishes SET before_json = json_remove(before_json, '$.unreachable') WHERE task_id = ? AND status = 'failed' AND retry_at <= ? AND json_extract(before_json, '$.unreachable') IS NOT NULL", taskId, now());
+}
+
+/** A read of GitHub, whose failure is Unread. */
+function unread<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (e) {
+    letPending(e);
+    throw new Unread((e as Error).message);
+  }
+}
+
+/** Why a rebased branch may not be pushed by force where destination() says, or null. What GitHub does not say is a reason too. */
+function noForce(task: TaskRow, to: Checked, names: Parameters<typeof redact>[1]): string | null {
+  const never = 'which Callboard never rewrites';
+  if (task.branch === task.base) return `it is the base its work merges into, ${never}`;
+  // git pushes to each of origin's push URLs, and only GitHub's branch was checked.
+  if (to.local) {
+    const paths = pushUrls(task.repo).filter(localPath);
+    return `origin also pushes to ${redact(paths.join(' and '), names)}, whose branch Callboard did not check. Leave origin one push URL, on GitHub (git remote get-url --push --all origin lists them)`;
+  }
+  const main = (JSON.parse(unread(() => gh(['api', `repos/${to.slug}`], task.repo))) as { default_branch?: unknown }).default_branch;
+  if (typeof main !== 'string' || !main) return `GitHub does not say which branch of ${to.slug} is the default, ${never}`;
+  return main === task.branch ? `${task.branch} is the default branch of ${to.slug}, ${never}` : null;
+}
+
+/** Whether a push of the task's branch was ever sent, by Callboard or from this repository: with none, GitHub has nothing of it. */
+export function everPushed(db: DB, task: TaskRow): boolean {
+  return !!one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND COALESCE(json_extract(before_json, '$.unread'), 0) = 0 UNION SELECT 1 FROM github_calls WHERE task_id = ? AND step = 'push'", task.id, task.id) || remoteHead(task.repo, task.branch) !== null;
 }
 
 /** Reads once, when first asked. */
@@ -881,13 +1040,15 @@ interface PassFacts {
   pr: () => PrRow | undefined;
 }
 
-/** The facts the decision may ask for, each read when it is asked for, and nothing before. done: what this pass did already, which is not asked again. */
-function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean; pushed: boolean }): PassFacts {
+/** The facts the decision may ask for, each read when it is asked for, and nothing before. done: what this pass did already, which is not asked again. attemptOf: how an attempt's record counts. */
+function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean; pushed: boolean }, attemptOf = attemptNow): PassFacts {
   const approved = once(() => approvedBody(c.db, task.id));
   const pr = once(() => q.pr(c.db, task.id));
   const commit = x.converged?.commit;
   const found: Found = {};
   const last = (step: PublishRow['step'], key: Parameters<typeof lastAttempt>[3]) => lastAttempt(c.db, task.id, step, key);
+  /** A branch's head on GitHub, in the repository the push goes to. */
+  const there = (branch: string) => unread(() => githubHead((found.to as Checked).slug, branch, task.repo));
   const ask: Ask = {
     writeUnderWay: () => writeOf(c.db, task.id) !== undefined,
     approval: () => {
@@ -908,7 +1069,7 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean;
       if (has !== null) found.carried = has;
       return has !== null;
     },
-    hasCommits: () => hasCommits(task.repo, task.base, commit!),
+    hasCommits: () => hasCommits(task.repo, measuredFrom(c.db, task, commit!), commit!),
     privateCommit: () => blocks(checkCommit(c.db, task, commit!)),
     pushed: () => done.pushed || pushed(c.db, task, commit!),
     pushAttempt: () => attemptOf(last('push', { commit: commit! })),
@@ -917,7 +1078,8 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean;
       return 'wait' in to ? 'wait' : 'problem' in to ? 'problem' : 'ok';
     },
     descends: () => {
-      const head = (found.head = remoteHead(task.repo, task.branch));
+      // While a rebase is on its way, what GitHub has decides, not what was last fetched: the push may be forced over it.
+      const head = (found.head = movePending(c.db, task.id) ? there(task.branch) : remoteHead(task.repo, task.branch));
       return !head || isAncestor(task.repo, head, commit!);
     },
     draftAttempt: () => attemptOf(last('draft', 'any')),
@@ -942,6 +1104,32 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean;
       return r && r.at >= want.at ? attemptOf(r) : 'none';
     },
     textEdited: () => bodyDrift(c.db, pr()) !== null,
+    base: () => {
+      const { want, leaving } = baseOf(c.db, task);
+      const base = pr()!.base_ref;
+      if (!moveOf(c.db, task.id) || !base || base === want) return 'ok';
+      return leaving.includes(base) ? 'retarget' : 'changed';
+    },
+    retargetAttempt: () => attemptOf(last('retarget', { commit: moveOf(c.db, task.id)!.target })),
+    rebaseOwed: () => rebaseOwed(c.db, task, commit!),
+    belowThere: () => {
+      if (!moveOf(c.db, task.id)) return true;
+      // One that stands on its base again is asked too: this repository's copy of the base may be old, or from elsewhere.
+      const below = belowBranch(c.db, task);
+      const head = below && there(below.branch);
+      const rest = groundOf(c.db, task, commit!).filter((x) => !head || !isAncestor(task.repo, x, head));
+      if (!rest.length) return true;
+      // Its base as GitHub has it there now: origin/<base> may be from another repository, which origin named before.
+      const base = there(task.base);
+      if (!base) return false;
+      // Also so that what goes by origin/<base> elsewhere, as whether the task below merged, is put right.
+      if (remoteHead(task.repo, task.base) !== base) fetchBase(task.repo, task.base);
+      return rest.every((x) => isAncestor(task.repo, x, base));
+    },
+    movePending: () => movePending(c.db, task.id),
+    forceable: () => (found.protected = noForce(task, found.to as Checked, privateNamesFor(c.db, task))) === null,
+    ours: () => putThere(c.db, task, (found.to as Checked).slug, found.head!, commit!),
+    atBottom: () => stackHold(c.db, task) === null,
   };
   return { ask, found, approved, pr };
 }
@@ -955,8 +1143,19 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
   const done = { noted: false, pushed: false };
   for (;;) {
     const facts = factsOf(c, task, x, done);
-    const act = nextPublish(facts.ask);
-    if (act.do === 'nothing' || act.do === 'wait') return;
+    let act: Act;
+    try {
+      act = nextPublish(facts.ask);
+    } catch (e) {
+      if (!(e instanceof Unread)) throw e;
+      return recordUnread(c, task, x, done.pushed, facts.approved(), e);
+    }
+    if (act.do === 'wait' && act.why === NOT_THERE) logOnce(c.db, 'publish-waits', `${task.branch} is not published yet: ${NOT_THERE}`, task.id);
+    if (act.do === 'nothing' || act.do === 'wait') {
+      // Only a pass that came as far as what is read of GitHub.
+      if (facts.found.to) settleReached(c.db, task.id);
+      return;
+    }
     if (act.do === 'note-text') {
       const pr = facts.pr()!;
       tx(c.db, () => {
@@ -965,33 +1164,99 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
         textApproved(c.db, task, pr.url);
       });
       done.noted = true;
-    } else if (act.do === 'push') {
-      if (!push(c, task, x.converged!.commit, facts.found.to as Checked)) return;
+    } else if (act.do === 'push' || act.do === 'force-push') {
+      if (!push(c, task, x.converged!.commit, facts.found.to as Checked, act.do === 'force-push' ? facts.found.head : null)) return;
       done.pushed = true;
     } else return perform(c, task, act, x.converged?.commit ?? null, facts);
   }
+}
+
+/**
+ * Whether the commit on GitHub is one a push of Callboard's put on this
+ * branch of this repository, as git confirmed, or one the developer let this
+ * push replace there: with this commit, and no other. One it only found there, when an answer was lost or someone else
+ * pushed the same commit first, is not known to be its own.
+ */
+function putThere(db: DB, task: TaskRow, slug: string, head: string, commit: string): boolean {
+  return !!one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND lower(repo) = lower(?) AND ref = ? AND ((status = 'done' AND confirmed = 1 AND commit_sha = ?) OR (over_sha = ? AND commit_sha = ?))",
+    task.id, slug, task.branch, head, head, commit);
+}
+
+/** The PR merges into a branch nobody asked Callboard for. */
+function refuseBase(c: Out, task: TaskRow, pr: PrRow): void {
+  const error = otherBase(pr.number, pr.base_ref!, baseOf(c.db, task).want);
+  record(c, task, { step: 'retarget', commit_sha: moveOf(c.db, task.id)!.target, question_id: null, status: 'failed', error, command: null });
+  logEvent(c.db, 'publish-failed', error, { task: task.id });
+  c.out(`${task.id}: ${error}`);
 }
 
 /** The repository destination() found no problem with. */
 type Checked = { slug: string; local: boolean };
 
 /** Does what ends a pass: an open, an edit, a ready, or the record of why there is none. */
-function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wait' | 'note-text' | 'push' }>, commit: string | null, { found, approved, pr }: PassFacts): void {
+function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wait' | 'note-text' | 'push' | 'force-push' }>, commit: string | null, { found, approved, pr }: PassFacts): void {
   switch (act.do) {
     case 'draft':
     case 'open': {
       const { slug } = found.to as Checked;
       return open(c, task, commit!, slug, openingOf(c.db, task, approved(), slug));
     }
+    case 'retarget':
+      return retarget(c, task, pr()!);
     case 'set-text':
       return setBody(c, task, pr()!, approved()!);
     case 'ready':
       return markReady(c, task, pr()!, approved()!, commit!, readyWanted(c.db, task.id)!.question);
     case 'refuse':
       if (act.why === 'private text') return act.step === 'draft' ? privateDraft(c, task, commit!) : privateFailure(c, task, act.step, approved()!, found.places!);
-      if (act.why === 'force') return refusePush(c, task, commit!, { head: found.head! });
+      if (act.why === 'base') return refuseBase(c, task, pr()!);
+      if (act.why === 'protected') return refusePush(c, task, commit!, { protected: found.protected! });
+      if (act.why === 'force') return refusePush(c, task, commit!, { head: found.head!, slug: (found.to as Checked).slug });
       const { problem } = found.to as { problem: string };
       return act.step === 'push' ? refusePush(c, task, commit!, { problem }) : refuseOpen(c, task, commit!, problem, approved());
+  }
+}
+
+/** Whether the PR's head on record is from before Callboard pushed this commit: only a read begun since says what is there now. */
+function headUnread(db: DB, task: TaskRow, commit: string): boolean {
+  const push = lastAttempt(db, task.id, 'push', { commit });
+  return push?.status === 'done' && (q.pr(db, task.id)!.polled_at ?? '') <= push.at;
+}
+
+/**
+ * Whether Callboard is to try a publish that could not reach GitHub again:
+ * nextPublish says so, once GitHub answers and its pause is over. What a pass
+ * settles by itself on the way (a write under way, a read of GitHub) is taken
+ * as settled, and so is what it refuses, which it records then. Views ask
+ * this, so nothing here calls GitHub or writes.
+ */
+function triedAgain(db: DB, task: TaskRow, r: PublishRow, x: PublishInput): boolean {
+  const { ask, approved } = factsOf({ db, out: () => {} }, task, x, { noted: true, pushed: false }, (a) => (unreached(a) ? 'retry' : attemptNow(a)));
+  const act = nextPublish({
+    ...ask,
+    writeUnderWay: () => false,
+    privateCommit: () => privateNamesFor(db, task).length > 0 && blocks(checkedCommit(db, task.id, x.converged!.commit)),
+    destination: () => 'ok',
+    descends: () => true,
+    privateText: () => false,
+    readSince: () => true,
+    headConverged: () => ask.headConverged() || headUnread(db, task, x.converged!.commit),
+    // Once GitHub says that it is not there, the pass settles that (settleReached).
+    belowThere: () => true,
+  });
+  switch (act.do) {
+    // A base someone chose is refused, once this is due.
+    case 'refuse':
+    case 'retarget': return r.step === 'retarget' && r.commit_sha === moveOf(db, task.id)!.target;
+    case 'push': return r.step === 'push' && r.commit_sha === x.converged!.commit;
+    case 'draft': return r.step === 'draft';
+    case 'open': return r.step === 'open' && r.question_id === approved()!.qn.id;
+    case 'set-text': return r.step === 'body' && r.question_id === approved()!.qn.id;
+    case 'ready': {
+      const want = readyWanted(db, task.id)!;
+      return r.step === 'ready' && r.question_id === want.question && r.at >= want.at;
+    }
+    default: return false;
   }
 }
 
@@ -1002,14 +1267,17 @@ function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wai
  * setting a body for one question) counts by its own latest attempt, so a
  * later success elsewhere (a push of a newer commit) never hides it. An
  * operation is no longer outstanding once its work is done, by Callboard or
- * by hand, or a newer approval or commit replaced it.
+ * by hand, or a newer approval or commit replaced it. One that waits for
+ * GitHub is outstanding only while Callboard is to try it again. x: what a
+ * pass would bring, read only for such a one; null when it cannot be read,
+ * and no pass publishes.
  */
-export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
+export function publishProblem(db: DB, task: TaskRow, x: () => PublishInput | null): PublishRow | undefined {
+  let input: PublishInput | null | undefined;
   const pr = q.pr(db, task.id);
   const approved = approvedBody(db, task.id)?.qn.id;
   const failed = all<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND status = 'failed' ORDER BY id DESC", task.id);
   for (const r of failed) {
-    // One that could not reach GitHub is outstanding until a try gets through.
     if (latestLike(db, task.id, r)?.id !== r.id || !(waiting(r) || unreached(r))) continue;
     // A PR opened beside the one recorded waits until the developer clears it, or follows it instead.
     const other = openedBeside(r);
@@ -1017,10 +1285,16 @@ export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
       if (pr && samePr(pr.url, other)) continue;
       return r;
     }
+    if (unreached(r)) {
+      if (input === undefined) input = x();
+      if (input && triedAgain(db, task, r, input)) return r;
+      continue;
+    }
     // A push stays outstanding until its commit is on origin, or Callboard pushed a later converged commit since.
     if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND id > ?", task.id, r.id))) continue;
     // With no approval, what the setting asked for is outstanding only while it is on.
     if (approved === undefined && (r.step === 'push' || r.step === 'draft') && !draftAtConvergence(db, task)) continue;
+    if (r.step === 'retarget' && (!pr || pr.state !== 'OPEN' || r.commit_sha !== moveOf(db, task.id)?.target || pr.base_ref === baseOf(db, task).want)) continue;
     if (r.step === 'draft' && (pr || approved !== undefined)) continue;
     if (r.step === 'open' && (pr || r.question_id !== approved)) continue;
     if (r.step === 'ready') {
@@ -1036,6 +1310,19 @@ export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
 /** The PR an open made while another was recorded for the task, or null. */
 export function openedBeside(r: PublishRow): string | null {
   return r.step === 'open' || r.step === 'draft' ? beforeOf(r)?.opened ?? null : null;
+}
+
+/** The commit on GitHub that kept a rebased branch from being pushed, which the developer may let Callboard replace, or null. */
+export const overCommit = (r: PublishRow | undefined): string | null => (r?.step === 'push' ? beforeOf(r)?.head ?? null : null);
+
+/** callboard pr retry --over: lets the push that waits replace that commit on GitHub, and no other. Throws when no push waits on it. */
+export function allowOver(db: DB, taskId: string, over: string): void {
+  const r = one<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND step = 'push' ORDER BY id DESC LIMIT 1", taskId);
+  const head = overCommit(r);
+  if (!head) throw new Error(`${taskId} has no rebased branch that waits for you to let its push replace a commit`);
+  if (!/^[0-9a-f]{7,64}$/.test(over) || !head.startsWith(over)) throw new Error(`the push of ${taskId} waits on ${head}, not on ${over}; look at that commit, then name it`);
+  run(db, 'UPDATE publishes SET over_sha = ? WHERE id = ?', head, r!.id);
+  logEvent(db, 'publish-retry', `the developer let Callboard replace ${head.slice(0, 10)} on GitHub`, { task: taskId });
 }
 
 /** callboard pr retry: the failed attempts Callboard tries again on its next pass, those it would try later by itself too; how many. */
@@ -1075,13 +1362,15 @@ function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
   throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve` : ', and its author has not asked you to'}`);
 }
 
-/** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them. */
+/** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them, and why its branch must stay. */
 export function draftsLeft(db: DB, task: TaskRow): string[] {
   const pr = q.pr(db, task.id);
   const left = all<{ number: number; url: string }>(db, 'SELECT number, url FROM draft_prs WHERE task_id = ? AND own = 1 AND approved_at IS NULL ORDER BY number', task.id)
     .filter((d) => !(pr && samePr(pr.url, d.url) && (pr.state === 'MERGED' || pr.state === 'CLOSED')))
     .map((d) => `PR #${d.number} stays open on GitHub as a draft with placeholder text; to close it: gh pr close ${d.url}`);
   if (writeOf(db, task.id)?.step === 'draft') left.push(`Callboard is still opening a draft PR for ${task.branch}, which stays open on GitHub with placeholder text; callboard log ${task.id} gives its URL once it is open`);
+  const above = goingInto(db, task);
+  if (above.length) left.push(`do not delete ${task.branch} on GitHub: ${above.map((x) => `PR #${x.number} of ${x.task}`).join(' and ')} ${above.length > 1 ? 'go' : 'goes'} into it. Callboard moves ${above.length > 1 ? 'them' : 'it'} off first`);
   return left;
 }
 

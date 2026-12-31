@@ -22,11 +22,13 @@ import { existsSync } from 'node:fs';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { closeTask } from './close.ts';
+import { renameHolds } from './renamemoves.ts';
 import { setReaders } from './docs.ts';
 import { TmuxTimeout } from './adapters/tmux.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
+import { measuredFrom, stackHold } from './stackwork.ts';
 import { remoteOf } from './derive.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { mergeLacks } from './cigate.ts';
@@ -213,7 +215,8 @@ export function schedulePass(c: Ctx): void {
       for (const r of all<RunRow>(c.db, "SELECT r.* FROM schedule_runs r JOIN tasks t ON t.id = r.task_id WHERE r.schedule_id = ? AND r.status = 'queued' AND t.closed_at IS NULL", s.id)) mergeStep(c, s, r);
       settle(c, s);
       const ini = q.initiative(c.db, s.initiative_id);
-      if (!s.removed_at && !s.paused_at && ini?.lifecycle === 'active') dueStep(c, s);
+      // While a rename has still to move the workspace's folders, its run could not start, and nothing would start it later: the due time waits.
+      if (!s.removed_at && !s.paused_at && ini?.lifecycle === 'active' && !renameHolds(c.db, ini.client)) dueStep(c, s);
     } catch (e) {
       if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
       // GitHub has not answered yet: a later pass goes on.
@@ -382,8 +385,10 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (converged) {
     if (!pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
     // Once the PR is open, the author closes the journal entry, and the convergence carries over to that commit (src/carry.ts) or the reviewer converges on it: the PR merges with the close.
-    if (journalState(t.repo, t.base, converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
+    if (journalState(t.repo, measuredFrom(db, t, converged), converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
   }
+  const below = stackHold(db, t);
+  if (below) return { act: 'wait', why: `PR #${pr.number} is not to merge yet: ${below}` };
   if (unapproved(db, pr)) return { act: 'wait', why: `waits for your approval of the title and body of PR #${pr.number}` };
   if (pr.draft && readyWanted(db, t.id)) return { act: 'wait', why: `PR #${pr.number} is a draft until Callboard marks it ready, as you asked` };
   if (pr.draft) return { act: 'hold', why: prHold(db, pr)!, pr };

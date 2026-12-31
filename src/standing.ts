@@ -10,6 +10,7 @@ import { basename, join } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
+import { inWorkspace } from './renamemoves.ts';
 import { type Ctx, isSolo, taskSnapshot } from './engine.ts';
 import { documentDir } from './documents.ts';
 import { attention, stage } from './view.ts';
@@ -320,7 +321,7 @@ export function lastHandoff(db: DB, client: string, agent: string): { at: string
  * handoff did not see, and the next one lists it.
  */
 export function recordHandoff(db: DB, h: HandoffData): void {
-  run(db, 'INSERT INTO delegate_handoffs (client, agent, at, seen) VALUES (?, ?, ?, ?)', h.client, h.agent, h.now, JSON.stringify(h.seen));
+  inWorkspace(db, { client: h.client }, () => run(db, 'INSERT INTO delegate_handoffs (client, agent, at, seen) VALUES (?, ?, ?, ?)', h.client, h.agent, h.now, JSON.stringify(h.seen)));
 }
 
 /** A task's one-line state, as status shows where it stands. */
