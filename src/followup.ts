@@ -122,9 +122,12 @@ export function changedSince(repo: string, old: { base: string; commit: string }
   if (!from || !onto) return null;
   const moved = from === onto ? null : tryMerge(repo, onto, old.commit, from);
   if (moved?.kind === 'unknown') return null;
-  const files = git(repo, ['diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', moved?.tree ?? old.commit, now.commit, '--', '.', `:(exclude)${JOURNAL}`])
+  const differ = git(repo, ['diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', moved?.tree ?? old.commit, now.commit, '--', '.', `:(exclude)${JOURNAL}`])
     ?.split('\0').filter(Boolean);
-  if (!files) return null;
+  if (!differ) return null;
+  // Not every conflict leaves marks: a file one side edited and the other took away stays whole.
+  const settled = moved?.kind === 'conflict' ? moved.files.filter((f) => !f.startsWith(`${JOURNAL}/`)) : [];
+  const files = [...new Set([...differ, ...settled])].sort();
   if (compared.size > 500) compared.clear();
   compared.set(key, files);
   return files;
