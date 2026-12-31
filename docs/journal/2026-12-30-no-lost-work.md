@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
+prs: [228]
 ---
 
 # Keep work from getting lost or stuck when GitHub is slow
