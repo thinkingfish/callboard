@@ -54,3 +54,19 @@ export function owed(s: Standing): boolean {
 export function prBase(below: Below, belowBranch: string, base: string): string {
   return below === 'open' || below === 'closed' ? belowBranch : base;
 }
+
+/** A rebase a commit owes, as the prompts and refusals tell its author. */
+export interface OwedRebase {
+  /** The move that asks for it. */
+  move: number;
+  /** The commit to rebase, the one to rebase it onto, and the cut; no cut when git does not tell. */
+  old: string;
+  onto: string;
+  cut: string | null;
+  /** Why, as a sentence. */
+  why: string;
+  /** What changed below since the cut: its commits, "abc1234 Subject", and files; null when that is the base, or no change of the same task. */
+  changed: { commits: string[]; files: string[] } | null;
+  /** The files the rebase will conflict in; null when git could not say. */
+  conflicts: string[] | null;
+}

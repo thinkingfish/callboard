@@ -1,6 +1,7 @@
 // Exact text Callboard sends. Every handoff prompt starts with a nonce so the
 // harness's own records can prove whether it arrived.
-import { type Clash, conflictLines } from './conflicts.ts';
+import { type Clash, conflictLines, fileNames } from './conflicts.ts';
+import type { OwedRebase } from './stackwork.ts';
 import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx, roleName } from './docs.ts';
 import { PR_TEXT_RULE } from './prtext.ts';
@@ -42,6 +43,43 @@ export interface TaskCtx {
    * (--base). Absent: the base as named, and no --base.
    */
   baseRef?: string;
+  /** A task of a stack: the task whose branch it builds on, and the commit there that its own changes start from. */
+  below?: { task: string; title: string; branch: string; cut: string } | null;
+}
+
+/** Tells a session of a stacked task whose branch it builds on, and what is not its to change; '' for any other. */
+const belowLine = (t: TaskCtx, role: string) => (!t.below ? '' :
+  `This branch builds on another task's: ${t.below.branch}, of ${t.below.task} ("${t.below.title || t.below.branch}"), which has not merged yet. This task's own changes are the commits after ${t.below.cut}. ` +
+  (role === 'author'
+    ? `Work in new commits above that one, and leave ${t.below.task}'s code to its author: if it has to change, say so with callboard message send. When it changes, Callboard asks you to rebase, with the commands.\n`
+    : `Review those alone: what is below has a review of its own.\n`));
+
+/** The commands that rebase a stacked task, and what they need to be told. */
+export function rebaseSteps(taskId: string, r: OwedRebase): string {
+  return (
+    (r.conflicts === null ? '' : r.conflicts.length ? `The rebase will conflict in ${fileNames(r.conflicts)}. Resolve each conflict in the commit it stops at.\n` : 'git expects no conflict.\n') +
+    `  git rebase --onto ${r.onto} ${r.cut ?? '<the last commit below that is not yours>'}\n` +
+    `  callboard submit --task ${taskId} --revision HEAD --rebase-of ${r.old}\n` +
+    (r.cut ? '' : `git does not tell where this task's own commits start: find it with git log, and name that commit in the first command.\n`)
+  );
+}
+
+/**
+ * To the author of a converged stacked task whose branch no longer stands on
+ * what it should: the task below changed or merged, or the link to it did.
+ */
+export function restackPrompt(t: TaskCtx, a: { id: number; rebase: OwedRebase; pr?: { number: number; url: string } }): string {
+  const { rebase: r } = a;
+  return (
+    `${handoffNonce(a.id)}\n${r.why}\n` +
+    (r.changed ? `What changed there:\n${r.changed.commits.map((c) => `  ${c}\n`).join('')}In ${fileNames(r.changed.files)}.\n` : '') +
+    `\nNext, rebase this branch, with nothing uncommitted:\n${rebaseSteps(t.taskId, r)}` +
+    `Change nothing else in that revision, and give it no --note. If the rebase is clean and this task's own changes stay the same, Callboard keeps the review's convergence without a reviewer; otherwise the reviewer checks it. ` +
+    `Callboard then replaces the branch on GitHub itself. Do not push it.\n` +
+    (t.ci ? `The tests run again on the rebased commit: CI runs them.\n` : `Run the tests again on the rebased commit: a change below can break this one without touching it.\n`) +
+    (a.pr ? `Read the PR's text again (${a.pr.url}). It stands unless what it says is no longer true; then ask for the approval of a new one.\n` : '') +
+    `Then stop.`
+  );
 }
 
 /** The bridge's --base for a review round, before its -F, where the task measures from a ref of its own. */
@@ -195,7 +233,7 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
 }
 
 /** Why a branch Callboard pushed before the approval is not rewritten. */
-const ADD_COMMITS = 'The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed, since Callboard never force-pushes.';
+const ADD_COMMITS = 'The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed unless Callboard asks for a rebase: only then does it replace what is on GitHub.';
 
 /**
  * The author's briefing only says that the steps to an open PR come later:
@@ -323,6 +361,7 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
     `You are the ${p.role} on Callboard task ${t.taskId} ("${t.title || t.branch}") in initiative ${t.initiative}.\n` +
     (t.goal ? `Initiative goal: ${t.goal}\n` : '') +
     `Branch: ${t.branch} (base ${t.base}). Your worktree: ${p.worktree}\n` +
+    belowLine(t, p.role) +
     `Your review-exchange name is ${p.agentName}. Pass --as ${p.agentName} to every git review-note and git review-feedback command.\n`;
   const ctx = p.context.length ? `Context supplied for you:\n${p.context.map((c) => `- ${c}`).join('\n')}\n` : '';
   if (p.role === 'author') {
@@ -508,7 +547,7 @@ export function catchUpPrompt(
    * named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip.
    * covers: the submissions the author made during that review, whose notes and inputs no other request carries.
    */
-  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; implementsPlan?: boolean; check?: CheckStanding },
+  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; implementsPlan?: boolean; rebase?: RebaseOf; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
@@ -519,6 +558,7 @@ export function catchUpPrompt(
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     submittedPart(a.covers) +
+    rebaseLine(t, a.rebase) +
     reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
@@ -531,7 +571,7 @@ export function findingsPrompt(
   t: TaskCtx,
   p: PartCtx,
   /** clash: the branch conflicts with its base, which the author settles in the revision that answers the findings. */
-  a: { id: number; round: number; commit: string; reviewer: string; clash?: Clash | null },
+  a: { id: number; round: number; commit: string; reviewer: string; clash?: Clash | null; rebase?: OwedRebase | null },
 ): string {
   const c = a.clash;
   // Where the base's history is linear, the rebase waits for the convergence: it needs a submission that names the old head.
@@ -539,6 +579,7 @@ export function findingsPrompt(
     `Read it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n`,
     `Follow the review-exchange skill: give every finding one disposition (fixed with the commit, disputed with evidence, or deferred with what would reopen it) and answer the open questions.${t.docs?.textOnly ? ' A note is yours to take or leave: say in one line which you took.' : ''}\n`,
     ...(c && !c.linear ? [`${c.linear === undefined ? `If the repository keeps ${c.base}'s history linear, which Callboard has not checked, leave ${c.base} for a rebase after the review converges. Otherwise, in` : 'In'} the same revision, merge ${c.base} in: ${c.from === c.base ? '' : 'git fetch origin, then '}git merge ${c.from}, and resolve the conflicts in that one merge commit. Do not rebase: the reviewer compares with the commit they reviewed. Point the reviewer at the resolution in your round: git show --remerge-diff <the merge commit>\n`] : []),
+    ...(a.rebase ? [`In the same revision, once your fixes are committed, rebase this branch. ${a.rebase.why} ${rebaseSteps(t.taskId, a.rebase).split('\n').filter((l) => !l.includes('callboard submit')).join('\n')}`] : []),
     `Commit your fixes, ${authorCheckStep(t)}, then sign one round:\n` +
       `   git review-note --as ${p.agentName} --role author --branch ${t.branch} --replies-to ${a.round}${bridgeBase(t)} -F <file>\n`,
   ];
@@ -721,6 +762,10 @@ export interface RebaseOf {
   old: string;
   /** The git range-diff command comparing the old commits with the rebased ones, when Callboard could work it out. */
   range: string | null;
+  /** A task of a stack, rebased onto what it builds on now. */
+  stacked?: boolean;
+  /** Nobody said that it was rebased: the commit does not descend from the one last reviewed. */
+  seen?: boolean;
 }
 
 /** Whether a review request already says that the branch was rebased from this commit. */
@@ -732,6 +777,13 @@ const rebasedFrom = (old: string): string => `This revision is a rebase: the aut
 
 function rebaseLine(t: TaskCtx, r: RebaseOf | undefined): string {
   if (!r) return '';
+  const compare = `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. `;
+  if (r.stacked || r.seen) {
+    return (
+      `${r.seen ? `This revision does not descend from the commit last reviewed: the author rebased the branch, which was at ${r.old}, or rewrote its commits.` : `${rebasedFrom(r.old)}${t.below ? ` onto ${t.below.branch}` : ` onto ${t.base}`}, since what it builds on changed.`} ` +
+      `${compare}Check what differs closely, conflict resolutions above all; the rest was reviewed before.\n`
+    );
+  }
   return (
     `${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
     `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. ` +
@@ -972,7 +1024,7 @@ export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url:
     return (
       head +
       `\nNext:\n` +
-      `1. git fetch origin, then git merge origin/${base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard never force-pushes.\n` +
+      `1. git fetch origin, then git merge origin/${base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard replaces pushed commits only after a rebase it asked for in a stack.\n` +
       `2. ${t.ci ? capital(authorCheckStep(t)) : "Rerun the repository's checks"}.\n` +
       `3. Submit the merged branch for review: callboard submit --task ${t.taskId} --revision HEAD --note "Merges origin/${base} to resolve PR #${a.number}'s conflicts; the resolution: git show --remerge-diff HEAD"\n` +
       `Then stop. When the review converges, Callboard pushes it to the PR, as it does every converged revision. Do not push it yourself.`

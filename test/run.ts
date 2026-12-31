@@ -108,6 +108,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type Left as LeftOut, needWords, parseScopeDecl, reasonLines, SCOPE_FILE, type ScopeDecl } from '../src/core/scope.ts';
+import { checkBase } from '../src/cut.ts';
 import { defaultBase, repoTop, scopeFor, type ScopeResult } from '../src/scope.ts';
 import { AREAS_FILE } from './areas.ts';
 import { saveFailed, saveRecords, type Taught } from './blocks.ts';
@@ -472,7 +473,7 @@ if (unmatched.length) {
 // There, a repository whose declaration says so ("picks") runs what the change picks since the last pass (test/changed.ts),
 // as npm run test:changed does anywhere. A pick is a guess, so where this machine runs the full check, the scope decides.
 const byCi = QUICK && !CHANGED ? readCiTasks(commonGitDir(PROJECT) ?? '/dev/null')[process.env['CALLBOARD_TASK'] ?? ''] : undefined;
-const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, defaultBase(PROJECT), false, byCi?.passed) : null;
+const scoped: ScopeResult | null = QUICK && repoTop(PROJECT) ? scopeFor(PROJECT, null, process.env['CALLBOARD_CHECK_PARTIAL'] ? defaultBase(PROJECT) : checkBase(PROJECT, process.env['CALLBOARD_TASK']), false, byCi?.passed) : null;
 // A callboard check that does not ask what was picked (one from before picks) would record the files as those of a whole quick check.
 const tellsPick = !process.env['CALLBOARD_CHECK_PARTIAL'] || !!process.env['CALLBOARD_CHECK_PICK'];
 const changed = CHANGED || (byCi && scoped?.kind === 'scoped' && scoped.decl.picks && tellsPick) ? whatChanged() : null;

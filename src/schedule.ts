@@ -27,6 +27,7 @@ import { TmuxTimeout } from './adapters/tmux.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole } from './launch.ts';
 import { journalState } from './followup.ts';
+import { measuredFrom } from './stackwork.ts';
 import { remoteOf } from './derive.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { mergeLacks } from './cigate.ts';
@@ -382,7 +383,7 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (converged) {
     if (!pr.head_oid.startsWith(converged) && !converged.startsWith(pr.head_oid)) return { act: 'wait', why: `PR #${pr.number}'s head is not the converged commit yet` };
     // Once the PR is open, the author closes the journal entry, and the convergence carries over to that commit (src/carry.ts) or the reviewer converges on it: the PR merges with the close.
-    if (journalState(t.repo, t.base, converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
+    if (journalState(t.repo, measuredFrom(db, t, converged), converged, pr.number).kind === 'open') return { act: 'wait', why: `its journal entry is not closed in PR #${pr.number}'s head yet` };
   }
   if (unapproved(db, pr)) return { act: 'wait', why: `waits for your approval of the title and body of PR #${pr.number}` };
   if (pr.draft && readyWanted(db, t.id)) return { act: 'wait', why: `PR #${pr.number} is a draft until Callboard marks it ready, as you asked` };

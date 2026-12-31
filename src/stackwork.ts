@@ -8,11 +8,13 @@
 // never stacked, and everything here answers for it as before stacks.
 import { bridgeVersion, readThread } from './core/thread.ts';
 import { lastConvergence, planVerdicts } from './core/predict.ts';
-import { type Below, type Dep, buildsOn, owed, prBase } from './core/stackwork.ts';
-import { baseTip } from './conflicts.ts';
-import { type DB, logEvent, now } from './db.ts';
+import { type Below, type Dep, type OwedRebase, buildsOn, owed, prBase } from './core/stackwork.ts';
+import { commonGitDir, readStacks, type Stacks, writeStacks } from './check.ts';
+import { baseTip, tryMerge } from './conflicts.ts';
+import { cutAmong } from './cut.ts';
+import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { isAncestor } from './followup.ts';
-import { forkPoint } from './privacy.ts';
+import { baseRefFor } from './privacy.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { execFileSync } from './spawn.ts';
 import { all, one, q, run, submissionRefs, withVerdicts, type TaskRow } from './store.ts';
@@ -116,22 +118,35 @@ export function startPoint(db: DB, task: TaskRow): { on: string; commit: string;
 /** Whether the first commit is one the second contains; false when this repository lacks either. */
 const holds = (repo: string, a: string, b: string) => isAncestor(repo, a, b);
 
-/**
- * The commit a stacked task's own changes start from: of the commits known of
- * the tasks it stood on since GitHub last showed a move, and where it left its
- * base, the one its commit contains that contains the others. Null when git
- * does not tell, as when neither of two contains the other.
- */
-export function cutOf(db: DB, task: TaskRow, commit: string): string | null {
+/** The commits known of the tasks a task stood on since GitHub last showed a move. */
+function knownBelow(db: DB, task: TaskRow): string[] {
   const moves = movesOf(db, task.id);
   const known = new Set(moves.map((m) => m.target));
   for (const on of new Set(moves.map((m) => m.on_task).filter((x) => x !== null))) {
     for (const r of all<{ c: string }>(db, 'SELECT commit_sha AS c FROM submissions WHERE task_id = ? UNION SELECT commit_sha FROM rounds WHERE task_id = ?', on, on)) known.add(r.c);
   }
-  const fork = forkPoint(task.repo, task.base, commit);
-  if (fork) known.add(fork);
-  const in_ = [...known].filter((c) => c && holds(task.repo, c, commit));
-  return in_.find((c) => in_.every((x) => x === c || holds(task.repo, x, c))) ?? null;
+  return [...known].filter(Boolean);
+}
+
+/** The commit a stacked task's own changes start from (src/cut.ts); null when git does not tell. */
+export const cutOf = (db: DB, task: TaskRow, commit: string): string | null => cutAmong(task.repo, task.base, knownBelow(db, task), commit);
+
+/** The git directories a pass last listed stacked tasks in. */
+const LISTED = 'stacks_listed';
+
+/** A pass's part: lists each repository's stacked tasks for callboard check and submit, which run where this database cannot be read. */
+export function noteStacks(db: DB): void {
+  const before = JSON.parse(getSetting(db, LISTED, '[]')) as string[];
+  const open = all<TaskRow>(db, 'SELECT * FROM tasks t WHERE t.closed_at IS NULL AND EXISTS (SELECT 1 FROM stack_moves m WHERE m.task_id = t.id) ORDER BY t.id');
+  if (!open.length && !before.length) return;
+  const lists = new Map<string, Stacks>(before.map((dir) => [dir, {}]));
+  for (const t of open) {
+    const dir = commonGitDir(t.repo);
+    if (dir) lists.set(dir, { ...lists.get(dir), [t.id]: { base: t.base, known: knownBelow(db, t) } });
+  }
+  for (const [dir, stacks] of lists) if (JSON.stringify(readStacks(dir)) !== JSON.stringify(stacks)) writeStacks(dir, stacks);
+  const now_ = JSON.stringify([...lists].filter(([, x]) => Object.keys(x).length).map(([dir]) => dir));
+  if (now_ !== JSON.stringify(before)) setSetting(db, LISTED, now_);
 }
 
 /**
@@ -140,6 +155,12 @@ export function cutOf(db: DB, task: TaskRow, commit: string): string | null {
  */
 export function measuredFrom(db: DB, task: TaskRow, commit: string): string {
   return (moveOf(db, task.id) && cutOf(db, task, commit)) ?? task.base;
+}
+
+/** The same, as a ref for git commands in a prompt: the cut, or the base or origin's copy of it. */
+export function measuredRef(db: DB, task: TaskRow, revision: string): string {
+  const cut = moveOf(db, task.id) && cutOf(db, task, revision);
+  return cut ? cut.slice(0, 12) : baseRefFor(task.repo, task.base, revision);
 }
 
 /** The branch the task's PR is to merge into, and those a pending move is leaving. */
@@ -161,6 +182,45 @@ export function rebaseOwed(db: DB, task: TaskRow, commit: string): boolean {
   // Its base has the merge, and the move there is recorded once that is fetched.
   if (below === 'merged') return true;
   return owed({ below, target: m.target, standsOnTarget: holds(task.repo, m.target, commit), onlyChecked: false });
+}
+
+const LISTED_COMMITS = 20;
+
+/** The rebase a commit owes, or null when it owes none, or what it is to be rebased onto is not fetched yet. */
+export function owedRebase(db: DB, task: TaskRow, commit: string): OwedRebase | null {
+  if (!rebaseOwed(db, task, commit)) return null;
+  const [m, before] = movesOf(db, task.id);
+  if (belowOf(db, m).below === 'merged') return null;
+  const cut = cutOf(db, task, commit);
+  const git = (...args: string[]) => {
+    try {
+      return execFileSync('git', args, { cwd: task.repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  const on = m!.on_task ? q.task(db, m!.on_task)! : null;
+  const from = before?.on_task ? q.task(db, before.on_task)! : null;
+  const same = on !== null && on.id === from?.id;
+  const pr = from && q.pr(db, from.id);
+  const why = same ? `${on.id}, which ${task.branch} builds on, changed: its review converged at ${m!.target.slice(0, 10)}.`
+    : on ? `${task.id} depends on ${on.id} and now builds on its branch ${on.branch}, at ${m!.target.slice(0, 10)}, where its review converged.`
+      : pr?.state === 'MERGED' ? `PR #${pr.number} of ${from!.id}, which ${task.branch} builds on, merged into ${task.base}.`
+        : `${task.id} no longer depends on ${from?.id ?? 'another task'}, so ${task.branch} is to stand on ${task.base}, without that task's changes.`;
+  const merge = cut ? tryMerge(task.repo, m!.target, commit, cut) : null;
+  const commits = same && cut ? git('log', '--reverse', '--format=%h %s', `${cut}..${m!.target}`) : [];
+  return {
+    move: m!.id, old: commit, onto: m!.target, cut, why,
+    changed: same && cut ? { commits: commits.length > LISTED_COMMITS ? [`${commits.length - LISTED_COMMITS} earlier commits`, ...commits.slice(-LISTED_COMMITS)] : commits, files: git('diff', '--name-only', cut, m!.target) } : null,
+    conflicts: merge?.kind === 'conflict' ? merge.files : merge?.kind === 'clean' ? [] : null,
+  };
+}
+
+/** The range-diff of a stacked task's old and rebased commits; null when git does not tell where either starts. */
+export function stackRange(db: DB, task: TaskRow, old: string, commit: string): string | null {
+  const [was, is] = [cutOf(db, task, old), cutOf(db, task, commit)];
+  const s = (c: string) => c.slice(0, 12);
+  return was && is ? `git range-diff ${s(was)}..${s(old)} ${s(is)}..${s(commit)}` : null;
 }
 
 /** The task whose branch must be on GitHub, with the cut in it, before this one is pushed; null when none must. */

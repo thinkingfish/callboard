@@ -38,6 +38,7 @@ import { prefsFor, prefsForTask } from './prefs.ts';
 import { DEFAULT_ADVISOR_SESSIONS, DEFAULT_ADVISOR_STANDBY, valueOf } from './core/prefs.ts';
 import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
+import { measuredFrom, moveOf } from './stackwork.ts';
 import { readThread } from './core/thread.ts';
 import { latestConverged } from './core/codediff.ts';
 import { dropWait, globalThresholds, heldLaunches, isShort, launchGate, waitOf, waitText } from './gate.ts';
@@ -1383,7 +1384,7 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
   const dir = caseDirOf(client, task.id);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  const fork = forkPoint(task.repo, task.base, commit) ?? task.base;
+  const fork = forkPoint(task.repo, measuredFrom(db, task, commit), commit) ?? task.base;
   writeFileSync(join(dir, 'diff.patch'), git(task.repo, ['diff', fork, commit]));
   let rounds: ReturnType<typeof readThread> = [];
   try {
@@ -1406,7 +1407,7 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
     `Initiative ${ini.name}${ini.goal ? `: ${ini.goal}` : ''}`,
     unstarted
       ? `Branch ${task.branch} does not exist yet: the task has not started, so nothing has changed. The checkout is its base, ${task.base || 'HEAD'}, at commit ${commit}: the code the task will change.`
-      : `Branch ${task.branch}, base ${task.base}. ${round ? `Converged at round ${round}, commit ${commit}.` : `At commit ${commit}: no review converged at it.`}`,
+      : `Branch ${task.branch}, base ${task.base}${moveOf(db, task.id) ? `; its own changes, which diff.patch holds, start from ${fork.slice(0, 12)}, on the branch it builds on` : ''}. ${round ? `Converged at round ${round}, commit ${commit}.` : `At commit ${commit}: no review converged at it.`}`,
     `The change is checked out at ${checkout}.`,
     '',
     '## The brief',
