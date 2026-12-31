@@ -330,7 +330,7 @@ type Opening = Pick<OpenCtx, 'step' | 'question' | 'title' | 'body' | 'after' | 
 function openingOf(db: DB, task: TaskRow, a: Approval | undefined, slug: string | null): Opening {
   const argv = (title: string, args: string[]) =>
     ['pr', 'create', '--repo', slug ?? '<owner>/<repo>', '--base', task.base, '--head', task.branch, '--title', title, ...args];
-  const drafted = draftNewest(db, task.id);
+  const drafted = newestFound(db, task.id, 'draft');
   if (!a) {
     const { title, body } = draftText(task.branch);
     // A draft opened by hand would not wait for the approval, so no command to open one is given.
@@ -340,14 +340,14 @@ function openingOf(db: DB, task: TaskRow, a: Approval | undefined, slug: string 
   const asDraft = a.qn.pr_ready === 0;
   const create = argv(title, ['--body-file', a.doc.path, ...(asDraft ? ['--draft'] : [])]);
   return {
-    step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: beforeOf(lastAttempt(db, task.id, 'open', { question: a.qn.id }))?.newest ?? drafted, asDraft,
+    step: 'open', question: a.qn.id, title, body: a.doc.text, drafted: drafted !== null, after: newestFound(db, task.id, 'open') ?? drafted, asDraft,
     argv: create, byHand: `${command(['gh', ...create])}, then record it: callboard pr --task ${task.id} --url <the URL gh printed>`,
   };
 }
 
-/** The newest PR number a failed attempt to open a draft found before it: a PR any such attempt opened is above it. Null when none came that far. */
-function draftNewest(db: DB, taskId: string): number | null {
-  const r = one<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND step = 'draft' AND status = 'failed' AND json_extract(before_json, '$.newest') IS NOT NULL ORDER BY id DESC LIMIT 1", taskId);
+/** The newest PR number that failed attempts at this step found before the first of them, whichever approval each was for: a PR any of them opened is above it. Null when none came that far. */
+function newestFound(db: DB, taskId: string, step: 'draft' | 'open'): number | null {
+  const r = one<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND step = ? AND status = 'failed' AND json_extract(before_json, '$.newest') IS NOT NULL ORDER BY id DESC LIMIT 1", taskId, step);
   return beforeOf(r)?.newest ?? null;
 }
 
