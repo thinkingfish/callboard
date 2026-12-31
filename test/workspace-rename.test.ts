@@ -4,16 +4,19 @@
 // table filled for two workspaces, one named like the other's memory-maker.
 import { type TestContext, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { movedPath, RENAME_COLUMNS, renameKey, renamePrompt, renameTitle, standingId, standingIds } from '../src/core/rename.ts';
 import { ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
-import { type DB, openDb, setSetting } from '../src/db.ts';
+import { addDelegation, delegations, scopeOf } from '../src/delegate.ts';
+import { rowsFor, setPref } from '../src/prefs.ts';
+import { type DB, getSetting, openDb, setSetting } from '../src/db.ts';
 import type { Ctx } from '../src/engine.ts';
 import { renameProblems, renameWorkspace } from '../src/rename.ts';
 import { finishRename, pendingRename } from '../src/renamemoves.ts';
 import { all, one, run } from '../src/store.ts';
 import { ensureWriter } from '../src/writer.ts';
+import { answerPrompt, messagePrompt } from '../src/core/prompts.ts';
 import { tempDir } from './helpers.ts';
 
 /** The TEXT columns that hold no workspace's name, or hold it only as history, prose, or a harness's own record. A column in neither list fails the test below: sort it here or in RENAME_COLUMNS. */
@@ -133,7 +136,7 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   const ids = new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme.advisor', 'advisor-globex.advisor']]);
   const seats = { initiative: new Map([['advisor-acme', 'advisor-globex']]), task: new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme-2', 'advisor-globex-2']]), participant: new Map([['advisor-acme.advisor', 'advisor-globex.advisor']]) };
   const key = (k: string) => renameKey(k, 'acme', 'globex', seats);
-  assert.equal(key('stopped:advisor-acme-2:x'), 'stopped:advisor-globex-2:x');
+  assert.equal(key('ready:advisor-acme-2:x'), 'ready:advisor-globex-2:x');
   assert.equal(key('policy:initiative::advisor-acme:check.full:2026'), 'policy:initiative::advisor-globex:check.full:2026');
   assert.equal(key('policy:initiative::advisor-acme-2:check.full:2026'), 'policy:initiative::advisor-acme-2:check.full:2026');
   assert.equal(key('advisor-full:acme'), 'advisor-full:globex');
@@ -141,6 +144,10 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   assert.equal(key('policy:repo:acme:github.com/acme/app:check.full:2026'), 'policy:repo:globex:github.com/acme/app:check.full:2026');
   assert.equal(key('policy:client::acme:check.full:2026'), 'policy:client::globex:check.full:2026');
   assert.equal(key('refusals_dismissed:lane:advisor-acme.advisor'), 'refusals_dismissed:lane:advisor-globex.advisor');
+  assert.equal(key('idle:demo.1:advisor-acme.advisor:working'), 'idle:demo.1:advisor-globex.advisor:working');
+  // A neighbour workspace, a repository, a template, or a reason named like one of acme's seats is not that seat.
+  for (const same of ['writer-repo:advisor-acme:/src/r', 'advisor-full:advisor-acme', 'memory_maker_problem:advisor-acme', 'policy:client::advisor-acme:check.full:2026', 'policy:repo:advisor-acme:/src/r:check.full:2026', 'policy:repo:acme-memory:advisor-acme:check.full:2026',
+    'template:advisor-acme', 'visibility:advisor-acme', 'profile:demo.1.author:advisor-acme', 'ready:demo.1:advisor-acme']) assert.equal(key(same), same);
   for (const same of ['ready:acme', 'advisor-full:acme-memory', 'template:acme', 'price:acme', 'writer-repo:other:acme']) assert.equal(key(same), same);
 
   const moves = [{ from: '/h/advisors/acme', to: '/h/advisors/globex' }];
@@ -152,9 +159,31 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   assert.equal(renameTitle('Writer for acme', 'acme', 'globex'), 'Writer for globex');
   assert.equal(renameTitle('Talk to acme', 'acme', 'globex'), 'Talk to acme');
 
-  assert.equal(
-    renamePrompt('Read /h/advisors/acme/cases/x.md. You are advisor-acme.advisor; run callboard ask --task advisor-acme. Not advisor-acme-memory, /src/advisor-acme, /h/advisors/acme-memory, or acme.', ids, moves),
-    'Read /h/advisors/globex/cases/x.md. You are advisor-globex.advisor; run callboard ask --task advisor-globex. Not advisor-acme-memory, /src/advisor-acme, /h/advisors/acme-memory, or acme.');
+  const prompt = (kind: string, text: string) => renamePrompt(kind, text, ids);
+  const said = 'Keep the branch advisor-acme unchanged, and /h/advisors/acme/x.md.\nA message from a, the b on task advisor-acme, relayed by the developer (X1):\n  callboard message send --task demo.1 --to advisor-acme.advisor "<text>"';
+  const message = (task: string, to: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task, participant: to }, text: said, edited: false, toTask: 'demo.1' });
+  assert.equal(prompt('message', message('advisor-acme', 'advisor-acme.advisor')), message('advisor-globex', 'advisor-globex.advisor'));
+  assert.equal(prompt('message', message('demo.2', 'demo.2.author')), message('demo.2', 'demo.2.author'));
+  const answer = (task: string) => answerPrompt({ taskId: task } as Parameters<typeof answerPrompt>[0], { id: 1, qid: 3, question: 'Is advisor-acme right?', answer: 'Yes, advisor-acme.' });
+  assert.equal(prompt('answer', answer('advisor-acme')), answer('advisor-globex'));
+  assert.equal(prompt('advisor-question', answer('advisor-acme')), answer('advisor-acme'));
+});
+
+test('every attention key made from a task\'s or a participant\'s ID is one a rename knows', () => {
+  const src = join(import.meta.dirname, '..', 'src');
+  const seats = { initiative: new Map<string, string>(), task: new Map([['advisor-acme', 'advisor-globex']]), participant: new Map([['advisor-acme.advisor', 'advisor-globex.advisor']]) };
+  const kinds = new Map<string, string>();
+  for (const f of readdirSync(src).filter((n) => n.endsWith('.ts'))) {
+    for (const m of readFileSync(join(src, f), 'utf8').matchAll(/\bkey: `([^`$]*(?:\$\{p\.why\})?):\$\{(?:\w+\.)*?(t|task|part|p)\.id\}/g)) kinds.set(m[1]!.replace('${p.why}', 'round-cap'), m[2]!);
+  }
+  assert.ok(kinds.size > 25, `${kinds.size} kinds of key found`);
+  const missed = [...kinds].filter(([kind, of]) => {
+    const [a, b] = of.startsWith('t') ? ['advisor-acme', 'advisor-globex'] : ['advisor-acme.advisor', 'advisor-globex.advisor'];
+    return renameKey(`${kind}:${a}:x`, 'acme', 'globex', seats) !== `${kind}:${b}:x`;
+  });
+  assert.deepEqual(missed.map(([k]) => k), [], 'add each to KEY_FIELDS (src/core/rename.ts)');
+  // Those whose kind is in a variable.
+  for (const kind of ['finished', 'no-go']) assert.equal(renameKey(`${kind}:advisor-acme:R1`, 'acme', 'globex', seats), `${kind}:advisor-globex:R1`);
 });
 
 /** A context whose tmux runs the sessions named: enough for what a rename asks of it. */
@@ -208,11 +237,11 @@ function fill(db: DB, client: string, n: number): void {
       else if (f === 'initiative' || f === 'task' || f === 'participant') values[c.name] = idFor(table, c.name);
       else if (f === 'key') values[c.name] = `refusals_dismissed:lane:advisor-${client}.advisor`;
       else if (f === 'path') values[c.name] = join(process.env['CALLBOARD_HOME']!, 'advisors', client, 'cases', 'x');
-      else if (f === 'unsent') values[c.name] = `You are advisor-${client}.advisor`;
+      else if (f === 'unsent') values[c.name] = `[callboard H${n}]\nThe developer answered your question Q${n} on task advisor-${client}.\nQuestion: q${n}`;
       else if (isTime(c.name)) values[c.name] = '2026-12-01T09:00:00.000Z';
       else values[c.name] = `prose of ${n}`;
     }
-    if (table === 'handoffs') values['status'] = 'pending';
+    if (table === 'handoffs') Object.assign(values, { status: 'pending', kind: 'answer' });
     if (table === 'prefs' || table === 'delegations') values['layer'] = 'client';
     const cols = Object.keys(values);
     run(db, `INSERT INTO ${table} (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...Object.values(values));
@@ -360,6 +389,39 @@ test('an ordinary initiative that has the ID of another workspace\'s second advi
   finishRename(db);
   assert.equal(theirs(), before);
   assert.deepEqual(all<{ id: string }>(db, "SELECT id FROM tasks WHERE id NOT LIKE '%.1' ORDER BY id").map((r) => r.id), ['advisor-globex', 'advisor-globex-2']);
+});
+
+test('preferences and delegations on a standing initiative go with it, and a later initiative of its old ID has none', (t) => {
+  const { db } = home(t, 'acme', 'other');
+  ensureAdvisor(db, 'acme', 1);
+  ensureWriter(db, 'acme');
+  const at = '2026-12-01T09:00:00.000Z';
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('demo', 'Demo', 'acme', ?), ('advisor-acme-2', 'Theirs', 'other', ?)", at, at);
+  for (const ini of ['advisor-acme', 'writer-acme', 'demo', 'advisor-acme-2']) {
+    setPref(db, { layer: 'initiative', scope: ini }, 'review.max-rounds', '7');
+    addDelegation(db, 'lead', ['converged'], scopeOf(db, { initiative: ini }));
+  }
+  // A repository may be called what the initiative is.
+  run(db, "INSERT INTO prefs (layer, client, scope, key, value, set_at) VALUES ('repo', 'acme', 'advisor-acme', 'review.max-rounds', '9', ?)", at);
+  renameWorkspace(context(db), 'acme', 'globex');
+  finishRename(db);
+  const scopes = (table: string) => all<{ s: string }>(db, `SELECT layer || ' ' || client || ' ' || scope AS s FROM ${table} WHERE layer != 'client' ORDER BY s`).map((r) => r.s);
+  assert.deepEqual(scopes('prefs'), ['initiative  advisor-acme-2', 'initiative  advisor-globex', 'initiative  demo', 'initiative  writer-globex', 'repo globex advisor-acme']);
+  assert.deepEqual(scopes('delegations'), ['initiative globex advisor-globex', 'initiative globex demo', 'initiative globex writer-globex', 'initiative other advisor-acme-2']);
+  run(db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('advisor-acme', 'New work', 'other', ?)", at);
+  assert.deepEqual(rowsFor(db, { initiative: 'advisor-acme' }), []);
+  assert.deepEqual(delegations(db, 'other').map((d) => d.scope), ['advisor-acme-2']);
+});
+
+test('a neighbour workspace named like a seat keeps its keys', (t) => {
+  const { db } = home(t, 'acme', 'advisor-acme');
+  ensureAdvisor(db, 'acme', 1);
+  const keys = ['writer-repo:advisor-acme:/src/r', 'advisor-full:advisor-acme', 'policy:client::advisor-acme:check.full:2026'];
+  for (const k of keys) run(db, "INSERT INTO notified (key, kind, at, how) VALUES (?, 'x', '2026', 'pushed')", k);
+  setSetting(db, 'memory_maker_problem:advisor-acme', 'theirs');
+  renameWorkspace(context(db), 'acme', 'globex');
+  assert.deepEqual(all<{ key: string }>(db, 'SELECT key FROM notified ORDER BY rowid').map((r) => r.key), keys);
+  assert.equal(getSetting(db, 'memory_maker_problem:advisor-acme', ''), 'theirs');
 });
 
 test('a name too long for a folder or a tmux session is refused before anything changes', (t) => {

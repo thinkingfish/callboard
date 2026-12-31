@@ -59,6 +59,7 @@ function repoAt(dir: string, origin: string | null): string {
 test('a folder keeps the address it was recorded with until it is confirmed; one that is gone is what it was', (t) => {
   const dir = tempDir(t);
   const db = openDb(':memory:');
+  db.exec("INSERT INTO clients (name) VALUES ('acme')");
   const a = repoAt(join(dir, 'a'), 'https://github.com/acme/a');
   recordFolder(db, 'acme', a);
   assert.deepEqual(placeOf(db, 'acme', a), { scope: 'github.com/acme/a', held: null });
@@ -82,6 +83,7 @@ test('a folder keeps the address it was recorded with until it is confirmed; one
 test('preferences set before a folder had an origin do not mix with those its first address has already', (t) => {
   const dir = tempDir(t);
   const db = openDb(':memory:');
+  db.exec("INSERT INTO clients (name) VALUES ('acme')");
   const value = (path: string, key: string) => prefsFor(db, { client: 'acme', repo: path }).find((e) => e.key === key)!.value;
   const known = repoAt(join(dir, 'known'), 'https://github.com/acme/a');
   setPref(db, { layer: 'repo', scope: known, client: 'acme' }, 'pr.draft-at-convergence', 'on');

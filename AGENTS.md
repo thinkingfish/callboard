@@ -589,6 +589,10 @@ text. Change it here, not in a harness-specific copy.
   columns that hold a workspace's name, an ID made from it, or a path under
   its folders. A new text column goes there or in the list of columns that
   hold none in `test/workspace-rename.test.ts`, which fails until it does.
+  So does an attention item's key made from a task's or participant's ID: its
+  kind goes in `KEY_FIELDS`. A command that writes a row naming a workspace no
+  foreign key checks does it in `inWorkspace` (`src/renamemoves.ts`), since a
+  rename may have come between.
   `src/renamemoves.ts` moves the folders after the commit (a pass or the next
   command finishes what a crash left), holds the workspace until they have
   moved (attention's `[rename]` item), and resolves former names

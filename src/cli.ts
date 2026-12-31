@@ -2050,7 +2050,13 @@ function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void): void
   const named = a.positionals[0];
   if (self) {
     if (named !== undefined && named !== self.agent) die(`delegate handoff: a delegate reads its own handoff; the developer reads ${named}'s`);
-    process.stdout.write(delegateHandoffText(c, self.client, self.agent, !a.values.peek));
+    let text: string;
+    try {
+      text = delegateHandoffText(c, self.client, self.agent, !a.values.peek);
+    } catch (e) {
+      die((e as Error).message);
+    }
+    process.stdout.write(text);
     return;
   }
   if (named === undefined) die('delegate handoff names the delegate: callboard delegate handoff <agent> [--workspace W]');
@@ -5086,12 +5092,19 @@ function dispatch(argv: string[], given: CliIo): void {
       } catch (e) {
         die((e as Error).message);
       }
+      const changed = (f: () => string): void => {
+        try {
+          say(f());
+        } catch (e) {
+          die((e as Error).message);
+        }
+      };
       if (sub === 'add') {
-        say(addDelegation(db, agent, kinds!, scope!));
+        changed(() => addDelegation(db, agent, kinds!, scope!));
         for (const k of kinds!) say(`  ${k}: ${KIND_HELP[k]}`);
         say(`Never delegated: delivery on|off, workspace and profile settings, preferences, answers to a task's question, verdicts, and another workspace's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
       } else {
-        say(removeDelegation(db, agent, kinds, scope));
+        changed(() => removeDelegation(db, agent, kinds, scope));
       }
       return;
     }

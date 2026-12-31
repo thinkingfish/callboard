@@ -6,12 +6,12 @@
 /**
  * How a column holds a workspace's name:
  * - name: the name itself.
- * - scope: the name, in the rows whose layer is client (a preference's or a delegation's).
+ * - scope: the name in a row whose layer is client, and an initiative's ID in one whose layer is initiative (a preference's or a delegation's).
  * - initiative, task, participant: an ID of that table, which may be one of the workspace's standing ones (advisor-<name>, writer-<name>, and what is made from them).
- * - key: a key made of parts joined by colons, one of which may be the name or a standing ID.
+ * - key: a key made of parts joined by colons, whose kind says which part is the name or an ID.
  * - path: a path, which may lie in the workspace's advisor or writer folder.
  * - title: a name Callboard made for a standing initiative or task.
- * - unsent: a prompt, which still counts only while it waits to be sent.
+ * - unsent: a prompt, which still counts only while it waits to be sent, and then only in the lines Callboard wrote.
  */
 export type Form = 'name' | 'scope' | IdKind | 'key' | 'path' | 'title' | 'unsent';
 
@@ -133,23 +133,45 @@ export function standingIds(ids: readonly string[], from: string, to: string): [
   return out;
 }
 
-/** The keys that hold a workspace's name at a fixed place, by what stands before it; what follows is the end or a colon. */
-const NAMED_KEYS = ['advisor-full:', 'writer-repo:', 'memory_maker_problem:', 'policy:repo:', 'policy:client::'];
-
-/** The one kind of key that names an initiative; the IDs in any other are a task's or a participant's. */
-const INITIATIVE_KEY = 'policy:initiative:';
-
 /** The new ID of each of the workspace's standing rows, by table. */
 export type RenamedIds = Record<IdKind, ReadonlyMap<string, string>>;
 
-/** A key under the workspace's new name: the name where that kind of key holds it, and any part that is one of its standing IDs. */
+/** The keys that hold a workspace's name, by what stands before it; what follows is the end or a colon. */
+const NAMED_KEYS = ['advisor-full:', 'writer-repo:', 'memory_maker_problem:', 'policy:repo:', 'policy:client::'];
+
+const TASK_FIRST = ['behavior-change', 'ci', 'cleanup:idle', 'converged', 'docs-scope', 'finished', 'merged', 'no-go', 'parked', 'parked-ending', 'parking', 'pr-body-edited', 'pr-closed', 'pr-review', 'pr-watch',
+  'private-check-owed', 'private-name', 'publish', 'ready', 'relay', 'schedule-merge', 'session-ended', 'skills', 'waiting-limit', 'waiting-you'];
+const PARTICIPANT_FIRST = ['close-left', 'lane', 'lane-own', 'permission', 'profile', 'refusals_dismissed:lane', 'refusals_dismissed:lane-own', 'stopped', 'typed'];
+
+/**
+ * The keys that hold an ID, by what stands before it: whose ID each part
+ * after that is. The parts past those listed (a reason, a time, a
+ * repository) are never an ID, whatever they read like, and nor is any part
+ * of a key whose kind is not here. test/workspace-rename.test.ts fails for an
+ * attention item's key that is missing.
+ */
+const KEY_FIELDS: ReadonlyMap<string, readonly IdKind[]> = new Map<string, readonly IdKind[]>([
+  ...TASK_FIRST.map((k) => [k, ['task']] as const),
+  ...PARTICIPANT_FIRST.map((k) => [k, ['participant']] as const),
+  ['idle', ['task', 'participant']],
+  ['waiting', ['task', 'participant']],
+  ['policy:initiative:', ['initiative']],
+]);
+
+/** A key under the workspace's new name: the name, and any of its standing IDs, where that kind of key holds one. */
 export function renameKey(key: string, from: string, to: string, ids: RenamedIds): string {
   for (const before of NAMED_KEYS) {
     const old = before + from;
     if (key === old || key.startsWith(`${old}:`)) return before + to + key.slice(old.length);
   }
-  const at = (part: string) => (key.startsWith(INITIATIVE_KEY) ? ids.initiative.get(part) : ids.task.get(part) ?? ids.participant.get(part)) ?? part;
-  return key.split(':').map(at).join(':');
+  const parts = key.split(':');
+  for (const n of [3, 2, 1]) {
+    const kind = parts.slice(0, n).join(':');
+    const fields = KEY_FIELDS.get(kind) ?? (n === 1 && kind.startsWith('hold-') ? (['task'] as const) : undefined);
+    if (!fields) continue;
+    return [...parts.slice(0, n), ...parts.slice(n).map((part, i) => (fields[i] && ids[fields[i]].get(part)) ?? part)].join(':');
+  }
+  return key;
 }
 
 /** A path under a folder that moves, at its new place; any other as it is. */
@@ -158,16 +180,33 @@ export function movedPath(path: string, moves: readonly { from: string; to: stri
   return path;
 }
 
-const quoted = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * The lines of a prompt not sent yet that Callboard wrote and that hold an ID
+ * which may be a standing one, by the handoff's kind: which line (counted from
+ * the end when negative), and what stands before and after the ID.
+ */
+const PROMPT_LINES: Record<string, readonly { line: number; at: RegExp }[]> = {
+  message: [
+    { line: 1, at: /^(A message from .*, the \S+ on task )(\S+)(, relayed by the developer \(X\d+\).*:)$/ },
+    { line: -1, at: /^( {2}callboard message send --task \S+ --to )(\S+)( "<text>")$/ },
+  ],
+  answer: [{ line: 1, at: /^(The developer answered your question Q\d+ on task )(\S+)(\.)$/ }],
+};
 
-/** A prompt not sent yet, with the standing IDs and the moved folders it names as they are now. Other text that has the name is left alone. */
-export function renamePrompt(text: string, ids: ReadonlyMap<string, string>, moves: readonly { from: string; to: string }[]): string {
-  let out = text;
-  for (const m of moves) out = out.replace(new RegExp(`${quoted(m.from)}(?![\\w-]|\\.\\w)`, 'g'), () => m.to);
-  if (!ids.size) return out;
-  // The longest first: a participant's ID begins with its task's.
-  const any = [...ids.keys()].sort((a, b) => b.length - a.length).map(quoted).join('|');
-  return out.replace(new RegExp(`(?<![\\w./-])(?:${any})(?![\\w-]|\\.\\w)`, 'g'), (id) => ids.get(id)!);
+/**
+ * A prompt not sent yet, with the standing IDs as they are now in the lines
+ * Callboard wrote. Every other line is as it was: it may be someone's own
+ * words, which nobody may change, whatever they name. The prompts that name a
+ * folder that moves are not changed but written anew (requeueUnsent in
+ * src/advisor.ts).
+ */
+export function renamePrompt(kind: string, text: string, ids: ReadonlyMap<string, string>): string {
+  const lines = text.split('\n');
+  for (const { line, at } of PROMPT_LINES[kind] ?? []) {
+    const n = line < 0 ? lines.length + line : line;
+    if (lines[n] !== undefined) lines[n] = lines[n].replace(at, (_, before: string, id: string, after: string) => before + (ids.get(id) ?? id) + after);
+  }
+  return lines.join('\n');
 }
 
 /** What Callboard called a standing initiative or task, under the new name; the developer's own title as it is. */

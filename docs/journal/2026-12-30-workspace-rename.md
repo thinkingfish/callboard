@@ -35,7 +35,7 @@ Read from the code at `7b4a2db`. The name is stored in five forms.
 
 | Form | Where |
 |---|---|
-| The name itself | `clients.name`; every column called `client`; `prefs.scope` and `delegations.scope` where `layer = 'client'` |
+| The name itself | `clients.name`; every column called `client`; `prefs.scope` and `delegations.scope` where `layer = 'client'` (where it is `'initiative'`, they hold a standing ID) |
 | Standing IDs made from it | initiatives `advisor-<name>` and `writer-<name>`; tasks `advisor-<name>`, `-<k>`, `-memory`, `writer-<name>`; participants `<task>.advisor` and `<task>.writer`; every column that refers to one, about half of them with no foreign key (`events.task_id`, `briefings.advisor`, `advisor_proposals.proposed_by`, `questions.raised_by`) |
 | Inside a key | `notified.key` and `take_backs.item_key` (`advisor-full:<name>`, `writer-repo:<name>:<repo>`, `policy:<layer>:<name>:...`, and any key with a standing ID); settings `memory_maker_problem:<name>` and `refusals_dismissed:lane:<participant>`; `rejected_signals.spool_name` for lane refusals |
 | Inside a path | `participants.worktree` and `tasks.repo` of standing seats; `case_dir` in `briefings` and `advisor_sessions` |
@@ -129,9 +129,19 @@ transaction. SQLite checks every reference at the commit.
   sessions' lane scratch wherever it lies.
 - A raw hook payload or a rejected signal's payload.
 
-A handoff not sent yet is not history: standing IDs and the moved folders
-are rewritten in its prompt, or the session that gets it would be told to
-use an ID that is gone.
+A handoff not sent yet is not history: the session that gets it would be
+told to use an ID or a folder that is gone. But its prompt can also quote the
+developer or an agent, and nobody's words may change. So no text is
+replaced throughout a prompt:
+
+- In a message between sessions and in an answer, only the lines Callboard
+  wrote are changed: who sent it, the command to reply, and the task the
+  answer is for.
+- A question or a check that waits for an advisor's session goes back to
+  wait, and its prompt is cancelled. The next pass writes it anew, from the
+  developer's words as they were recorded.
+- An advisor that has yet to start needs nothing: its first prompt is
+  written as it starts.
 
 ### The old name stays as an alias
 
@@ -362,6 +372,11 @@ What the tests found:
 | The old name's spool folder | A late signal is rejected as nobody's |
 | The rule that an agent learns only its own workspace's new name | It is told another's |
 | The error from a folder that cannot be looked at | The move counts as done |
+| The second look at the workspace, or at the initiative | A preference is saved under the old name |
+| A prompt changed whatever its kind | An answer keeps the old task |
+| The requeue of an advisor's unsent question | It names the old folder |
+| The layer in a preference's scope | Another's repository preference changes |
+| Which part of a key is an ID | A neighbour's key changes |
 
 What the implementation's review found, each fixed with a test that failed
 first:
@@ -384,6 +399,19 @@ first:
 - **A name too long** for a folder (see "What it refuses").
 - **`workspace set <old>` crossing a rename** could make the old name anew.
   It now looks at the former names and saves in one transaction.
+- **Preferences and delegations on a standing initiative** kept its old ID,
+  so a later initiative of that ID would have had them.
+- **People's words in a prompt not sent yet** were changed where they named a
+  standing ID or a folder that moved (see "What stays as it was").
+- **A neighbour workspace named like a seat** (`advisor-acme`) had its keys
+  changed. A key's kind now says which of its parts is an ID, and no other
+  part is touched. A test reads the source for the attention items' keys and
+  fails for one whose kind is not listed.
+- **A command that waited behind the rename** saved a preference under the
+  old name. Delegations, questions to the advisor, requests to the writer,
+  its tracked repositories, and a delegate's handoff had the same gap. Each now
+  looks for its workspace again in the transaction that writes
+  (`inWorkspace`), and refuses with the new name.
 
 Changes from the plan, all small:
 
@@ -404,11 +432,7 @@ old name, crashes, a folder that cannot move), and
 commands alone, starts that cross a rename or a pass, and the writer while its
 folder has still to move).
 
-Not covered: a command from an older Callboard running beside the rename; a
-preference written under the old name in the instant the rename commits; and
-a prompt, not sent yet, of the workspace's own that names an ordinary
-initiative with the ID of one of its standing tasks, which would read as the
-task.
+Not covered: a command from an older Callboard running beside the rename.
 
 ## Appendix: Skills Invoked
 

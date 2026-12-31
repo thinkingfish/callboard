@@ -12,7 +12,7 @@ import { ID_KINDS, type IdKind, movedPath, NEW_NAME, NEW_NAME_MAX, RENAME_COLUMN
 import { laneDirName } from './core/lanes.ts';
 import { callboardHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
-import { ADVISOR_LIFECYCLE, advisorHome, advisorIds, isMemoryMaker, memoryMakerIds, poolSession, standbyWanted } from './advisor.ts';
+import { ADVISOR_LIFECYCLE, advisorHome, advisorIds, isMemoryMaker, memoryMakerIds, poolSession, requeueUnsent, standbyWanted } from './advisor.ts';
 import { WRITER_LIFECYCLE, writerHome, writerIds, writerOn } from './writer.ts';
 import { closeInProgress } from './close.ts';
 import { parkState } from './park.ts';
@@ -228,13 +228,19 @@ function renameRows(db: DB, from: string, to: string, moves: readonly Move[]): v
   for (const [table, columns] of Object.entries(RENAME_COLUMNS)) {
     for (const [column, form] of Object.entries(columns)) {
       if (form === 'name') run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, to, from);
-      else if (form === 'scope') run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND layer = 'client'`, to, from);
+      else if (form === 'scope') {
+        run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND layer = 'client'`, to, from);
+        for (const [a, b] of ids.initiative) run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND layer = 'initiative'`, b, a);
+      }
       else if (form === 'key') rewrite(table, column, '1', (v) => renameKey(v, from, to, map));
       else if (form === 'path') rewrite(table, column, '1', (v) => movedPath(v, moves));
       else if (form === 'unsent') {
         // Another workspace's prompt that has such an ID means something else by it.
         const ours = "status = 'pending' AND task_id IN (SELECT t.id FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client IN (?, ?))";
-        rewrite(table, column, ours, (v) => renamePrompt(v, inPrompts, moves), from, to);
+        for (const h of all<{ id: number; kind: string; v: string }>(db, `SELECT id, kind, ${column} AS v FROM ${table} WHERE ${ours}`, from, to)) {
+          const v = renamePrompt(h.kind, h.v, inPrompts);
+          if (v !== h.v) run(db, `UPDATE ${table} SET ${column} = ? WHERE id = ?`, v, h.id);
+        }
       }
       else if (form === 'title') {
         // Only a standing seat's own row: the developer may have given a task the same title.
@@ -283,6 +289,7 @@ export function renameWorkspace(c: Ctx, from: string, to: string): string[] {
     db.exec('PRAGMA defer_foreign_keys = ON');
     const at = now();
     const moves = movesFor(db, from, to).filter((m) => present(m.from));
+    requeueUnsent(db, from);
     renameRows(db, from, to, movesFor(db, from, to));
     run(db, 'DELETE FROM former_workspaces WHERE name = ?', to);
     run(db, 'INSERT INTO former_workspaces (name, client, renamed_at) VALUES (?, ?, ?)', from, to, at);

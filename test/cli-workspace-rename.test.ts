@@ -5,12 +5,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
+import { advisorLaunchText, ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
 import { type DB, openDb } from '../src/db.ts';
 import type { Ctx } from '../src/engine.ts';
 import { onPausePoint } from '../src/faults.ts';
 import { renameWorkspace } from '../src/rename.ts';
-import { run } from '../src/store.ts';
+import { finishRename } from '../src/renamemoves.ts';
+import { addHandoff } from '../src/message.ts';
+import { messagePrompt } from '../src/core/prompts.ts';
+import { q, run } from '../src/store.ts';
 import { ensureWriter } from '../src/writer.ts';
 import { advance, basicInitiative, type Env, rows, setup } from './helpers.ts';
 
@@ -206,7 +209,8 @@ test('cut short before its commit, a rename changed nothing; after it, the next 
   for (const [point, finish] of [['rename-before-commit', 'tick'], ['rename-after-commit', 'tick'], ['rename-after-commit', 'command'], ['rename-between-moves', 'tick'], ['rename-between-moves', 'command']] as const) {
     const e = acme(t);
     const before = [seatIds(e), files(e)];
-    assert.equal(e.cbRaw({ CALLBOARD_CRASH_AT: point }, 'workspace', 'rename', 'acme', 'globex').status, 70, point);
+    const cut = e.cbRaw({ CALLBOARD_CRASH_AT: point }, 'workspace', 'rename', 'acme', 'globex');
+    assert.equal(cut.status, 70, `${point}: ${cut.out}`);
     if (point === 'rename-before-commit') {
       assert.deepEqual([seatIds(e), files(e)], before);
       continue;
@@ -328,4 +332,109 @@ test('a rename cannot come between workspace set\'s look at the former names and
   // And in the other order: the rename first, and set names the workspace as it is now.
   e.cb('workspace', 'rename', 'acme', 'globex');
   assert.match(e.cbRaw({}, 'workspace', 'set', 'acme', '--fake', e.dir).out, /acme was renamed to globex/);
+});
+
+test('a command that found its workspace, and then waited behind a rename, saves nothing under the old name', (t) => {
+  const e = acme(t);
+  t.after(() => onPausePoint(null));
+  const repo = e.repo;
+  e.cb('initiative', 'add', 'other', '--workspace', 'acme', '--name', 'Other');
+  const other = openDb(join(e.home, 'callboard.db'));
+  t.after(() => other.close());
+  const adapter = { sessions: () => new Map(), status: () => null } as unknown as Ctx['adapter'];
+  const idea = rows<{ id: number }>(e, 'SELECT id FROM ideas')[0]!.id;
+  const names = ['acme', 'globex'];
+  for (const command of [
+    ['pref', 'set', '--workspace', 'NOW', 'review.max-rounds', '5'],
+    ['pref', 'set', '--workspace', 'NOW', '--repo', repo, 'review.max-rounds', '5'],
+    ['pref', 'unset', '--workspace', 'NOW', 'advisor.standby'],
+    ['pref', 'set', '--initiative', 'advisor-NOW', 'review.max-rounds', '5'],
+    ['delegate', 'add', 'lead', '--what', 'converged', '--workspace', 'NOW'],
+    ['delegate', 'add', 'lead', '--what', 'converged', '--initiative', 'other'],
+    ['delegate', 'rm', 'lead', '--workspace', 'NOW'],
+    ['writer', 'ask', '--workspace', 'NOW', 'Explain it'],
+    ['writer', 'track', '--workspace', 'NOW', repo],
+    ['advisor', 'consult', `idea:I${idea}`, 'Why?'],
+  ]) {
+    const [from, to] = names as [string, string];
+    let after = '';
+    onPausePoint((p) => {
+      if (p !== 'workspace-write' || after) return;
+      renameWorkspace({ db: other, adapter, out: () => {} }, from, to);
+      finishRename(other);
+      after = dump(e);
+    });
+    const r = e.cbRaw({}, ...command.map((a) => a.replace('NOW', from)));
+    onPausePoint(null);
+    const what = command.join(' ');
+    assert.ok(after, `${what} writes for a workspace without looking again`);
+    assert.notEqual(r.status, 0, `${what}: ${r.out}`);
+    assert.match(r.out, new RegExp(`renamed.*nothing was saved`), what);
+    assert.doesNotMatch(r.out, /\n +at /, what);
+    assert.equal(dump(e), after, what);
+    names.reverse();
+  }
+});
+
+test('a question waiting for an advisor that has not started is given to it anew, in the developer\'s words and with today\'s folders', (t) => {
+  const e = acme(t);
+  // Nothing starts: every launch waits for memory.
+  e.cb('pref', 'set', 'resources.min-available', '900TiB');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor', 'on');
+  const idea = rows<{ id: number }>(e, 'SELECT id FROM ideas')[0]!.id;
+  const words = `Does advisor-acme read ${join(e.home, 'advisors', 'acme', 'x.md')}?`;
+  e.cb('advisor', 'consult', `idea:I${idea}`, words);
+  e.cb('tick');
+  const waiting = () => rows<{ to_participant: string; prompt: string }>(e, "SELECT to_participant, prompt FROM handoffs WHERE kind = 'advisor-consult' AND status = 'pending'");
+  assert.equal(waiting().length, 1);
+  assert.equal(rows(e, 'SELECT * FROM launch_waits').length, 1);
+  e.cb('workspace', 'rename', 'acme', 'globex');
+  e.cb('tick');
+  const [h, ...more] = waiting();
+  assert.deepEqual(more, []);
+  assert.equal(h!.to_participant, 'advisor-globex.advisor');
+  assert.ok(h!.prompt.includes(`> ${words}`), h!.prompt);
+  assert.ok(h!.prompt.includes(`--file ${join(e.home, 'advisors', 'globex')}/`), h!.prompt);
+  assert.equal(rows(e, "SELECT * FROM advisor_consults WHERE status = 'waiting' AND advisor = 'advisor-globex.advisor'").length, 1);
+});
+
+test('a message not delivered yet keeps its words, though they name a seat and a folder of the old name', (t) => {
+  const e = acme(t);
+  const text = `Keep the branch advisor-acme unchanged; see ${join(e.home, 'advisors', 'acme', 'x.md')}.`;
+  withDb(e, (db) => {
+    run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('demo.1.author', 'demo.1', 'author', 'fake', '/w', 'fake-author', 'planned')");
+    const x = Number(run(db, "INSERT INTO messages (task_id, from_participant, to_participant, to_agent, spool_name, text, status, created_at) VALUES ('advisor-acme', 'advisor-acme.advisor', 'demo.1.author', 'a', 's', ?, 'delivering', ?)", text, AT).lastId);
+    addHandoff(db, q.task(db, 'demo.1')!, `message:X${x}`, 'message', 'demo.1.author', (id) => messagePrompt({
+      id, message: x, from: { agent: 'fake-advisor', role: 'advisor', task: 'advisor-acme', participant: 'advisor-acme.advisor' }, text, edited: false, toTask: 'demo.1',
+    }));
+  });
+  e.cb('workspace', 'rename', 'acme', 'globex');
+  const { prompt } = rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'message'")[0]!;
+  assert.ok(prompt.includes(`\n\n${text}\n\n`), prompt);
+  assert.match(prompt, /the advisor on task advisor-globex, relayed/);
+  assert.match(prompt, /--to advisor-globex\.advisor "<text>"$/);
+  assert.equal(rows<{ text: string }>(e, 'SELECT text FROM messages')[0]!.text, text);
+});
+
+test('a question that a standby advisor took before it started keeps its place in line, and its first prompt has the case', (t) => {
+  const e = acme(t);
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor', 'on');
+  e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '1');
+  e.cb('pref', 'set', 'resources.min-available', '900TiB');
+  withDb(e, (db) => {
+    run(db, "INSERT INTO advisor_sessions (participant, client, item, assigned_at) VALUES ('advisor-acme.advisor', 'acme', 'standby', ?)", AT);
+    run(db, "INSERT INTO launch_waits (participant_id, since, via, reason, checked_at) VALUES ('advisor-acme.advisor', ?, 'watcher', 'memory', ?)", AT, AT);
+  });
+  const item = `idea:I${rows<{ id: number }>(e, 'SELECT id FROM ideas')[0]!.id}`;
+  e.cb('advisor', 'consult', item, 'Why?');
+  e.cb('tick');
+  const kinds = () => rows<{ kind: string }>(e, "SELECT kind FROM handoffs WHERE status = 'pending' ORDER BY id").map((r) => r.kind);
+  assert.deepEqual(kinds(), ['advisor-case', 'advisor-consult']);
+  e.cb('workspace', 'rename', 'acme', 'globex');
+  e.cb('tick');
+  assert.deepEqual(kinds(), ['advisor-consult']);
+  assert.deepEqual(rows<{ w: string }>(e, "SELECT participant_id || ' ' || since AS w FROM launch_waits").map((r) => r.w), [`advisor-globex.advisor ${AT}`]);
+  const first = withDb(e, (db) => advisorLaunchText(db, q.participant(db, 'advisor-globex.advisor')!));
+  assert.match(first, /advisor for workspace globex/);
+  assert.match(first, /The developer is reading idea I\d+ in the console/);
 });

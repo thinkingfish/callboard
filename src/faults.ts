@@ -26,6 +26,8 @@
 //                                   asked for its session yet.
 // workspace-checked                 workspace set found that the name is no
 //                                   former one, and has not saved it yet.
+// workspace-write                   a command is about to write for the
+//                                   workspace it was given (inWorkspace).
 
 export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves';
 
@@ -37,7 +39,7 @@ export function crashPoint(point: CrashPoint, role?: string): void {
   process.exit(70);
 }
 
-export type PausePoint = 'close-checked' | 'launch-prepared' | 'launch-recorded' | 'workspace-checked';
+export type PausePoint = 'close-checked' | 'launch-prepared' | 'launch-recorded' | 'workspace-checked' | 'workspace-write';
 
 let hook: ((point: PausePoint) => void) | null = null;
 

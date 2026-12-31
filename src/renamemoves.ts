@@ -4,10 +4,10 @@
 // and its former names, which go on working.
 import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type DB, getSetting, logEvent, setSetting } from './db.ts';
-import { all, one, run } from './store.ts';
+import { type DB, getSetting, logEvent, setSetting, tx } from './db.ts';
+import { all, one, q, run } from './store.ts';
 import { callboardHome } from './paths.ts';
-import { crashPoint } from './faults.ts';
+import { crashPoint, pausePoint } from './faults.ts';
 import { laneDirName } from './core/lanes.ts';
 
 export const RENAME_SETTING = 'workspace-rename';
@@ -105,6 +105,29 @@ export function finishRename(db: DB): PendingRename | null {
 /** The workspace a former name now belongs to, or null: a name that is a workspace's now is never a former one. */
 export function workspaceNow(db: DB, name: string): string | null {
   return one<{ client: string }>(db, 'SELECT client FROM former_workspaces WHERE name = ? AND name NOT IN (SELECT name FROM clients)', name)?.client ?? null;
+}
+
+/**
+ * Writes for a workspace, or for one of its initiatives, in a transaction
+ * that first looks whether it still has that name. A command finds its
+ * workspace before it writes, and may then wait behind a rename: it would
+ * leave a row under a name that is nobody's, or later another's. The tables
+ * whose rows no foreign key ties to the workspace need this; the others
+ * refuse such a row themselves.
+ */
+export function inWorkspace<T>(db: DB, of: { client?: string | undefined; initiative?: string | undefined }, write: () => T): T {
+  pausePoint('workspace-write');
+  return tx(db, () => {
+    const { client, initiative } = of;
+    if (client !== undefined && !q.client(db, client)) {
+      const to = workspaceNow(db, client);
+      throw new Error(to ? `workspace ${client} was renamed to ${to} just now, so nothing was saved; run the command again with ${to}` : `workspace ${client} is gone, so nothing was saved`);
+    }
+    if (initiative !== undefined && !q.initiative(db, initiative)) {
+      throw new Error(`initiative ${initiative} is gone, as when its workspace is renamed, so nothing was saved; callboard initiative list shows what is there now`);
+    }
+    return write();
+  });
 }
 
 /** A workspace's former names, oldest first. */
