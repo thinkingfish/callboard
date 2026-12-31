@@ -54,7 +54,7 @@ import { addAfter, afterOf, clearAfter, isTaskHeld, makeLater, moveTask, nextInQ
 import type { Where as QueuePlace } from './core/stacks.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
 import { answerWithDocument, storeVersion } from './documents.ts';
-import { askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
+import { allowOver, askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
@@ -474,7 +474,8 @@ Decisions
                                         --resend also sends again a handoff an earlier session of its recipient received
   signal dismiss <id>
   pr seen <task>                        you have seen the PR's review activity or its closing; clears [pr-review] and [pr-closed]
-  pr retry <task>                       Callboard tries again what it could not publish: a push, the PR, or its body ([publish])
+  pr retry <task> [--over <commit>]     Callboard tries again what it could not publish: a push, the PR, or its body ([publish]).
+                                        --over lets the push of a rebased branch replace that one commit on GitHub
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
@@ -4507,6 +4508,16 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!PR_SUBS.includes(rest[0] ?? '') || !rest[1]) die('usage: pr seen|retry|ready|restore|keep <task>');
       if (!t) die(`no task ${rest[1]}`);
       if (rest[0] === 'retry') {
+        const { positionals: more, values } = args(rest.slice(2), { over: { type: 'string' } });
+        if (more.length) die('usage: pr retry <task> [--over <commit>]');
+        if (values.over !== undefined) {
+          if (acting) die('only the developer lets a push replace a commit on GitHub (pr retry --over)');
+          try {
+            allowOver(db, t.id, values.over);
+          } catch (e) {
+            die((e as Error).message);
+          }
+        }
         const n = retryPublish(db, t.id) + retryPosts(db, t.id) + (sayGone(db, t.id) ? 1 : 0);
         if (!n) {
           say(`${t.id}: Callboard has nothing it could not publish; nothing changed`);

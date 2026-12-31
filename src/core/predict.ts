@@ -357,6 +357,17 @@ export function settleCarries(rounds: Round[], submissions: SubmissionRef[]): { 
   return { ordinary, carried };
 }
 
+/**
+ * The commit the latest accepted convergence of an implementation stands on,
+ * whatever was submitted since: what another task may build on. Null while
+ * there is none.
+ */
+export function lastConvergence(rounds: Round[], submitted: SubmissionRef[]): string | null {
+  const { ordinary, carried } = settleCarries(rounds, submitted);
+  const r = rounds.findLast((x, i) => acceptedConvergence(rounds, ordinary, x) && !reviewedPlan(ordinary, i));
+  return r ? carried.get(r.n)?.at(-1)?.commit ?? r.commit : null;
+}
+
 /** What a carried commit did, in words: "the journal close 6f7a8b9c0d". */
 export const carriedAs = (s: SubmissionRef): string => `the ${s.carry?.kind === 'notes' ? "commit taking the editor's notes" : 'journal close'} ${short(s.commit)}`;
 

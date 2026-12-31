@@ -41,7 +41,8 @@
 //                    stands in (@github:<branch>, below), its title and body from the call
 //                    (--body or --body-file), and isDraft with --draft
 // gh pr ready <url> clears isDraft in pr-<n>.json.
-// gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
+// gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json,
+// and --base B its base branch.
 // gh pr comment <url> --body-file F appends a comment by the developer (dev) to
 // pr-<n>.json's comments, with its body and URL, and prints the URL; with the
 // file fail-comment it fails with its text and comments nothing, and with
@@ -316,7 +317,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     }
     const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
     writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
-      state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
+      state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, headRefName: opt('--head'), baseRefName: opt('--base'), mergeable: 'MERGEABLE', reviewDecision: '',
       statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: opt('--body') ?? readFileSync(opt('--body-file')!, 'utf8'), isDraft: args.includes('--draft'),
     }));
     failIf('fail-create-after');
@@ -331,6 +332,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
       exit(1);
     }
     const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (opt('--base') !== undefined) pr['baseRefName'] = opt('--base');
     if (opt('--title') !== undefined) pr['title'] = opt('--title');
     if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
     writeFileSync(file, JSON.stringify(pr));

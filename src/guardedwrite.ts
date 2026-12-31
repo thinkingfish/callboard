@@ -51,6 +51,14 @@ export function guardedWrite(dir: string, call: RunCommand): { status: number; o
     if (read.head !== spec.commit) return stop('moved');
     if (!textAmong(read.text, [spec.text])) return stop('changed');
     args = spec.ready;
+  } else if (spec.kind === 'base') {
+    const view = call('gh', spec.view);
+    if (!view.ok) return stop('view', view.err);
+    read.base = (JSON.parse(view.out) as { baseRefName?: string }).baseRefName ?? '';
+    // GitHub moves a PR itself when its base branch is deleted after a merge.
+    if (read.base === spec.to) return stop('ready');
+    if (!spec.from.includes(read.base)) return stop('changed');
+    args = spec.edit;
   } else {
     const view = call('gh', spec.view);
     if (!view.ok) return stop('view', view.err);

@@ -64,7 +64,7 @@ test('a queued task is queued and dimmed in the console, with no attention item 
   assert.deepEqual(itemsFor('cb.17'), []);
   const t = boardTask('cb.17');
   assert.deepEqual([t.state, t.who, t.stage], ['queued', 'queued', 'queued after cb.16']);
-  assert.match(t.start!, /^waits for cb\.16 to close or merge/);
+  assert.match(t.start!, /^waits for cb\.16's review to converge/);
   assert.equal(boardTask('cb.16').start, null, 'a started task has no Start line');
 });
 

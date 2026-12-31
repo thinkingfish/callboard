@@ -406,7 +406,7 @@ CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
   task_id    TEXT,
-  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge | dispatch | cancel; NULL: a read
+  step       TEXT,               -- a write: push | draft | open | body | ready | retarget | comment | merge | dispatch | cancel; NULL: a read
   what       TEXT NOT NULL,      -- in words, for whoever asks what a pass waits on
   ctx_json   TEXT,               -- a write: what it was for
   started_at TEXT NOT NULL
@@ -686,14 +686,18 @@ CREATE TABLE prs (
 CREATE TABLE publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
-  step        TEXT NOT NULL,       -- push | draft | open | body | ready
-  commit_sha  TEXT,                -- push: the converged commit pushed
+  step        TEXT NOT NULL,       -- push | draft | open | body | ready | retarget
+  commit_sha  TEXT,                -- push: the converged commit pushed; retarget: the commit the task is to stand on
   question_id INTEGER,             -- open, body, ready: the approved PR-body question
   status      TEXT NOT NULL,       -- done | failed
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
   at          TEXT NOT NULL,
-  retry_at    TEXT                 -- failed: the developer asked Callboard to try again
+  retry_at    TEXT,                -- failed: the developer asked Callboard to try again
+  repo        TEXT,                -- push: owner/name on GitHub, and the branch there
+  ref         TEXT,
+  confirmed   INTEGER NOT NULL DEFAULT 0, -- push: git said that this push moved the branch; 0 when the commit was only found there
+  over_sha    TEXT                 -- push, failed: the commit on GitHub the developer lets a push replace (pr retry --over)
 , before_json TEXT);
 
 CREATE TABLE question_files (
@@ -896,6 +900,15 @@ CREATE TABLE skill_uses (
   source         TEXT NOT NULL,
   at             TEXT NOT NULL,
   UNIQUE (participant_id, source, skill)
+);
+
+CREATE TABLE stack_moves (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  on_task    TEXT REFERENCES tasks(id), -- the task whose branch it builds on; NULL: its own base
+  target     TEXT NOT NULL,             -- the commit there it is to stand on
+  at         TEXT NOT NULL,
+  settled_at TEXT
 );
 
 CREATE TABLE standing (

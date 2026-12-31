@@ -221,6 +221,21 @@ CREATE TABLE IF NOT EXISTS task_after (
   PRIMARY KEY (task_id, after)
 );
 
+-- What a task of a stack is to stand on (src/stackwork.ts), a row for each
+-- change: the start on the branch of the task below, a new commit there, or
+-- its own base once that merged or the link was cleared. The latest row is
+-- where it is to stand. A row is settled once GitHub shows it, and until then
+-- the rows back to the last settled one say where the branch may still be. A
+-- task with no row was never stacked, as every one started before this table.
+CREATE TABLE IF NOT EXISTS stack_moves (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    TEXT NOT NULL REFERENCES tasks(id),
+  on_task    TEXT REFERENCES tasks(id), -- the task whose branch it builds on; NULL: its own base
+  target     TEXT NOT NULL,             -- the commit there it is to stand on
+  at         TEXT NOT NULL,
+  settled_at TEXT
+);
+
 -- The developer's verdict for a reviewer round that carries none.
 CREATE TABLE IF NOT EXISTS verdict_overrides (
   task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -410,7 +425,7 @@ CREATE TABLE IF NOT EXISTS github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
   task_id    TEXT,
-  step       TEXT,               -- a write: push | draft | open | body | ready | comment | merge | dispatch | cancel; NULL: a read
+  step       TEXT,               -- a write: push | draft | open | body | ready | retarget | comment | merge | dispatch | cancel; NULL: a read
   what       TEXT NOT NULL,      -- in words, for whoever asks what a pass waits on
   ctx_json   TEXT,               -- a write: what it was for
   started_at TEXT NOT NULL
@@ -474,14 +489,18 @@ CREATE TABLE IF NOT EXISTS draft_prs (
 CREATE TABLE IF NOT EXISTS publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
-  step        TEXT NOT NULL,       -- push | draft | open | body | ready
-  commit_sha  TEXT,                -- push: the converged commit pushed
+  step        TEXT NOT NULL,       -- push | draft | open | body | ready | retarget
+  commit_sha  TEXT,                -- push: the converged commit pushed; retarget: the commit the task is to stand on
   question_id INTEGER,             -- open, body, ready: the approved PR-body question
   status      TEXT NOT NULL,       -- done | failed
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
   at          TEXT NOT NULL,
-  retry_at    TEXT                 -- failed: the developer asked Callboard to try again
+  retry_at    TEXT,                -- failed: the developer asked Callboard to try again
+  repo        TEXT,                -- push: owner/name on GitHub, and the branch there
+  ref         TEXT,
+  confirmed   INTEGER NOT NULL DEFAULT 0, -- push: git said that this push moved the branch; 0 when the commit was only found there
+  over_sha    TEXT                 -- push, failed: the commit on GitHub the developer lets a push replace (pr retry --over)
 );
 
 -- Whether a commit of a task's branch holds a name the developer marked
@@ -1591,6 +1610,9 @@ export function setUp(db: DB): void {
   addColumn(db, 'prs', 'poll_started_at', 'TEXT');
   // What a failed open or edit read on GitHub before it wrote: a retry compares with it.
   addColumn(db, 'publishes', 'before_json', 'TEXT');
+  // Where a push went, and whether git confirmed that it moved the branch: an earlier row does not say, and gives no right to replace a commit.
+  for (const col of ['repo', 'ref', 'over_sha']) addColumn(db, 'publishes', col, 'TEXT');
+  addColumn(db, 'publishes', 'confirmed', 'INTEGER NOT NULL DEFAULT 0');
   // Whether the PR is a draft on GitHub, and its title there, as last polled.
   addColumn(db, 'prs', 'draft', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'prs', 'title', 'TEXT');

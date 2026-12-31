@@ -7,7 +7,7 @@ import { execFileSync } from './spawn.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { githubRead, letPending } from './github.ts';
 import { all, one, q, run } from './store.ts';
-import { isTaskHeld, names, waited } from './queue.ts';
+import { isTaskHeld, toStart } from './queue.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
 import { type Switches, harnessSwitchProblem, parseSwitches, pluginKeyProblem, skillNameProblem, switchesText } from './core/switches.ts';
 import { settleRemoved } from './message.ts';
@@ -229,8 +229,8 @@ export function setHeld(db: DB, taskId: string, hold: boolean): string {
   run(db, 'UPDATE tasks SET held_at = ? WHERE id = ?', hold ? now() : null, taskId);
   logEvent(db, 'task-hold', hold ? `${taskId} held back by the developer` : `${taskId} released by the developer`, { task: taskId });
   if (hold) return `${taskId} is held: it is not [ready], and a delegate does not start it, until you release it with callboard task unhold ${taskId}`;
-  const open = waited(db, taskId).filter((w) => !w.done);
-  return open.length ? `${taskId} is released; it still waits for ${names(open)} to close or merge, then it is [ready]` : `${taskId} is released and [ready]`;
+  const { waits } = toStart(db, taskId);
+  return waits ? `${taskId} is released; it still waits ${waits}, then it is [ready]` : `${taskId} is released and [ready]`;
 }
 
 /** Why the names cannot be switched off, as the flag that gave them: the first that is not a skill's or a plugin's name. */

@@ -1,4 +1,5 @@
 // Launch plans, the explicit Start, and single-role retry.
+import { addMove, startPoint } from './stackwork.ts';
 import { deferring, markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
 import { clearDeadPane } from './close.ts';
 import { execFileSync } from './spawn.ts';
@@ -538,7 +539,7 @@ function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
  * Creates the participant's worktree if it is missing, and records whether
  * Callboard created it: callboard close removes only worktrees it created.
  */
-function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: string): string | null {
+export function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: string): string | null {
   if (existsSync(p.worktree)) {
     // A worker works only in its own worktree: never in whatever else sits at its path.
     if (p.role === 'worker') checkWorkerWorktree(task, p);
@@ -550,7 +551,9 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: str
   if (p.worktree.startsWith(join(root, '.callboard-worktrees'))) ensureExclude(root);
   const hasBranch = branchThere(task);
   // A new branch starts from the base as origin has it, fetched now (branchStart); given as a commit, so it tracks nothing.
+  const below = hasBranch ? null : startPoint(db, task);
   const start = () => {
+    if (below) return below;
     const at = branchStart(task.repo, task.base, { fetch: true, fetched });
     if (!at) throw new Error(`the base ${task.base} names no commit in ${task.repo}`);
     return at;
@@ -561,6 +564,7 @@ function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetched?: str
     else {
       const at = start();
       git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, at.commit]);
+      if (below) addMove(db, task.id, below.on, below.commit);
       note = `branch ${task.branch} started from ${at.text}`;
       logEvent(db, 'branch-started', `${task.branch} started from ${at.text}`, { task: task.id, participant: p.id });
     }

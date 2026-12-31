@@ -35,7 +35,8 @@ import { DOC_LIMIT, QUESTION_KINDS, closesWithNoPr, isQuestionKind } from './cor
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
-import { baseRefFor, blocks, checkCommit, forkPoint, githubSlug, hitsOf } from './privacy.ts';
+import { baseRefFor, blocks, checkCommit, forkPoint, githubHead, githubSlug, hitsOf } from './privacy.ts';
+import { moveOf, restand, settleMove } from './stackwork.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
@@ -44,7 +45,7 @@ import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
 import { mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
-import { GithubPending, githubBudget, githubStep } from './github.ts';
+import { GithubPending, githubBudget, githubStep, writeOf } from './github.ts';
 import { readVisibilities } from './policy.ts';
 import { recordFolders } from './repository.ts';
 import { progress } from './ticklock.ts';
@@ -2310,6 +2311,14 @@ export function settleHandoffs(c: Ctx, task: TaskRow): void {
   confirmReceipts(c, task, []);
 }
 
+/** Records what a stacked task is to stand on now, and that GitHub shows it once it does. */
+function restack(c: Ctx, task: TaskRow, converged: string | null): void {
+  if (!moveOf(c.db, task.id)) return;
+  restand(c.db, task, () => void fetchBase(task.repo, task.base));
+  const slug = githubSlug(remoteOf(task.repo));
+  if (converged) settleMove(c.db, task, converged, () => (slug && !writeOf(c.db, task.id) ? githubHead(slug, task.branch, task.repo) : slug ? '' : null));
+}
+
 export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   const snap = taskSnapshot(c, task);
   recordRounds(c, task, snap.rounds);
@@ -2319,6 +2328,8 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     // Before an approval, the setting publishes a converged round as a draft, but only as part of automatic delivery, and not for a parked task.
     // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
     checkOwed(c, task);
+    // What a task of a stack is to stand on, before anything of it goes to GitHub, and then whether GitHub shows it.
+    whenAnswered(() => githubStep(`stack:${task.id}`, { what: `reading what ${task.id} builds on`, task: task.id }, () => restack(c, task, snap.converged?.commit ?? null)));
     whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, { converged: snap.converged, delivery, parked: deferring(task) })));
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
     whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));

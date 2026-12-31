@@ -17,6 +17,7 @@ import { isNotStarted, type Prediction } from './core/predict.ts';
 import { type Group, type Link, type Member, type Where, groupsOf, later, move, ordinal, queueOrder, stackText, undrawn } from './core/stacks.ts';
 import { taskName } from './core/names.ts';
 import { type Ctx, hasStarted, taskSnapshot } from './engine.ts';
+import { buildsOnText, outText, standing } from './stackwork.ts';
 import type { AttentionItem } from './view.ts';
 
 /** The origin a schedule's run records on its task: "schedule <name>". */
@@ -95,6 +96,18 @@ export function waited(db: DB, taskId: string, client?: string): Waited[] {
 
 export const names = (ws: Waited[]) => ws.map((w) => w.id).join(', ');
 
+/** What a task that has not started builds on, and what keeps it from starting, in words; waits is empty when it can start. */
+export function toStart(db: DB, taskId: string, client?: string): { on: string | null; waits: string | null } {
+  const task = q.task(db, taskId)!;
+  const all = waited(db, taskId);
+  const s = standing(db, task, all.map((w) => ({ id: w.id, done: !!w.done })));
+  if (!s.waits.length) return { on: s.on, waits: null };
+  const shown = waited(db, taskId, client);
+  const merges = shown.filter((_, i) => s.waits.includes(all[i]!.id) && all[i]!.id !== s.on);
+  const on = s.on !== null && s.waits.includes(s.on) ? s.on : null;
+  return { on: s.on, waits: [on && `for ${outText(db, on)}`, merges.length && `for ${names(merges)} to close or merge`].filter(Boolean).join(', and ') };
+}
+
 /** Whether the developer holds a task back: it is not [ready] until released. */
 export function isTaskHeld(t: Pick<TaskRow, 'held_at'>): boolean {
   return !!t.held_at;
@@ -116,17 +129,17 @@ export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: 
   if (!isNotStarted(p)) return null;
   const held = isTaskHeld(q.task(db, taskId) ?? { held_at: null });
   const ws = waited(db, taskId, client);
-  const open = ws.filter((w) => !w.done);
   const after = ws.length ? ` after ${ws.map((w) => (w.done ? `${w.id} (${w.done})` : w.id)).join(', ')}` : '';
-  const word = held ? 'held' : !open.length ? 'ready' : p.next === 'queued' ? 'queued' : 'planned';
-  const mark = held || !open.length ? `, ${word}` : '';
+  const { on, waits: left } = toStart(db, taskId, client);
+  const word = held ? 'held' : !left ? 'ready' : p.next === 'queued' ? 'queued' : 'planned';
+  const mark = held || !left ? `, ${word}` : '';
   const stage = p.next === 'queued' ? `queued${after}${mark}` : `planned${after}${mark}, not started`;
   const cmd = startCommand(taskId, p);
-  const waits = open.length ? `waits for ${names(open)} to close or merge` : '';
+  const waits = left ? `waits ${left}` : '';
   const start = held
     ? `held until you release it (callboard task unhold ${taskId})${waits ? `; it also ${waits}` : ''}. A delegate does not start a held task. To start it now: ${cmd}`
-    : open.length ? `${waits}; it is then [ready]. To start it sooner: ${cmd}`
-      : `ready: ${cmd}`;
+    : left ? `${waits}; it is then [ready]. To start it sooner: ${cmd}`
+      : `ready${on ? `, and ${buildsOnText(db, on)}` : ''}: ${cmd}`;
   return { stage, word, start };
 }
 
@@ -139,10 +152,11 @@ export function notStartedLines(db: DB, taskId: string, p: Prediction, client?: 
 export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Prediction, client?: string): AttentionItem | null {
   if (!isNotStarted(p) || isTaskHeld(t)) return null;
   const ws = waited(db, t.id, client);
-  if (ws.some((w) => !w.done)) return null;
+  const { on, waits } = toStart(db, t.id, client);
+  if (waits) return null;
   const at = ws.length ? ws.map((w) => w.at).filter((x): x is string => !!x).sort().at(-1) ?? null : t.created_at;
   const scheduled = t.origin.startsWith(SCHEDULE_ORIGIN);
-  const how = ws.length ? ws.map((w) => `${w.id} ${w.done}`).join(', ') : scheduled ? `schedule ${t.origin.slice(SCHEDULE_ORIGIN.length)} queued it at its due time` : 'nothing to wait for';
+  const how = ws.length ? [on && buildsOnText(db, on), ...ws.filter((w) => w.done).map((w) => `${w.id} ${w.done}`)].filter(Boolean).join(', ') : scheduled ? `schedule ${t.origin.slice(SCHEDULE_ORIGIN.length)} queued it at its due time` : 'nothing to wait for';
   return {
     key: `ready:${t.id}`, kind: 'ready', initiative: t.ini_name, task: t.id, at,
     text: `Task ${t.id} "${t.title || t.branch}" can start now: ${how}. It is ${p.next === 'queued' ? 'queued, with no roles planned' : 'planned, not started'}; ${scheduled ? 'the schedule leaves starting it to you' : 'Callboard does not start it by itself'}.`,
@@ -155,8 +169,8 @@ export function readyItem(db: DB, t: TaskRow & { ini_name: string }, p: Predicti
 /** Why a task that has not started is not [ready], for a delegate's refusal; null when it is. */
 export function notReadyReason(db: DB, t: TaskRow, client?: string): string | null {
   if (isTaskHeld(t)) return `${t.id} is held: the developer holds it back until releasing it with callboard task unhold ${t.id}, and a delegate does not start a held task`;
-  const open = waited(db, t.id, client).filter((w) => !w.done);
-  return open.length ? `${t.id} is not [ready]: it waits for ${names(open)} to close or merge` : null;
+  const { waits } = toStart(db, t.id, client);
+  return waits ? `${t.id} is not [ready]: it waits ${waits}` : null;
 }
 
 /** Whether `from` already waits, directly or through others, for `to`. */
@@ -217,7 +231,7 @@ export function queueOf(c: Ctx, initiative: string): InitiativeQueue {
 }
 
 /** The next task to start: the first in the queue that is not held and waits for nothing. Null when none can start. */
-export function nextInQueue(db: DB, iq: InitiativeQueue, ready = (id: string) => !isTaskHeld(q.task(db, id)!) && waited(db, id).every((w) => w.done)): string | null {
+export function nextInQueue(db: DB, iq: InitiativeQueue, ready = (id: string) => !isTaskHeld(q.task(db, id)!) && !toStart(db, id).waits): string | null {
   return queueOrder(iq.members, iq.links).find(ready) ?? null;
 }
 

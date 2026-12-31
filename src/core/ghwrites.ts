@@ -101,6 +101,7 @@ export function listArgs(slug: string, branch: string, base: string, fields: str
 export type WriteSpec =
   | { kind: 'open'; push: string[]; head: string[]; list: string[]; commit: string; after: number | null; create: string[] }
   | { kind: 'body'; view: string[]; allow: PrText[] | null; edit: string[] }
+  | { kind: 'base'; view: string[]; to: string; from: string[]; edit: string[] }
   | { kind: 'ready'; view: string[]; commit: string; text: PrText; ready: string[] };
 
 /** What the child read before its write, and why it stopped short of it, if it did (its read.json). */
@@ -110,6 +111,8 @@ export interface WriteRead {
   /** The highest number of a PR from the branch into the base, in any state; 0 for none. */
   newest?: number;
   text?: PrText;
+  /** The branch the PR merged into. */
+  base?: string;
   /** On a failed open's record only: the PR it opened, while another was recorded for the task. */
   opened?: string;
   /** The step that kept it from writing, and gh's or git's error there. */

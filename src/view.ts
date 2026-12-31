@@ -30,7 +30,7 @@ import { unsureWrite } from './github.ts';
 import { ciTrouble } from './cigate.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
-import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
+import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -787,12 +787,15 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     const what = failed.step === 'push'
       ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
       : failed.step === 'draft' ? `open a draft PR for ${t.branch}`
+      : failed.step === 'retarget' ? `set the branch PR #${q.pr(c.db, t.id)!.number} merges into`
       : failed.step === 'ready' ? `mark PR #${q.pr(c.db, t.id)!.number} ready for review`
       : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
+    const over = overCommit(failed);
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
-      action: failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
+      action: over ? `see what it holds: git -C ${t.repo} fetch origin ${t.branch}, then git -C ${t.repo} log ${failed.commit_sha!.slice(0, 10)}..${over.slice(0, 10)}; if it may be replaced: callboard pr retry ${t.id} --over ${over.slice(0, 10)}`
+        : failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
         : failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
     });
   }

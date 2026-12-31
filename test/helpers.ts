@@ -649,8 +649,9 @@ export function seededPair(e: Env, taskId?: string): Seeded {
   const worktree = join(e.repo, '.callboard-worktrees', `${branch.replaceAll('/', '-')}-author`);
   ensureExclude(e.repo);
   // From the task's base, as a launch makes a new branch, whatever the primary checkout has checked out.
-  e.git('worktree', 'add', '-q', '-b', branch, worktree, t.base);
-  e.cb('plan', task, '--template', 'fakepair');
+  // One a test had Callboard make (prepareWorktree) is taken as it is.
+  if (!existsSync(worktree)) e.git('worktree', 'add', '-q', '-b', branch, worktree, t.base);
+  if (!rows(e, 'SELECT 1 FROM participants WHERE task_id = ?', task).length) e.cb('plan', task, '--template', 'fakepair');
   e.cb('delivery', 'on', t.initiative_id);
   const agent = (role: string) => rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${task}.${role}`)[0]!.agent_name;
   const author = agent('author');
