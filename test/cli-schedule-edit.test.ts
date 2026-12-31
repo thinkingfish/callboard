@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, clockNow, rows, setup, type Cleanup, type Env } from './helpers.ts';
-import { openDb } from '../src/db.ts';
+import { openDb, setUp } from '../src/db.ts';
 import { scheduledCtx } from '../src/schedule.ts';
 import { dueAfter, parseCadence, type Cadence } from '../src/core/schedule.ts';
 
@@ -215,13 +215,54 @@ test('a change of zone leaves each run its date: in the text its session starts 
   assert.ok(briefOf(e, third).includes(`Last time: ops.2 (due ${day(first + DAY)}, `), briefOf(e, third));
 });
 
-test('runs from before their zone was kept get their schedule\'s at the upgrade', (t) => {
+test('runs from before their zone was kept get their schedule\'s at the upgrade, also when the upgrade was cut short and runs again', (t) => {
   const { e, first } = ranOnce(t, AT2, DAILY2);
-  const old = openDb(join(e.home, 'callboard.db'));
-  old.exec('ALTER TABLE schedule_runs DROP COLUMN tz');
-  old.close();
+  const db = openDb(join(e.home, 'callboard.db'));
+  t.after(() => db.isOpen && db.close());
+  const zones = () => rows<{ tz: string }>(e, 'SELECT tz FROM schedule_runs').map((r) => r.tz);
+  db.exec('ALTER TABLE schedule_runs DROP COLUMN tz');
+  db.exec("CREATE TRIGGER cut BEFORE UPDATE ON schedule_runs BEGIN SELECT RAISE(ABORT, 'cut short'); END");
+  assert.throws(() => setUp(db), /cut short/);
+  db.exec('DROP TRIGGER cut');
+  setUp(db);
+  assert.deepEqual(zones(), ['UTC']);
   e.cb('schedule', 'edit', 'notes', '--tz', 'America/Los_Angeles');
+  setUp(db);
+  assert.deepEqual(zones(), ['UTC'], 'and an upgrade after an edit changes none');
+  db.close();
   assert.ok(e.cb('schedule', 'show', 'notes').includes(`due ${iso(first).slice(0, 10)}: ops.1 succeeded`));
+});
+
+test('a due time that came before a change of zone keeps its date, whether its run is queued, skipped, or cannot be', (t) => {
+  const { e, first } = ranOnce(t, AT2, DAILY2);
+  const day = (n: number) => iso(first + n * DAY).slice(0, 10);
+  const last = () => rows<{ status: string; tz: string }>(e, 'SELECT status, tz FROM schedule_runs ORDER BY due_at DESC LIMIT 1').map((r) => [r.status, r.tz])[0];
+  // Overdue, and two zones follow before the watcher acts.
+  goTo(e, first + DAY + HOUR);
+  const out = e.cb('schedule', 'edit', 'notes', '--tz', 'America/Los_Angeles');
+  assert.ok(out.includes(`its next run is due ${shown(first + DAY)} (due now`), out);
+  e.cb('schedule', 'edit', 'notes', '--tz', 'America/New_York');
+  e.cb('tick');
+  assert.deepEqual(last(), ['queued', 'UTC']);
+  assert.deepEqual(rows(e, "SELECT title, branch FROM tasks WHERE id = 'ops.2'").map((r) => ({ ...(r as object) })), [{ title: `notes (due ${day(1)})`, branch: `notes-${day(1)}` }]);
+  // Skipped: back at 02:00 UTC, due again with that run open, and moved before the pass.
+  e.cb('schedule', 'edit', 'notes', '--tz', 'UTC');
+  goTo(e, first + 2 * DAY + HOUR);
+  e.cb('schedule', 'edit', 'notes', '--tz', 'America/Los_Angeles');
+  e.cb('tick');
+  assert.deepEqual(last(), ['skipped', 'UTC']);
+  assert.ok(e.cb('schedule', 'show', 'notes').includes(`due ${day(2)}: skipped`));
+  // Not queued: the repository is gone.
+  e.cb('close', 'ops.2', '--abandon', '--reason', 'enough');
+  e.cb('schedule', 'edit', 'notes', '--tz', 'UTC');
+  goTo(e, first + 3 * DAY + HOUR);
+  e.cb('schedule', 'edit', 'notes', '--tz', 'America/Los_Angeles');
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.exec("UPDATE schedules SET repo = '/nowhere/at/all'");
+  db.close();
+  e.cb('tick');
+  assert.deepEqual(last(), ['error', 'UTC']);
+  assert.ok(e.cb('schedule', 'show', 'notes').includes(`due ${day(3)}: no task queued`));
 });
 
 test('an edit while paused owes nothing for the pause, and resuming does not run twice in a day', (t) => {

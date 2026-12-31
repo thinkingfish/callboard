@@ -42,7 +42,7 @@ import { defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
 import type { AttentionItem } from './view.ts';
 import {
   PLACEHOLDERS, cadenceText, changeCadence, dateStart, dueBy, dueDate, editedCadence, fillBrief, nextDueOf, runBranch, runName, runTitle, scheduleNameProblem, unknownPlaceholders,
-  type Cadence, type CatchUp, type DueState, type Every, type PrPolicy, type RunWindow, type ScheduledCtx,
+  type Cadence, type CatchUp, type Due, type DueState, type Every, type PrPolicy, type RunWindow, type ScheduledCtx,
 } from './core/schedule.ts';
 
 export interface ScheduleRow {
@@ -275,7 +275,7 @@ function settle(c: Ctx, s: ScheduleRow): void {
 /** What decides the schedule's due times. */
 function dueState(db: DB, s: ScheduleRow): DueState {
   const last = one<{ due_at: string }>(db, 'SELECT due_at FROM schedule_runs WHERE schedule_id = ? ORDER BY due_at DESC LIMIT 1', s.id);
-  return { cadence: cadenceOf(s), countsFrom: Date.parse(s.counts_from), last: last ? Date.parse(last.due_at) : null, owed: (JSON.parse(s.owed_json) as string[]).map((t) => Date.parse(t)) };
+  return { cadence: cadenceOf(s), countsFrom: Date.parse(s.counts_from), last: last ? Date.parse(last.due_at) : null, owed: (JSON.parse(s.owed_json) as { at: string; tz: string }[]).map((d) => ({ at: Date.parse(d.at), tz: d.tz })) };
 }
 
 /**
@@ -291,28 +291,28 @@ function dueStep(c: Ctx, s: ScheduleRow): void {
     // Every due time runs, in turn: the next waits while a run's task is open.
     if (open) return;
     const next = nextDueOf(state);
-    if (next <= t) queueRun(c, s, next, 0);
+    if (next.at <= t) queueRun(c, s, next, 0);
     return;
   }
   const due = dueBy(state, t);
   if (!due.length) return;
-  const at = due[due.length - 1]!;
+  const { at, tz } = due[due.length - 1]!;
   const missed = due.length - 1;
   if (open) {
     const w = windowFor(db, s, new Date(at).toISOString());
     run(db, "INSERT INTO schedule_runs (schedule_id, due_at, tz, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, ?, 'skipped', ?, ?)",
-      s.id, w.until, s.tz, w.since, w.until, missed, open.task_id, now());
-    logEvent(db, 'schedule', `${s.name}: the run due ${dueDate(at, s.tz)} was skipped: ${open.task_id}, its last run, is still open`, { task: open.task_id });
-    c.out(`schedule ${s.name}: skipped the run due ${dueDate(at, s.tz)}; ${open.task_id} is still open`);
+      s.id, w.until, tz, w.since, w.until, missed, open.task_id, now());
+    logEvent(db, 'schedule', `${s.name}: the run due ${dueDate(at, tz)} was skipped: ${open.task_id}, its last run, is still open`, { task: open.task_id });
+    c.out(`schedule ${s.name}: skipped the run due ${dueDate(at, tz)}; ${open.task_id} is still open`);
     return;
   }
-  queueRun(c, s, at, missed);
+  queueRun(c, s, { at, tz }, missed);
 }
 
 /** Queues the run due at: its task added, planned, and started if the schedule says so; or an error recorded. */
-function queueRun(c: Ctx, s: ScheduleRow, at: number, missed: number): void {
+function queueRun(c: Ctx, s: ScheduleRow, { at, tz }: Due, missed: number): void {
   const db = c.db;
-  const date = dueDate(at, s.tz);
+  const date = dueDate(at, tz);
   const w = windowFor(db, s, new Date(at).toISOString());
   let id: string;
   try {
@@ -330,14 +330,14 @@ function queueRun(c: Ctx, s: ScheduleRow, at: number, missed: number): void {
       run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', s.initiative_id, repo);
       setReaders(db, id, JSON.parse(s.readers_json) as string[]);
       run(db, "INSERT INTO schedule_runs (schedule_id, due_at, tz, since, until, missed, status, task_id, previous, previous_report, at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
-        s.id, w.until, s.tz, w.since, w.until, missed, id, previous?.text ?? '', previous?.report ?? null, now());
+        s.id, w.until, tz, w.since, w.until, missed, id, previous?.text ?? '', previous?.report ?? null, now());
       logEvent(db, 'schedule', `${id} queued by schedule ${s.name} for its run due ${date}, covering ${w.since} to ${w.until}${missed ? ` (and ${missed} missed due time${missed === 1 ? '' : 's'})` : ''}`, { task: id });
     });
   } catch (e) {
     letPending(e);
     const why = (e as Error).message.split('\n')[0]!;
     run(db, "INSERT INTO schedule_runs (schedule_id, due_at, tz, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, ?, 'error', ?, ?)",
-      s.id, w.until, s.tz, w.since, w.until, missed, why, now());
+      s.id, w.until, tz, w.since, w.until, missed, why, now());
     logEvent(db, 'schedule', `${s.name}: no task was queued for the run due ${date}: ${why}`);
     c.out(`schedule ${s.name}: could not queue the run due ${date}: ${why}`);
     return;
@@ -583,7 +583,7 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
 // ---------------------------------------------------------------- views
 
 /** The due time the next run is for, or the next skip, for an active schedule: of several that have come, the last, or the first when each one runs. Null when paused or removed. */
-export function nextDue(db: DB, s: ScheduleRow): number | null {
+export function nextDue(db: DB, s: ScheduleRow): Due | null {
   if (s.paused_at || s.removed_at) return null;
   const state = dueState(db, s);
   return (s.catch_up === 'latest' ? dueBy(state, nowMs()).at(-1) : undefined) ?? nextDueOf(state);
@@ -661,7 +661,7 @@ export function scheduleView(db: DB, s: ScheduleRow, max = 10): ScheduleView {
   return {
     id: scheduleId(s.id), name: s.name, workspace: workspaceOf(db, s), initiative: s.initiative_id, title: s.title,
     cadence: cadenceText(cadenceOf(s)), template: s.template, policy: s.pr_policy, start: !!s.start, catchUp: s.catch_up, model: s.model, repo: s.repo,
-    state: stateWord(s), next: next === null ? null : { at: localTime(next, s.tz), note: dueNote(db, s, next) }, last: shown[0] ?? null, runs: shown,
+    state: stateWord(s), next: next === null ? null : { at: localTime(next.at, next.tz), note: dueNote(db, s, next.at) }, last: shown[0] ?? null, runs: shown,
     skippedInARow: skippedTimes(trailingSkips(runs)),
   };
 }
@@ -920,7 +920,7 @@ export function editSchedule(db: DB, ref: ScheduleRow, o: ScheduleEdit): string 
     }
     if (cadenceText(cad) !== cadenceText(was)) {
       const left = changeCadence(dueState(db, s), cad, nowMs(), !!s.paused_at);
-      Object.assign(set, { every: cad.every, on_day: cad.on, at_min: cad.at, tz: cad.tz, owed_json: JSON.stringify(left.owed.map((t) => new Date(t).toISOString())), counts_from: new Date(left.countsFrom).toISOString() });
+      Object.assign(set, { every: cad.every, on_day: cad.on, at_min: cad.at, tz: cad.tz, owed_json: JSON.stringify(left.owed.map((d) => ({ at: new Date(d.at).toISOString(), tz: d.tz }))), counts_from: new Date(left.countsFrom).toISOString() });
       said.push(`${cadenceText(cad)}, was ${cadenceText(was)}`);
     }
     if (title !== undefined && title !== s.title) {
@@ -950,7 +950,7 @@ export function editSchedule(db: DB, ref: ScheduleRow, o: ScheduleEdit): string 
     return [
       `schedule ${s.name} (${scheduleId(s.id)}) edited: ${said.join('; ')}`,
       next === null ? `it is paused: no run is queued until you resume it (callboard schedule resume ${s.name})`
-        : `its next run is due ${localTime(next, after.tz)}${dueNote(db, after, next)}, and covers from ${windowFor(db, after, new Date(next).toISOString()).since}`,
+        : `its next run is due ${localTime(next.at, next.tz)}${dueNote(db, after, next.at)}, and covers from ${windowFor(db, after, new Date(next.at).toISOString()).since}`,
       ...(open ? [`${open.task_id} is still open, and keeps the brief it has; ${after.catch_up === 'all' ? 'the next run waits until it closes' : 'a due time that comes while it is open is skipped'}`] : []),
     ].join('\n');
   });
@@ -975,7 +975,7 @@ export function resumeSchedule(db: DB, s: ScheduleRow): string {
   logEvent(db, 'schedule', `schedule ${s.name} resumed`);
   const r = one<ScheduleRow>(db, 'SELECT * FROM schedules WHERE id = ?', s.id)!;
   const next = nextDue(db, r)!;
-  return `${s.name} resumed: its next run is due ${localTime(next, s.tz)}, and covers from ${windowFor(db, r, new Date(next).toISOString()).since}, where the last successful run stopped`;
+  return `${s.name} resumed: its next run is due ${localTime(next.at, next.tz)}, and covers from ${windowFor(db, r, new Date(next.at).toISOString()).since}, where the last successful run stopped`;
 }
 
 /** Removes a schedule: it queues nothing more, and its name is free; its runs' tasks go on, and its history is kept. */

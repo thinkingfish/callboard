@@ -901,7 +901,7 @@ CREATE TABLE schedules (
   readers_json  TEXT NOT NULL DEFAULT '[]', -- a docs template's readers, given to each run
   since         TEXT NOT NULL,       -- the first run's {{since}}
   counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed, or made daily
-  owed_json     TEXT NOT NULL DEFAULT '[]', -- due times that had come when schedule edit changed the cadence, and no pass had acted on
+  owed_json     TEXT NOT NULL DEFAULT '[]', -- due times ({ at, tz }) that had come when schedule edit changed the cadence, and no pass had acted on
   paused_at     TEXT,
   removed_at    TEXT,
   created_at    TEXT NOT NULL

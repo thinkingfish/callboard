@@ -1345,7 +1345,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   readers_json  TEXT NOT NULL DEFAULT '[]', -- a docs template's readers, given to each run
   since         TEXT NOT NULL,       -- the first run's {{since}}
   counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed, or made daily
-  owed_json     TEXT NOT NULL DEFAULT '[]', -- due times that had come when schedule edit changed the cadence, and no pass had acted on
+  owed_json     TEXT NOT NULL DEFAULT '[]', -- due times ({ at, tz }) that had come when schedule edit changed the cadence, and no pass had acted on
   paused_at     TEXT,
   removed_at    TEXT,
   created_at    TEXT NOT NULL
@@ -1682,11 +1682,8 @@ export function setUp(db: DB): void {
   // schedule edit: when the brief changed, and what the old times owed; and what each run was told of the run before it.
   addColumn(db, 'schedules', 'brief_changed_at', 'TEXT');
   addColumn(db, 'schedules', 'owed_json', "TEXT NOT NULL DEFAULT '[]'");
-  // The zone each run came due in: no schedule's could change before this was kept.
-  if (!(db.prepare('PRAGMA table_info(schedule_runs)').all() as { name: string }[]).some((c) => c.name === 'tz')) {
-    addColumn(db, 'schedule_runs', 'tz', 'TEXT');
-    db.exec('UPDATE schedule_runs SET tz = (SELECT tz FROM schedules WHERE id = schedule_id)');
-  }
+  // The zone each run came due in: for earlier ones their schedule's, which nothing could change before this was kept.
+  addColumn(db, 'schedule_runs', 'tz', 'TEXT', 'UPDATE schedule_runs SET tz = (SELECT tz FROM schedules WHERE id = schedule_id)');
   addColumn(db, 'schedule_runs', 'previous', 'TEXT');
   addColumn(db, 'schedule_runs', 'previous_report', 'INTEGER REFERENCES reports(id)');
   // Whether the PR is a draft on GitHub, and its title there, as last polled.
@@ -1977,13 +1974,18 @@ function relaxQuestions(db: DB): void {
  * Several processes can open the database at once (the watcher and a CLI
  * command right after an upgrade), so the check and the ALTER run in one
  * write transaction, and a column another process added first is accepted.
+ * fill sets what the rows there already hold in it, in that transaction: the
+ * column is never there unfilled, and is filled once.
  */
-export function addColumn(db: DB, table: string, column: string, decl: string): void {
+export function addColumn(db: DB, table: string, column: string, decl: string, fill?: string): void {
   const has = () => (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
   if (has()) return;
   db.exec('BEGIN IMMEDIATE');
   try {
-    if (!has()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+    if (!has()) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+      if (fill) db.exec(fill);
+    }
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');

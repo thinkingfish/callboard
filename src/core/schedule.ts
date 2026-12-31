@@ -193,6 +193,12 @@ export function dueTimes(c: Cadence, from: number, to: number, max = 1000): numb
   return out;
 }
 
+/** A due time, and the zone the schedule had when it came due, which its date is read in. */
+export interface Due {
+  at: number;
+  tz: string;
+}
+
 /** What decides a schedule's due times. */
 export interface DueState {
   cadence: Cadence;
@@ -201,16 +207,16 @@ export interface DueState {
   /** The due time of the last run, queued or not; null when there is none. */
   last: number | null;
   /** Due times of an earlier cadence that had come when it changed and that no pass had acted on, oldest first. */
-  owed: number[];
+  owed: Due[];
 }
 
 /** The least time between two runs' due times: half the cadence's period. */
 const HALF_PERIOD: Record<Every, number> = { day: DAY_MS / 2, week: 3.5 * DAY_MS };
 
 /** The owed due times no run has had yet, and the time after which the cadence's own count. */
-function pending(s: DueState): { owed: number[]; from: number } {
-  const owed = s.owed.filter((t) => t > (s.last ?? -Infinity));
-  const last = owed.at(-1) ?? s.last;
+function pending(s: DueState): { owed: Due[]; from: number } {
+  const owed = s.owed.filter((d) => d.at > (s.last ?? -Infinity));
+  const last = owed.at(-1)?.at ?? s.last;
   return { owed, from: Math.max(s.countsFrom, last === null ? -Infinity : last + HALF_PERIOD[s.cadence.every]) };
 }
 
@@ -221,15 +227,15 @@ function pending(s: DueState): { owed: number[]; from: number } {
  * are all of its due times; after a change of time, none comes hard on a run
  * of the old one, and none is left out.
  */
-export function dueBy(s: DueState, t: number, max = 1000): number[] {
+export function dueBy(s: DueState, t: number, max = 1000): Due[] {
   const p = pending(s);
-  return [...p.owed, ...dueTimes(s.cadence, p.from, t, max)].slice(-max);
+  return [...p.owed, ...dueTimes(s.cadence, p.from, t, max).map((at) => ({ at, tz: s.cadence.tz }))].slice(-max);
 }
 
 /** The first due time no run has had, come or not. */
-export function nextDueOf(s: DueState): number {
+export function nextDueOf(s: DueState): Due {
   const p = pending(s);
-  return p.owed[0] ?? dueAfter(s.cadence, p.from);
+  return p.owed[0] ?? { at: dueAfter(s.cadence, p.from), tz: s.cadence.tz };
 }
 
 /**
@@ -238,7 +244,7 @@ export function nextDueOf(s: DueState): number {
  * count. A weekly schedule made daily counts from now: the days before were
  * never due.
  */
-export function changeCadence(s: DueState, to: Cadence, now: number, paused: boolean): { owed: number[]; countsFrom: number } {
+export function changeCadence(s: DueState, to: Cadence, now: number, paused: boolean): { owed: Due[]; countsFrom: number } {
   return { owed: paused ? [] : dueBy(s, now, Infinity), countsFrom: s.cadence.every === 'week' && to.every === 'day' ? Math.max(s.countsFrom, now) : s.countsFrom };
 }
 

@@ -121,8 +121,8 @@ changed one, daily, with the last run due on the 31st at 02:00:
 
 **What the old times already owe is kept.** An edit of the cadence first
 lists the old cadence's due times that have come and that no pass has acted
-on, and adds them to those an earlier edit kept, in a new column
-`schedules.owed_json`. The due times a pass acts on are then the kept ones
+on, each with its zone, and adds them to those an earlier edit kept, in a new
+column `schedules.owed_json`. The due times a pass acts on are then the kept ones
 later than the last run, and after them the new cadence's, where "the last
 run" in the rule above is the last of the kept ones if there are any. So
 several edits before a pass lose none. `--catch-up all` runs each, and
@@ -252,7 +252,9 @@ After convergence, the advisor found that a run queued before a `--tz` edit
 could start with two due dates: its title's, and one in the new zone in the
 section on its schedule. Each run now keeps the zone it came due in
 (`schedule_runs.tz`), and its date is read in that zone everywhere. The
-upgrade gives earlier runs their schedule's zone. A run queued before the
+upgrade gives earlier runs their schedule's zone, in the transaction that adds
+the column. An owed due time in `owed_json` keeps its zone too, so an edit
+before the watcher acts does not move its date. A run queued before the
 upgrade still looks its last run up at launch, as the design says.
 
 ## Appendix: Skills Invoked
