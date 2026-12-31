@@ -103,6 +103,14 @@ const SIGNALS_OF: Record<PartCtx['role'], string> = {
   writer: 'callboard writer task, writer close, or callboard ask',
 };
 
+/** A session that waits in its chat after a message is stuck: neither a question nor a draft there reaches anyone. */
+const NO_WAITING = 'Do not wait here for a go-ahead, or for comments on a draft: nobody is told of either.';
+
+/** What a message a delegate types into a task's session ends with, before its marker: where the work and the questions go. */
+export function sayTail(role: PartCtx['role'] | undefined): string {
+  return role === 'author' || role === 'reviewer' || role === 'worker' ? `${NO_WAITING} Do the work, and send it, or a question, through ${SIGNALS_OF[role]}.\n` : '';
+}
+
 /**
  * Who is talking to the session, told from the agent's side: Callboard tags
  * its prompts, a delegate's message starts with its name in brackets, and
@@ -124,7 +132,7 @@ export function speakersSection(t: TaskCtx, p: PartCtx): string {
 const SIGNALS = (t: TaskCtx) =>
   `If you need the developer's judgment (not the other agent's), run:\n` +
   `  callboard ask --task ${t.taskId} "<your question>"\n` +
-  `then stop and wait. Callboard pauses this exchange until the developer answers.`;
+  `then stop and wait. Callboard pauses this exchange until the developer answers. If events settle it first, take it back: callboard ask --task ${t.taskId} --withdraw --note "<why>"`;
 
 /** A message to another task's session, through the developer (callboard message send): when to use it rather than callboard ask. */
 export const MESSAGE_LINE = (t: TaskCtx) =>
@@ -334,9 +342,10 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       docsPart(t, p) +
       `\n${renderPrefs(t.prefs, t)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
-      `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
+      `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...] [--note "<text>"]\n` +
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
       `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
+      `--note "<text>" reaches the reviewer with them, so nothing needs a file of its own: a first submission says there, for each new test, how it failed before the change, or why there is none.\n` +
       PLAN_LINE(t) +
       AUTHOR_CHECK(t) +
       CHECK_LINE(t) +
@@ -630,6 +639,7 @@ export const ASIDE_KINDS: ReadonlySet<string> = new Set([...MESSAGE_KINDS, SIGNA
 export const SIGNAL_WORDS: Readonly<Record<string, { what: string; command: string }>> = {
   submit: { what: 'submission', command: 'callboard submit' },
   ask: { what: 'question', command: 'callboard ask' },
+  'ask-withdraw': { what: 'withdrawal of your question', command: 'callboard ask --withdraw' },
   done: { what: 'report', command: 'callboard done' },
   derive: { what: 'derived task', command: 'callboard derive' },
   message: { what: 'message', command: 'callboard message send' },
@@ -700,7 +710,7 @@ export function messagePrompt(a: MessageArgs): string {
     `A message from ${a.from.agent}, the ${a.from.role} on task ${a.from.task}, ${relayed}\n\n` +
     `${a.text.trim()}\n\n` +
     `It came through ${a.by ?? 'the developer'}, not your review exchange, and it asks for no signal: act on it as your own work needs. ` +
-    `Nobody reads your reply in this chat. To answer ${a.from.agent}, send a message back the same way:\n` +
+    `${NO_WAITING} Nobody reads your reply in this chat. To answer ${a.from.agent}, send a message back the same way:\n` +
     `  callboard message send --task ${a.toTask} --to ${a.from.participant} "<text>"`
   );
 }

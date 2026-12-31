@@ -14,7 +14,7 @@ import { deliverable, deliveryEvidence, describePrediction, eventState, ingestSp
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
-import { briefing, speakersSection, type TaskCtx } from '../src/core/prompts.ts';
+import { briefing, messagePrompt as relayedPrompt, speakersSection, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { DOCS_SKILLS, resolveSkills } from '../src/core/docs.ts';
 import { BUILTIN_TEMPLATES } from '../src/launch.ts';
@@ -153,7 +153,7 @@ test('say types a tagged message, holds delivery as the delegate\'s hold, and it
 
   const r = say(w.c, author(w.db), 'claude-lead', 'Rebase onto main, then submit.');
   assert.ok(!('refuse' in r), JSON.stringify(r));
-  assert.deepEqual(w.sent, ['[claude-lead] Rebase onto main, then submit.\n\n[callboard say M1]']);
+  assert.deepEqual(w.sent, ['[claude-lead] Rebase onto main, then submit.\n\nDo not wait here for a go-ahead, or for comments on a draft: nobody is told of either. Do the work, and send it, or a question, through callboard submit, or callboard ask.\n[callboard say M1]']);
   // Held at once, and the hold is the delegate's.
   assert.ok(typedHold(w.db, author(w.db)));
   assert.equal(holdCausedBy(w.db, author(w.db)), 'claude-lead');
@@ -213,7 +213,47 @@ test('say refuses a forged tag, a session the developer typed into, and a sessio
   assert.match((say(w.c, author(w.db), 'claude-lead', 'Status?') as { refuse: string }).refuse, /codex-author is working; say it once the session is idle/);
 });
 
+test('a message typed into a task\'s session ends by saying where work and questions go, by role (I425)', (t) => {
+  assert.equal(sayText('claude-lead', 'Add a section.', 3, 'author'),
+    '[claude-lead] Add a section.\n\nDo not wait here for a go-ahead, or for comments on a draft: nobody is told of either. Do the work, and send it, or a question, through callboard submit, or callboard ask.\n[callboard say M3]');
+  assert.match(sayText('claude-lead', 'Look again.', 4, 'reviewer'), /through your review round \(git review-note\), or callboard ask\.\n\[callboard say M4\]$/);
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  say(w.c, author(w.db), 'claude-lead', 'Add a section.');
+  assert.match(w.sent[0]!, /Do not wait here for a go-ahead/);
+  assert.match(relayedPrompt({ id: 1, message: 2, text: 'Rebase.', edited: false, by: null, toTask: 'demo.1', from: { agent: 'a', role: 'author', task: 'demo.2', participant: 'demo.2.author' } }),
+    /Do not wait here for a go-ahead, or for comments on a draft/);
+});
+
+test("a first submission's note is named in the author's briefing, with what belongs in it (I240)", () => {
+  const b = briefing(task, { role: 'author', agentName: 'a', worktree: '/w', context: [] });
+  assert.match(b, /callboard submit --task demo\.1 --revision <commit> --input <path> \[--input <path> \.\.\.\] \[--note "<text>"\]/);
+  assert.match(b, /--note "<text>" reaches the reviewer with them, so nothing needs a file of its own: a first submission says there, for each new test, how it failed before the change, or why there is none\./);
+});
+
 // ---------------------------------------------------------------- a stop without a signal
+
+test('a stopped session that wrote a draft in Claude Code\'s plan folder is listed with the file, until a later prompt (I425)', (t) => {
+  const w = world(t);
+  const config = join(process.env['CALLBOARD_HOME']!, 'claude');
+  process.env['CLAUDE_CONFIG_DIR'] = config;
+  t.after(() => { delete process.env['CLAUDE_CONFIG_DIR']; });
+  const wrote = (file: string) => {
+    sleepSync(1000);
+    callboard(['hook', 'claude', '--launch', '1'], JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 'thread-1', tool_name: 'Write', tool_input: { file_path: file, content: 'SECRET' } }));
+  };
+  const draft = join(config, 'plans', 'thread-1-drafts', 'plan-for-review.md');
+  wrote(draft);
+  wrote('/w/src/main.ts');
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 5);
+  const text = stopped(w)[0]?.text ?? '';
+  assert.ok(text.includes(`It wrote a draft in its harness's plan folder, which nobody is told of: ${draft}.`), text);
+  assert.equal(all<{ payload: string }>(w.db, 'SELECT payload FROM hook_events').some((r) => /SECRET|main\.ts/.test(r.payload)), false, 'only the path of a draft leaves the hook');
+});
+
 
 test('a session that stops on its turn after Callboard\'s prompt, with no signal, is listed after stopped-after minutes, and clears on a signal', (t) => {
   const w = world(t);

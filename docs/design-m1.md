@@ -89,6 +89,12 @@ Signals are CLI commands an agent runs from its shell:
   the named task. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
   question's task.
+- `callboard ask --task T --withdraw [Q<n>] --note "<why>"` takes a
+  session's own open question back once events settled it (callboard.261).
+  The task goes on, the item leaves Attention with no news of its own, and
+  the reason is in the task's log and in the refusal of a late answer. An
+  answered question, another session's, and a PR body (which a new ask
+  replaces) are refused, and the session is told.
 - `callboard done --task T [--outcome done|no-go] --note-file F` is a
   solo task's worker reporting that its chore is done, or that it could
   not do it (see Solo tasks).
@@ -589,6 +595,13 @@ earlier obligation. Use the latest remaining Callboard prompt.
 
 If the session goes idle after its last prompt without signalling since
 the applicable Callboard prompt, Attention lists `[stopped]` after
+A message typed with `callboard say` ends with where that role sends work
+and questions, and a relayed message says that nobody is told of a draft or
+a question left in the session. When a stopped Claude Code session wrote a
+file in its plan folder (`<profile>/plans/`, or the default profile's)
+since the prompt, the item names it: the `PostToolUse` hook passes on the
+path alone. Codex 0.179.0 keeps no such folder.
+
 `stopped-after` minutes (default 2, `callboard config set stopped-after <minutes>`).
 Count from the later of the first idle event after the last prompt and
 the watcher’s last observation of live background work (`background_live_at`),

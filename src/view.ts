@@ -954,7 +954,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
         ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
-        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`),
+        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
+      (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
     // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
     action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +

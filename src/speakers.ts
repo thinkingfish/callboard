@@ -18,7 +18,7 @@ import { isTurn } from './core/predict.ts';
 import { readSpool } from './spool.ts';
 import { NOT_ANSWERING, composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { extractNonces } from './adapters/harness.ts';
-import { ASIDE_KINDS, sayNonce } from './core/prompts.ts';
+import { ASIDE_KINDS, type PartCtx, sayNonce, sayTail } from './core/prompts.ts';
 import { claimTyping, holdCausedBy } from './delegate.ts';
 import { type Procs, idleBackground } from './background.ts';
 import { failedChecks } from './cigate.ts';
@@ -225,6 +225,13 @@ function signalled(db: DB, p: ParticipantRow, since: string): string | null {
   return r ? `round ${r.n}` : null;
 }
 
+/** The latest draft the session wrote in its harness's plan folder since a time, from its hook, or null (planDraft in src/cli.ts). */
+export function draftSince(db: DB, p: ParticipantRow, since: string): string | null {
+  const launch = q.latestLaunch(db, p.id);
+  if (!launch) return null;
+  return one<{ draft: string | null }>(db, "SELECT json_extract(payload, '$.draft') AS draft FROM hook_events WHERE launch_id = ? AND at >= ? AND json_extract(payload, '$.draft') IS NOT NULL ORDER BY at DESC, spool_name DESC LIMIT 1", launch.id, since)?.draft ?? null;
+}
+
 export interface Stop {
   /** The last prompt the session was given: Callboard's or a delegate's. */
   last: Prompt;
@@ -238,6 +245,8 @@ export interface Stop {
   at: string;
   /** Its provider ended the turn with this error (a Codex turn that ran no notify). */
   error?: string;
+  /** The draft it wrote in its harness's plan folder since that prompt, which nobody is told of. */
+  draft?: string;
 }
 
 /**
@@ -288,7 +297,8 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   // Nor does a stop on its own turn count from before that turn began.
   const at = [stop.at, p.background_live_at, turn.who === 'own' ? turn.began : null].filter((x): x is string => !!x).sort().at(-1)!;
   const error = stop.event === TURN_FAILED ? (JSON.parse(stop.payload) as { error?: string }).error : undefined;
-  return { last, owed, at, ...(error ? { error } : {}) };
+  const draft = draftSince(c.db, p, promptStart(c.db, p, launch, owed));
+  return { last, owed, at, ...(error ? { error } : {}), ...(draft ? { draft } : {}) };
 }
 
 /**
@@ -376,10 +386,10 @@ export function markerRefusal(text: string, instead: string): string | null {
   return null;
 }
 
-/** What the session receives: the delegate's tag, the text, and the marker line. */
-export function sayText(agent: string, text: string, id: number): string {
+/** What the session receives: the delegate's tag, the text, where a task's session sends its work and questions, and the marker line. */
+export function sayText(agent: string, text: string, id: number, role?: ParticipantRow['role']): string {
   const body = text.trim().replace(new RegExp(`^\\[${agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\s*`), '');
-  return `[${agent}] ${body}\n\n${sayNonce(id)}`;
+  return `[${agent}] ${body}\n\n${sayTail(role as PartCtx['role'] | undefined)}${sayNonce(id)}`;
 }
 
 /**
@@ -413,7 +423,7 @@ export function say(c: Ctx, p: ParticipantRow, agent: string, text: string): { i
 
   const at = now();
   const id = run(c.db, 'INSERT INTO says (participant_id, launch_id, agent, text, at) VALUES (?, ?, ?, ?, ?)', p.id, launch.id, agent, text.trim(), at).lastId;
-  const res = c.adapter.deliver(p.adapter_ref, sayText(agent, text, id));
+  const res = c.adapter.deliver(p.adapter_ref, sayText(agent, text, id, p.role));
   if (!res.accepted && !res.unsure) {
     run(c.db, 'DELETE FROM says WHERE id = ?', id);
     return { refuse: `tmux did not take the text: ${res.detail}` };

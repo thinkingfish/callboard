@@ -144,6 +144,7 @@ function ingestSignal(c: Ctx, name: string, kind: string, data: Record<string, u
   else if (kind === 'hook') ingestHook(c, name, data);
   else if (kind === 'submit') ingestSubmit(c, name, data);
   else if (kind === 'ask') ingestAsk(c, name, data);
+  else if (kind === 'ask-withdraw') ingestWithdraw(c, data);
   else if (kind === 'message') ingestMessageSignal(c, name, data);
   else if (kind === 'derive') ingestDerive(c, data, client);
   else if (kind === 'done') ingestDone(c, data);
@@ -175,7 +176,7 @@ function ingestNotifyFailed(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'ask-withdraw', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -341,7 +342,7 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, ...(typeof d['draft'] === 'string' ? { draft: d['draft'] } : {}), typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}),
         // Its record not there yet: peersAgain looks again.
         ...(peer ? { peer: peer.id } : peerHash ? { peer_hash: peerHash } : {}) }),
     );
@@ -985,6 +986,39 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
     return r;
   });
   c.out(`question Q${r.lastId} ${status === 'waiting' ? `waits for ${asked?.ci ? 'CI' : 'convergence'}` : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
+}
+
+/**
+ * A session's own question, taken back once events settled it (callboard ask
+ * --withdraw): the task goes on, and the item leaves attention. The reason is
+ * in the task's log, and answering it says it too. Only a plain question that
+ * is still open: a newer PR body replaces an older one, and Callboard's own
+ * no-pr decision is not the session's.
+ */
+function ingestWithdraw(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`the withdrawal names unknown task "${String(d['task'])}"`);
+  refuseClosed(task, 'withdrawal');
+  const by = resolveParticipant(c, task, d);
+  if (!by) throw new Error(`a withdrawal for ${task.id} must come from the session that asked (pass --as <name>)`);
+  if (by.task_id !== task.id) throw new Error(`withdrawal for ${task.id} came from ${by.id}, which is not a participant in that task`);
+  const note = String(d['note'] ?? '').replace(/\s+/g, ' ').trim();
+  if (!note) throw new Error('a withdrawal needs its reason (--note)');
+  const open = q.openQuestions(c.db, task.id).filter((x) => x.raised_by === by.id && x.kind === null);
+  const names = open.map((x) => `Q${x.id}`).join(', ');
+  let id = d['question'] == null ? null : Number(d['question']);
+  if (id === null) {
+    if (!open.length) throw new Error(`${by.agent_name} has no open question on ${task.id} to withdraw`);
+    if (open.length > 1) throw new Error(`${by.agent_name} has several open questions: ${names}. Name the one to withdraw: callboard ask --task ${task.id} --withdraw ${`Q${open[0]!.id}`} --note "<why>"`);
+    id = open[0]!.id;
+  }
+  const qn = one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ? AND task_id = ?', id, task.id);
+  if (!qn || qn.raised_by !== by.id || qn.kind === 'no-pr') throw new Error(`Q${id} is not ${by.agent_name}'s question on ${task.id}`);
+  if (qn.kind === 'pr-body') throw new Error(`Q${id} asks for approval of a PR body: ask again with the new text, which replaces it`);
+  if (qn.status === 'withdrawn') return;
+  if (!run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ? AND status = 'open'", id).changes) throw new Error(`Q${id} is answered already: the answer arrives in the session`);
+  logEvent(c.db, 'question-withdrawn', `Q${id} withdrawn: ${by.agent_name} took it back: ${note.replace(/\.$/, '')}`, { task: task.id, participant: by.id });
+  c.out(`question Q${id} withdrawn on ${task.id} by ${by.agent_name}`);
 }
 
 type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
