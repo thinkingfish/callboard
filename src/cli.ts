@@ -1366,6 +1366,12 @@ function onlyReads(argv: string[]): boolean {
   return laneOf(argv)?.spec.reads === true || (argv.length === 1 && !ACTS_ALONE.has(argv[0]!));
 }
 
+/** The words of a command that could name a task, a session, an initiative, or a workspace, the values in --flag=V, brief:T, and task=T among them. */
+function namesIn(argv: string[]): string[] {
+  const words = argv.slice(1).flatMap((a) => a.split(/[=:,]/)).filter((w) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(w));
+  return [...new Set(words)].slice(0, 50);
+}
+
 /** The command as a refusal names it: the command, and its subcommand when the next word is one. */
 function commandWords(argv: string[]): string {
   return argv.slice(0, /^[a-z][a-z-]*$/.test(argv[1] ?? '') ? 2 : 1).join(' ');
@@ -1515,15 +1521,17 @@ function ownViewScope(args: string[]): string[] {
 /**
  * Refuses the command, telling the agent what to do instead, and records the
  * refusal in the spool, which a sandboxed agent can write: the next pass logs
- * it, and repeated refusals from one session raise an attention item, but for
- * commands that only read, which go as reads whoever they belong to.
+ * it, and repeated refusals from one session raise an attention item. A
+ * command that only reads goes as a read whoever it belongs to, with the
+ * names it gave: only one that names another workspace's work counts.
  */
 function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): never {
+  const read = lane === 'read' || (lane === 'developer' && onlyReads(argv));
   try {
     writeSpool('refused', {
-      participant: who.participant, task: who.task, launch: who.launch, lane: lane === 'developer' && onlyReads(argv) ? 'read' : lane,
-      // The command words only, never the text an agent passed with them.
-      command: commandWords(argv).slice(0, 80), reason,
+      participant: who.participant, task: who.task, launch: who.launch, lane: read ? 'read' : lane,
+      // The command words only, never the text an agent passed with them; of a read, also what could name a task or a workspace.
+      command: commandWords(argv).slice(0, 80), reason, ...(read ? { names: namesIn(argv) } : {}),
     });
   } catch {
     /* The refusal stands even when it cannot be recorded. */

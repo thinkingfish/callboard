@@ -204,6 +204,17 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   }
 }
 
+/** Whether any of the names a refused read gave is another workspace's: that workspace, or an initiative, a task, or a session of its. */
+function namesOutside(db: DB, p: ParticipantRow, names: unknown): boolean {
+  const own = workspaceOfTask(db, p.task_id) ?? null;
+  return Array.isArray(names) && names.some((n) => typeof n === 'string' && one(db, `
+    SELECT 1 FROM (SELECT name AS client FROM clients WHERE name = ?1
+      UNION ALL SELECT client FROM initiatives WHERE id = ?1
+      UNION ALL SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?1
+      UNION ALL SELECT i.client FROM participants x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?1)
+    WHERE client IS NOT ?2`, n, own) !== undefined);
+}
+
 /** Refusals from one session before the developer is told. */
 export const LANE_REFUSALS_TO_ATTEND = 2;
 
@@ -211,7 +222,9 @@ export const LANE_REFUSALS_TO_ATTEND = 2;
  * A command the CLI refused to a session Callboard launched: it is logged,
  * and once one session has been refused repeatedly, the developer is told.
  * A refused read changed nothing and showed nothing, so it is logged under a
- * kind of its own and never counts (but for a session Callboard does not know).
+ * kind of its own and does not count, but for one that names another
+ * workspace's work, a boundary the developer set, and for any from a session
+ * Callboard does not know.
  * The item reuses a rejected signal keyed on the session, so dismissing it
  * (callboard signal dismiss) works as for any other; refusals after that
  * raise it again.
@@ -221,7 +234,7 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   const p = pid ? q.participant(c.db, pid) : undefined;
   const command = String(d['command'] ?? '');
   const who = p ? `${p.agent_name} (${p.role} on ${p.task_id})` : `a session claiming to be participant ${pid || '(none)'}`;
-  const read = p !== undefined && d['lane'] === 'read';
+  const read = p !== undefined && d['lane'] === 'read' && !namesOutside(c.db, p, d['names']);
   logEvent(c.db, read ? 'read-refused' : 'lane-refused', `${who} ran callboard ${command}; refused: ${String(d['reason'] ?? '')}`, { task: p?.task_id ?? null, participant: pid || null });
   if (read) return;
   const key = `lane:${pid}`;

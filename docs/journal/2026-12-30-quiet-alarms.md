@@ -22,7 +22,7 @@ that clears by itself within its own limit.
 
 Set before the work. Each has a test that fails on the code before its fix.
 
-1. No item for a session that owes nothing, for a command that only reads,
+1. No item for a session that owes nothing, for a refused read of its own workspace,
    or for a launch still within its timeout.
 2. Every case that was rightly listed still is. Each fix has a test of the
    nearest case that must stay.
@@ -38,8 +38,8 @@ Set before the work. Each has a test that fails on the code before its fix.
 | A session stopped, on any other task | the developer |
 | A session has nothing left to do | nobody |
 | A refused signal | the session that sent it; the developer if that session is gone, or repeats it |
-| Repeated refusals of commands that would change something | the developer |
-| A refused read | the session, in the refusal's own text; `callboard log` keeps it |
+| Repeated refusals of commands that would change something, or of reads that name another workspace's work | the developer |
+| Any other refused read | the session, in the refusal's own text; `callboard log` keeps it |
 | A message from another Claude session | nobody; `callboard log` keeps it |
 | A launch, or a prompt waiting on it, within the launch timeout | nobody |
 
@@ -139,17 +139,18 @@ for other delegated items, and gets a test.
 - The CLI's lane table marks which developer commands only read: `log`,
   `config` with no change, the `show` and `list` forms, and a bare command
   that prints its usage. They stay refused. The mark goes with the refusal.
-- A refused read, out of the session's workspace included, is logged under
-  an event of its own, and is never counted toward the item. Two refused
-  changes still raise it.
+- A refused read of the session's own workspace, or a general one, is
+  logged under an event of its own, and is not counted toward the item. Two
+  refused changes still raise it, and so do two refused reads that name
+  another workspace, or an initiative, task, or session of one.
 - `pref list` becomes another name for `pref show`, and `initiative` alone
   for `initiative list`. Both already have a scope for a session: its own
   workspace. A refusal of `pref` names `pref show --for <task>`.
 - `AGENTS.md` says that this command shows `check.full`.
 
-For the reviewer: a session that keeps trying to read another workspace's
-work no longer raises an item. The brief asks for that, the reads still
-fail, and the log keeps them.
+The plan that converged counted no refused read at all. The lead then asked
+for the exception: another workspace is a boundary the developer set, and
+repeated tries at it are news to them even though each fails.
 
 ### 4. A resumed task starts afresh (I478)
 
@@ -241,6 +242,10 @@ is still working on, since it starts its next input as soon as it is idle.
 
 ## Decisions
 
+- **The CLI sends the names a refused read gave, and the pass decides whose
+  they are.** A session in a lane has no database to look them up in. A name
+  nobody has counts for nothing, and neither does a bare record number, such
+  as `handoff show 3`: it names no task, initiative, or workspace.
 - **One record vouches for one prompt**, by its message ID. Without that, a
   person who pastes a message the session already got would lose their hold.
 - **Callboard looks for a late record for five minutes.** After that the hold
@@ -251,9 +256,8 @@ is still working on, since it starts its next input as soon as it is idle.
   from a shell, not from a session that can act on it.
 - **A session still `launching` is told as well.** Codex can send a signal in
   its first turn, before Callboard has confirmed the launch.
-- **An old test changed its expectation twice**: `[stopped]` under
-  `own-holds` was asserted to be the developer's, and a refused `status` was
-  asserted to count as the second refusal. The developer decided both.
+- **An old test changed its expectation**: `[stopped]` under `own-holds` was
+  asserted to be the developer's. The developer decided otherwise.
 
 ## Appendix: Skills Invoked
 
