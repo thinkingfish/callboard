@@ -6,9 +6,10 @@
 // no longer empty when it removes it; the cleanup then stopped too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { removeHomeDir, rows, savedHome, setup, tempDir } from './helpers.ts';
+import { processesOf, removeHomeDir, ROOT, rows, savedHome, sessionsOver, setup, tempDir, waitFor } from './helpers.ts';
 
 /** A test's directory as setup leaves it, in short: a repository and a home with its spool. */
 function testDir(root: string): { dir: string; home: string } {
@@ -106,4 +107,19 @@ test('savedHome puts the home, its repository, and its environment back as they 
     assert.deepEqual(digest(), before);
     assert.equal(e.env['EXTRA'], undefined);
   }
+});
+
+test('sessions are over only once a hook of theirs that still runs has written its signal, and a pass took it in', async (t) => {
+  const e = setup(t);
+  // It reads its event from its input, so it writes nothing until that ends: a signal held back, with no session left.
+  const hook = spawn(join(ROOT, 'bin', 'callboard'), ['hook', 'fake', '--launch', '1'], { env: e.env, stdio: ['pipe', 'ignore', 'ignore'] });
+  t.after(() => hook.kill());
+  await waitFor('the hook to run', () => processesOf(e.home).some((p) => / hook fake /.test(p.cmd)));
+  let over = false;
+  const wait = sessionsOver(e).then(() => { over = true; });
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(over, false, 'its signal is still to come');
+  hook.stdin.end(JSON.stringify({ hook_event_name: 'Stop', session_id: 's' }));
+  await wait;
+  assert.equal(rows(e, "SELECT 1 FROM hook_events WHERE event = 'Stop' UNION ALL SELECT 1 FROM rejected_signals").length, 1, 'taken in, or refused, but no longer waiting');
 });

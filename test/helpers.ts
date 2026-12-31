@@ -719,6 +719,27 @@ export function seededPair(e: Env, taskId?: string): Seeded {
   return s;
 }
 
+/**
+ * Waits, with passes, until every session of the home has ended and Callboard
+ * has taken in every signal they sent. A hook runs as a process of its own,
+ * which outlives the session Callboard killed while it ran, and then writes
+ * its signal: so that no session is left does not say that none is still to
+ * come, and a command that refuses while a signal waits (workspace rename)
+ * may meet it. For a test whose sessions have all been told to end.
+ */
+export async function sessionsOver(e: Env): Promise<void> {
+  // A process in an exec shows no environment for that moment (endProcessesOf): three scans in a row must find none.
+  let quiet = 0;
+  await e.tickUntil('every session ended, and its signals taken in', () => {
+    const left = e.sessions().length > 0 || processesOf(e.home).some((p) => !/^(?:\S*\/)?tmux\b/.test(p.cmd));
+    quiet = left ? 0 : quiet + 1;
+    // Looked at last: with nothing left to write one, an empty spool stays empty.
+    return quiet >= 3 && !waitingSignals(e).length;
+  });
+}
+
+const waitingSignals = (e: Env) => (existsSync(join(e.home, 'spool')) ? readdirSync(join(e.home, 'spool'), { recursive: true }) : []).filter((f) => String(f).endsWith('.json'));
+
 /** This user's processes started with this Callboard home: its tmux server, sessions, hooks, and notify runners. */
 export function processesOf(home: string): { pid: number; cmd: string }[] {
   const want = `\0CALLBOARD_HOME=${home}\0`;
