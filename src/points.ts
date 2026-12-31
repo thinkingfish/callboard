@@ -397,21 +397,23 @@ export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
 }
 
 /**
- * Whether the author changed the code for one of the task's points: yes, once
- * their answers stand and a question carries the commit; open, while that may
- * still come; else no. It stays open while the points' batch is, while the
+ * Whether the author changed the code for one of a briefing's points: yes,
+ * once their answers stand and a question carries the commit; open, while that
+ * may still come; else no. It stays open while the points' batch is, while the
  * author may still answer or answer otherwise (settleRead), and until each
  * commit named came, unless the task closed or its text was approved first.
  */
-export function codeChange(db: DB, task: Pick<TaskRow, 'id' | 'closed_at'>): 'yes' | 'open' | 'no' {
-  const qn = questionBeside(db, task.id);
-  const points = pointsOf(db, task.id);
-  const done = !!task.closed_at || !!qn?.approved_doc;
-  if (!done && !isOver(db, task.id)) {
-    if (!isClosed(db, task.id)) return 'open';
-    if (points.length && !points.some((p) => p.fixed_at)) return 'open';
+export function codeChange(db: DB, b: BriefingRow): 'yes' | 'open' | 'no' {
+  if (!b.disagrees) return 'no';
+  const qn = questionBeside(db, b.task_id);
+  const points = pointsOf(db, b.task_id);
+  const own = points.filter((p) => p.name.startsWith(`B${b.id}.`));
+  const done = !!q.task(db, b.task_id)!.closed_at || !!qn?.approved_doc;
+  if (!done && !isOver(db, b.task_id)) {
+    if (!isClosed(db, b.task_id)) return 'open';
+    if (own.length && !points.some((p) => p.fixed_at)) return 'open';
   }
-  const inCode = points.filter((p) => p.kept === 0 && p.fix_commit);
+  const inCode = own.filter((p) => p.kept === 0 && p.fix_commit);
   if (inCode.some((p) => carriedBy(db, p, qn).hasCommit)) return 'yes';
   return inCode.length && !done ? 'open' : 'no';
 }

@@ -415,6 +415,11 @@ are about the first 20 tasks after the merge, so none has a verdict yet.
   when no point still open could change it; `callboard advisor briefings` has
   the figure as it stands. The first version read on
   without end, which was not what the developer agreed to.
+- **Only what the sampled briefing held counts for criterion 5.** A skipped
+  change whose text gives a figure gets the check of its text without the
+  sample too, so what that check found is no evidence against the rules. The
+  digest names those changes apart. The advisor found this in its own read of
+  the change.
 - **A finding that came too late for the author follows the PR's text.** When
   another text replaces the one it was made on, the developer still sees it,
   with the question it was about, until they read it.

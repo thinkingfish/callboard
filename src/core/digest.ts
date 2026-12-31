@@ -110,6 +110,8 @@ export interface DigestBody {
 export interface SampleResult {
   read: number;
   held: { task: string; what: string }[];
+  /** Those where only its check of the PR's text found something, which counts for nothing. */
+  inText: string[];
   code: number;
   open: number;
 }
@@ -173,7 +175,8 @@ export function sampleTally(x: SampleResult, client: string, later: boolean): st
   const verdict = x.code > many ? `More than ${many}, 1 in 5, means that the rules miss something.`
     : x.code + x.open <= many ? `Up to ${many}, 1 in 5, the rules hold.`
     : `${x.open} more ${x.open === 1 ? 'is' : 'are'} not settled, so it is too early to say whether the rules hold.${later ? ` How it stands now: callboard advisor briefings --workspace ${client}` : ''}`;
-  return [`  It held something against ${x.held.length} of the ${x.read}, and the author changed code for it in ${x.code}. ${verdict}`, ...x.held.map((h) => `  ${h.task}: ${h.what}`)];
+  return [`  It held something against ${x.held.length} of the ${x.read}, and the author changed code for it in ${x.code}. ${verdict}`, ...x.held.map((h) => `  ${h.task}: ${h.what}`),
+    ...(x.inText.length ? [`  Its check of the PR's text alone found something in ${x.inText.length} more, which the count leaves out: ${x.inText.join(', ')}`] : [])];
 }
 
 /** The sample's end, in the first digest after it: the tally, and what the developer may do about the rules. */

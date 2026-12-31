@@ -491,7 +491,7 @@ function lastOfSample(w: AdviceWorld): () => string {
     w.sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees) VALUES (?, 1, 'c', 'acme', 'written', '2026-12-01', '2026-12-01', 1, ?)", id, Number(n < 4));
     if (n >= 4) continue;
     w.sql("INSERT INTO questions (task_id, kind, text, status, created_at, advice, advice_closed) VALUES (?, 'pr-body', 'Approve?', 'answered', '2026-12-01', 'checked', '2026-12-01')", id);
-    w.sql("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, sent_at, kept, fix_commit, fixed_at) VALUES (?, ?, ?, 'c', '2026-12-01', 0, 'd', '2026-12-01')", `B${9000 + n}.1`, id, w.qn);
+    w.sql("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, sent_at, kept, fix_commit, fixed_at) SELECT 'B' || id || '.1', task_id, ?, 'c', '2026-12-01', 0, 'd', '2026-12-01' FROM briefings WHERE task_id = ?", w.qn, id);
   }
   return () => /changed code for it in .*/.exec(w.e.cb('advisor', 'briefings'))![0];
 }
@@ -510,6 +510,30 @@ it('the sample gives no verdict on a fix promised in the text, which the author 
   w.s.review('converged');
   w.ask(NEW_TEXT);
   assert.match(stands(), /^changed code for it in 5\. More than 4/);
+});
+
+it('a fix of what the check of the text found is no evidence against the rules: the sample counts only what its briefing held', (w) => {
+  w.brief(null);
+  const k = w.look('- [wrong] The third try never sleeps. `draft.md:1`');
+  const stands = lastOfSample(w);
+  const holds = /^changed code for it in 4\. Up to 4, 1 in 5, the rules hold/;
+  const fix = w.s.commit('draft.md', 'draft v2: it sleeps\n', 'Sleep between tries');
+  w.settle(`K${k}.1 fixed in ${fix}: it sleeps now`);
+  w.s.submit();
+  w.s.review('converged');
+  w.ask(NEW_TEXT);
+  assert.match(stands(), holds);
+  const out = w.e.cb('advisor', 'briefings');
+  assert.match(out, /It held something against 4 of the 20/);
+  assert.match(out, /Its check of the PR's text alone found something in 1 more, which the count leaves out: demo\.1\n/);
+});
+
+it('nor does an answer still to come on what the check of the text found hold the verdict back', (w) => {
+  w.brief(null);
+  w.look('- [wrong] The third try never sleeps. `draft.md:1`');
+  const stands = lastOfSample(w);
+  assert.equal(w.question().advice, 'author');
+  assert.match(stands(), /^changed code for it in 4\. Up to 4, 1 in 5, the rules hold/);
 });
 
 it('nor on a fix in code and text whose commit is in while its wording is not, which the author may still take back', (w) => {

@@ -2818,28 +2818,29 @@ const answered = (db: DB, taskId: string): { fixed: number; kept: number; open: 
   return { fixed: views.filter((v) => v.standing === 'fixed').length, kept: views.filter((v) => v.standing === 'kept').length, open: views.filter((v) => v.standing === 'open').length };
 };
 
-/** What the read of a change that the rules skip showed: whether they miss something. */
+/** What the read of a change that the rules skip showed: whether they miss something. What its check of the PR's text found is told apart: a text with a figure gets that check without the sample too. */
 export function sampleShowed(db: DB, b: BriefingRow): string {
-  const { fixed, kept, open } = answered(db, b.task_id);
-  const unsent = findingsUnsent(db, b.task_id);
-  if (!b.disagrees && !(fixed + kept + open + unsent)) return 'it had nothing against the change';
-  return [b.disagrees ? 'it disagreed' : "it held something against the PR's text", fixed || kept ? `the author fixed ${fixed} and kept ${kept}` : '', open ? `${open} not answered or not in yet` : '',
-    unsent ? `${plural(unsent, 'finding')} on the PR's text went to you, not to the author` : ''].filter(Boolean).join('; ');
+  const own = pointViews(db, b.task_id).filter((v) => v.name.startsWith(`B${b.id}.`));
+  const [fixed, kept, open] = (['fixed', 'kept', 'open'] as const).map((x) => own.filter((v) => v.standing === x).length);
+  const inText = textFindings(db, b.task_id);
+  return [b.disagrees ? 'it disagreed' : 'it had nothing against the change', fixed || kept ? `the author fixed ${fixed} and kept ${kept}` : '', open ? `${open} not answered or not in yet` : '',
+    inText ? `its check of the PR's text found ${plural(inText, 'thing')}` : ''].filter(Boolean).join('; ');
 }
 
-/** How many things the looks at the task's texts found that its author was not sent, as they came too late or checked the author's fixes. */
-function findingsUnsent(db: DB, taskId: string): number {
-  const sent = pointLooks(db, taskId);
-  return all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings'", taskId).filter((k) => !sent.includes(k.id)).reduce((n, k) => n + (k.count ?? 1), 0);
-}
+/** How many things the looks at the task's texts found. */
+const textFindings = (db: DB, taskId: string): number =>
+  one<{ n: number }>(db, "SELECT COALESCE(SUM(COALESCE(count, 1)), 0) AS n FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings'", taskId)!.n;
 
-/** What a workspace's whole sample showed, once its last read was written by then; null before. */
+/** What a workspace's whole sample showed, once its last read was written by then; null before. Its count takes only what the sampled briefings held against the change. */
 export function sampleResult(db: DB, client: string, by: string): SampleResult | null {
   const read = all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND sampled = 1 AND status = 'written' AND julianday(written_at) <= julianday(?) GROUP BY task_id ORDER BY written_at, id LIMIT ?", client, by, SAMPLE_SIZE);
   if (read.length < SAMPLE_SIZE) return null;
-  const held = read.filter((b) => b.disagrees || pointViews(db, b.task_id).length || findingsUnsent(db, b.task_id));
-  const code = read.map((b) => codeChange(db, q.task(db, b.task_id)!));
-  return { read: read.length, held: held.map((b) => ({ task: b.task_id, what: sampleShowed(db, b) })), code: code.filter((x) => x === 'yes').length, open: code.filter((x) => x === 'open').length };
+  const code = read.map((b) => codeChange(db, b));
+  return {
+    read: read.length, held: read.filter((b) => b.disagrees).map((b) => ({ task: b.task_id, what: sampleShowed(db, b) })),
+    inText: read.filter((b) => !b.disagrees && textFindings(db, b.task_id)).map((b) => b.task_id),
+    code: code.filter((x) => x === 'yes').length, open: code.filter((x) => x === 'open').length,
+  };
 }
 
 /** The evidence in one sentence. */

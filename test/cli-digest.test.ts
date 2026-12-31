@@ -159,7 +159,7 @@ test('the digest counts the changes the advisor did not read, each with why, and
   assert.doesNotMatch(shown, /demo\.4: |demo\.4, read anyway/);
 });
 
-type Sampled = 'clean' | 'fixed' | 'kept' | 'fixing' | 'unanswered' | 'unasked' | 'late' | 'text';
+type Sampled = 'clean' | 'fixed' | 'kept' | 'fixing' | 'unanswered' | 'unasked' | 'late';
 
 /** A workspace whose sampled reads a test writes one by one, each with what came of it. */
 function sampleWorld(t: Parameters<typeof setup>[0]) {
@@ -181,15 +181,15 @@ function sampleWorld(t: Parameters<typeof setup>[0]) {
   const add = (what: Sampled): string => {
     const [id, at] = [`demo.${n++}`, new Date(clockNow(e)).toISOString()];
     sql("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES (?, 'demo', ?, ?, 'A task', ?)", id, e.repo, `feat/${id}`, at);
-    sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees, bigger) VALUES (?, 1, 'c1', 'acme', 'written', ?, ?, 1, ?, 0)", id, at, at, Number(['fixed', 'kept', 'fixing'].includes(what)));
+    const b = sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees, bigger) VALUES (?, 1, 'c1', 'acme', 'written', ?, ?, 1, ?, 0)", id, at, at, Number(!['clean', 'late'].includes(what)));
     if (what === 'unasked') return id;
-    const over = { clean: 'read', late: 'late', fixed: 'checked', kept: 'answered', text: 'checked', fixing: null, unanswered: null }[what];
+    const over = { clean: 'read', late: 'late', fixed: 'checked', kept: 'answered', fixing: null, unanswered: null }[what];
     const q = sql("INSERT INTO questions (task_id, kind, text, status, created_at, advice, advice_closed) VALUES (?, 'pr-body', 'Approve?', ?, ?, ?, ?)", id, over ? 'open' : 'waiting', at, over, at);
     if (what === 'late') sql("INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at, purpose, findings, count) VALUES ('acme', ?, ?, 1, 'findings', ?, 'look', '- [wrong] x', 1)", q, id, at);
-    const kept = { fixed: 0, fixing: 0, text: 0, kept: 1, unanswered: null }[what as string];
+    const kept = { fixed: 0, fixing: 0, kept: 1, unanswered: null }[what as string];
     if (kept !== undefined) {
-      sql("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at, kept, fix_commit, fix_text, answer, fixed_at) VALUES (?, ?, ?, 'c1', 'A point.', ?, ?, ?, ?, 'so', ?)",
-        `${what === 'unanswered' || what === 'text' ? 'K' : 'B'}${n}.1`, id, q, at, kept, ['fixed', 'fixing'].includes(what) ? head : null, Number(what === 'text'), what === 'fixed' ? at : null);
+      sql("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at, kept, fix_commit, answer, fixed_at) VALUES (?, ?, ?, 'c1', 'A point.', ?, ?, ?, 'so', ?)",
+        `B${b}.1`, id, q, at, kept, ['fixed', 'fixing'].includes(what) ? head : null, what === 'fixed' ? at : null);
     }
     return id;
   };
@@ -203,7 +203,8 @@ function sampleWorld(t: Parameters<typeof setup>[0]) {
 
 test('once 20 skipped changes were read as the sample, one digest says that it ended, what they showed, and what to decide', (t) => {
   const { e, add, cut } = sampleWorld(t);
-  for (const what of ['fixed', 'kept', 'text', 'late'] as const) add(what);
+  for (const what of ['fixed', 'kept', 'late'] as const) add(what);
+  add('clean');
   for (let n = 4; n < 19; n++) add('clean');
   assert.equal(cut(), 0, '19 are not enough, and nothing else happened');
   add('clean');
@@ -211,7 +212,7 @@ test('once 20 skipped changes were read as the sample, one digest says that it e
   assert.match(e.cb('attention'), /the advisor's sample ended/);
   const shown = e.cb('digest', 'show', 'D1');
   assert.match(shown, /The advisor's sample of skipped changes has ended:\n {2}It read 20 changes that its rules skip, one in 5\. From now on it reads none of them\.\n/);
-  assert.match(shown, /It held something against 4 of the 20, and the author changed code for it in 1\. Up to 4, 1 in 5, the rules hold\.\n {2}demo\.100: it disagreed; the author fixed 1 and kept 0\n {2}demo\.101: it disagreed; the author fixed 0 and kept 1\n {2}demo\.102: it held something against the PR's text; [^\n]*\n {2}demo\.103: it held something against the PR's text; 1 finding on the PR's text went to you, not to the author\n/);
+  assert.match(shown, /It held something against 2 of the 20, and the author changed code for it in 1\. Up to 4, 1 in 5, the rules hold\.\n {2}demo\.100: it disagreed; the author fixed 1 and kept 0\n {2}demo\.101: it disagreed; the author fixed 0 and kept 1\n {2}Its check of the PR's text alone found something in 1 more, which the count leaves out: demo\.102\n/);
   assert.match(shown, /callboard pref set --workspace acme advisor every/);
   assert.match(shown, /check-scope\.json/);
   assert.match(e.cb('advisor', 'briefings'), /20 changes that the rules skip were read as a sample, one in 5\. The sample has ended/);
