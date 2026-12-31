@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
-prs: []
+prs: [225]
 ---
 
 # Line up a stack's note with its tasks
