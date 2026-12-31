@@ -126,6 +126,10 @@ text. Change it here, not in a harness-specific copy.
   output. Matching both parent and child still runs the whole group.
   To narrow it, keep the parent filter and add
   `--test-skip-pattern='other case title'` to exclude matching children.
+  For two exclusions, run
+  `npm test -- --test-name-pattern='with a draft open' --test-skip-pattern='the setting turned off again|close leaves the draft open' test/cli-draft-pr.test.ts`.
+  Check that both are skipped and “a draft merged before you approved”
+  runs.
   Quick checks accept file paths only. `setup(t)` turns the daily digest off, so no run that crosses
   its default time gets one; a test about the digest sets `digest.at` on
   its workspace. Each home takes no real home's tag, and its sessions run on a
@@ -233,7 +237,7 @@ text. Change it here, not in a harness-specific copy.
   directory.
 - `test/cpu-limits.json` sets the most CPU time a unit or CLI file may use
   (`test/cpu-limit.ts`). A run fails when a file uses more; in CI it only
-  says so, as it does of a file less than half past its limit when the run's
+  says so, as it does of a file at most half past its limit when the run's
   CPU gate held files back. Share the file's setup (`savedHome`) or split it by subject. If
   it needs the time, give it a limit of its own there, with why, for the
   reviewer to weigh.

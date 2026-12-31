@@ -2,7 +2,7 @@
 id: "ideas"
 kind: "core"
 requires: ["first-pair"]
-teaches: ["idea add", "idea list", "idea show", "idea accept", "idea queue", "idea answer", "idea done", "idea drop", "task move", "task after", "task later"]
+teaches: ["idea add", "idea list", "idea show", "idea accept", "idea queue", "idea answer", "idea done", "idea drop", "task move", "task after", "task later", "task hold", "status"]
 for: ["newcomer", "operator"]
 ---
 
@@ -14,18 +14,24 @@ for: ["newcomer", "operator"]
 2. For a separate agent proposal, inspect `callboard idea show I2`. Accept it with `callboard idea accept I2` or decline with `callboard idea drop I2 --reason "Already covered by the operations guide."`. Only if an open idea needs a decision, record it with `callboard idea answer I2 "Use the daily interval."`.
 3. Schedule the work with `callboard idea queue I1 --initiative harvest`. Its title and brief become defaults for the task. Inspect the printed task and plan it. Queue another task from the same idea if more work remains.
 
-   A new task goes to the end of its initiative’s queue. `callboard status` shows the order and names the next task to start. To change it, run `callboard task move harvest.3 first`, or `last`, `before harvest.2` or `behind harvest.2`.
+   A new task goes to the end of its initiative’s queue. `callboard status` shows the order and names the next task to start. To change it, run `callboard task move harvest.3 first`, or `last`, `before harvest.2` or `behind harvest.2`. Read **next to start** for the eligible choice. A held, started or blocked task can be passed over. A session waiting for launch has a separate line. Moving the task changes initiative order alone.
 
-   If a task needs another task’s work, link them with `callboard task after harvest.3 harvest.2`. Linked tasks are drawn as a stack, which merges from the bottom up and moves in the queue as one. The upper task can start [before the lower one merges](#build-on-a-task-that-has-not-merged). If you only want a task done later, move it and leave out the link. To replace an existing link with a place in the queue, run `callboard task later` for the list, then the `callboard task later` command it gives for that task. A link to a task in another initiative has no place to become. For it the list gives `callboard task after harvest.3 --clear orchard.1`, which removes the link and keeps no order between the two. After either command, a task that waits for nothing else can start at once, even before the other. To keep it back, run `callboard task hold harvest.3`.
+   If a task needs another task’s work, link them with `callboard task after harvest.3 harvest.2`. A chain in the initiative appears as a stack, which merges from the bottom up and moves in the queue as one. Look for other dependencies alongside it. The upper task can start [before the lower one merges](#build-on-a-task-that-has-not-merged). If you only want a task done later, move it and leave out the link.
+
+   **After an upgrade**, list old waits with `callboard task later`. Keep real dependencies. Hold the task **before** removing any wait if it mustn’t start yet (`callboard task hold harvest.3`). For example, to turn only its wait for harvest.2 into queue order, run `callboard task later harvest.3 --for harvest.2`. Without `--for` you select all its open waits. A place alone can let it start even before harvest.2.
+
+   A mixed list also shows links outside the initiative. There’s no shared queue for these. Including one refuses the whole conversion. Only if you want to drop even the order, use the listed command such as `callboard task after harvest.3 --clear orchard.1`. List again without `--workspace` for hidden names.
 4. Read the linked tasks in `callboard idea show I1`. When their results satisfy the idea, mark it done with `callboard idea done I1`. A merged task alone leaves the idea open.
 
 Source evidence · [callboard@17ba149:src/cli.ts:263](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L263) · [callboard@17ba149:src/cli.ts:1490](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/cli.ts#L1490) · [callboard@17ba149:src/ideas.ts:318](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/ideas.ts#L318) · [callboard@17ba149:src/ideas.ts:393](https://github.com/thinkingfish/callboard/blob/17ba149da2af7654128ab567c2d8280380f69978/src/ideas.ts#L393)
 
 ## Build on a task that has not merged
 
-Say `harvest.3` waits for `harvest.2`, in the same repository and with the same base branch. It becomes **[ready]** once the PR of `harvest.2` is open, draft or not. With [early publication](workspace.md#steps) off, it becomes ready once the review of `harvest.2` converges.
+Say harvest.3 depends on harvest.2 in the same workspace, repository and base. Check **builds on** in `callboard status harvest.3`. An unheld upper pair can be **[ready]** at the lower author’s last converged implementation. With [early drafts](workspace.md#steps) enabled it also needs the lower PR open. An open PR alone won’t do. A solo upper task waits for completion, even before planning if its template is solo. With several dependencies one eligible branch must cover the others still needed.
 
-`harvest.3` starts from the branch of `harvest.2`, at the commit its reviewer converged on. Its PR goes into that branch, so it shows only its own changes. A task that waits for a solo task, a task in another repository or a task with another base still waits for the merge and starts from its own base.
+**Read a fork in Workstreams.** If .2 builds on .1 and .3 on .2, follow that stack up from .1 in status or the console. If .4 also depends directly on .1, look for .1 as a separate need of .4. Don’t infer that .4 waits for .3.
+
+`harvest.3` starts from the branch of `harvest.2`, at its standing converged implementation. Its PR goes into that branch, so it shows only its own changes. A task that waits for a solo task, a task in another repository or a task with another base still waits for the merge and starts from its own base.
 
 **When `harvest.2` changes**, Callboard waits until that change converges. Then it asks the author of `harvest.3` for a rebase, with the commands to run. If the rebase is clean and leaves the task’s own changes the same, its review still counts and only the tests run again. Otherwise the reviewer checks it. Callboard then pushes the rebased branch over the commit it had pushed before.
 
@@ -42,3 +48,5 @@ Say `harvest.3` waits for `harvest.2`, in the same repository and with the same 
 - **To test an upper PR on the base branch as it is now**, run `callboard ci run harvest.3 --after harvest.2`. The result is for information. You can’t merge on it. Where CI runs the full check, Callboard also tests a PR again by itself when the base branch moves, but an upper one only once its PR goes into that branch and its author has rebased it.
 
 Keep the tasks of a stack to different files where you can. If a lower task edits code that an upper one moves, every rebase needs a review.
+
+Operator decisions · [callboard@fe26427:src/queue.ts:222](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/queue.ts#L222) · [callboard@fe26427:src/queue.ts:311](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/queue.ts#L311) · [callboard@fe26427:src/queue.ts:198](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/queue.ts#L198) · [callboard@fe26427:src/stackwork.ts:83](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/stackwork.ts#L83) · [callboard@fe26427:src/core/stackwork.ts:37](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/stackwork.ts#L37) · [callboard@fe26427:src/console.html:1080](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/console.html#L1080)
