@@ -31,7 +31,7 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciPassFor, ciTrouble } from './cigate.ts';
+import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
 import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
@@ -784,11 +784,14 @@ function finishedItem(c: Ctx, t: TaskRow & { ini_name: string }, report: ReportR
 const DRIFT_LINES = 12;
 
 /** What the task's converged commit waits on CI for that needs the developer (ciTrouble); a parked task publishes nothing, and an unreadable thread is told elsewhere. */
-function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
+const ciItem = (c: Ctx, t: TaskRow) => ofCi(c, t, ciTrouble);
+
+/** What of() says of the task's converged commit, where CI runs its full check; else null. */
+function ofCi<T>(c: Ctx, t: TaskRow, of: (db: DB, t: TaskRow, on: Convergence) => T | null): T | null {
   if (deferring(t) || !ciDecides(c.db, t)) return null;
   try {
     const { converged } = taskSnapshot(c, t);
-    return converged && ciTrouble(c.db, t, converged);
+    return converged && of(c.db, t, converged);
   } catch {
     return null;
   }
@@ -831,7 +834,10 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
     if (failed && lost) {
       publishing.push(t.id);
       waits.push({ what: `${on}: ${publishWhat(c.db, t, failed)}`, since: lost.since, next: failed.retry_at, error: failed.error! });
-    } else if (pr?.error && unreachable(pr.error)) waits.push({ what: `${on}: read it`, since: pr.error_at!, next: pr.due_at, error: pr.error });
+    } else if (pr?.error && unreachable(pr.error)) {
+      const held = ofCi(c, t, unreadCi);
+      waits.push({ what: `${on}: read it${held ? ` (${held})` : ''}`, since: pr.error_at!, next: pr.due_at, error: pr.error });
+    }
   }
   if (!waits.length) return null;
   const since = waits.map((w) => w.since).sort()[0]!;
