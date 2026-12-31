@@ -1118,7 +1118,8 @@ CREATE TABLE IF NOT EXISTS advisor_points (
   answer      TEXT,                  -- how, or why not
   answered_by TEXT,
   answered_at TEXT,
-  fixed_at    TEXT
+  fixed_at    TEXT,
+  late        INTEGER NOT NULL DEFAULT 0 -- 1: found too late to be sent, and answered all the same: no question waits for it, and no second read is of it
 );
 
 -- The advisor's page about a whole stack (src/overview.ts): one for the open
@@ -1789,6 +1790,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'briefings', 'why', 'TEXT');
   addColumn(db, 'briefings', 'sampled', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'advisor_checks', 'second', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'advisor_points', 'late', 'INTEGER NOT NULL DEFAULT 0');
   // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
   // A briefing has one length now: what was set for its depth says nothing.

@@ -7,6 +7,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { adviceWorld, SEAT, type AdviceWorld } from './advice.ts';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from '../src/spawn.ts';
 import { shortBriefing } from './briefing-fixtures.ts';
 import { advance, clockNow, rows, savedHome } from './helpers.ts';
 
@@ -622,6 +625,7 @@ it('a finding on the text before the developer may be answered too, with every f
   assert.match(showsPage(w), /2 open, 1 settled/);
   w.settle(`K${k}.1 kept: three is enough`, `K${k}.2 fixed in text: it names the new one`);
   assert.equal(w.question(q2).status, 'open', 'an answer takes no question away');
+  assert.match(flat(w.e.cb('attention')), /It found 1 thing in the PR's text to look at/, 'the open one alone');
   const page = showsPage(w);
   const open = page.indexOf('open: the author says it is fixed, but not in this text: it names the new one');
   assert.ok(open > 0 && open < page.indexOf('2 settled (1 fixed, 1 kept), 1 open'), page);
@@ -642,6 +646,38 @@ it('the developer who sends a text back has its open findings go to the author w
   assert.ok(h!.prompt.includes(`K${k}.1: [not fixed]`) && h!.prompt.includes('callboard advisor settle'), h!.prompt);
 });
 
+it('with no point in time for the author, an answer to a later finding holds no later question, whether its fix came or not', (w, t) => {
+  advance(w.e, 16 * MIN);
+  w.e.cb('tick');
+  assert.deepEqual([w.question().status, w.question().advice], ['open', 'late']);
+  w.brief(null);
+  const k = w.look(FINDING);
+  w.e.cb('answer', `Q${w.qn}`, '--comment', 'See what the advisor found.');
+  w.e.cb('tick');
+  w.settle(`K${k}.1 fixed in text: it says one test now`);
+  assert.equal(w.points().length, 1);
+  const back = savedHome(t, w.e);
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).status, 'open', 'no check of the fix holds it');
+  assert.equal(w.looks().filter((x) => x.second).length, 0);
+  assert.match(showsPage(w), /1 settled \(1 fixed, 0 kept\), 0 open/);
+  assert.match(flat(w.e.cb('attention')), /1 fixed, 0 kept, 0 open\. Nobody checked the fixes\./);
+  back();
+  const same = w.ask(w.body);
+  assert.equal(w.question(same).status, 'open', 'nor the text that is still to come');
+  assert.match(showsPage(w), /but not in this text: it says one test now/);
+});
+
+it('a later finding answered with the points that were sent holds nothing: only those do', (w) => {
+  const b = w.brief(ONE);
+  advance(w.e, 16 * MIN);
+  const k = w.look(FINDING);
+  assert.equal(w.question().advice, 'author');
+  w.settle(`B${b}.1 kept: it is enough`, `K${k}.1 fixed in text: it says one test`);
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.looks().filter((x) => x.second).length, 0);
+});
+
 it('with the change not read, a look at the text alone says the same: what is open first, and nothing open once it is answered', (w) => {
   w.sql("UPDATE briefings SET status = 'skipped', reason = 'docs alone'");
   const q2 = w.ask('## TL;DR\nRetries take 40% less time.\n');
@@ -656,6 +692,26 @@ it('once the text is approved, its findings are answered no more', (w) => {
   const { q2, k } = checkFound(w);
   w.e.cb('answer', `Q${q2}`, '--approve');
   assert.match(w.settle(`K${k}.1 kept: a`, `K${k}.2 kept: b`), /the developer approved the text/);
+});
+
+it('the command that sends a waiting approval without its check sends the comment and the briefing it named too', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  w.settle(`B${b}.1 kept: three is enough`);
+  const edited = join(w.e.dir, 'my edit.md');
+  writeFileSync(edited, NEW_TEXT);
+  const comment = `-- it's "five"; not $HOME, or \`three\``;
+  w.e.cb('answer', `Q${w.qn}`, '--approve', '--draft', '--body', edited, '--briefing', `B${b}`, `--comment=${comment}`);
+  assert.equal(w.question().status, 'open', 'it waits for the check');
+  atLimit(w);
+  const command = /callboard (answer Q\d+ --approve .*--anyway)/.exec(w.e.cb('attention').split('without the check: ')[1]!)![1]!;
+  const args = execFileSync('sh', ['-c', `callboard() { printf '%s\\0' "$@"; }\ncallboard ${command}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+  assert.ok(args.includes(`--comment=${comment}`) && args.includes('--draft'), command);
+  w.e.cb(...args);
+  const [row] = rows<{ status: string; briefing_id: number | null; answer: string }>(w.e, 'SELECT status, briefing_id, answer FROM questions WHERE id = ?', w.qn);
+  assert.equal(row!.status, 'answered');
+  assert.equal(row!.briefing_id, b);
+  assert.ok(row!.answer.includes(comment), row!.answer);
 });
 
 /** The advisor's account is at a usage limit until 2100: its work goes back to the queue. */

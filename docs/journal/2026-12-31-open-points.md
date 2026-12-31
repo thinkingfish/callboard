@@ -45,13 +45,17 @@ the count tells kept from fixed, and the comment posted on the PR still has it.
 The commit a finding was made on is its question's. When only the journal or
 the base moved since the look, that is the later commit.
 
-No table changed: an answered finding gets a row in `advisor_points`.
+An answered finding gets a row in `advisor_points`, marked `late`. No question
+waits for it, and the check of the fixes is not of it. Review round 1 found that
+without the mark, one answered after a batch with no points held the next
+question for a check of up to 15 minutes, or for a text still to come.
 
 ## I525: an approval that waits, unsaid
 
 `advisorStopped` ended every item with "No PR waits for the advisor." An
 approval with an edited body does wait. The item now names it, with the command
-that sends it without the check (`--anyway`, on the copy Callboard saved).
+that sends it without the check: `--anyway`, on the copy Callboard saved, with
+the comment and the briefing the approval named (review round 1).
 
 A second silent wait turned up. While Callboard still tries to start sessions,
 for about two and a half hours, the workspace has no item, and the check's own

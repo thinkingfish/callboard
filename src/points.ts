@@ -12,7 +12,8 @@
 //
 // What a look found too late for the author, as the check of the fixes always
 // does, was never sent, so it has no row: it stands open. The author may answer
-// it all the same, and it is a point like the others from then on.
+// it all the same, and it shows as a point like the others from then on, but
+// marked late: no question waits for it, and the second read is not of it.
 import { crashPoint } from './faults.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -51,6 +52,8 @@ export interface PointRow {
   answered_at: string | null;
   /** When it first counted as fixed: beside a question that carried its fix. */
   fixed_at: string | null;
+  /** 1: a finding that was never sent, which the author answered all the same; it holds nothing. */
+  late: number;
 }
 
 const HOLDS: readonly (string | null)[] = ['advisor', 'author', 'check'];
@@ -58,7 +61,10 @@ const HOLDS: readonly (string | null)[] = ['advisor', 'author', 'check'];
 /** Whether a question waits for the advisor or for the author's answers to it, not for a review or CI. */
 export const heldByAdvice = (qn: Pick<QuestionRow, 'status' | 'advice'>): boolean => qn.status === 'waiting' && HOLDS.includes(qn.advice);
 
-/** The points a task's author was sent, in order. */
+/** The points a question waits for: those the author was sent. */
+const batchOf = (db: DB, taskId: string): PointRow[] => pointsOf(db, taskId).filter((p) => !p.late);
+
+/** The points a task's author was sent, and the later findings they answered, in order. */
 export const pointsOf = (db: DB, taskId: string): PointRow[] => all<PointRow>(db, 'SELECT * FROM advisor_points WHERE task_id = ? ORDER BY id', taskId);
 
 /** Deletes what the points of closed tasks said, with the briefing they quote, and each copy: the comment offered with a question, and the prompts that gave the points to the author and their fixes to the advisor. Those of a briefing kept for the developer to read stay until it goes. */
@@ -155,7 +161,7 @@ function end(db: DB, qn: QuestionRow, advice: NonNullable<QuestionRow['advice']>
 
 /** Calls off the prompt that would give the author the points, while it waits. */
 function cancelPoints(db: DB, taskId: string, why: string): void {
-  const first = pointsOf(db, taskId)[0];
+  const first = batchOf(db, taskId)[0];
   if (first) cancelOwn(db, pointsKey(first.question_id), why);
 }
 
@@ -262,7 +268,7 @@ function firstRead(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
 /** Whether the author answered every point, the question carries each fix they named, and the second read of the fixes is over. */
 function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const { db } = c;
-  const points = pointsOf(db, task.id);
+  const points = batchOf(db, task.id);
   if (!points.length) return end(db, qn, qn.advice && !HOLDS.includes(qn.advice) ? qn.advice : 'none');
   // A fix that counted once holds no later text, even one that lacks it: its answer stands (settleRead), and the point shows as open.
   if (points.some((p) => p.kept === null || (p.kept === 0 && !p.fixed_at && !isFixed(db, p, qn)))) {
@@ -298,7 +304,7 @@ export function inheritAdvice(db: DB, from: number, to: number): void {
 
 /** What the second read checks: the points that count as fixed, with how, and the commits the change moved between. */
 export function secondRead(db: DB, k: CheckRow): { fixed: { name: string; text: string; words: string }[]; from: string; to: string } {
-  const points = pointsOf(db, k.task_id);
+  const points = batchOf(db, k.task_id);
   const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
   const to = qn?.commit_sha ?? points[0]!.commit_sha;
   return { fixed: points.filter((p) => p.fixed_at).map((p) => ({ name: p.name, text: p.text ?? '', words: standsAs(db, p, qn).words })), from: points[0]!.commit_sha, to };
@@ -324,13 +330,14 @@ export function settleRead(db: DB, taskId: string, text: string): { problems: st
   const unsent = unsentFindings(db, taskId);
   if (!points.length && !unsent.length) return none(`the advisor has sent the author of ${taskId} no points`);
   const over = isOver(db, taskId);
-  // The second read is of these fixes: another claim now would go unread. A later commit goes through review as any does.
-  if (!over && points.some((p) => p.fixed_at)) return none('Callboard has your answers, and the advisor is checking the fixes you named: they stand as they are');
   const { answers, problems } = parseSettle(text, [...points, ...unsent].map((p) => p.name), (said) => [
     ...(over ? [] : points.filter((p) => p.kept === null).map((p) => p.name)),
     ...unsent.filter((f) => unsent.some((x) => x.look.id === f.look.id && said.includes(x.name))).map((f) => f.name),
   ]);
   if (problems.length) return { problems, answers: [] };
+  // The second read is of the fixes of the points sent: another claim now would go unread. A later commit goes through review as any does.
+  const sent = points.filter((p) => !p.late);
+  if (!over && sent.some((p) => p.fixed_at) && sent.some((p) => answers.some((a) => a.name === p.name))) return none('Callboard has your answers, and the advisor is checking the fixes you named: they stand as they are');
   const beside = questionBeside(db, taskId);
   const out = answers.map((a): Answered => {
     const p = points.find((x) => x.name === a.name);
@@ -358,7 +365,7 @@ export function ingestSettle(c: Ctx, d: Record<string, unknown>): void {
   const at = String(d['at'] ?? now());
   tx(c.db, () => {
     for (const a of answers) {
-      const id = a.id ?? run(c.db, 'INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at) VALUES (?, ?, ?, ?, ?, ?)',
+      const id = a.id ?? run(c.db, 'INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at, late) VALUES (?, ?, ?, ?, ?, ?, 1)',
         a.name, taskId, a.look!.question_id, madeOn(c.db, a.look!), a.text, a.look!.done_at ?? at).lastId;
       run(c.db, 'UPDATE advisor_points SET kept = ?, fix_commit = ?, fix_text = ?, answer = ?, answered_by = ?, answered_at = ?, fixed_at = NULL WHERE id = ?',
         a.kept, a.commit, a.fixText, a.why, p.id, at, id);
@@ -483,7 +490,7 @@ export function pointsStand(db: DB, taskId: string, besides: readonly BriefingRo
 export function codeChange(db: DB, b: BriefingRow): 'yes' | 'open' | 'no' {
   if (!b.disagrees) return 'no';
   const qn = questionBeside(db, b.task_id);
-  const points = pointsOf(db, b.task_id);
+  const points = batchOf(db, b.task_id);
   const own = points.filter((p) => p.name.startsWith(`B${b.id}.`));
   const done = !!q.task(db, b.task_id)!.closed_at || !!qn?.approved_doc;
   if (!done && !isOver(db, b.task_id)) {
@@ -521,7 +528,7 @@ export function adviceStands(db: DB, qn: QuestionRow): string[] {
       const k = lookOfTask(db, qn.task_id!, 1);
       // Its one check is of the fixes that stood when it was asked for.
       const fixed = new Set(views.filter((v) => v.standing === 'fixed').map((v) => v.name));
-      const later = pointsOf(db, qn.task_id!).filter((p) => fixed.has(p.name) && !(k && p.fixed_at && p.fixed_at <= k.requested_at)).map((p) => p.name);
+      const later = pointsOf(db, qn.task_id!).filter((p) => fixed.has(p.name) && !(k && !p.late && p.fixed_at && p.fixed_at <= k.requested_at)).map((p) => p.name);
       out.push(k && ['clean', 'findings'].includes(k.status) ? `It checked the fixes${later.length ? `, but not ${later.length > 1 ? 'those' : 'that'} of ${later.join(', ')}` : ''}.` : k?.status === 'waiting' ? 'Its check of the fixes has not ended.' : 'Nobody checked the fixes.');
     }
   }

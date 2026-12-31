@@ -67,7 +67,7 @@ import { taskLabel, titleBeyond } from './core/names.ts';
 import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
 import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
-import { keptHere, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
+import { keptHere, namedBriefing, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
 import { adviceStands, codeChange, dropPointTexts, findingsLeft, findingsText, questionBeside, heldByAdvice, passedLooks, passedText, passedTitle, pointLooks, pointsStand, pointViews, requestLook, secondRead, skipWait, textLeft, textOpen } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
@@ -2495,7 +2495,7 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
   const look = !k || k.status === 'replaced' || !['written', 'skipped'].includes(b.status) && k.status === 'waiting' ? ''
     : k.status === 'waiting' ? " It is checking the PR's text."
       : k.status === 'clean' ? " It checked the PR's text and found nothing."
-        : k.status === 'findings' ? !openCount(db, k) ? '' : ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
+        : k.status === 'findings' ? !openCount(db, k) ? '' : ` It found ${plural(openCount(db, k), 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
           : ` It could not check the PR's text: ${k.reason}.`;
   const passed = (qn ? passedLooks(db, qn) : []).map((x) => {
     const p = passedText(db, x, qn)!;
@@ -3645,11 +3645,16 @@ export function heldApproval(db: DB, questionId: number): { text: string; comman
   return command ? { text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.', command } : null;
 }
 
-/** The command that approves the edited text a check is of, as the developer did, without the check; null when the text is gone. */
+/** The command that approves the edited text a check is of, as the developer did, without the check: with their comment, and the briefing they named while it may still go on the PR. Null when the text is gone. */
 function withoutCheck(db: DB, k: CheckRow): string | null {
   const text = one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
   const ready = k.pr_ready === null ? '' : k.pr_ready ? ' --ready' : ' --draft';
-  return text ? `callboard answer Q${k.question_id} --approve${ready} --body ${shellWord(text.path)} --anyway` : null;
+  let briefing = '';
+  try {
+    if (k.briefing_id !== null) briefing = ` --briefing B${namedBriefing(db, k.task_id, `B${k.briefing_id}`)}`;
+  } catch { /* A later one took its place, or it was posted: naming it would refuse the approval. */ }
+  const comment = k.comment ? ` --comment=${shellWord(k.comment)}` : '';
+  return text ? `callboard answer Q${k.question_id} --approve${ready} --body ${shellWord(text.path)}${briefing}${comment} --anyway` : null;
 }
 
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
