@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
-updated: 2026-12-30
+updated: 2026-12-31
+prs: [237]
 ---
 
 # Ask the advisor only where it helps, and send its points to the author first
@@ -419,7 +420,10 @@ are about the first 20 tasks after the merge, so none has a verdict yet.
   change whose text gives a figure gets the check of its text without the
   sample too, so what that check found is no evidence against the rules. The
   digest names those changes apart. The advisor found this in its own read of
-  the change.
+  the change. Known limit: the count also leaves out what that check found
+  where it ran only because of the sample, though there it does show something
+  the rules missed. The case is narrow, and the digest names those tasks, so
+  no code handles it.
 - **A finding that came too late for the author follows the PR's text.** When
   another text replaces the one it was made on, the developer still sees it,
   with the question it was about, until they read it.
