@@ -26,7 +26,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 export const KIND_HELP: Record<DelegationKind, string> = {
   converged: "a pair task's follow-up after convergence: the journal nudge, the PR body draft, the PR once you approve its body, the merge under your merge policy, a run of CI asked for on the PR (callboard ci run), and closing the task (callboard ack, callboard close). Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
-  'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items',
+  'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items, and [stopped]: a session that went quiet with work still owed, whose reply the delegate reads and answers',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
   park: "parking a task while its work waits (callboard park: each session writes a handoff note, then ends), and resuming it (callboard resume, never --force), subject to the memory gate. Covers [parked]",
   tests: "moving a task's test run, waiting or next, to the head of its lane of the test queue, and putting it back (callboard tests first <task>|<pid> [--undo]). A run that belongs to no task stays yours to move",
@@ -400,6 +400,9 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       return `callboard plan ${i.task} ${as}, then callboard start ${i.task} ${as}`;
     case 'typed':
       return `callboard release ${i.key.split(':')[1]} ${as}`;
+    case 'stopped':
+      return `${i.read}, then answer it: callboard say ${i.participant} ${as} "<answer>"; or, if it waits on purpose, say on what: callboard note ${i.task} "<what it waits for>" --until <time> ${as}; `
+        + `a question only the developer can answer: callboard ask ${as} "<question>"`;
     case 'launch-failed': {
       const l = launchOfItem(db, i);
       return l ? `callboard retry ${l.participant_id} ${as}` : i.action;
@@ -453,6 +456,7 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     const by = p ? holdCausedBy(db, p) : null;
     return by ? coveringTask(db, 'own-holds', i.task, by)[0] ?? null : null;
   }
+  if (i.kind === 'stopped') return stoppedCover(db, i);
   if (i.kind === 'cleanup') {
     if (i.key.startsWith('cleanup:idle:')) return coveringTask(db, 'cleanup', i.task)[0] ?? null;
     const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
@@ -460,6 +464,25 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return all<DelegationRow>(db, "SELECT * FROM delegations WHERE kind = 'cleanup' AND layer = 'client' AND client = ? ORDER BY set_at, id", f.client)[0] ?? null;
   }
   return null;
+}
+
+/**
+ * The delegate a [stopped] session goes to: one that can answer it with
+ * callboard say. While a hold is on the session only the delegate that
+ * caused it can, so with that one's delegation gone the item is the
+ * developer's until the release. With no hold, the one whose message was the
+ * session's last goes before the one delegated first.
+ */
+function stoppedCover(db: DB, i: AttentionItem): DelegationRow | null {
+  const p = q.participant(db, i.participant ?? '');
+  if (!p) return null;
+  if (typedHold(db, p)) {
+    const by = holdCausedBy(db, p);
+    return by ? coveringTask(db, 'own-holds', i.task, by)[0] ?? null : null;
+  }
+  const by = coveringTask(db, 'own-holds', i.task);
+  const last = one<{ agent: string }>(db, 'SELECT agent FROM says WHERE participant_id = ? ORDER BY id DESC LIMIT 1', p.id)?.agent;
+  return by.find((d) => d.agent === last) ?? by[0] ?? null;
 }
 
 /** The delegate a waiting task's [waiting: ...] item goes to: the one that asked for all its waiting launches, while its ready delegation covers the task. */

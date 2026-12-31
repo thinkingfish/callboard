@@ -404,6 +404,8 @@ export interface AttentionItem {
    * taken up yet. Unset: the task as a whole, whose author or worker acts on it.
    */
   participant?: string | null;
+  /** The command that reads the session's last reply without taking it over: a [stopped] item's. */
+  read?: string;
   /** What it asks of the developer, the heading attention lists it under (attentionSection). */
   section?: AttentionSection;
 }
@@ -891,7 +893,8 @@ export function sessionName(db: DB, part: ParticipantRow): string {
  * A launched session that stopped on its turn without a signal, after a
  * prompt from Callboard or a delegate: it may have asked something in its
  * chat, which nothing reads. Listed once it has sat stopped-after minutes.
- * The developer's own item: no delegation covers it.
+ * Its own-holds delegate's, which can answer it with callboard say, or the
+ * developer's when there is none (stoppedCover in src/delegate.ts).
  */
 export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: ParticipantRow, procs: () => Procs): AttentionItem | null {
   const stop = unsignalledStop(c, part, procs);
@@ -900,14 +903,17 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
+  const read = c.adapter.readCommand(part.adapter_ref!);
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
         ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
         : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`),
-    action: `read its last reply without taking over: ${c.adapter.readCommand(part.adapter_ref!)}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
-      `The item clears when it sends a signal or you type into it`,
+    read,
+    // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
+    action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
+      `The item clears when it sends a signal or you type into it${typedHold(c.db, part) ? `. To let Callboard type there again: callboard release ${part.id}` : ''}`,
   };
 }
 

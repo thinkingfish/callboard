@@ -554,8 +554,18 @@ the main rollout’s `task_complete` error and records `turn-failed` as idle
 at the event timestamp. Detection can lag by roughly the 30-second read
 interval plus a watcher pass. The same eligibility and grace rules apply.
 
-Only the developer handles this item. It gives commands to read the
-screen without attaching (`tmux capture-pane`) and to attach and answer.
+The item goes to a delegate whose `own-holds` covers the task, since `say`
+lets it answer, and to the developer when there is none or it goes quiet
+(`stoppedCover` in `src/delegate.ts`). While a delegate's hold is on the
+session, only that delegate can type there: the item is that one's, or the
+developer's if its delegation is gone. With no hold, the delegate whose
+message was the session's last goes before the one delegated first. The
+delegate reads the reply, then answers with `say`, or posts what the
+session waits for with `note … --until`, which keeps the item delegated
+until then. It asks the developer only what it cannot decide.
+
+The developer's item gives commands to read the screen without attaching
+(`tmux capture-pane`) and to attach and answer.
 A signal, new prompt or developer typing clears the item. Any new prompt
 restarts the grace period. A delegate’s `say` or a delivered message
 between tasks leaves the earlier obligation in place, but the clock waits
@@ -1981,7 +1991,7 @@ Each kind names the items it covers and the actions it allows:
 | --- | --- | --- |
 | `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The author drafts the PR body. The developer approves it and chooses readiness, Callboard publishes (see [A draft at convergence](#a-draft-at-convergence)), and the delegate follows the developer’s merge policy. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
-| `own-holds` | `[typed]` for a hold the delegate caused | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
+| `own-holds` | `[typed]` for a hold the delegate caused, and `[stopped]` | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
 | `park` | `[parked]` and `[session-ended]` | `park <task>` and `resume <task>` without `--force` |
 | `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |

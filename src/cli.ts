@@ -492,7 +492,7 @@ Delegation (the developer's; delegates act with --as <agent>)
                                                    ask CI to run on its PR (callboard ci run)
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  type into a session with callboard say, and release
-                                                   the hold that causes
+                                                   the hold that causes; answer a [stopped] session
                                         cleanup    close an ended task's idle sessions; remove a Callboard
                                                    session's temp files (cleanup temp)
                                         park       park a task (callboard park) and resume it (never --force)

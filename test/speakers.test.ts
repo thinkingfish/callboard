@@ -18,7 +18,7 @@ import { briefing, speakersSection, type TaskCtx } from '../src/core/prompts.ts'
 import { resolvePrefs } from '../src/core/prefs.ts';
 import { DOCS_SKILLS, resolveSkills } from '../src/core/docs.ts';
 import { BUILTIN_TEMPLATES } from '../src/launch.ts';
-import { checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
+import { addNote, checkDelegated, holdCausedBy, isYours } from '../src/delegate.ts';
 import { attention, idleTurns } from '../src/view.ts';
 import { awaitSay, promptsOf, say, sayRefusal, sayText, unsignalledStop } from '../src/speakers.ts';
 import { type Procs, backgroundText, idleBackground, lazyProcs } from '../src/background.ts';
@@ -227,10 +227,10 @@ test('a session that stops on its turn after Callboard\'s prompt, with no signal
   assert.equal(more.length, 0);
   assert.match(item!.text, /^codex-author stopped on its turn at .* after Callboard's briefing, with no submission, round, question, or report since it\. It may have asked something in its session/);
   assert.match(item!.action, /read its last reply without taking over: tmux capture-pane -p -J -S -80 -t '=ref:'; to answer, type in tmux attach -t '=ref'/);
-  assert.ok(isYours(item!), 'the developer\'s own item');
-  // Delegating every kind does not move it to a delegate.
+  assert.equal(item!.delegated?.kind, 'own-holds', 'claude-lead\'s, which can answer it with say');
+  // Every other kind delegated too does not change by which one.
   for (const k of ['converged', 'ready', 'cleanup']) run(w.db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('claude-lead', ?, 'initiative', 'demo', 'acme', '2026-01-01')", k);
-  assert.ok(isYours(stopped(w)[0]!));
+  assert.equal(stopped(w)[0]!.delegated?.kind, 'own-holds');
   // The 30-minute idle item does not list it a second time.
   minutes(w, 40);
   assert.equal(stopped(w).length, 1);
@@ -495,6 +495,70 @@ test('a comment on a PR body owes a new ask, though a revision came between the 
   // Approved instead, it owes nothing: Callboard publishes it.
   run(w.db, "UPDATE questions SET approved_doc = 1 WHERE id = 3");
   assert.deepEqual(stopped(w), []);
+});
+
+/** Gives another agent own-holds over the initiative, set after claude-lead's. */
+const alsoDelegate = (w: World, agent: string) =>
+  run(w.db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES (?, 'own-holds', 'initiative', 'demo', 'acme', '2026-01-02T00:00:00.000Z')", agent);
+const undelegate = (w: World, agent: string) => run(w.db, 'DELETE FROM delegations WHERE agent = ?', agent);
+
+test('a stopped session of a task under own-holds is its delegate\'s, with what the delegate runs; without a delegation, or once the delegate goes quiet, it is the developer\'s (I462)', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  minutes(w, 3);
+  let item = stopped(w)[0]!;
+  assert.equal(isYours(item), false);
+  assert.equal(item.delegated?.agent, 'claude-lead');
+  assert.equal(item.delegated?.kind, 'own-holds');
+  const command = item.delegated!.command;
+  assert.ok(command.startsWith("tmux capture-pane -p -J -S -80 -t '=ref:'"), command);
+  assert.match(command, /callboard say demo\.1\.author --as claude-lead "<answer>"/);
+  assert.match(command, /callboard note demo\.1 "<what it waits for>" --until <time> --as claude-lead/);
+  assert.match(command, /callboard ask --as claude-lead "<question>"/);
+
+  // Told to wait: the delegate's status holds it, for as long as it says.
+  addNote(w.db, 'demo.1', 'claude-lead', 'waits for the merge of PR #7', new Date(nowMs() + 120 * 60_000).toISOString());
+  minutes(w, 100);
+  item = stopped(w)[0]!;
+  assert.equal(isYours(item), false);
+  assert.equal(item.delegated?.note, 'waits for the merge of PR #7');
+  // Nobody followed up: the developer's again.
+  minutes(w, 60);
+  assert.equal(isYours(stopped(w)[0]!), true);
+
+  undelegate(w, 'claude-lead');
+  item = stopped(w)[0]!;
+  assert.equal(item.delegated, undefined);
+  assert.match(item.action, /to answer, type in tmux attach -t '=ref'/);
+  // Any other kind does not let its agent answer a session.
+  run(w.db, "INSERT INTO delegations (agent, kind, layer, scope, client, set_at) VALUES ('codex-lead', 'converged', 'initiative', 'demo', 'acme', '2026-01-01')");
+  assert.equal(stopped(w)[0]!.delegated, undefined);
+});
+
+test('while a delegate\'s hold is on a stopped session the item is that delegate\'s alone: its grant gone, the developer\'s until the release, then another delegate\'s (I462)', (t) => {
+  const w = world(t);
+  alsoDelegate(w, 'codex-lead');
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  const said = say(w.c, author(w.db), 'codex-lead', 'Go on with the next step.');
+  assert.ok(!('refuse' in said));
+  turnEnds([w.sent.at(-1)!]);
+  tick(w.c);
+  minutes(w, 3);
+  assert.equal(stopped(w)[0]!.delegated?.agent, 'codex-lead', 'the one that holds it, not the one delegated first');
+
+  undelegate(w, 'codex-lead');
+  const item = stopped(w)[0]!;
+  assert.equal(item.delegated, undefined, 'claude-lead can neither say nor release there');
+  assert.match(item.action, /callboard release demo\.1\.author/, 'the developer hands it back');
+
+  releaseHold(w.db, author(w.db));
+  assert.equal(stopped(w)[0]!.delegated?.agent, 'claude-lead');
+  assert.doesNotMatch(stopped(w)[0]!.action, /callboard release/);
+  // With no hold, the delegate whose message was last comes first, then the one delegated first.
+  alsoDelegate(w, 'codex-lead');
+  assert.equal(stopped(w)[0]!.delegated?.agent, 'codex-lead');
 });
 
 /** The task's folder as a git repository, whose branch closes its journal entry in PR #7, converged in round 1 with that PR open: nothing is left for the author. */
