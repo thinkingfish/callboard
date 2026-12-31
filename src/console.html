@@ -2496,7 +2496,7 @@ function agentsSessionsPane() {
 // The test queue (callboard tests): the npm test runs in progress, those
 // waiting in each lane, in the order they go (each says when it can start),
 // and older runners' quick checks, which run outside the queue. In a workspace's console, other workspaces' runs,
-// and runs of no task, are counts only. A waiting run's "first" moves it to the head of its
+// and runs of no task but those in a worktree of its repositories, are counts only. A waiting run's "first" moves it to the head of its
 // lane (:tests first), where it still waits for room on the machine.
 function testsSpan(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -2527,25 +2527,29 @@ function testsPane() {
   const quick = by('quick');
   const moved = (r) => (r.first ? h('span', { class: 'hold' }, ` · moved first by ${testsBy(r.first.by)}`) : '');
   const at = (r) => (r.commit ? h('span', { class: 'dim' }, ` at ${r.commit.slice(0, 8)}`) : '');
+  const n = T.counts;
+  // Every run counts, whoever's: "3 running (1 not of this workspace)".
+  const count = (all, word, notOurs) => `${all} ${word}${notOurs ? ` (${notOurs === all ? '' : `${notOurs} `}not of this workspace)` : ''}`;
+  const ofAll = (shown, all) => (shown === all ? `${all}` : `${shown} of ${all}`);
   const others = T.others && T.others.running + T.others.waiting + T.others.quick
-    ? `Other workspaces' runs, or runs of no task: ${T.others.running} running, ${T.others.waiting} waiting${T.others.quick ? `, ${T.others.quick} quick` : ''}.` : '';
+    ? `Not of this workspace, so not listed: ${T.others.running} running, ${T.others.waiting} waiting${T.others.quick ? `, ${T.others.quick} quick` : ''}.` : '';
   const wait = T.newWaitMs === null ? (T.newWaitUnknown === 'older-runner' ? 'not known: an older test runner\'s run is in progress, its start not recorded' : 'not known yet') : T.newWaitMs < 60_000 ? 'none beyond room on the machine' : `about ${testsSpan(T.newWaitMs)}`;
   return {
     key: 'agents:tests', kind: 'item', title: 'test queue',
-    tag: `${running.length} running · ${waiting.length} waiting${quick.length ? ` · ${quick.length} outside` : ''}`,
+    tag: `${count(n.running, 'running', T.others?.running)} · ${count(n.fast + n.slow, 'waiting', T.others?.waiting)}${n.quick ? ` · ${count(n.quick, 'outside', T.others?.quick)}` : ''}`,
     tone: waiting.length ? 'hold' : '',
     body: () => [
-      heading(`running (${running.length})`),
+      heading(`running (${ofAll(running.length, n.running)})`),
       running.length ? running.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, r.unlisted ? '' : [at(r), `, ${testsTime(r)}${testsCost(r)}`, moved(r), r.why ? `; ${r.why}` : '']))
-        : h('div', { class: 'dim' }, 'No run in progress.'),
+        : h('div', { class: 'dim' }, n.running ? 'None of this workspace.' : 'No run in progress.'),
       waiting.length ? ['fast', 'slow'].map((l) => [l, waiting.filter((r) => r.lane === l)]).filter(([, rs]) => rs.length).map(([l, rs]) => [heading(`waiting in the ${l} lane, in order (${rs.length})`), rs.map((r) => h('div', null,
         h('div', null, `${r.position}. `, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${testsCost(r)}`, h('span', { class: r.ahead === 0 ? 'go' : 'dim' }, ` · ${r.place}`), moved(r), ' ',
           r.movable ? h('button', {
             type: 'button', class: 'link', title: `Move pid ${r.pid} to the head of its lane of the test queue (callboard tests first ${r.pid})`,
             onclick: (e) => { e.stopPropagation(); runAction('tests', ['first', String(r.pid)]); },
           }, 'first') : ''),
-        h('div', { class: 'dim' }, `pid ${r.pid} · ${r.why ? `why: ${r.why}` : 'why: not said yet'}`)))])
-        : [heading('waiting (0)'), h('div', { class: 'dim' }, 'No run waiting.')],
+        h('div', { class: 'dim' }, `pid ${r.pid} · ${r.why ? `why: ${r.why}` : 'why: not said yet'}${r.waitsFor ? `; in progress: ${r.waitsFor}` : ''}`)))])
+        : [heading(`waiting (${ofAll(0, n.fast + n.slow)})`), h('div', { class: 'dim' }, n.fast + n.slow ? 'None of this workspace.' : 'No run waiting.')],
       quick.length ? [heading(`outside the queue, by an older test runner (${quick.length})`), quick.map((r) => h('div', null, testsWho(r), `: ${r.kind}`, at(r), `, ${testsTime(r)}${r.why ? `; ${r.why}` : ''}`))] : '',
       T.pending.length ? [heading('next runs moved first'), T.pending.map((p) => h('div', null, taskOpener(p.task), h('span', { class: 'dim' }, ` by ${testsBy(p.by)}`)))] : '',
       sep(),

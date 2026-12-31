@@ -285,7 +285,7 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   const acme = view({ client: 'acme' });
   assert.deepEqual(acme.runs.map((r) => r.task), ['demo.1', 'demo.1', 'demo.1', 'demo.1'], "only the workspace's own tasks' runs");
   assert.deepEqual(acme.others, { running: 0, waiting: 2, quick: 0 }, "another workspace's run, and a run of no task, as counts");
-  assert.match(testsText(acme), /other workspaces' runs or runs of no task: 0 running, 2 waiting/);
+  assert.match(testsText(acme), /^Test queue: 1 running, 4 waiting \(2 not of this workspace\), 1 quick check of/);
   // While its CPU gate holds files back, a quick check says how many it runs at once.
   quickWhy('running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
   assert.equal(view().runs[5]!.why, 'running 1 file at once; 7 held back for CPU (CPU 15.2 of 16 cores busy)');
@@ -294,6 +294,65 @@ test('callboard tests lists runs by task, author\'s and reviewer\'s worktrees al
   assert.equal(view().runs[5]!.why, null, 'once it holds none back, it says nothing');
   stop();
   await until('the quick check that ended disappears', () => !view().runs.some((r) => r.state === 'quick'));
+});
+
+test('a workspace\'s view counts every run in progress, whoever\'s, and says what kind of run a waiting one waits for and how long that has left, with no other workspace\'s names', async (t) => {
+  const { q, author, other, put, ticket, view } = world(t);
+  const [r1, w1, w2] = [pidOf(), pidOf(), pidOf()];
+  writeFileSync(join(q, 'callboard-test-runs.log'), `${nowIso()} finished pid=1 took=900s cost=8 baseline=alone\n`);
+  const stop = await put(`callboard-test-run-${r1}.lock`, { pid: r1, started: nowMs() - 120_000, cost: 8, e2e: true, e2eRuns: 2, cwd: other, named: 0 });
+  await ticket(w1, 60_000, { cwd: author });
+  writeFileSync(join(q, `callboard-test-wait-${w1}.why`), JSON.stringify({ at: nowMs(), why: 'CPU 2.0 of 16 cores busy, 1 run in progress, at most 1 at once (CALLBOARD_TEST_SLOTS)' }));
+  let text = testsText(view({ client: 'acme' }));
+  assert.match(text, /^Test queue: 1 running \(not of this workspace\), 1 waiting\. /);
+  assert.match(text, /\n {7}why: CPU 2\.0 of 16 cores busy, 1 run in progress, at most 1 at once \(CALLBOARD_TEST_SLOTS\); in progress: full suite \(not of this workspace\), about 13m left\n/);
+  assert.doesNotMatch(text, /side\.1|other-author|globex/);
+  // The whole queue's view names it.
+  assert.match(testsText(view()), /; in progress: full suite \(side\.1 title side\.1, author\), about 13m left\n/);
+
+  // One of each in progress, and one of each waiting.
+  await put(`callboard-test-run-${pidOf()}.lock`, { pid: 1, started: nowMs() - 960_000, cost: 8, e2e: true, e2eRuns: 2, cwd: author, named: 0 });
+  await ticket(w2, 30_000, { cwd: other, ...inLane('fast', 1) });
+  text = testsText(view({ client: 'acme' }));
+  assert.match(text, /^Test queue: 2 running \(1 not of this workspace\), 2 waiting \(1 in the fast lane, 1 in the slow lane; 1 not of this workspace\)\. /);
+  assert.match(text, /; in progress: full suite \(demo\.1 title demo\.1, author\), past its usual 15m; full suite \(not of this workspace\), about 13m left\n/);
+  stop();
+});
+
+test('with nothing of the workspace in the queue, it does not say that nothing runs', async (t) => {
+  const { other, put, view } = world(t);
+  const pid = pidOf();
+  await put(`callboard-test-run-${pid}.lock`, { pid, started: nowMs(), cost: 8, e2e: true, e2eRuns: 2, cwd: other, named: 0 });
+  const text = testsText(view({ client: 'acme' }));
+  assert.match(text, /\n\nNo test run of this workspace is in progress or waiting\.\n/);
+});
+
+test('a run in a worktree of no task is listed with its folder in a workspace that has the repository, and only there', async (t) => {
+  const { dir, db, put, session, view } = world(t);
+  // acme's tasks are in the repository at dir; globex's, in another.
+  const theirs = join(dir, 'theirs');
+  const worktree = (name: string, repo: string) => {
+    mkdirSync(join(repo, '.git', 'worktrees', name), { recursive: true });
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, '.git'), `gitdir: ${join(repo, '.git', 'worktrees', name)}\n`);
+    return realpathSync(join(dir, name));
+  };
+  const merged = worktree('merge-check', dir);
+  const elsewhere = worktree('elsewhere', theirs);
+  run(db, "UPDATE tasks SET repo = ? WHERE id = 'side.1'", theirs);
+  const at = { started: nowMs() - 60_000, cost: 8, e2e: true, e2eRuns: 2, named: 0 };
+  const [p1, p2, p3, p4] = [pidOf(), pidOf(), pidOf(), pidOf()];
+  await put(`callboard-test-run-${p1}.lock`, { pid: p1, ...at, cwd: merged });
+  await put(`callboard-test-run-${p2}.lock`, { pid: p2, ...at, cwd: elsewhere });
+  await put(`callboard-test-run-${p3}.lock`, { pid: p3, ...at, cwd: dir });
+  // A session's of another Callboard home, in the same worktree: not the developer's by hand.
+  await put(`callboard-test-run-${p4}.lock`, { pid: p4, ...at, cwd: merged, ...session('demo.1.author', 'another-home') });
+  const listed = (client: string) => view({ client }).runs.map((r) => [r.pid, r.task, r.dir]).sort();
+  assert.deepEqual(listed('acme'), [[p1, null, merged], [p3, null, dir]]);
+  assert.deepEqual(listed('globex'), [[p2, null, elsewhere]]);
+  const text = testsText(view({ client: 'acme' }));
+  assert.match(text, /^Test queue: 4 running \(2 not of this workspace\), 0 waiting\. /);
+  assert.ok(text.includes(`pid ${p1}  ${merged}: full suite, running 1m`), text);
 });
 
 test('a run in progress and a quick check are listed with the test files they are still running, each with its time used and its budget', async (t) => {

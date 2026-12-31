@@ -36,9 +36,9 @@
 // ticket's path is the lane's: the queue is read through the flock
 // process's /proc/<pid>/root.
 import { spawnSync } from './spawn.ts';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { type DB, homeId } from './db.ts';
 import { nowMs } from './clock.ts';
 import { all } from './store.ts';
@@ -442,6 +442,33 @@ export function runTask(db: DB, r: Pick<QueueRun, 'cwd' | 'session'>, owners: Re
   return r.cwd ? owners.get(r.cwd) ?? null : null;
 }
 
+/** The git directory a folder's repository keeps for all its worktrees, as a real path, read without git; null when the folder is no worktree's top. */
+function commonGitDir(dir: string): string | null {
+  const file = join(dir, '.git');
+  try {
+    if (statSync(file).isDirectory()) return realpathSync(file);
+    const m = /^gitdir: (.+)$/m.exec(readFileSync(file, 'utf8'));
+    // A linked worktree's own directory is <common>/worktrees/<name>.
+    const own = m ? resolve(dir, m[1]!.trim()) : null;
+    return own && basename(dirname(own)) === 'worktrees' ? realpathSync(dirname(dirname(own))) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a folder is a worktree of a repository the workspace's tasks or initiatives name. */
+function repositoryOf(db: DB, client: string): (cwd: string) => boolean {
+  let dirs: Set<string | null> | null = null;
+  return (cwd) => {
+    const git = commonGitDir(cwd);
+    if (!git) return false;
+    dirs ??= new Set(all<{ path: string }>(db,
+      `SELECT t.repo AS path FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ?
+       UNION SELECT r.path FROM repos r JOIN initiatives i ON i.id = r.initiative_id WHERE i.client = ?`, client, client).map((r) => commonGitDir(r.path)));
+    return dirs.has(git);
+  };
+}
+
 // ---------------------------------------------------------------- the view
 
 export interface TestRunView {
@@ -482,6 +509,8 @@ export interface TestRunView {
   /** A run in progress: how long it waited first. */
   waitedMs: number | null;
   why: string | null;
+  /** A waiting run: the runs in progress it waits for, each with its kind, whose it is, and about how long it has left (waitText); '' with none, and for a run that does not wait. */
+  waitsFor: string;
   /** The test files a run in progress or a quick check is running now, the longest running first; none in the console's board. */
   files: OpenFile[];
   /** A run in progress: about how long it has left; negative past its usual time. */
@@ -494,7 +523,9 @@ export interface TestRunView {
 export interface TestQueueView {
   /** Running, then the fast lane and the slow lane, each in the order it goes, then older runners' quick checks. */
   runs: TestRunView[];
-  /** For a workspace's view: the runs of other workspaces' tasks, or of no task, as counts. */
+  /** Every run, whoever's: those in progress, those waiting in each lane, and older runners' quick checks. */
+  counts: { running: number; fast: number; slow: number; quick: number };
+  /** For a workspace's view: how many of them are not listed, as another workspace's, or of no task and in no worktree of the workspace's repositories. */
   others: { running: number; waiting: number; quick: number } | null;
   /** "load 12.3 on 16 cores", from /proc/loadavg (the last minute); '' in the console's board, whose status bar shows the machine. */
   load: string;
@@ -550,7 +581,8 @@ function waitingInOrder(files: QueueFiles, now: number): Waiting[] {
 
 /**
  * The queue as `callboard tests` and the console show it. With a workspace,
- * only runs of that workspace's tasks are listed; the rest are counted.
+ * only runs of that workspace's tasks are listed, and those started by hand
+ * in a worktree of its repositories that no task owns; the rest are counted.
  * `coarse` rounds the times to the minute and leaves out the load and the open test files, for the
  * console's board, which is pushed only when it changes.
  */
@@ -563,15 +595,19 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const fullCost = files.history.filter((h) => h.cost >= 8).at(-1)?.cost ?? 8;
   const usual = (r: QueueRun) => (r.unlisted ? null : (r.coreMin === null ? null : usualTook(files.history, r.cost ?? fullCost, r.coreMin) ?? r.expectMs) ?? usualTook(files.history, r.cost ?? fullCost));
   const limit = e2eLimitFor(files.runs);
+  const min = (ms: number | null) => (ms === null || !o.coarse ? ms : Math.round(ms / 60_000) * 60_000);
 
   const running = files.runs.filter((r) => r.state === 'running').sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
   const waiting = waitingInOrder(files, now);
   const moves = credits(waiting.map((w) => placed(w.run)), files.requests, now);
   const quick = files.runs.filter((r) => r.state === 'quick').sort((a, b) => (a.started ?? 0) - (b.started ?? 0));
 
+  const runOf = new Map<TestRunView, QueueRun>();
   const view = (r: QueueRun, place: Waiting | null): TestRunView => {
     const v = draft(r, place);
-    return { ...v, place: place ? placeText(v, place.turn.yields) : '' };
+    const out = { ...v, place: place ? placeText(v, place.turn.yields) : '' };
+    runOf.set(out, r);
+    return out;
   };
   const draft = (r: QueueRun, place: Waiting | null): TestRunView => {
     const t = taskOf(r);
@@ -584,7 +620,7 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
       movable: !!place && place.turn.ahead > 0 && place.position > 1 && !older(placed(r)), place: '',
       task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: r.cwd ? tilde(r.cwd) : null, commit: r.commit,
       kind: kindText(r), forMs: since ? now - since : null, waitedMs: r.state === 'running' && r.arrived && r.started ? r.started - r.arrived : null,
-      why: r.why, files: r.files, leftMs: u !== null && r.state === 'running' && r.started ? u - (now - r.started) : null, usualMs: u,
+      why: r.why, waitsFor: '', files: r.files, leftMs: u !== null && r.state === 'running' && r.started ? u - (now - r.started) : null, usualMs: u,
       first: moved ? { by: moved.by, at: moved.at, ...(moved.task ? { task: moved.task } : {}) } : r.first,
     };
   };
@@ -604,9 +640,17 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
   const newWaitMs = waitForNew(left, ahead, limit);
   const newWaitUnknown = newWaitMs !== null ? null : running.some((r) => r.slot !== null) ? 'older-runner' : 'history';
 
-  const inView = (v: TestRunView) => !o.client || v.workspace === o.client;
+  const ours = o.client ? repositoryOf(db, o.client) : () => true;
+  // A run of no task that a session started is another home's, or its home is not known: never the developer's own by hand.
+  const byHand = (v: TestRunView) => {
+    const r = runOf.get(v)!;
+    return !!r.cwd && !r.session && !v.task && ours(r.cwd);
+  };
+  const inView = (v: TestRunView) => !o.client || v.workspace === o.client || byHand(v);
   const shown = every.filter(inView);
   const hidden = every.filter((v) => !inView(v));
+  const runningNow = every.filter((v) => v.state === 'running');
+  for (const v of shown) if (v.state === 'waiting') v.waitsFor = waitedFor(v, runningNow, runOf).map((r) => waitText({ ...r, leftMs: min(r.leftMs) }, inView(r))).join('; ');
   const taskRow = (id: string) => all<{ name: string | null; title: string; branch: string; client: string }>(db,
     'SELECT t.name, t.title, t.branch, i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', id)[0];
   const spent = new Set([...moves.values()].flat());
@@ -616,9 +660,12 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     .filter(({ t }) => !o.client || t?.client === o.client)
     .map(({ r, t }) => ({ task: r.task!, taskName: t ? taskName({ name: t.name ?? '', title: t.title, branch: t.branch }) : r.task!, by: r.by, at: r.at }));
   const [one] = loadavg();
-  const min = (ms: number | null) => (ms === null || !o.coarse ? ms : Math.round(ms / 60_000) * 60_000);
   return {
     runs: o.coarse ? shown.map((v) => ({ ...v, files: [], forMs: min(v.forMs), waitedMs: min(v.waitedMs), leftMs: min(v.leftMs) })) : shown,
+    counts: {
+      running: runningNow.length, fast: every.filter((v) => v.state === 'waiting' && v.lane === 'fast').length,
+      slow: every.filter((v) => v.state === 'waiting' && v.lane !== 'fast').length, quick: quick.length,
+    },
     others: o.client ? { running: hidden.filter((v) => v.state === 'running').length, waiting: hidden.filter((v) => v.state === 'waiting').length, quick: hidden.filter((v) => v.state === 'quick').length } : null,
     load: o.coarse ? '' : `load ${(one ?? 0).toFixed(1)} on ${availableParallelism()} cores`,
     newWaitMs: min(newWaitMs),
@@ -636,6 +683,20 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 /** "callboard.102 test-queue-view (author)", or the directory. */
 export function runWho(v: TestRunView): string {
   return v.unlisted ? 'a run in a sandbox, not listed' : v.task ? `${v.task} ${v.taskName} (${v.role})` : v.dir ?? 'an older runner (directory not recorded)';
+}
+
+/** The runs in progress that a waiting run waits for: those its lane's end-to-end limit counts, or the one with the quick place, when that holds it; else all, as each takes room. */
+function waitedFor(v: TestRunView, running: readonly TestRunView[], runOf: ReadonlyMap<TestRunView, QueueRun>): TestRunView[] {
+  if (v.held === 'limit') return running.filter((r) => r.lane !== 'fast' && runOf.get(r)!.e2e !== false);
+  if (v.held === 'place') return running.filter((r) => runOf.get(r)!.place);
+  return [...running];
+}
+
+/** "full suite (not of this workspace), about 8m left": a run that is not listed is named by its kind alone. */
+function waitText(r: TestRunView, listed: boolean): string {
+  const who = r.unlisted ? '' : listed ? ` (${r.task ? `${r.task} ${r.taskName}, ${r.role}` : r.dir ?? 'directory not recorded'})` : ' (not of this workspace)';
+  const left = r.leftMs === null ? 'time left not known' : r.leftMs > 0 ? `about ${spanText(r.leftMs)} left` : `past its usual ${spanText(r.usualMs!)}`;
+  return `${r.unlisted ? 'a run in a sandbox, not listed' : r.kind}${who}, ${left}`;
 }
 
 /** One run's "for how long" and estimate: "running 12m, about 8m left (usually 20m); waited 30m". */
@@ -672,19 +733,21 @@ export function movedText(m: Moved): string {
 
 /** The summary line: what runs, what waits, the load, and how long a new full run would wait. */
 export function queueSummary(q: TestQueueView): string {
-  const count = (s: TestRunView['state']) => q.runs.filter((r) => r.state === s).length;
-  const others = q.others && q.others.running + q.others.waiting + q.others.quick
-    ? `; other workspaces' runs or runs of no task: ${q.others.running} running, ${q.others.waiting} waiting${q.others.quick ? `, ${q.others.quick} quick` : ''}`
-    : '';
+  const n = q.counts;
+  const waiting = n.fast + n.slow;
+  /** " (2 in the fast lane, 1 in the slow lane; 1 not of this workspace)": what is said of a count, whose some are not listed. */
+  const note = (all: number, others: number, more = '') => {
+    const notOurs = !others ? '' : others === all ? 'not of this workspace' : `${others} not of this workspace`;
+    return more || notOurs ? ` (${[more, notOurs].filter(Boolean).join('; ')})` : '';
+  };
   const wait = q.newWaitMs === null
     ? `a new full run's wait is not known ${q.newWaitUnknown === 'older-runner' ? '(an older test runner\'s run is in progress, and its start is not recorded)' : 'yet (no finished run of its size in the log)'}`
     : q.newWaitMs < 60_000 ? 'a new full run would start once the machine has room'
       : `a new full run would wait about ${spanText(q.newWaitMs)} for the end-to-end limit (CPU, disk, or memory can hold it longer)`;
   const load = q.load ? `${q.load[0]!.toUpperCase()}${q.load.slice(1)}; ` : '';
-  const inLane = (l: Lane) => q.runs.filter((r) => r.state === 'waiting' && r.lane === l).length;
-  const lanes = inLane('fast') ? ` (${inLane('fast')} in the fast lane, ${inLane('slow')} in the slow lane)` : '';
-  const quick = count('quick') ? `, ${plural(count('quick'), 'quick check')} of an older test runner outside the queue` : '';
-  return `${count('running')} running, ${count('waiting')} waiting${lanes}${quick}${others}. ${load}${wait}.`;
+  const lanes = n.fast ? `${n.fast} in the fast lane, ${n.slow} in the slow lane` : '';
+  const quick = n.quick ? `, ${plural(n.quick, 'quick check')} of an older test runner outside the queue${note(n.quick, q.others?.quick ?? 0)}` : '';
+  return `${n.running} running${note(n.running, q.others?.running ?? 0)}, ${waiting} waiting${note(waiting, q.others?.waiting ?? 0, lanes)}${quick}. ${load}${wait}.`;
 }
 
 /** How many open test files callboard tests names for each run; --json has them all. */
@@ -717,7 +780,7 @@ export function testsText(q: TestQueueView): string {
     out.push('', `Waiting in the ${lane} lane, in order:`);
     for (const v of waiting) {
       out.push(`  ${v.position}. pid ${v.pid}  ${runWho(v)}: ${v.kind}${at(v)}, ${runTime(v)}${also(costText(v))}; ${v.place}${v.first ? `; ${movedText(v.first)}` : ''}`);
-      out.push(`       ${v.why ? `why: ${v.why}` : 'why: not said yet (its first check comes within seconds)'}`);
+      out.push(`       ${v.why ? `why: ${v.why}` : 'why: not said yet (its first check comes within seconds)'}${v.waitsFor ? `; in progress: ${v.waitsFor}` : ''}`);
     }
   }
   if (quick.length) {
@@ -728,7 +791,8 @@ export function testsText(q: TestQueueView): string {
     out.push('', 'Next runs moved first (no run of theirs waits yet):');
     for (const p of q.pending) out.push(`  ${p.task} ${p.taskName}: by ${byText(p.by)} ${agoText(p.at)}`);
   }
-  if (!q.runs.length) out.push('', 'No test run is in progress or waiting.');
+  const others = q.others && q.others.running + q.others.waiting + q.others.quick;
+  if (!q.runs.length) out.push('', `No test run${others ? ' of this workspace' : ''} is in progress or waiting.`);
   out.push('', 'To move a waiting run, or a task\'s next run, to the head of its lane: callboard tests first <task>|<pid>. It still waits for room on the machine.');
   return out.join('\n');
 }
