@@ -59,3 +59,15 @@ test('a PR body is replaced, never withdrawn; and a withdrawal says why', async 
   assert.match(as(e, s, 'fake-author', '--withdraw').out, /--withdraw needs --note/);
   assert.match(as(e, s, 'fake-author', '--note', 'x', 'A question?').out, /--note goes with --withdraw/);
 });
+
+test('a question taken back takes its reason with --note, not a context', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  as(e, s, 'fake-author', 'One?', '--context', 'Two readers.');
+  for (const flag of [['--context', 'x'], ['--context-file', 'x.md']]) {
+    assert.match(as(e, s, 'fake-author', '--withdraw', '--note', 'Settled.', ...flag).out, /--context goes with a question: why you take one back goes in --note/);
+  }
+  assert.deepEqual(statuses(e), ['Q1 open']);
+  assert.equal(as(e, s, 'fake-author', '--withdraw', '--note', 'Settled.').status, 0);
+  assert.deepEqual(statuses(e), ['Q1 withdrawn']);
+});

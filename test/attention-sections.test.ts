@@ -63,6 +63,10 @@ test('an action reads as one step a line: what follows says then, an alternative
     ["callboard ack demo.2, or all 3 at once: callboard ack --all", ['callboard ack demo.2', 'or all 3 at once: callboard ack --all']],
     ['exit it in tmux; Callboard then finishes the close. Or: callboard close T --force', ['exit it in tmux', 'Callboard then finishes the close', 'or callboard close T --force']],
     ["see what runs there: ps -g 42; once none of them is Callboard's git, gh, or ghwrite.ts: callboard pr retry T", ['see what runs there: ps -g 42', "once none of them is Callboard's git, gh, or ghwrite.ts: callboard pr retry T"]],
+    // A quote in a quoted path, as the shell takes it ('\\''), and one in double quotes.
+    ["approve your edited text: callboard answer Q1 --approve --draft --body '/home/yao'\\''s; or, then/v2.md' --anyway; or read the body in callboard console and press a, or: callboard answer Q1 --approve",
+      ["approve your edited text: callboard answer Q1 --approve --draft --body '/home/yao'\\''s; or, then/v2.md' --anyway", 'or read the body in callboard console and press a', 'or callboard answer Q1 --approve']],
+    ['callboard say demo.1 "say \\"wait; or go\\", then stop"; then callboard ack demo.1', ['callboard say demo.1 "say \\"wait; or go\\", then stop"', 'then callboard ack demo.1']],
     // What stands inside a command, quotes, or parentheses never breaks it.
     ['callboard answer Q1 "close it; or not, then. What"', ['callboard answer Q1 "close it; or not, then. What"']],
     ["run it by hand: gh pr create --title 'Fix it; then ship, or not' --body-file /x.md, then record it: callboard pr --task T --url <the URL; gh printed it>",

@@ -70,7 +70,8 @@ selected, but out of sight. It has a test now.
   `src/core/attention.ts`), not made by each of some sixty builders. The
   text already marks them, everything that reads `action` keeps working, and
   a new item needs nothing. A cut never falls inside quotes, parentheses, or
-  a placeholder.
+  a placeholder. It reads a quoted path as the shell does, so one with an
+  apostrophe stays whole too.
 - **I269: the asker takes the question and its context apart**
   (`callboard ask "<question>" --context "<text>"`). Finding the question in
   free text fails when there are none, or several. A question asked without

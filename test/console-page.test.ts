@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { PAGE_PATH, pageSource } from '../src/console.ts';
 import { WORKSPACE_COLORS } from '../src/core/colors.ts';
+import { actionSteps } from '../src/core/attention.ts';
 import { docAnswer } from '../src/core/document.ts';
 
 class Node {}
@@ -6477,4 +6478,24 @@ test('an idea answered after you closed its dialog keeps no draft of the answer'
   p.run('closeDialog();');
   await reply({ ok: true, output: 'done' });
   assert.equal([...tab.storage.data.keys()].includes('callboard.answer.I3'), false);
+});
+
+test("a PR body written for an earlier commit, whose approval did not go, says so apart from the question in its pane and dialog; its steps give the whole command, and a clean check has no row", () => {
+  const command = "callboard answer Q7 --approve --body '/home/yao'\\''s/v2.md' --anyway";
+  const written = `Its text was written for commit aaaaaaaaaa. To approve that text now: ${command}`;
+  const body = prItem(7, 'pr-body');
+  const steps = actionSteps(`approve your edited text: ${command}; or read the body in callboard console and press a`);
+  const board = { ...QBOARD, attention: [{ ...body, steps, question: { ...body.question, context: 'It took two rounds.', written } }], advice: { consults: {}, checks: { Q7: { id: 1, status: 'clean', reason: null, findings: null, items: [], version: 2, decision: null, asked: '1m ago' } } } };
+  const p = loadPage();
+  apply(p, board);
+  p.run("runCommand(':attention'); render();");
+  const pane = p.panes()[0]!;
+  assert.deepEqual(pane.all().filter((x) => x.className === 'hold' && x.text === written).length, 1);
+  assert.equal(pane.querySelector('.summary')!.text, 'PR body ready for b-demo.1: the answer dialog');
+  const rows = pane.all().filter((x) => has(x, 'row')).map((x) => x.children.map((k) => k.text));
+  assert.ok(!rows.some(([k]) => k === 'check'), 'a clean check is no news');
+  assert.deepEqual(rows.filter(([k]) => k === 'cli' || k === 'or'), [['cli', `approve your edited text: ${command}`], ['or', 'read the body in callboard console and press a']]);
+  p.run("S.focus = 0; key('a');");
+  assert.deepEqual(dialog(p).all().filter((x) => x.className === 'question').map((x) => x.text), ['PR body ready for b-demo.1: the answer dialog']);
+  assert.ok(dialog(p).all().some((x) => x.className === 'hold' && x.text === written));
 });

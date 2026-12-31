@@ -91,14 +91,18 @@ function groupEnd(s: string, i: number): number {
   const c = s[i]!;
   // An apostrophe inside or after a word opens nothing.
   if (c === '"' || c === '`' || (c === "'" && !/[\w>]/.test(s[i - 1] ?? ''))) {
-    const end = s.indexOf(c, i + 1);
-    return end < 0 ? i : end;
+    // Inside double quotes a backslash keeps the next character; inside single quotes it is only itself, as in the shell.
+    for (let j = i + 1; j < s.length; j++) {
+      if (s[j] === '\\' && c === '"') j++;
+      else if (s[j] === c) return j;
+    }
+    return i;
   }
   const close = c === '(' ? ')' : c === '<' ? '>' : null;
   if (!close) return i;
   for (let j = i + 1; j < s.length; j++) {
     if (s[j] === close) return j;
-    j = groupEnd(s, j);
+    j = s[j] === '\\' ? j + 1 : groupEnd(s, j);
   }
   return i;
 }
@@ -114,6 +118,8 @@ export function actionSteps(action: string): ActionStep[] {
   const cuts: number[] = [];
   let from = 0;
   for (let i = 0; i < action.length; i++) {
+    // An escaped quote opens nothing: a quoted path with an apostrophe is 'a'\''b'.
+    if (action[i] === '\\') { i++; continue; }
     const end = groupEnd(action, i);
     if (end > i) { i = end; continue; }
     const rest = action.slice(i);
