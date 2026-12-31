@@ -742,8 +742,27 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   gh.set(n, { mergeable: 'MERGEABLE' });
   ticks();
   assert.deepEqual(merges(), [], 'not on green checks of an older base');
+  assert.doesNotMatch(e.cb('attention'), /\[schedule-merge\]/, 'it waits for the run Callboard asks for by itself');
+  assert.deepEqual(gh.asked().map((a) => a.inputs['base']), [moved]);
+  // For a parked task Callboard asks for none, so its merge waits for the developer.
+  const inDb = (sql: string) => { const d = openDb(join(e.home, 'callboard.db')); d.exec(sql); d.close(); };
+  inDb(`DELETE FROM ci_runs; UPDATE tasks SET parked_at = '${new Date(clockNow(e)).toISOString()}' WHERE id = '${id}'`);
+  ticks();
+  assert.equal(gh.asked().length, 1);
   assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*CI passed on PR #${n} merged with main at ${base.slice(0, 12)}, and main is at ${moved.slice(0, 12)} now`));
-  assert.match(e.cb('attention'), new RegExp(`callboard check --task ${id}`));
+  inDb(`UPDATE tasks SET parked_at = NULL WHERE id = '${id}'`);
+  ticks();
+  assert.equal(gh.asked().length, 2);
+  // That one is refused: nothing more is coming, so the developer decides.
+  inDb("UPDATE ci_runs SET run = NULL, outcome = 'refused', why = 'gh: Not Found (HTTP 404)', ended_at = asked_at");
+  ticks();
+  assert.deepEqual(merges(), []);
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*GitHub refused to start the run of CI on PR #${n}: gh: Not Found[\\s\\S]*callboard ci run ${id}`));
+  // Nor does another PR's run, which ends the stop there, bring this one a result.
+  inDb(`INSERT INTO ci_runs (request, task_id, repo, branch, head, base_ref, base, asked_by, asked_at, sent_at, run, outcome, ended_at)
+    SELECT 'other', task_id, repo, 'feat/other', '${'e'.repeat(40)}', base_ref, base, 'developer', asked_at, sent_at, '9700', 'passed', asked_at FROM ci_runs LIMIT 1`);
+  ticks();
+  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*GitHub refused to start the run of CI on PR #${n}`));
 
   // No check on the head at all, for longer than the wait.
   gh.pr(n, { head, base: moved, checks: 'passing', headRef: s.branch });
@@ -798,13 +817,14 @@ test('where CI runs the full check, an auto-merge goes on the pass of a run aske
   const ask = () => { e.cb('ci', 'run', id); ticks(); return gh.asked().at(-1)!.id; };
   const end = (run: number, result: 'passed' | 'failed') => { gh.run({ run, checked: { head, base: moved }, jobs: [{ id: run * 10, name: 'build', result, minutes: 5 }] }); ticks(); };
   ticks();
-  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*callboard ci run ${id}`), 'attention offers the run');
-  const first = ask();
+  assert.equal(gh.asked().length, 1, 'Callboard asks for it by itself');
+  const first = gh.asked()[0]!.id;
   assert.equal(merges(), 0, 'while it runs');
   assert.doesNotMatch(e.cb('attention'), /\[schedule-merge\]/);
   end(first, 'failed');
   assert.equal(merges(), 0);
-  assert.match(e.cb('attention'), new RegExp(`\\[schedule-merge\\][\\s\\S]*the run of CI asked for on PR #${n} at \\S+ failed`));
+  assert.doesNotMatch(e.cb('attention'), /\[schedule-merge\]/, 'its author has it');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'checks'", id).length, 1);
   // The PR's own run, older than that one, passes on the same base, one of its jobs having waited for a runner until after it was asked for.
   const was = gh.view(n);
   const late = new Date(clockNow(e) + 60_000).toISOString();
@@ -878,8 +898,13 @@ test('where CI runs the full check, a journal close that an auto-merge waits on 
   assert.match(e.cb('attention'), new RegExp(`\\[ci\\][\\s\\S]*CI has not started on ${close.slice(0, 10)}[\\s\\S]*the merge waits for it`));
   gh.pr(n, { head: close, base, checks: 'passing', headRef: s.branch, ci: ran(close, 2, false) });
   ticks();
-  assert.match(e.cb('attention'), /\[ci\][\s\S]*CI's run 2 passed, but build names no commits it checked/);
+  // Callboard asks for one run by itself; one that says no more leaves it to the developer.
+  assert.equal(gh.asked().length, 1);
+  gh.run({ run: 9501, jobs: [{ id: 95010, name: 'build', result: 'passed', minutes: 5 }] });
+  ticks();
+  assert.equal(gh.asked().length, 1);
+  assert.match(e.cb('attention'), /\[ci\][\s\S]*\(run 9501\) passed, but build names no commits it checked/);
   assert.equal(gh.calls().filter((c) => c.startsWith('pr merge')).length, 0);
-  gh.pr(n, { head: close, base, checks: 'passing', headRef: s.branch, ci: ran(close, 3) });
+  gh.pr(n, { head: close, base, checks: 'passing', headRef: s.branch, ci: ran(close, 9600) });
   await e.tickUntil('the merge', () => gh.calls().some((c) => c.startsWith('pr merge')));
 });

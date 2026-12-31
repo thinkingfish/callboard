@@ -23,7 +23,7 @@ import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './sc
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester, type TaskRow } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
-import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
+import { judgePrompts, judgeThread, peerHash, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -96,7 +96,9 @@ import {
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
   ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, briefingProblems, isMemoryKind, parseFindings,
+  parseItem,
 } from './core/advisor.ts';
+import { dismissRejection } from './rejected.ts';
 import { prTextProblems } from './core/prtext.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
@@ -110,7 +112,7 @@ callboard ask --task <your task> "<what you need>".
 Setup
   workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a workspace to profiles
   workspace list
-  initiative list [--workspace W]       the active initiatives: id, name, workspace, delivery, open tasks
+  initiative [list] [--workspace W]     the active initiatives: id, name, workspace, delivery, open tasks
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
                                         left out, delivery.default (on unless you set it to shadow)
@@ -496,7 +498,7 @@ Delegation (the developer's; delegates act with --as <agent>)
                                                    ask CI to run on its PR (callboard ci run)
                                         ready      plan and start a [ready] task (never --force)
                                         own-holds  type into a session with callboard say, and release
-                                                   the hold that causes
+                                                   the hold that causes; answer a [stopped] session
                                         cleanup    close an ended task's idle sessions; remove a Callboard
                                                    session's temp files (cleanup temp)
                                         park       park a task (callboard park) and resume it (never --force)
@@ -866,6 +868,7 @@ function ctx(db: DB): Ctx {
       return given ?? adapter();
     },
     out: (l) => process.stdout.write(`${l}\n`),
+    session: !!process.env['CALLBOARD_PARTICIPANT'],
   };
 }
 
@@ -1096,6 +1099,7 @@ function hookCommand(argv: string[]): void {
       if (payload['prompt'] != null) prompts = [String(payload['prompt'])];
     }
     const judged = judgePrompts(prompts);
+    const peer = harness === 'claude' && prompts.length === 1 ? peerHash(prompts[0]!) : null;
     writeSpool('hook', {
       harness,
       launch: a.values['launch'] ?? process.env['CALLBOARD_LAUNCH'] ?? null,
@@ -1114,6 +1118,8 @@ function hookCommand(argv: string[]): void {
       ...judged,
       // Claude Code runs this hook when the session takes a prompt, which can be long after it was typed.
       ...(harness === 'claude' && judged.typed && typeof transcript === 'string' ? { typed_times: queuedAt(transcript, prompts[0] ?? '', nowMs()) } : {}),
+      // It looks like another Claude session's message: its hash, by which ingest looks for Claude Code's own record of it. Until then it counts as typed.
+      ...(peer ? { peer } : {}),
       // Codex reports every message of the thread so far: each one judged,
       // with a chained hash, so ingest judges only those it has not seen.
       ...(harness === 'codex' ? { messages: judgeThread(prompts) } : {}),
@@ -1163,11 +1169,27 @@ export type Caller =
   | { kind: 'developer' }
   | (Agent & { kind: 'agent'; initiative?: string; client?: string; problem?: string });
 
-/** How a read is limited to the agent's workspace: its arguments as they run, or a refusal. */
-type Scope = (args: string[], who: Agent & { client: string }, db: DB) => string[] | { refuse: string };
+/** What a refused read named: a workspace, or the ID of an initiative, a task, or a session. */
+interface Named {
+  kind: 'workspace' | 'id';
+  name: string;
+}
+
+/**
+ * How a read is limited to the agent's workspace: its arguments as they run,
+ * or a refusal. A scope that refuses for an argument gives each one it
+ * judged as names, for the refusal's record: a second reading of the
+ * arguments could take another one for it. It gives them all, never which
+ * ones exist, since that is not the session's to learn.
+ */
+type Scope = (args: string[], who: Agent & { client: string }, db: DB) => string[] | { refuse: string; names?: Named[] };
 
 export interface LaneSpec {
   lane: Lane;
+  /** A developer command that only reads: refused to a session all the same, but its refusal is logged and never counts toward an attention item. */
+  reads?: true;
+  /** For a read: what its first argument names, a workspace, an item (brief:<task>), or the ID of a task, session, or initiative; left out when it names none of these. */
+  names?: 'id' | 'workspace' | 'item';
   /**
    * For a read. Left out, which is the default: the command runs with
    * --workspace <the agent's workspace>, and a --workspace naming another is refused,
@@ -1183,6 +1205,7 @@ type LaneEntry = LaneSpec | { subs: Record<string, LaneSpec>; other: LaneSpec };
 const READ: LaneSpec = { lane: 'read' };
 const SIGNAL: LaneSpec = { lane: 'signal' };
 const DEV: LaneSpec = { lane: 'developer' };
+const DEV_READ: LaneSpec = { lane: 'developer', reads: true };
 
 /**
  * Every command's lane, applied by laneGate before dispatch. A command with
@@ -1201,7 +1224,7 @@ export const LANES: Record<string, LaneEntry> = {
   ask: SIGNAL,
   done: SIGNAL,
   derive: { subs: { list: READ, accept: DEV, reject: DEV }, other: SIGNAL },
-  workspace: DEV,
+  workspace: { subs: { list: DEV_READ }, other: DEV },
   // initiative list is a view, scoped to the session's workspace like status; the rest is the developer's.
   initiative: { subs: { list: READ }, other: DEV },
   delivery: DEV,
@@ -1210,8 +1233,8 @@ export const LANES: Record<string, LaneEntry> = {
   schedule: { subs: { list: READ, show: READ }, other: DEV },
   template: { subs: { list: { lane: 'read', scope: 'none' } }, other: DEV },
   pref: { subs: { show: { lane: 'read', scope: prefShowScope } }, other: DEV },
-  config: DEV,
-  plan: DEV,
+  config: { subs: { show: DEV_READ }, other: DEV },
+  plan: { subs: { show: { ...DEV_READ, names: 'id' } }, other: DEV },
   start: DEV,
   retry: DEV,
   resources: { lane: 'read', scope: ownViewScope },
@@ -1233,31 +1256,31 @@ export const LANES: Record<string, LaneEntry> = {
   close: DEV,
   reopen: DEV,
   // park show prints a task's handoff notes: its own workspace's only. park and resume are the developer's, or a park delegate's.
-  park: { subs: { show: { lane: 'read', scope: parkShowScope } }, other: DEV },
+  park: { subs: { show: { lane: 'read', scope: parkShowScope, names: 'id' } }, other: DEV },
   resume: DEV,
   'handoff-note': SIGNAL,
-  handoff: DEV,
+  handoff: { subs: { show: DEV_READ, list: { ...DEV_READ, names: 'id' } }, other: DEV },
   signal: DEV,
-  status: { lane: 'read', scope: statusScope },
+  status: { lane: 'read', scope: statusScope, names: 'id' },
   agents: READ,
   usage: READ,
   console: DEV,
   attention: READ,
   probe: DEV,
-  log: DEV,
-  report: DEV,
-  relay: DEV,
+  log: { ...DEV_READ, names: 'id' },
+  report: { subs: { show: { ...DEV_READ, names: 'id' } }, other: DEV },
+  relay: { subs: { show: { ...DEV_READ, names: 'id' } }, other: DEV },
   // A message to another task's session: send is a session's signal, list reads its own workspace's; deliver and decline are the developer's.
   message: { subs: { send: SIGNAL, list: READ }, other: DEV },
   // The old names of relay show and relay done; the review commands it also held are gone.
   shadow: DEV,
   // A docs task's readers and the developer's read of it are the developer's; show reads one task.
-  docs: { subs: { show: { lane: 'read', scope: ownTaskScope } }, other: DEV },
+  docs: { subs: { show: { lane: 'read', scope: ownTaskScope, names: 'id' } }, other: DEV },
   // delegate handoff is a delegate's own, as is the rest of its record: instruction and worknote. delegateSelf lets an agent
   // that holds a delegation run them for itself in its workspace; any other session is refused, the lists included.
-  delegate: DEV,
-  instruction: DEV,
-  worknote: DEV,
+  delegate: { subs: { list: DEV_READ }, other: DEV },
+  instruction: { subs: { list: DEV_READ }, other: DEV },
+  worknote: { subs: { list: DEV_READ }, other: DEV },
   // The delegated items, as attention --delegated lists them; taking one back is the developer's.
   delegated: { subs: { take: DEV }, other: READ },
   note: DEV,
@@ -1277,21 +1300,22 @@ export const LANES: Record<string, LaneEntry> = {
   // An agent reads its own workspace's ideas and proposes one from its own task; the rest is the developer's.
   idea: { subs: { list: READ, show: { lane: 'read', scope: ownIdeaScope }, propose: SIGNAL }, other: DEV },
   // Every workspace's lane: what it binds is the developer's to see, and to try.
-  lanes: DEV,
+  lanes: { subs: { show: { ...DEV_READ, names: 'workspace' } }, other: DEV },
   // The advisor's status and memory are its workspace's to read; ask and propose are the advisor's signals, answer the author's;
   // remember, forget, and decline are the memory-maker's. advisor item prints what the developer reads, for the advisor answering
   // about it: its own workspace's only. reply and checked are the advisor's answers to the developer; consult, consults, and check are the developer's.
   advisor: {
     subs: {
-      status: READ, memory: READ, item: { lane: 'read', scope: itemScope }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
+      status: READ, memory: READ, item: { lane: 'read', scope: itemScope, names: 'item' }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
       remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL,
+      briefings: DEV_READ, consults: { ...DEV_READ, names: 'item' },
     },
     other: DEV,
   },
   // A briefing is the developer's to read and to ask for; only the advisor submits one, and its note for the docs.
-  briefing: { subs: { submit: SIGNAL, docs: SIGNAL }, other: DEV },
+  briefing: { subs: { submit: SIGNAL, docs: SIGNAL, show: { ...DEV_READ, names: 'id' } }, other: DEV },
   // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
-  digest: DEV,
+  digest: { subs: { show: DEV_READ, list: DEV_READ }, other: DEV },
   // The writer's status and memory are its workspace's to read; task, close, remember, and forget are its signals.
   // Asking it for docs, what it tracks, and restarting or retrying it are the developer's.
   writer: { subs: { status: READ, memory: READ, task: SIGNAL, close: SIGNAL, remember: SIGNAL, forget: SIGNAL }, other: DEV },
@@ -1355,6 +1379,40 @@ export function laneOf(argv: string[]): { spec: LaneSpec; words: number } | unde
   return { spec: flag ? e.subs[flag]! : e.other, words: 1 };
 }
 
+/** The commands that act when run with nothing after them; any other alone prints its usage, or what it shows. */
+const ACTS_ALONE = new Set(['notify-run', 'console', 'gc', 'tick', 'watch']);
+
+/** Whether a developer command only reads. */
+function onlyReads(argv: string[]): boolean {
+  return laneOf(argv)?.spec.reads === true || (argv.length === 1 && !ACTS_ALONE.has(argv[0]!));
+}
+
+/** The flags of a read that name something. */
+const NAMING_FLAGS = { workspace: 'workspace', initiative: 'id', for: 'id', task: 'id' } as const;
+
+/** What an argument names, by what it stands for; an item other than a briefing or a brief names none of these. */
+function named(kind: NonNullable<LaneSpec['names']>, arg: string | undefined): Named[] {
+  if (!arg) return [];
+  if (kind !== 'item') return [{ kind, name: arg }];
+  const item = parseItem(arg);
+  return item?.kind === 'brief' || item?.kind === 'briefing' ? [{ kind: 'id', name: item.id }] : [];
+}
+
+/** What a refused read named, by its flags and its first argument. */
+function namesIn(argv: string[]): Named[] {
+  const found = laneOf(argv);
+  if (!found) return [];
+  const text = { type: 'string', multiple: true } as const;
+  // Every other flag that takes a value, for the command that has it: elsewhere what follows it is an argument.
+  const options: NonNullable<ParseArgsConfig['options']> = {
+    workspace: text, initiative: text, for: text, task: text, as: text,
+    ...(argv[0] === 'log' ? { n: { ...text, short: 'n' } } : {}), ...(argv[0] === 'pref' ? { repo: text } : {}),
+  };
+  const a = parseArgs({ args: argv.slice(found.words), options, allowPositionals: true, strict: false });
+  const flags = Object.entries(NAMING_FLAGS).flatMap(([f, kind]) => [a.values[f] ?? []].flat().flatMap((v) => (typeof v === 'string' ? named(kind, v) : [])));
+  return found.spec.names ? [...flags, ...named(found.spec.names, a.positionals[0])] : flags;
+}
+
 /** The command as a refusal names it: the command, and its subcommand when the next word is one. */
 function commandWords(argv: string[]): string {
   return argv.slice(0, /^[a-z][a-z-]*$/.test(argv[1] ?? '') ? 2 : 1).join(' ');
@@ -1414,18 +1472,18 @@ const workspaceScope: Scope = (args, who) => {
 };
 
 /** status: the agent's workspace, and a task only when it is that workspace's; another's is refused just as one that does not exist. */
-function statusScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function statusScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const scoped = workspaceScope(args, who, db);
   if ('refuse' in scoped) return scoped;
   const tasks = parseArgs({ args, options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
   if (tasks.some((t) => taskScope(db, t)?.client !== who.client)) {
-    return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}` };
+    return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}`, names: tasks.flatMap((t) => named('id', t)) };
   }
   return scoped;
 }
 
 /** gc --dry-run: the agent's workspace. --as adds nothing for a session, whose name Callboard knows, so it may name only that. */
-function gcScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function gcScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   let as: string[] | undefined;
   try {
     as = parseArgs({ args, options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
@@ -1441,7 +1499,7 @@ function gcScope(args: string[], who: Agent & { client: string }, db: DB): strin
 }
 
 /** pref show: the agent's workspace, initiative, or task; never another workspace's, and no repository layer. */
-function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const mine = { refuse: `you can read only your own workspace's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
   if (flagValues(args, 'repo').length) return mine;
   if (flagValues(args, 'workspace').some((c) => c !== who.client)) return mine;
@@ -1461,29 +1519,29 @@ function prefShowScope(args: string[], who: Agent & { client: string }, db: DB):
  * task is refused just as one that does not exist, so the refusal says
  * nothing about it, its tracked repositories included.
  */
-function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
-  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard docs show ${who.task}` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard docs show ${who.task}`, names: named('id', task) };
   return args;
 }
 
 /** park show <task>: only a task of the agent's own workspace. */
-function parkShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function parkShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
-  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard park show ${who.task}` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard park show ${who.task}`, names: named('id', task) };
   return args;
 }
 
 /** idea show I<n>: only an idea of the agent's own workspace; another workspace's is refused as one that does not exist. */
-function ownIdeaScope(args: string[], who: Agent & { client: string }): string[] | { refuse: string } {
+function ownIdeaScope(args: string[], who: Agent & { client: string }): ReturnType<Scope> {
   if (flagValues(args, 'workspace').some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
   return [...args, '--workspace', who.client];
 }
 
 /** advisor item <kind:id>: only an item of the agent's own workspace; another workspace's is refused as one that does not exist. */
-function itemScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function itemScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const ref = args.find((a) => !a.startsWith('-')) ?? '';
   let client: string | null = null;
   try {
@@ -1492,7 +1550,7 @@ function itemScope(args: string[], who: Agent & { client: string }, db: DB): str
     client = null;
   }
   // Not echoed: what the agent named may be another workspace's identifier.
-  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas`, names: named('item', ref) };
   return args;
 }
 
@@ -1504,14 +1562,18 @@ function ownViewScope(args: string[]): string[] {
 /**
  * Refuses the command, telling the agent what to do instead, and records the
  * refusal in the spool, which a sandboxed agent can write: the next pass logs
- * it, and repeated refusals from one session raise an attention item.
+ * it, and repeated refusals from one session raise an attention item. A
+ * command that only reads goes as a read whoever it belongs to, with the
+ * names it gave, and those its scope judged: only one that names another
+ * workspace's work counts.
  */
-function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): never {
+function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string, judged: Named[] = []): never {
+  const read = lane === 'read' || (lane === 'developer' && onlyReads(argv));
   try {
     writeSpool('refused', {
-      participant: who.participant, task: who.task, launch: who.launch, lane,
-      // The command words only, never the text an agent passed with them.
-      command: commandWords(argv).slice(0, 80), reason,
+      participant: who.participant, task: who.task, launch: who.launch, lane: read ? 'read' : lane,
+      // The command words only, never the text an agent passed with them; of a read, also what it named.
+      command: commandWords(argv).slice(0, 80), reason, ...(read ? { names: [...namesIn(argv), ...judged] } : {}),
     });
   } catch {
     /* The refusal stands even when it cannot be recorded. */
@@ -1539,7 +1601,7 @@ export function laneGate(argv: string[]): string[] {
     if (spec.lane !== 'signal' && !NO_DATABASE.includes(laneCommand(argv[0]))) {
       const task = caller.kind === 'agent' ? caller.task : '<task>';
       if (spec.lane === 'developer') {
-        const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead${relayHint(argv, task)}`;
+        const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead${insteadHint(argv, task)}`;
         if (caller.kind === 'agent') refuseAgent(caller, argv, 'developer', plain);
         die(plain);
       }
@@ -1587,7 +1649,7 @@ export function laneGate(argv: string[]): string[] {
   if (who.kind !== 'agent') return argv;
   if (who.problem || !who.client) refuseAgent(who, argv, 'read', `${shown}: ${who.problem}`);
   const scoped = (spec.scope ?? workspaceScope)(argv.slice(words), { ...who, client: who.client }, db);
-  if ('refuse' in scoped) refuseAgent(who, argv, 'read', `${shown}: ${scoped.refuse}`);
+  if ('refuse' in scoped) refuseAgent(who, argv, 'read', `${shown}: ${scoped.refuse}`, scoped.names);
   return [...argv.slice(0, words), ...scoped];
 }
 
@@ -1700,8 +1762,9 @@ function delegateGate(argv: string[]): string[] {
   return rest;
 }
 
-/** For say, which an agent tries when it has news for another session: the message it can send instead. */
-function relayHint(argv: string[], task: string): string {
+/** What the agent can run in place of a developer command: for say, tried with news for another session, a message; for pref, the preferences that hold for its task. */
+function insteadHint(argv: string[], task: string): string {
+  if (argv[0] === 'pref') return `. What is in effect for your task: callboard pref show --for ${task}`;
   return argv[0] === 'say'
     ? `. To pass a message to another task's session, ask the developer to relay it: callboard message send --task ${task} --to <task>.<role> "<text>"`
     : '';
@@ -1713,7 +1776,7 @@ function relayHint(argv: string[], task: string): string {
  * own workspace. --as, if given, must be that name.
  */
 function agentDelegateGate(caller: Agent, argv: string[], shown: string): string[] {
-  const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead${relayHint(argv, caller.task)}`;
+  const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${caller.task} "<what you need and why>" instead${insteadHint(argv, caller.task)}`;
   const db = openOwn();
   const who = resolveCaller(db);
   const part = q.participant(db, caller.participant);
@@ -1736,7 +1799,7 @@ function agentDelegateGate(caller: Agent, argv: string[], shown: string): string
     return rest;
   }
   const r = checkDelegated(ctx(db), rest, part.agent_name, who.client);
-  if ('refuse' in r) refuseAgent(caller, argv, 'developer', `${r.refuse}. Anything else: raise it with callboard ask --task ${caller.task} "<what you need and why>"${relayHint(argv, caller.task)}`);
+  if ('refuse' in r) refuseAgent(caller, argv, 'developer', `${r.refuse}. Anything else: raise it with callboard ask --task ${caller.task} "<what you need and why>"${insteadHint(argv, caller.task)}`);
   acting = r;
   return rest;
 }
@@ -2505,7 +2568,7 @@ function advisorSignal(argv: string[]): void {
     }
     if (more) die(`${words}: ${more}`);
   };
-  const base = { participant, as: v.as ?? null, at: now() };
+  const base = { participant, launch: process.env['CALLBOARD_LAUNCH'] || null, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
     if (sub === 'docs') {
       if (!v.task || v.file === undefined) die('usage: briefing docs --task T --file F');
@@ -2773,6 +2836,14 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
   return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
 }
 
+/** Other words for a command: pref list is pref show, and initiative alone, or with only --workspace, is initiative list. */
+function sameCommand(argv: string[]): string[] {
+  const [cmd, sub, ...rest] = argv;
+  if (cmd === 'pref' && sub === 'list') return [cmd, 'show', ...rest];
+  if (cmd === 'initiative' && (sub === undefined || /^--workspace(=|$)/.test(sub))) return [cmd, 'list', ...argv.slice(1)];
+  return argv;
+}
+
 export function main(argv: string[], given: CliIo = {}): void {
   try {
     dispatch(argv, given);
@@ -2789,7 +2860,7 @@ function dispatch(argv: string[], given: CliIo): void {
   self = null;
   const renamed = renamedArgs(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
-  argv = laneGate(renamed.argv);
+  argv = laneGate(sameCommand(renamed.argv));
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     process.stdout.write(USAGE);
@@ -4602,7 +4673,7 @@ function dispatch(argv: string[], given: CliIo): void {
     }
     case 'signal': {
       if (rest[0] !== 'dismiss') die('usage: signal dismiss <id>');
-      run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', Number(rest[1]));
+      dismissRejection(db, Number(rest[1]));
       say('dismissed');
       return;
     }

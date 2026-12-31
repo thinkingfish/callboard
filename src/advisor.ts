@@ -31,8 +31,9 @@ import { join, resolve, sep } from 'node:path';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run, withVerdicts } from './store.ts';
-import { NOT_ANSWERING, TmuxTimeout } from './adapters/tmux.ts';
-import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
+import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agySurvey, unlessStuck } from './adapters/tmux.ts';
+import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, receiptOverdue, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
+import { releaseCommand } from './delegate.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
 import { prefsFor, prefsForTask } from './prefs.ts';
 import { DEFAULT_ADVISOR_SESSIONS, DEFAULT_ADVISOR_STANDBY, valueOf } from './core/prefs.ts';
@@ -49,6 +50,7 @@ import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
+import { dismissTold, dropStaleNotices, laneKey, noticeWaits } from './rejected.ts';
 import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
@@ -629,6 +631,7 @@ function waitingUnits(db: DB, client: string): Unit[] {
  */
 export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> = new Set()): void {
   const db = c.db;
+  skipSurveys(c, client);
   // A newer round's briefing takes the place of one that waits for the developer, whom skip and the approval show only the latest.
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client).filter(heldUnstarted)) {
     const last = latestBriefing(db, b.task_id)!;
@@ -766,6 +769,7 @@ function busyReason(c: Ctx, p: ParticipantRow): string | null {
   const k = one<{ id: number; question_id: number; purpose: string }>(db, "SELECT id, question_id, purpose FROM advisor_checks WHERE advisor = ? AND status = 'waiting' ORDER BY id LIMIT 1", p.id);
   if (k?.purpose === 'look') return `it is checking the PR's text for Q${k.question_id} (K${k.id})`;
   if (k) return `it is checking your PR body for Q${k.question_id} (K${k.id})`;
+  if (noticeWaits(db, p)) return 'it is about to be told of a signal Callboard refused';
   if (waitOf(db, p.id)) return 'its launch waits for memory';
   const held = typedHold(db, p);
   if (held) return `you typed into it at ${held.at}; release it to hand it back: callboard release ${p.id}`;
@@ -1317,7 +1321,35 @@ function deliverOwn(c: Ctx, client: string): void {
     const task = q.task(db, p.task_id);
     if (!task) continue;
     settleHandoffs(c, task);
+    dropStaleNotices(db, p);
     for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
+  }
+}
+
+/** How long before a survey still on the screen is skipped again. */
+const SURVEY_AGAIN_MS = 10 * 60_000;
+
+/**
+ * Skips agy's survey where it covers the input box of one of the workspace's
+ * sessions, which would otherwise never be typed into again: a launch turns
+ * it off (agyLaunch), but not in a session started before that, nor in an
+ * agy that shows it all the same. Only the survey exactly as known, in a
+ * session whose turn is over and which nobody typed into, and once in ten
+ * minutes, so one that stays is not pressed on every pass.
+ */
+function skipSurveys(c: Ctx, client: string): void {
+  const db = c.db;
+  const mm = memoryMakerOf(db, client);
+  for (const p of [...advisorsOf(db, client), ...(mm ? [mm] : [])]) {
+    const launch = p.harness === 'agy' && p.status === 'running' ? q.latestLaunch(db, p.id) : undefined;
+    if (launch?.status !== 'confirmed' || launch.adapter_ref !== p.adapter_ref) continue;
+    if (eventState(db, p).state !== 'idle' || typedHold(db, p)) continue;
+    const last = one<{ at: string | null }>(db, "SELECT MAX(at) AS at FROM events WHERE participant_id = ? AND kind = 'survey-skipped' AND at >= ?", p.id, launch.requested_at)?.at;
+    if (last && nowMs() - Date.parse(last) < SURVEY_AGAIN_MS) continue;
+    const info = c.adapter.inspect(launch.adapter_ref);
+    if (!info?.alive || info.tag !== p.adapter_tag || info.launchId !== launch.id || !agySurvey(info.screen)) continue;
+    const r = c.adapter.press(launch.adapter_ref, AGY_SURVEY_KEY);
+    logEvent(db, 'survey-skipped', `agy's survey covered ${p.agent_name}'s input box; ${r.accepted ? `pressed ${AGY_SURVEY_KEY} (Skip)` : `pressing ${AGY_SURVEY_KEY} (Skip) failed: ${r.detail}`}`, { task: p.task_id, participant: p.id });
   }
 }
 
@@ -1931,6 +1963,13 @@ export function ingestDecline(c: Ctx, d: Record<string, unknown>, spool?: string
   logEvent(db, 'advisor-memory', `P${x!.id} declined: ${because}`, { task: x!.task_id, participant: p.id });
 }
 
+/** Whether the memory-maker has a session, or one is starting. One that exited keeps its launch's last status, so its own is read too. */
+const runs = (p: ParticipantRow, launch: LaunchRow | undefined): launch is LaunchRow =>
+  !!launch && LIVE.includes(launch.status) && !['offline', 'failed', 'ended'].includes(p.status);
+
+/** How long until a memory-maker that did not start is tried again: 0 or less for the next pass. */
+const retryIn = (launch: LaunchRow | undefined): number => (notStarted(launch) ? Date.parse(launch!.requested_at) + GIVE_UP_AFTER_MS - nowMs() : 0);
+
 /** The memory-maker's handoff kind: a batch of proposals. */
 const MEMORY_KIND = 'memory-proposals';
 
@@ -1971,7 +2010,7 @@ function driveMemory(c: Ctx, client: string): void {
   const waiting = all<ProposalRow>(db, "SELECT * FROM advisor_proposals WHERE client = ? AND status = 'waiting' ORDER BY id", client);
   let p = memoryMakerOf(db, client);
   const latest = p ? q.latestLaunch(db, p.id) : undefined;
-  const live = !!latest && LIVE.includes(latest.status) && !['offline', 'failed', 'ended'].includes(p!.status);
+  const live = !!p && runs(p, latest);
   const task = p ? q.task(db, p.task_id) : undefined;
   const open = task ? one<{ id: number }>(db, `SELECT id FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'sending', 'uncertain')`, task.id) : undefined;
   if (!waiting.length) {
@@ -1981,7 +2020,7 @@ function driveMemory(c: Ctx, client: string): void {
   }
   if (!live) {
     // One that did not start is tried again after a while, not on every pass.
-    if (notStarted(latest) && nowMs() - Date.parse(latest!.requested_at) < GIVE_UP_AFTER_MS) return;
+    if (retryIn(latest) > 0) return;
     if (p && waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
     try {
       p = ensureMemoryMaker(db, client);
@@ -2020,7 +2059,7 @@ function driveMemory(c: Ctx, client: string): void {
   createHandoff(db, task!, assignmentKey(db, `memory:L${latest!.id}`), MEMORY_KIND, p!, 0,
     (id) => proposalsPrompt({ id, client, memory: notesOf(db, client), batch, refused: next.refused.map((r) => r.reason) }));
   // Told to the memory-maker itself, its refused signals leave the developer's attention.
-  for (const r of next.refused) run(db, 'UPDATE rejected_signals SET dismissed = 1 WHERE id = ?', r.id);
+  for (const r of next.refused) dismissTold(db, r.id);
 }
 
 /**
@@ -2036,7 +2075,8 @@ function nextBatch(db: DB, client: string, p: ParticipantRow, launch: LaunchRow,
   const since = one<{ at: string | null }>(db, `SELECT MAX(created_at) AS at FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND to_participant = ? AND created_at >= ?`,
     p.task_id, p.id, launch.requested_at)?.at ?? null;
   if (!since) return { due: true, refused: [], since };
-  const refused = all<{ id: number; reason: string; payload: string }>(db, 'SELECT id, reason, payload FROM rejected_signals WHERE dismissed = 0 AND at >= ? ORDER BY id', since)
+  const refused = all<{ id: number; reason: string; payload: string }>(db, 'SELECT id, reason, payload FROM rejected_signals WHERE dismissed = 0 AND at >= ? AND spool_name != ? ORDER BY id', since, laneKey(p.id))
+    // Of its refused commands, the item its own views show: the developer's can count tries it may not learn the outcome of.
     .filter((r) => (JSON.parse(r.payload) as { participant?: string }).participant === p.id);
   const fresh = waiting.some((x) => x.taken_by !== launch.id);
   const settled = !!one(db, 'SELECT 1 FROM advisor_proposals WHERE client = ? AND settled_by = ? AND settled_at >= ?', client, launch.id, since);
@@ -2382,6 +2422,126 @@ export function skipBriefing(db: DB, taskId: string): string {
   return `${taskId}: ${coming ? `the briefing on round ${b.round}` : "the advisor's check of the PR's text"} is called off. To ask for one later: callboard briefing ask ${taskId}`;
 }
 
+const proposalsWait = (n: number) => `${plural(n, 'proposal')} ${n === 1 ? 'waits' : 'wait'}`;
+
+/** The memory-maker's last batch in this launch. */
+function lastBatch(db: DB, p: ParticipantRow, launch: LaunchRow): HandoffRow | undefined {
+  return one<HandoffRow>(db, `SELECT * FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND to_participant = ? AND created_at >= ? ORDER BY id DESC LIMIT 1`, p.task_id, p.id, launch.requested_at);
+}
+
+/**
+ * What stands between a batch and the memory-maker's turn on it, and what
+ * settles that: null once it was received. While whether it was typed is
+ * uncertain, driveMemory makes no other. Proposals may have come since it was
+ * made, so what waits now does not say what it holds.
+ */
+function undelivered(c: Ctx, h: HandoffRow | undefined, p: ParticipantRow): { why: string; action: string } | null {
+  if (!h || (h.status === 'sent' && h.received_at) || h.status === 'cancelled') return null;
+  const batch = `H${h.id}, the last proposal batch for ${p.agent_name},`;
+  const resolve = `callboard handoff resolve H${h.id}`;
+  if (h.status === 'uncertain') return { why: `whether ${batch} was typed is not known, and no other batch goes there until you settle that`, action: `callboard handoff show H${h.id}; then ${resolve} --delivered or --resend` };
+  if (h.status === 'sent') {
+    return { why: `${batch} was typed, with no sign that it arrived`,
+      action: `look in its session: ${c.adapter.attachCommand(p.adapter_ref!)}; if the batch sits in the input box, press Enter there; if it arrived, ${resolve} --delivered; if it was lost, ${resolve} --resend` };
+  }
+  return { why: `${batch} is not typed yet`, action: `callboard handoff show H${h.id}` };
+}
+
+/**
+ * What keeps a memory-maker that is not idle from its proposals, and what to
+ * do: null for one at work, or on a first try to start. Its state alone does
+ * not tell. Callboard's own record of typing a batch reads as a turn begun,
+ * whether or not the batch arrived, and only a hook since then shows one. A
+ * launch not confirmed has no state, and one that fails is replaced at once.
+ */
+function stalled(c: Ctx, p: ParticipantRow, launch: LaunchRow): { why: string; action: string } | null {
+  const db = c.db;
+  if (launch.status === 'confirmed') {
+    const last = lastBatch(db, p, launch);
+    const ev = eventState(db, p);
+    return last && receiptOverdue(db, last) && ev.state === 'working' && ev.at! <= last.sending_at! ? undelivered(c, last, p) : null;
+  }
+  const look = `look in its session: ${c.adapter.attachCommand(launch.adapter_ref)}`;
+  if (launch.status === 'ambiguous') {
+    return { why: `Callboard cannot tell which session is the memory-maker's (${launch.cause}), and gives it nothing`, action: `${look}; then callboard launch abandon L${launch.id}, and a fresh one starts on the next pass` };
+  }
+  const before = one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? AND id < ? ORDER BY id DESC LIMIT 1', p.id, launch.id);
+  if (before?.status !== 'failed') return null;
+  return { why: `the memory-maker's session does not start (${failure(before)}), and Callboard is trying again with L${launch.id}`, action: look };
+}
+
+/** Why no memory-maker session runs, for attention and status, and when the next try to start one comes; null when nothing went wrong. */
+function notRunning(db: DB, client: string, launch: LaunchRow | undefined): string | null {
+  const problem = getSetting(db, `memory_maker_problem:${client}`, '');
+  if (problem || launch?.status !== 'failed') return problem || null;
+  const wait = retryIn(launch);
+  return `the memory-maker's session did not start (${failure(launch)}); Callboard tries again ${wait > 0 ? `in about ${Math.ceil(wait / 60_000)}m` : 'on its next pass'}`;
+}
+
+/** A failed launch and its cause, in words. */
+const failure = (l: LaunchRow) => `L${l.id}: ${(l.cause ?? 'unknown cause').replace(NOT_STARTED, '')}`;
+
+/** How long proposals may wait beside a memory-maker that is not at work on them before the developer is told. */
+const PROPOSALS_FLAG_MS = 2 * 60 * 60_000;
+
+/**
+ * Each workspace whose proposals have waited for hours while its
+ * memory-maker sat idle or did not run, for attention: why, and what to do.
+ * One at work on its turn is left out, and so is a first try to start, and a
+ * launch that waits in line, which has an item of its own.
+ */
+export function proposalsHeld(c: Ctx, client?: string): { client: string; participant: string | null; at: string; text: string; action: string }[] {
+  const db = c.db;
+  const old = (at: string | null) => !!at && nowMs() - Date.parse(at) > PROPOSALS_FLAG_MS;
+  const out: ReturnType<typeof proposalsHeld> = [];
+  for (const w of all<{ client: string; n: number; at: string }>(db, "SELECT client, COUNT(*) AS n, MIN(proposed_at) AS at FROM advisor_proposals WHERE status = 'waiting' GROUP BY client ORDER BY client")) {
+    if ((client && w.client !== client) || !old(w.at)) continue;
+    const p = memoryMakerOf(db, w.client);
+    const launch = p ? q.latestLaunch(db, p.id) : undefined;
+    const restart = `callboard advisor restart --workspace ${w.client}`;
+    let why: string;
+    let action = `see its session and what holds it: callboard advisor status --workspace ${w.client}`;
+    const stall = p && runs(p, launch) ? stalled(c, p, launch) : null;
+    if (stall) {
+      ({ why, action } = stall);
+    } else if (p && runs(p, launch)) {
+      const ev = eventState(db, p);
+      if (ev.state !== 'idle' || !old(ev.at)) continue;
+      const hooks = deliverable(c, p, { settle: false });
+      const info = hooks.ok ? unlessStuck(() => c.adapter.inspect(launch.adapter_ref), null) : null;
+      const screen = info ? c.adapter.screenLooksIdle(info) : null;
+      const last = lastBatch(db, p, launch);
+      const undone = undelivered(c, last, p);
+      if (undone && last!.status === 'uncertain') {
+        ({ why, action } = undone); // First: a session that can be typed into again would still get nothing.
+      } else if (typedHold(db, p)) {
+        why = `${p.agent_name} is idle, but was typed into, so Callboard types nothing there until it is released`;
+        action = `when you are done there: ${releaseCommand(db, p)}`;
+      } else if (!hooks.ok) {
+        why = hooks.why;
+      } else if (screen && !screen.idle) {
+        why = `${p.agent_name} is idle, and Callboard cannot type into it (${screen.why})`;
+        action = `clear what is on its screen: ${c.adapter.attachCommand(launch.adapter_ref)}; or start fresh sessions, the whole advisor pool's too: ${restart}`;
+      } else {
+        const waiting = all<ProposalRow>(db, "SELECT * FROM advisor_proposals WHERE client = ? AND status = 'waiting' ORDER BY id", w.client);
+        if (undone) {
+          ({ why, action } = undone);
+        } else if (nextBatch(db, w.client, p, launch, waiting).due) {
+          why = `${p.agent_name} is idle, and Callboard has not given it ${w.n === 1 ? 'it' : 'them'}`;
+        } else {
+          why = `it ended its turn without settling ${w.n === 1 ? 'it' : 'them'}, and gets ${w.n === 1 ? 'it' : 'them'} again only with the next proposal`;
+          action = `see why in its session: ${c.adapter.attachCommand(launch.adapter_ref)}; or start fresh sessions, the whole advisor pool's too: ${restart}`;
+        }
+      }
+    } else {
+      if (p && waitOf(db, p.id)) continue;
+      why = notRunning(db, w.client, launch) ?? 'the memory-maker is not running';
+    }
+    out.push({ client: w.client, participant: p?.id ?? null, at: w.at, text: `${plural(w.n, 'proposal')} for the advisor's memory ${w.n === 1 ? 'waits' : 'wait'}, the oldest for ${ago(w.at).replace(/ ago$/, '')}: ${why}`, action });
+  }
+  return out;
+}
+
 /** The memory-maker's line in status, and the proposals waiting for it. */
 function memoryMakerLines(c: Ctx, client: string): string[] {
   const db = c.db;
@@ -2389,17 +2549,20 @@ function memoryMakerLines(c: Ctx, client: string): string[] {
   const p = memoryMakerOf(db, client);
   const launch = p ? q.latestLaunch(db, p.id) : undefined;
   const out: string[] = [];
-  if (p && launch && LIVE.includes(launch.status)) {
-    const idle = waiting.length && deliverable(c, p).ok && !one(db, `SELECT 1 FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'sending', 'uncertain')`, p.task_id);
-    const held = idle && !nextBatch(db, client, p, launch, waiting).due
+  if (p && runs(p, launch)) {
+    const stall = waiting.length ? stalled(c, p, launch) : null;
+    const can = waiting.length ? deliverable(c, p) : null;
+    const last = lastBatch(db, p, launch);
+    const undone = waiting.length ? undelivered(c, last, p) : null;
+    const held = can?.ok && !undone && !nextBatch(db, client, p, launch, waiting).due
       ? `; it ended its turn without settling ${waiting.length === 1 ? 'it' : 'them'}, so ${waiting.length === 1 ? 'it goes' : 'they go'} to it again with the next proposal, or to a fresh one: callboard advisor restart --workspace ${client}`
       : '';
-    out.push(`  memory-maker ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); settling ${plural(waiting.length, 'proposal')}${held}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
+    const why = stall ? `${stall.why}: ${stall.action}` : undone && last!.status === 'uncertain' ? `${undone.why}: ${undone.action}` : can && !can.ok && eventState(db, p).state === 'idle' ? can.why : null;
+    out.push(`  memory-maker ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${why ? `${proposalsWait(waiting.length)}: ${why}` : `settling ${plural(waiting.length, 'proposal')}${held}`}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
   } else if (p && waitOf(db, p.id)) {
     out.push(`  memory-maker ${p.agent_name}: its launch waits for memory (${waitOf(db, p.id)!.reason})`);
   } else {
-    const problem = getSetting(db, `memory_maker_problem:${client}`, '');
-    out.push(`  memory-maker: ${waiting.length ? (problem || 'starts on the next pass') : 'not running; it starts when an advisor proposes a change to the memory'}`);
+    out.push(`  memory-maker: ${waiting.length ? (notRunning(db, client, launch) ?? 'starts on the next pass') : 'not running; it starts when an advisor proposes a change to the memory'}`);
   }
   if (waiting.length) {
     out.push(`  proposals waiting (${waiting.length}):`);

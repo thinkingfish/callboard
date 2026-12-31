@@ -395,6 +395,8 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   if (pr.checks === 'pending') return { act: 'wait', why: `PR #${pr.number}'s checks are running` };
   const unsettled = unsettledChecks(pr);
   if (unsettled.length) return { act: 'hold', why: `PR #${pr.number}'s checks did not all succeed: ${unsettled.map((u) => `${u.name} ${u.result.toLowerCase().replaceAll('_', ' ')}`).join(', ')}`, pr };
+  // Before what CI lacks: none of its runs is coming while the PR conflicts.
+  if (pr.mergeable === 'CONFLICTING') return { act: 'hold', why: `PR #${pr.number} conflicts with its base`, pr };
   // Where CI runs a pair run's full check, neither green checks, which may be of an older base, nor their absence say it passed.
   const lacks = snap.solo ? null : mergeLacks(db, t, pr);
   if (lacks) return lacks.moved ? { act: 'hold', why: lacks.why, pr, fix: lacks.fix } : { act: 'wait', why: lacks.why };
@@ -405,7 +407,6 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
     // Only a read from after the wait shows no check came: an older one may predate a check that did.
     if (!pr.polled_at || Date.parse(pr.polled_at) < by) return { act: 'wait', why: `no check had reported on PR #${pr.number}'s head by ${new Date(by).toISOString()}; Callboard reads it again before it merges` };
   }
-  if (pr.mergeable === 'CONFLICTING') return { act: 'hold', why: `PR #${pr.number} conflicts with its base`, pr };
   if (pr.mergeable !== 'MERGEABLE') return { act: 'wait', why: `GitHub has not said whether PR #${pr.number} can merge` };
   if (r.merge_error && r.merge_head === pr.head_oid) return { act: 'hold', why: `merging PR #${pr.number} failed: ${r.merge_error}`, pr };
   return { act: 'merge', pr };

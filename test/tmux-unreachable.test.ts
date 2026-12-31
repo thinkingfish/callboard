@@ -6,14 +6,14 @@
 // each test's own, in a socket directory of its own.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { TmuxAdapter, TmuxTimeout, TmuxUnreachable } from '../src/adapters/tmux.ts';
 import { openDb, type DB } from '../src/db.ts';
-import { q, run } from '../src/store.ts';
+import { all, q, run } from '../src/store.ts';
 import { reconcileLaunches, refreshParticipants, type Ctx } from '../src/engine.ts';
-import { waitOf } from '../src/gate.ts';
+import { recordTmux, waitOf } from '../src/gate.ts';
 import { launchParticipant, startWaiting } from '../src/launch.ts';
 import { resumeTask } from '../src/park.ts';
 import { tempDir, waitFor } from './helpers.ts';
@@ -47,18 +47,21 @@ function alive(pid: number): boolean {
 
 /** A server with one session, launch 1, that echoes what is typed. */
 function server(t: TestContext): Lost {
+  // Before tempDir's own: hooks run in the order they are added, and a server is reached only while its socket's directory is there.
+  let end = () => {};
+  t.after(() => end());
   const dir = tempDir(t);
   const was = process.env['TMUX_TMPDIR'];
   process.env['TMUX_TMPDIR'] = dir;
   const tm = (...args: string[]) => spawnSync('tmux', ['-u', '-L', SERVER, ...args], { encoding: 'utf8' });
   const a = new TmuxAdapter(SERVER);
   const pids: number[] = [];
-  t.after(() => {
+  end = () => {
     tm('kill-server');
     for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
     if (was === undefined) delete process.env['TMUX_TMPDIR'];
     else process.env['TMUX_TMPDIR'] = was;
-  });
+  };
   const tag = a.launch(REF, 1, { argv: ['cat'], env: {}, unset: [], cwd: dir, pace: { settleMs: 20, pasteMs: 20 } });
   const pid = Number(tm('display-message', '-p', '#{pid}').stdout);
   assert.ok(pid > 0);
@@ -155,6 +158,7 @@ test('a server of another mount namespace, as in a lane with its own /tmp, is at
   const laned = spawnSync('bwrap', ['--dev-bind', '/', '/', '--tmpfs', s.dir, 'sh', '-c', `tmux -L ${SERVER} new-session -d -s laned cat && tmux -L ${SERVER} display-message -p '#{pid}'`], { encoding: 'utf8' });
   if (laned.status !== 0) return t.skip(`no mount namespace here: ${String(laned.stderr ?? laned.error?.message).trim()}`);
   const pid = Number(laned.stdout);
+  assert.ok(pid > 0, 'a process ID, or the kill would reach the test\'s own process group');
   t.after(() => process.kill(pid, 'SIGKILL'));
   assert.equal(s.a.status('cbunit-1-other-L9'), null);
   assert.ok(s.a.sessions().has(REF));
@@ -176,6 +180,40 @@ test('a pass leaves a running participant and a starting launch as they are whil
   await s.die();
   refreshParticipants(running.c);
   assert.equal(q.participant(running.db, 'demo.1.author')!.status, 'offline');
+});
+
+test("a kill tmux refuses is counted with tmux's own words, not an earlier call's", (t) => {
+  if (noSockets(t)) return;
+  const s = server(t);
+  s.lose();
+  assert.throws(() => s.a.sessions(), TmuxUnreachable);
+  s.find();
+  // A tmux that refuses this one command, and does the rest.
+  const bin = join(s.dir, 'bin');
+  mkdirSync(bin);
+  const real = spawnSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(bin, 'tmux'), `#!/bin/sh\ncase " $* " in *" kill-session "*) echo 'not now' >&2; exit 1;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const path = process.env['PATH'];
+  process.env['PATH'] = `${bin}:${path}`;
+  const before = s.a.timeouts;
+  try {
+    assert.throws(() => s.a.kill(REF), TmuxUnreachable);
+  } finally {
+    process.env['PATH'] = path;
+  }
+  assert.equal(s.a.timeouts, before + 1);
+  assert.match(s.a.lastSilence, /\(not now\)$/);
+});
+
+test("the event for a tmux that does not answer keeps tmux's own words", (t) => {
+  if (noSockets(t)) return;
+  const s = server(t);
+  const { db, c } = author(t, s, 'confirmed', 'running');
+  s.lose();
+  step(() => refreshParticipants(c));
+  recordTmux(c, false);
+  const [e] = all<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'tmux-stuck'");
+  assert.match(e!.detail, /; nothing is typed, started, or ended until it does: tmux could not be reached, .*error connecting to \S+\/cb-lost \(No such file or directory\)/);
 });
 
 test('nothing starts while tmux cannot be reached, and what was asked for does not start beside a session that ran on', (t) => {

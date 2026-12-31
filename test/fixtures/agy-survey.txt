@@ -1,0 +1,9 @@
+[1m[38;5;32m> [callboard handoff H5][0m
+[1m[38;5;32m  Settle each, in order.[0m
+
+  [38;5;254mSettled P1 through P3 in order.[39m
+
+ [1mHow's the CLI experience so far? Help us improve:[0m
+ [38;5;32m[1] Good  [2] Fine  [3] Bad  [0] Skip[39m
+
+[38;5;246m? for shortcuts[39m                                                                                                                                                                       [38;5;246mGemini Neon · high

@@ -2,7 +2,7 @@
 // upper branch does not hold the version asked about (test/stack.ts sets the
 // stack up).
 import assert from 'node:assert/strict';
-import { logOf, onTwo, rebase, runOnTwo, exec, type Two } from './stack.ts';
+import { logOf, merge, onTwo, rebase, runOnTwo, exec, type Two } from './stack.ts';
 
 const check = (s: Two, task: string) => /Check +(.*)/.exec(s.e.cb('status', task))?.[1] ?? '';
 
@@ -18,7 +18,7 @@ onTwo('a run after the task below tests the upper branch on the base alone, and 
   const head = s.there('feat/two')!;
   s.gh.run({ run: asked!.id, checked: { head, base: main }, jobs: [{ id: 10, name: 'build', result: 'passed', minutes: 5 }] });
   s.e.cb('tick');
-  assert.match(check(s, 'demo.2'), new RegExp(`CI passed on it merged with main at ${main.slice(0, 12)} with demo\\.1's ${s.cut.slice(0, 12)} in it .*which does not stand in for the check before merging`));
+  assert.match(check(s, 'demo.2'), new RegExp(`CI passed on it merged with main at ${main.slice(0, 12)} with PR #7's ${s.cut.slice(0, 12)} in it .*which does not stand in for the check before merging`));
 });
 
 onTwo('with a third task on top, the run is refused until the one in between holds what is asked about', (s) => {
@@ -51,6 +51,56 @@ onTwo('what only Callboard checked below, as a journal close, does not stop the 
   const said = s.e.cb('ci', 'run', 'demo.2', '--after', 'demo.1');
   assert.match(said, new RegExp(`with demo\\.1's ${s.cut.slice(0, 12)} in it, and without ${close.slice(0, 12)}, which only Callboard checked`));
   assert.doesNotMatch(logOf(s.e, 'demo.2'), new RegExp(`stand on demo\\.1's branch at ${close.slice(0, 10)}.*\\n.*stand on`));
+});
+
+/** A PR as GitHub has it once its own run of CI passed, on the tip of the branch it merges into unless another commit is given. */
+function passed(s: Two, n: number, headRef: string, baseRef: string, run: number, on = s.there(baseRef)!): void {
+  const was = s.gh.view(n);
+  const head = s.there(headRef)!;
+  s.gh.pr(n, { head, headRef, baseRef, checks: 'passing', mergeable: 'MERGEABLE', ci: { run, checked: { head, base: on }, jobs: [{ id: run * 10, name: 'build', result: 'passed', minutes: 5 }] } });
+  s.gh.set(n, { title: was.title, body: was.body, isDraft: was['isDraft'] ?? false });
+}
+const ticks = (s: Two, n = 4) => { for (let i = 0; i < n; i++) s.e.cb('tick'); };
+const retests = (s: Two) => s.gh.asked().map((a) => [a.ref, a.inputs['base'], a.inputs['after'] ?? null]);
+/** A commit on main that touches nothing of the stack. */
+function mainMoves(s: Two): string {
+  const git = (...a: string[]) => s.e.git('--git-dir', s.gh.remote, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...a);
+  const moved = git('commit-tree', '-p', 'main', '-m', 'Move', 'main^{tree}');
+  git('update-ref', 'refs/heads/main', moved);
+  return moved;
+}
+
+onTwo('CI tests the upper PR again by itself only once it is rebased onto the base of its task', (s) => {
+  s.e.cb('answer', `Q${s.a.askPrBody().id}`, '--approve', '--ready');
+  s.e.cb('answer', `Q${s.b.askPrBody().id}`, '--approve', '--ready');
+  s.e.cb('pref', 'set', '--repo', s.e.repo, 'check.full', 'ci', '--because', 'CI is free here');
+  passed(s, 7, 'feat/demo', 'main', 1);
+  passed(s, 8, 'feat/two', 'feat/demo', 2);
+  // As someone who marks it ready on GitHub: only where it merges keeps it back.
+  s.gh.set(8, { isDraft: false });
+  ticks(s);
+  const moved = mainMoves(s);
+  ticks(s);
+  assert.deepEqual(retests(s), [['feat/demo', moved, null]], 'the lower one alone, and no second after it');
+  // Not even where its own run tested an older commit of the branch below.
+  passed(s, 8, 'feat/two', 'feat/demo', 3, s.e.git('rev-parse', `${s.cut}~1`));
+  ticks(s);
+  assert.equal(retests(s).length, 1);
+  assert.match(check(s, 'demo.2'), /does not have CI test it again by itself while it merges into feat\/demo, not main/);
+
+  const squash = merge(s, 7, 'feat/demo');
+  ticks(s);
+  assert.equal(s.gh.view(8)['baseRefName'], 'main');
+  assert.deepEqual(retests(s).slice(1), [], 'none before the rebase');
+  rebase(s, s.b, squash, s.cut);
+  ticks(s);
+  assert.equal(s.gh.view(8)['baseRefName'], 'main');
+  assert.deepEqual(retests(s).slice(1), [], 'none while the new head has no run of its own yet');
+  passed(s, 8, 'feat/two', 'main', 4);
+  ticks(s);
+  const again = mainMoves(s);
+  ticks(s);
+  assert.deepEqual(retests(s).slice(1), [['feat/two', again, null]]);
 });
 
 runOnTwo();

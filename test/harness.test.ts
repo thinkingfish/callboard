@@ -229,8 +229,9 @@ test('agy starts in a lane with its permission checks off, its hooks in a direct
   assert.deepEqual(cmd.argv.slice(-2), ['-i', '[callboard launch L21]\nbrief']);
   // agy runs its commands in the first of its workspaces as sorted (measured, 1.5.25): the hooks' directory sorts after any checkout.
   assert.deepEqual(cmd.argv.filter((a, i) => cmd.argv[i - 1] === '--add-dir'), ['/~callboard']);
-  const settings = JSON.parse(cmd.argv[cmd.argv.indexOf('--settings') + 1]!) as { trustedWorkspaces: string[] };
+  const settings = JSON.parse(cmd.argv[cmd.argv.indexOf('--settings') + 1]!) as { trustedWorkspaces: string[]; showFeedbackSurvey?: boolean };
   assert.deepEqual(settings.trustedWorkspaces, ['/r/.callboard-worktrees/x-advisor', '/~callboard']);
+  assert.equal(settings.showFeedbackSurvey, false, "agy's survey takes the place of its input box, and nobody is there to answer it");
   assert.equal(cmd.env['CALLBOARD_AGY_PROFILE'], '/home/u/.gemini');
   assert.equal(cmd.keyring, true, 'agy reads its login from the keyring');
   assert.equal(cmd.provides?.at, '/~callboard');
@@ -284,6 +285,19 @@ test("agy's screens: its spinner is busy, its command and trust questions are di
   // The same words in a reply, any harness's, above an empty input box, are not a dialog.
   assert.equal(look(`● agy asks "Run this command?" before a command, and "Do you trust the contents of this project?" in a new folder.\n${box}`).idle, true);
   assert.equal(look(`● agy asks "Run this command?" before a command.\n────\n${E}[39m❯ \n────`).idle, true);
+});
+
+test("agy's survey in place of its input box is known as that, and only there (captured from agy 1.6.4)", async () => {
+  const { agySurvey } = await import('../src/adapters/tmux.ts');
+  const screen = fixture('agy-survey.txt');
+  assert.equal(agySurvey(stripSgr(screen)), true);
+  assert.deepEqual(looks(screen), { idle: false, why: "agy's survey covers its input box" });
+  // Quoted in a reply or typed as a draft, it has an input box below it or is not at the line's start.
+  const rule = '─'.repeat(40);
+  assert.equal(agySurvey(`${stripSgr(screen)}${rule}\n>\n${rule}\n? for shortcuts`), false);
+  assert.equal(agySurvey(stripSgr(screen).replace(' [1] Good', '     [1] Good')), false);
+  assert.equal(agySurvey(stripSgr(screen).replace('[0] Skip', '[0] Send')), false, 'another key 0 is not pressed');
+  assert.equal(agySurvey(`${rule}\n>\n${rule}\n? for shortcuts`), false);
 });
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', name), 'utf8');

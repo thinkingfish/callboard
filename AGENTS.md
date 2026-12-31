@@ -94,7 +94,8 @@ text. Change it here, not in a harness-specific copy.
   and names it; the file's result stands. It says how
   long each tier took, and how many files the gate held back, if any,
   and for how long, and fails
-  if a test leaves a directory, tmux session, tmux server, or claimed tag behind.
+  if a test leaves a directory, tmux session, tmux server (one whose socket
+  file is gone too), or claimed tag behind.
   It keeps the tests' files in memory, under `/dev/shm`, to spare the disk
   (`test/place.ts`), as do a test file run on its own and `npm run sim`;
   `CALLBOARD_TEST_TMP` names another directory. Where `/dev/shm` is missing,
@@ -232,7 +233,8 @@ text. Change it here, not in a harness-specific copy.
   directory.
 - `test/cpu-limits.json` sets the most CPU time a unit or CLI file may use
   (`test/cpu-limit.ts`). A run fails when a file uses more; in CI it only
-  says so. Share the file's setup (`savedHome`) or split it by subject. If
+  says so, as it does of a file less than half past its limit when the run's
+  CPU gate held files back. Share the file's setup (`savedHome`) or split it by subject. If
   it needs the time, give it a limit of its own there, with why, for the
   reviewer to weigh.
 
@@ -449,8 +451,15 @@ text. Change it here, not in a harness-specific copy.
   PR (`.github/merge-checked.sh`), with no push. It keeps each request in
   `ci_runs`, sends it, finds its run by the request's ID when the answer was
   lost, and reads what each job says it checked; `askedFor` says when such a
-  run speaks for CI in place of the PR's own. Nothing asks by itself.
+  run speaks for CI in place of the PR's own.
   `src/core/cirun.ts` holds the rules and the `Check` line's words.
+- `src/retest.ts` asks for such runs by itself, where CI runs the full check
+  (`check.full`): when a base branch moves, for each PR that is ready to
+  merge, and for the second in the order of approval after the first
+  (a stacked run). `nextRetests` in `src/core/retest.ts` decides which, once
+  for each head, base, and commit merged first; `stackedOn` there says when a
+  stacked result counts on the base's new tip. `base_commits` keeps what
+  each such tip is.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -678,7 +687,8 @@ stands. CI runs everything either way.
 - Each submission or round states, for its exact commit, the command, the
   test files, and the result, in `--note`, the round, or a recorded check.
 - The preference `check.full` says who runs the full check. It is not in
-  the repository, so your briefing says which holds.
+  the repository, so your briefing says which holds, and
+  `callboard pref show --for <task>` shows it.
   - Where `check.full` is `ci`, CI runs it on the draft PR Callboard opens
     once the review converges, and nobody runs it here. Between commits, the
     author runs `npm run test:changed`. For each submission or round they make
@@ -712,11 +722,16 @@ stands. CI runs everything either way.
   (`.github/workflows/check.yml`), and when the `Check` line says CI
   passed on the PR's head merged with its base, both as last polled, the
   lead confirms both still hold with the command the line gives, and
-  runs nothing. A pass on an older base does not count; CI runs again on
-  the PR's next push, or without one when the developer, or a lead with a
-  `converged` delegation, asks: `callboard ci run <task>`. The latest run on
-  the head and base decides. One asked for with `--after <task>`, which
-  merges that task's PR first, is only reported. CI starts only once the PR is open, when Callboard
+  runs nothing. A pass on an older base does not count. Where `check.full` is
+  `ci`, Callboard has CI test each PR that is ready to merge again by itself
+  when its base moves, and the line says what that waits for. It asks once
+  for each head and base, whatever comes of it. To try again, the developer,
+  or a lead with a `converged` delegation, runs `callboard ci run <task>`,
+  as they do elsewhere. The latest run on
+  the head and base decides. One that merges another PR first
+  (`--after <task>`, or by itself for the next PR in order) is only
+  reported, until the base's new tip is exactly what it merged first.
+  Go by what the line says. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.

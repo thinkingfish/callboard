@@ -39,7 +39,7 @@ for: ["operator"]
    If the advisor runs Codex, wait for its reply to your last correction, then [check for idle](attention.md) with `callboard probe advisor-orchard.advisor`. Run `callboard release advisor-orchard.advisor` to hand the session back.
 
    If you released early, check again at turn end. As developer, your release covers messages that Codex’s own session log shows it had taken by the time you released. A message still queued behind a tool can hold later. Look for **you typed into it** in `callboard advisor status --workspace orchard`. If work in progress masks the hold, use `callboard probe advisor-orchard.advisor`. Release again only if held. See [Attention step 4](attention.md) for missing log entries and thread compaction.
-5. Look for the advisor’s proposal (for example, P7) in advisor status. The memory-maker settles proposals. Run `callboard advisor memory --workspace orchard --log` and look for the resulting memory note (for example, N4), the proposal and your quoted words, or a decline reason. A waiting P number still needs the memory-maker. Check its session and any hold in Agents. A standby loads updated notes with its next case.
+5. Look for the advisor’s proposal (for example, P7) in advisor status. The memory-maker settles proposals. Run `callboard advisor memory --workspace orchard --log` and look for the resulting memory note (for example, N4), the proposal and your quoted words, or a decline reason. A waiting P number still needs the memory-maker. If its session is idle but Callboard can’t type into it, advisor status says why beside the number of proposals that wait. After two hours, **[advisor-waiting]** says so too, with what to do. A standby loads updated notes with its next case.
 6. Read `callboard advisor briefings --workspace orchard` for each briefing’s length, what it says and docs disposition. If the advisor supplied a docs note, ordinary close proposes a docs idea. **Opened** counts opening the briefing here (`briefing show`, the console's briefing pane or its PR-body dialog), **Digest** says whether a digest carrying it was read, and **On PR** tracks publication. Callboard cannot see who reads the comment on the PR.
 
    | On PR | Meaning |
@@ -74,6 +74,8 @@ If both entries only say there was no sign the session was running, inspect the 
 ### Choosing Antigravity for the advisor
 
 Use agy only if the workspace may share the desktop user’s single agy account. Sign in on that desktop. Run `callboard pref set --workspace orchard advisor.harness agy` and inspect `callboard lanes show orchard`. Each advisor starts on demand in a read-only workspace lane with agy’s permission checks off. Its keyring proxy exposes the unlocked secret service, including secrets other than agy’s login. There is no standby on agy.
+
+Callboard starts agy with its feedback survey off. If the survey still covers the input box of an idle advisor or memory-maker you haven’t typed into, Callboard presses `0` (Skip), at most once every ten minutes. `callboard log advisor-orchard-memory` shows each time as `survey-skipped`.
 
 Even without hooks, a matching agy transcript can confirm startup after timeout. It also supplies prompt receipts and turn ends, freeing the slot so the same session can answer a follow-up. Without a matching transcript, the agy warning `failed to construct executor` can trigger immediate startup failure.
 

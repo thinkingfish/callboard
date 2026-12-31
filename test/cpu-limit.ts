@@ -1,7 +1,7 @@
 // The limit on a unit or CLI file's time, so that a slow new file is noticed
 // in the change that adds it. It is CPU time, of the file's process and of
 // every process it waited for, which a machine busy with other work changes
-// little, where the time on the clock doubles or triples. What it does not
+// less than the time on the clock, which doubles or triples. What it does not
 // see is time a file spends waiting.
 //
 // test/cpu-limits.json sets it: "seconds", for every file, and under "files"
@@ -13,7 +13,13 @@
 // Each file's process records its time as it exits (test/output-preload.ts).
 // A file with no record (one the runner ended, or on a system with no /proc)
 // is not judged. A run fails for a file past its limit; in CI, whose machines
-// are slower, it only says so. Its name does not end in .test.ts, so the
+// are slower, it only says so. CPU time does grow on a busy machine, whose
+// cores share their caches and execution units: a file that uses 67 s alone
+// used 101 s beside other runs. So where the run's CPU gate held files back
+// (test/cpugate.ts), a file fails only past BUSY_GROWTH times its limit, and
+// between the two the run only says so. The gate never holds the only file of
+// a run, so a file run on its own is held to its limit as it stands: a strict
+// second look, to take when no other run is in progress. Its name does not end in .test.ts, so the
 // suite does not run it.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,15 +45,22 @@ export function asCpuLimits(text: string): CpuLimits {
   return { seconds: j.seconds!, files };
 }
 
+/** How much more CPU time the same work may take on a busy machine. */
+export const BUSY_GROWTH = 1.5;
+
 export interface PastLimit {
   file: string;
   seconds: number;
   limit: number;
+  /** Whether it fails the run: false for one that a busy machine may have taken past its limit. */
+  fails: boolean;
 }
 
-/** The files past their limits, from each file's CPU time in milliseconds. */
-export function pastLimit(cpu: ReadonlyMap<string, number>, limits: CpuLimits): PastLimit[] {
-  return [...cpu].map(([file, ms]) => ({ file, seconds: ms / 1000, limit: limits.files[file]?.seconds ?? limits.seconds })).filter((x) => x.seconds > x.limit);
+/** The files past their limits, from each file's CPU time in milliseconds; busy is whether the run's CPU gate held files back while they ran. */
+export function pastLimit(cpu: ReadonlyMap<string, number>, limits: CpuLimits, busy: boolean): PastLimit[] {
+  return [...cpu].map(([file, ms]) => ({ file, seconds: ms / 1000, limit: limits.files[file]?.seconds ?? limits.seconds }))
+    .filter((x) => x.seconds > x.limit)
+    .map((x) => ({ ...x, fails: !busy || x.seconds > x.limit * BUSY_GROWTH }));
 }
 
 /** One of them, in words, with what its author does. */

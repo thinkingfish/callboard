@@ -107,7 +107,7 @@ test('a run that failed is failed though it names no commits, as when its merge 
 
 test('the Check line says how the run asked for stands, and only a pass that is not stacked stands in', () => {
   const t = { number: 4, repo: 'acme/demo', head: H, base: B, baseRef: 'main' };
-  const r: AskedRun = { task: 'demo.1', run: '9', outcome: null, why: null, after: null, afterTask: null, askedAt: '2026-12-30T10:00:00Z', sentAt: '2026-12-30T10:00:05Z', error: null, jobs: two({ startedAt: '2026-12-30T10:01:00Z', completedAt: '2026-12-30T10:04:00Z' }) };
+  const r: AskedRun = { task: 'demo.1', run: '9', outcome: null, why: null, after: null, afterTask: null, afterPr: null, askedAt: '2026-12-30T10:00:00Z', sentAt: '2026-12-30T10:00:05Z', error: null, jobs: two({ startedAt: '2026-12-30T10:01:00Z', completedAt: '2026-12-30T10:04:00Z' }) };
   const say = (o: Partial<AskedRun>) => askedSentence({ ...r, ...o }, t);
   assert.equal(say({ outcome: 'passed' }), 'CI passed on it merged with main at bbbbbbbbbbbb (run 9, asked for at 2026-12-30T10:00:00Z: tests (part 1 of 2) passed in 3m 00s, tests (part 2 of 2) passed), so it stands in for the check before merging if both still hold when you merge: ' +
     `gh pr view 4 --json headRefOid,baseRefName must show headRefOid ${H} and baseRefName main, and gh api repos/acme/demo/git/ref/heads/main --jq .object.sha must show ${B}.`);
@@ -120,7 +120,11 @@ test('the Check line says how the run asked for stands, and only a pass that is 
     assert.match(say({ outcome: o, why: 'ended so' }), /^The run of CI asked for at 2026-12-30T10:00:00Z on it merged with main at b{12} \(run 9.*\) ended so, so it does not stand in for the check before merging; to ask again: callboard ci run demo\.1\.$/);
   }
   assert.match(say({ outcome: 'refused', run: null, why: 'gh: Not Found (HTTP 404)' }), /^GitHub refused to start the run of CI asked for at 2026-12-30T10:00:00Z: gh: Not Found \(HTTP 404\)\.$/);
-  const s = say({ outcome: 'passed', after: A, afterTask: 'demo.2' });
-  assert.match(s, /^CI passed on it merged with main at b{12} after demo\.2's c{12} \(run 9, .*\), which does not stand in for the check before merging\.$/);
+  const s = say({ outcome: 'passed', after: A, afterTask: 'demo.2', afterPr: 2 });
+  assert.match(s, /^CI passed on it merged with main at b{12} after PR #2's c{12} \(run 9, .*\), which does not stand in for the check before merging\.$/);
+  // Once the base is what the run merged first, its pass is one on the base.
+  const m = say({ outcome: 'passed', after: A, afterTask: 'demo.2', afterPr: 2, matches: true });
+  assert.match(m, /^CI passed on it merged with main at b{12} \(run 9, asked for at 2026-12-30T10:00:00Z, which tested it after PR #2's c{12} before that merged: .*\), so it stands in for the check before merging/);
+  assert.match(say({ outcome: 'failed', after: A, afterTask: 'demo.2', afterPr: 2 }), /^CI failed on it merged with main at b{12} after PR #2's c{12} \(/);
   for (const o of ['failed', 'cancelled', 'lost', 'unreadable', 'refused', null] as const) assert.doesNotMatch(say({ outcome: o }), /so it stands in/);
 });

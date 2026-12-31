@@ -80,6 +80,8 @@
 // repository standing in for GitHub (a PR's base branch's tip, as the PR poll reads it); as gh
 // does, a # or ? ends the path, and the path is percent-decoded: the path in the file github, when present,
 // else where FAKE_GH_REPO's origin pushes (its first push URL).
+// gh api repos/<o>/<r>/git/commits/<sha> answers that commit's tree and parents, from the
+// same repository (fail-commit: it fails with its text).
 // gh api repos/<o>/<r> answers repo.json (the merge methods it allows; each
 // allowed when there is no file); gh api repos/<o>/<r>/rules/branches/<b>
 // answers rules.json, or [] (no ruleset); and gh api
@@ -156,8 +158,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
   /** The head of a branch where GitHub stands in: the repository in the file github, else where FAKE_GH_REPO's origin pushes; null when it has no such branch. */
   function onGithub(branch: string): string | null {
     try {
-      const remote = existsSync(join(dir, 'github')) ? readFileSync(join(dir, 'github'), 'utf8').trim()
-        : execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
+      const remote = remoteDir();
       return execFileSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: remote, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
     } catch {
       return null;
@@ -179,6 +180,17 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
       exit(1);
     }
     print(`${head}\n`);
+  } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/commits\/[0-9a-f]+$/.test(b ?? '')) {
+    failIf('fail-commit');
+    const sha = b!.slice(b!.lastIndexOf('/') + 1);
+    let said: string[];
+    try {
+      said = execFileSync('git', ['show', '-s', '--format=%T %P', sha], { cwd: remoteDir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(' ');
+    } catch {
+      complain('gh: Not Found (HTTP 404)\n');
+      exit(1);
+    }
+    print(`${JSON.stringify({ sha, tree: { sha: said![0] }, parents: said!.slice(1).filter(Boolean).map((x) => ({ sha: x })) })}\n`);
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(b ?? '')) {
     const file = join(dir, `pr-${/issues\/(\d+)\//.exec(b!)![1]}.json`);
     if (!existsSync(file)) {
@@ -391,6 +403,12 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
   } else {
     complain(`fake gh: unsupported: ${args.join(' ')}\n`);
     exit(1);
+  }
+
+  /** The repository standing in for GitHub: the one in the file github, else where FAKE_GH_REPO's origin pushes. */
+  function remoteDir(): string {
+    return existsSync(join(dir, 'github')) ? readFileSync(join(dir, 'github'), 'utf8').trim()
+      : execFileSync('git', ['remote', 'get-url', '--push', 'origin'], { cwd: env['FAKE_GH_REPO'], encoding: 'utf8' }).trim();
   }
 
   /** The runs asked for so far. */

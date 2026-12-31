@@ -639,6 +639,16 @@ that still ran on every pass; it now keeps to the same pauses. And a task added 
 until it was planned. It now counts as solo by the template it would be planned
 with.
 
+Main then took in runs of CI that Callboard asks for by itself (#227), which
+gave `callboard ci run --after` a second reader. Such a run merges the other PR
+first, and its result may count once that PR has merged. One within a stack
+merges nothing first, but carries the other task's commit too. As merged by
+text alone, #227's rules took it for one of theirs: it held up the ordinary run
+after main moved, and the `Check` line told it twice. They now leave it out. An
+upper PR is retested only once it merges into the base of its task and its
+author has rebased it. #227 already waited for the first. The second matters
+only where someone marks the PR ready on GitHub before the rebase.
+
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
 main in or merges.

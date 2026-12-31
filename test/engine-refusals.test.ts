@@ -10,13 +10,15 @@ import { execFileSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, q, run } from '../src/store.ts';
-import { reconcileLaunches, tick, type Ctx } from '../src/engine.ts';
+import { ingestSpool, reconcileLaunches, tick, type Ctx } from '../src/engine.ts';
 import { removeEndedScratch, homeTagOf, waitOf } from '../src/gate.ts';
 import { writeSpool } from '../src/spool.ts';
 import { attention } from '../src/view.ts';
 import { abandonLaunch, launchParticipant, startWaiting } from '../src/launch.ts';
 import { attachOf } from '../src/board.ts';
 import { runInProcess } from './inprocess.ts';
+import { nowMs, sleepSync } from '../src/clock.ts';
+import { dismissRejection, dismissTold } from '../src/rejected.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
@@ -339,4 +341,253 @@ test('a send tmux stopped answering for is the last of its pass, though tmux ans
   };
   tick(w.c);
   assert.equal(typed, 1);
+});
+
+// ---------------------------------------------------------------- an advisor's or the writer's refused signal (I387)
+
+/** Makes the stub's one session the advisor's or the writer's, on launch 10, working on its item. */
+function standing(w: World, role: 'advisor' | 'writer'): string {
+  const id = `${role}-acme.${role}`;
+  // A profile of its own, so that a fresh session could start.
+  const profile = join(process.env['CALLBOARD_HOME']!, 'claude');
+  mkdirSync(profile);
+  run(w.db, "UPDATE clients SET claude_profile = ? WHERE name = 'acme'", profile);
+  run(w.db, "UPDATE participants SET status = 'external', adapter_ref = NULL WHERE id = 'demo.1.reviewer'");
+  run(w.db, `INSERT INTO initiatives (id, name, client, lifecycle, delivery, created_at) VALUES ('${role}-acme', 'Acme', 'acme', '${role}', 1, ?)`, AT);
+  run(w.db, `INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('${role}-acme', '${role}-acme', '/r', 'x', ?)`, AT);
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, adapter_ref, adapter_tag, harness_session, verified)
+             VALUES (?, '${role}-acme', '${role}', 'claude', '/r', 'claude-${role}', '/p/claude', 'running', 'ref', 'tag', 'sess-10', 1)`, id);
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (10, ?, 'confirmed', 'ref', 'sess-10', ?, ?)", id, AT, AT);
+  w.seen.inspect = w.seen.settled = { ...w.seen.inspect!, launchId: 10 };
+  run(w.db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.standby', '0', ?), ('client', 'acme', 'advisor.max-sessions', '1', ?), ('client', 'acme', 'advisor.harness', 'claude', ?), ('client', 'acme', 'writer.harness', 'claude', ?), ('client', 'acme', 'writer', 'on', ?)", AT, AT, AT, AT, AT);
+  hook(w, id, 'UserPromptSubmit');
+  if (role === 'advisor') {
+    run(w.db, "INSERT INTO advisor_sessions (participant, client, task_id, item, round, assigned_at, launch_id) VALUES (?, 'acme', 'demo.1', 'briefing:demo.1', 1, ?, 10)", id, AT);
+    run(w.db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, advisor, launch_id, created_at, started_at) VALUES ('demo.1', 1, 'abc', 'acme', 'briefing', ?, 10, ?, ?)", id, AT, AT);
+  } else {
+    run(w.db, "INSERT INTO writer_inputs (client, kind, text, status, launch_id, created_at, started_at) VALUES ('acme', 'request', 'Explain it', 'working', 10, ?, ?), ('acme', 'request', 'And this', 'waiting', NULL, ?, NULL)", AT, AT, AT);
+  }
+  return id;
+}
+
+let events = 0;
+const hook = (w: World, id: string, event: string) =>
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, 10, ?, 'claude', ?, 'sess-10', ?)",
+    `own-${++events}`, new Date(nowMs()).toISOString(), id, event, JSON.stringify({ nonces: ['[callboard launch L10]'], typed: false }));
+const signal = (kind: string, participant: string, data: object, launch: string | null = '10') =>
+  writeSpool(kind, { participant, launch, at: new Date(nowMs()).toISOString(), ...data });
+const items = (w: World) => attention(w.c).filter((i) => i.kind === 'signal-rejected');
+const live = (w: World) => one<{ status: string }>(w.db, 'SELECT status FROM launches WHERE id = 10')!.status;
+
+test("an advisor's refused signal is told to its session once its turn ends, and not to the developer; its briefing goes on (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'advisor');
+  signal('briefing', id, { task: 'demo.1', text: 'No headings at all.' });
+  tick(w.c);
+  assert.equal(w.sent.length, 0, 'its turn is not over');
+  assert.deepEqual(items(w), []);
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0]!, /Callboard refused the briefing you sent, and recorded nothing of it\.\nWhy: briefing submit: /);
+  assert.match(w.sent[0]!, /send it again with callboard briefing submit\./);
+  assert.doesNotMatch(w.sent[0]!, /callboard ask/, 'an advisor sends no task signal');
+  assert.deepEqual(items(w), []);
+  assert.equal(one<{ status: string }>(w.db, 'SELECT status FROM briefings')!.status, 'briefing');
+  // The same again, once told: the developer sees it.
+  signal('briefing', id, { task: 'demo.1', text: 'No headings at all.' });
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.equal(items(w).length, 1);
+});
+
+test("a refusal from an advisor's first turn, before its launch is confirmed as with Codex, waits for the session too (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'advisor');
+  run(w.db, "UPDATE participants SET status = 'launching', verified = 0 WHERE id = ?", id);
+  signal('briefing', id, { task: 'demo.1', text: 'No headings at all.' });
+  ingestSpool(w.c);
+  assert.deepEqual(items(w), []);
+  run(w.db, "UPDATE participants SET status = 'running', verified = 1 WHERE id = ?", id);
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.match(w.sent.join(), /Callboard refused the briefing you sent/);
+});
+
+test("an idle advisor with a refusal's notice waiting is not replaced for other work before it reads it (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'advisor');
+  run(w.db, "UPDATE briefings SET status = 'written', written_at = ?, text = 'x'", AT);
+  run(w.db, "INSERT INTO advisor_consults (client, item, question, asked_at, status) VALUES ('acme', 'idea:I1', 'Worth it?', ?, 'waiting')", AT);
+  signal('briefing-docs', id, { task: 'demo.1', text: '' });
+  // Its turn ended with the notice still to come: the briefing's work is done, so its slot would be free.
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.equal(live(w), 'confirmed');
+  const consult = one<{ status: string; reason: string }>(w.db, 'SELECT status, reason FROM advisor_consults')!;
+  assert.equal(consult.status, 'waiting');
+  assert.match(consult.reason, /it is about to be told of a signal Callboard refused/);
+  assert.match(w.sent.join('\n'), /Callboard refused the note for the docs you sent/);
+  // It reads it: busy until that turn ends.
+  tick(w.c);
+  assert.equal(live(w), 'confirmed');
+});
+
+test('a refusal is told only to the session that sent it: after a restart, or with no launch named, the developer sees it (I387)', (t) => {
+  let w = world(t);
+  let id = standing(w, 'advisor');
+  signal('briefing', id, { task: 'demo.1', text: 'No headings at all.' });
+  tick(w.c);
+  assert.deepEqual(items(w), []);
+  run(w.db, "UPDATE launches SET status = 'ended' WHERE id = 10");
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at, started_at) VALUES (11, ?, 'confirmed', 'ref', 'sess-11', ?, ?)", id, AT, AT);
+  w.seen.inspect = w.seen.settled = { ...w.seen.inspect!, launchId: 11 };
+  tick(w.c);
+  assert.equal(w.sent.length, 0);
+  assert.equal(items(w).length, 1);
+
+  w = world(t);
+  id = standing(w, 'advisor');
+  signal('briefing', id, { task: 'demo.1', text: 'No headings at all.' }, null);
+  tick(w.c);
+  assert.equal(items(w).length, 1);
+});
+
+test("a writer's refused decision asks nothing of the developer while the writer is told and corrects it; a turn that then decides nothing does (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'writer');
+  // Not long at it, or it would be listed for that.
+  run(w.db, "UPDATE writer_inputs SET started_at = ? WHERE status = 'working'", new Date(nowMs() - 1000).toISOString());
+  const about = () => attention(w.c).filter((i) => i.kind.startsWith('writer') || i.kind === 'signal-rejected').map((i) => i.kind);
+  signal('writer-close', id, { input: 'W9', because: 'nothing to change' });
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.match(w.sent.join(), /Callboard refused the reason to close the input you sent/);
+  assert.deepEqual(about(), []);
+  hook(w, id, 'UserPromptSubmit');
+  tick(w.c);
+  assert.deepEqual(about(), []);
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.deepEqual(about(), ['writer-waiting']);
+});
+
+test("the writer's refused signal is told to its session, which the next input does not replace before it has read it (I387)", (t) => {
+  const w = world(t);
+  const id = standing(w, 'writer');
+  signal('writer-close', id, { input: 'W1', because: 'nothing to change' });
+  signal('writer-memory', id, { action: 'remember', note_kind: 'voice', topic: 'x', text: 'y', because: '' });
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.match(w.sent.join('\n'), /Callboard refused the change to your notes you sent/);
+  assert.match(w.sent.join('\n'), /ask the developer: callboard ask --task writer-acme/);
+  assert.equal(live(w), 'confirmed', 'W2 waits');
+  assert.deepEqual(items(w), []);
+  tick(w.c);
+  assert.equal(live(w), 'confirmed', 'it is reading it');
+  // Its turn on the notice ends: the next input takes the slot.
+  hook(w, id, 'Stop');
+  tick(w.c);
+  assert.notEqual(live(w), 'confirmed');
+});
+
+/** A session's refused command, as the CLI records it. */
+const refusedAs = (id: string) => (command: string, lane: string, names: object[] = []) =>
+  writeSpool('refused', { participant: id, task: id.replace(/\.[^.]*$/, ''), launch: '10', lane, command, reason: 'no', names });
+
+test('a dismissal holds for good: what was refused before it never counts again, however many refusals follow (I466)', (t) => {
+  const w = world(t);
+  const refused = refusedAs('demo.1.reviewer');
+  const next = (command: string, lane: string, names?: object[]) => {
+    refused(command, lane, names);
+    ingestSpool(w.c);
+    sleepSync(5);
+    return items(w)[0]?.text ?? null;
+  };
+  run(w.db, "INSERT INTO clients (name) VALUES ('other')");
+  const outside = [{ kind: 'workspace', name: 'other' }];
+  const dismiss = () => dismissRejection(w.db, one<{ id: number }>(w.db, "SELECT id FROM rejected_signals WHERE spool_name = 'lane:demo.1.reviewer'")!.id);
+  next('status', 'read', outside);
+  assert.match(next('status', 'read', outside)!, /refused 2 commands .*: callboard status\./);
+  dismiss();
+  assert.equal(next('tick', 'developer'), null);
+  assert.match(next('cap', 'developer')!, /refused 2 commands .*: callboard tick, callboard cap\./);
+  assert.match(next('ack', 'developer')!, /refused 3 commands .*: callboard tick, callboard cap, callboard ack\./);
+  assert.match(next('log', 'read', outside)!, /refused 4 commands .*: callboard tick, callboard cap, callboard ack, callboard log\./);
+  // Both items say the same but for the outside read.
+  const own = () => attention({ ...w.c, session: true }).filter((i) => i.kind === 'signal-rejected').map((i) => i.text);
+  assert.match(own()[0]!, /refused 3 commands .*: callboard tick, callboard cap, callboard ack\./);
+  dismiss();
+  assert.deepEqual(own(), []);
+  assert.equal(next('close', 'developer'), null);
+  assert.match(next('verdict', 'developer')!, /refused 2 commands .*: callboard close, callboard verdict\./);
+  assert.match(next('answer', 'developer')!, /refused 3 commands .*: callboard close, callboard verdict, callboard answer\./);
+  // The session told of all of it: the developer's item goes with it, as the two say the same.
+  dismissTold(w.db, one<{ id: number }>(w.db, "SELECT id FROM rejected_signals WHERE spool_name = 'lane-own:demo.1.reviewer'")!.id);
+  assert.deepEqual(items(w), []);
+});
+
+test("a dismissal of an item the session's views never had changes nothing there, and once the session is told of every change the developer's item goes too (I466)", (t) => {
+  const row = (w: World, key: string) => one<{ id: number }>(w.db, 'SELECT id FROM rejected_signals WHERE spool_name = ? AND dismissed = 0', `${key}:demo.1.reviewer`)?.id;
+  const start = (outside: string) => {
+    const w = world(t);
+    run(w.db, "INSERT INTO clients (name) VALUES ('other')");
+    const own: string[][] = [];
+    const next = (command: string, lane: string, names?: object[]) => {
+      refusedAs('demo.1.reviewer')(command, lane, names);
+      ingestSpool(w.c);
+      sleepSync(5);
+      own.push(attention({ ...w.c, session: true }).filter((i) => i.kind === 'signal-rejected').map((i) => i.text));
+    };
+    const outsideRead = () => next('status', 'read', [{ kind: 'workspace', name: outside }]);
+    next('tick', 'developer');
+    outsideRead();
+    const id = row(w, 'lane');
+    assert.equal(id !== undefined, outside === 'other');
+    if (id) dismissRejection(w.db, id);
+    next('cap', 'developer');
+    next('ack', 'developer');
+    return { w, own, outsideRead };
+  };
+  // Were its count started over, the session would learn from the developer's dismissal that the name exists.
+  const { w, own } = start('other');
+  assert.deepEqual(own, start('nosuch').own);
+  assert.match(items(w)[0]!.text, /refused 2 commands .*: callboard cap, callboard ack\./, 'the developer dismissed the first');
+  dismissTold(w.db, row(w, 'lane-own')!);
+  assert.deepEqual(items(w), []);
+  // An outside read the session is never told of keeps the developer's.
+  const x = start('other');
+  x.outsideRead();
+  dismissTold(x.w.db, row(x.w, 'lane-own')!);
+  assert.match(items(x.w)[0]!.text, /refused 3 commands .*: callboard cap, callboard ack, callboard status\./);
+});
+
+test("the memory-maker's next batch says once what it was refused, and nothing of its tries at another workspace, which stay the developer's; a refused proposal of its own adds no notice (I466, I387)", (t) => {
+  const w = world(t);
+  const id = 'advisor-acme-memory.advisor';
+  standing(w, 'advisor');
+  run(w.db, "UPDATE briefings SET status = 'off'");
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES ('advisor-acme-memory', 'advisor-acme', '/r', 'y', ?)", AT);
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status, adapter_ref, adapter_tag, harness_session, verified)
+             VALUES (?, 'advisor-acme-memory', 'advisor', 'claude', '/r', 'claude-memory-maker', '/p/claude', 'running', 'ref', 'tag', 'sess-10', 1)`, id);
+  run(w.db, "UPDATE participants SET status = 'offline', adapter_ref = NULL WHERE id = 'advisor-acme.advisor'");
+  run(w.db, 'UPDATE launches SET participant_id = ? WHERE id = 10', id);
+  run(w.db, 'UPDATE hook_events SET participant_id = ? WHERE launch_id = 10', id);
+  run(w.db, "INSERT INTO clients (name) VALUES ('other')");
+  run(w.db, "INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, proposed_by, status, taken_by, proposed_at) VALUES ('acme', 'add', 'project', 'x', 'y', 'z', 'advisor', 'advisor-acme.advisor', 'waiting', 10, ?)", AT);
+  run(w.db, `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, sent_at, launch_id)
+             VALUES ('advisor-acme-memory', 'memory:L10', 'memory-proposals', ?, 'y', 0, '', 'received', ?, ?, 10)`, id, AT, AT);
+  const refused = refusedAs(id);
+  refused('status', 'read', [{ kind: 'workspace', name: 'other' }]);
+  refused('tick', 'developer');
+  refused('cap', 'developer');
+  signal('advisor-propose', id, { note_kind: 'project', topic: 'x', text: 'y', because: 'z' });
+  hook(w, id, 'Stop');
+  tick(w.c);
+  const batch = w.sent.join('\n');
+  assert.equal(batch.match(/was refused/g)?.length, 1, batch);
+  assert.match(batch, /was refused 2 commands that a session cannot run: callboard tick, callboard cap\./);
+  assert.match(batch, /you are the memory-maker/);
+  assert.equal(one(w.db, "SELECT 1 FROM handoffs WHERE kind = 'signal-rejected'"), undefined);
+  assert.deepEqual(items(w).map((i) => /refused 3 commands .*: callboard status, callboard tick, callboard cap\./.test(i.text)), [true]);
 });

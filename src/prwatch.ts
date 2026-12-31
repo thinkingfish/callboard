@@ -358,6 +358,16 @@ export function pollAgain(db: DB, where: string, ...params: (string | number)[])
   run(db, `UPDATE prs SET due_at = NULL, poll_started_at = NULL WHERE ${where}`, ...params);
 }
 
+/** Whether watchPrs reads the task's PR: nothing newer comes of any other, not even the answer to a poll under way. */
+export function isWatched(db: DB, taskId: string): boolean {
+  return one(db, "SELECT 1 FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ? AND t.closed_at IS NULL AND i.lifecycle = 'active'", taskId) !== undefined;
+}
+
+/** Whether what the last poll said of an open PR may be out of date: one is under way or asked for, or the last failed. */
+export function readingDue(pr: PrRow): boolean {
+  return pr.state === 'OPEN' && (pr.poll_started_at !== null || !pr.due_at || pr.error !== null);
+}
+
 /** One pass over every open task PR that is due, that the task just pushed to, or whose poll is under way; the longest due first. */
 export function watchPrs(c: { db: DB; out: (s: string) => void }): void {
   const rows = all<Watched>(c.db,

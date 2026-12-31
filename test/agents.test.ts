@@ -10,6 +10,7 @@ import {
 } from '../src/agents.ts';
 import { sumTokens } from '../src/core/usage.ts';
 import { backgroundOf, backgroundText, commandOf, shellScript } from '../src/background.ts';
+import { laneArgv } from '../src/core/lanes.ts';
 import { processTable } from '../src/resources.ts';
 import { useClockSource } from '../src/clock.ts';
 import { openDb } from '../src/db.ts';
@@ -157,6 +158,31 @@ function fakeProc(dir: string, kids: { pid: number; ppid?: number; args: string[
   }
   return proc;
 }
+
+test("background work in a lane: what the harness inside it runs, never the lane's own shell, keyring proxy, or bwrap", (t) => {
+  const agy = ['agy', '--settings', '{}'];
+  const keyring = laneArgv('/usr/bin/bwrap', '/s/bwrap.args', agy, { proxy: '/usr/bin/xdg-dbus-proxy', socket: '/s/tmp/bus', bus: 'unix:path=/run/bus' } as never);
+  const wrapper = ['/usr/bin/bwrap', '--args', '3', '--', ...agy];
+  const tty = '/dev/pts/7';
+  // As a session on agy looks: the pane's shell, the proxy beside bwrap, bwrap's monitor, the lane's process 1, and agy.
+  const lane = [
+    { pid: 200, ppid: 1, args: keyring, stdin: tty, startTicks: 1000 },
+    { pid: 201, ppid: 200, args: ['/usr/bin/xdg-dbus-proxy', 'unix:path=/run/bus', 'callboard-keyring.bus'], stdin: '/dev/null', startTicks: 1001 },
+    { pid: 202, ppid: 200, args: wrapper, stdin: tty, startTicks: 1002 },
+    { pid: 203, ppid: 202, args: wrapper, stdin: tty, startTicks: 1003 },
+    { pid: 204, ppid: 203, args: agy, stdin: tty, startTicks: 1004 },
+  ];
+  const quiet = processTable(fakeProc(tempDir(t), lane))!;
+  assert.equal(backgroundOf(quiet, 200), null, 'an idle agy waits on nothing');
+  // Without the keyring, bwrap itself is the pane's process.
+  assert.equal(backgroundOf(quiet, 202), null);
+  const busy = processTable(fakeProc(tempDir(t), [...lane,
+    { pid: 205, ppid: 204, args: ['bash', '-c', 'npm test'], stdin: 'pipe:[1]', startTicks: 70000 },
+    { pid: 199, ppid: 203, args: ['sleep', '9'], stdin: '/dev/null', startTicks: 80000 }, // left by a command, so the lane's process 1 has it
+  ]))!;
+  for (const pane of [200, 202]) assert.equal(backgroundOf(busy, pane)?.command, 'npm test');
+  assert.equal(backgroundOf(busy, 200)?.more, 0);
+});
 
 test('background work: a shell the harness runs a command in, or a command with a terminal; never an MCP server or Callboard\'s own', (t) => {
   const dir = tempDir(t);
