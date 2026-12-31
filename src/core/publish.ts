@@ -54,6 +54,19 @@ export interface Facts {
   readyAttempt: Attempt;
   /** Its text on GitHub is not the approved one: someone edited it. */
   textEdited: boolean;
+  /** Where the PR merges into: retarget, a branch its task no longer builds on; changed, one that is nobody's but whoever set it. ok for a task never stacked. */
+  base: 'ok' | 'retarget' | 'changed';
+  retargetAttempt: Attempt;
+  /** The converged commit does not stand on what it should (src/core/stackwork.ts). */
+  rebaseOwed: boolean;
+  /** GitHub has the commit it builds on, so a push publishes no other task's work. */
+  belowThere: boolean;
+  /** What the task stands on changed, and GitHub does not show it yet. */
+  movePending: boolean;
+  /** The branch's head on GitHub is a commit that a push of Callboard's put there, or one the developer allowed it to replace. */
+  ours: boolean;
+  /** It builds on no other task's branch, and GitHub shows that. */
+  atBottom: boolean;
 }
 
 /** The facts, each read when it is asked for: one may cost a call to git, or throw that GitHub has not answered yet. */
@@ -68,10 +81,15 @@ export type Act =
   | { do: 'note-text' }
   /** Push the converged commit, and decide again once that ended well. */
   | { do: 'push' }
+  /** Push it over the commit Callboard put there before, with that commit as the lease. */
+  | { do: 'force-push' }
+  /** Set the branch the PR merges into. */
+  | { do: 'retarget' }
   /** draft: open the PR with the placeholder text; open: with the approved one. */
   | { do: 'draft' | 'open' | 'set-text' | 'ready' }
   /** Record a failed attempt, for a reason the developer must see. */
   | { do: 'refuse'; step: 'push'; why: 'destination' | 'force' }
+  | { do: 'refuse'; step: 'retarget'; why: 'base' }
   | { do: 'refuse'; step: 'draft' | 'open'; why: 'destination' | 'private text' }
   | { do: 'refuse'; step: 'body'; why: 'private text' };
 
@@ -101,6 +119,14 @@ export function nextPublish(f: Ask): Act {
   }
   if (pr === 'merged') return nothing('the PR merged');
   if (pr === 'closed') return nothing('the PR is closed');
+  if (pr !== 'none') {
+    const base = f.base();
+    if (base !== 'ok') {
+      if (f.retargetAttempt() === 'failed') return wait("setting the PR's base failed");
+      if (base === 'changed') return { do: 'refuse', step: 'retarget', why: 'base' };
+      return { do: 'retarget' };
+    }
+  }
 
   const converged = f.converged();
   if (converged) {
@@ -113,8 +139,14 @@ export function nextPublish(f: Ask): Act {
       const to = f.destination();
       if (to === 'wait') return wait("the PR's head is not read yet");
       if (to === 'problem') return { do: 'refuse', step: 'push', why: 'destination' };
-      // A rebased branch: only a force push would take it, and Callboard never makes one.
-      if (!f.descends()) return { do: 'refuse', step: 'push', why: 'force' };
+      if (f.rebaseOwed()) return wait('its author is to rebase it');
+      if (!f.belowThere()) return wait('GitHub does not have what it builds on');
+      if (!f.descends()) {
+        // A rebased branch: only a forced push would take it, and Callboard makes one only for a rebase it asked for, over its own commit.
+        if (!f.movePending()) return { do: 'refuse', step: 'push', why: 'force' };
+        if (!f.ours()) return { do: 'refuse', step: 'push', why: 'force' };
+        return { do: 'force-push' };
+      }
       return { do: 'push' };
     }
   }
@@ -141,6 +173,7 @@ export function nextPublish(f: Ask): Act {
   if (!f.headConverged()) return wait('the PR is not on the converged commit');
   if (f.readyAttempt() === 'failed') return wait('marking it ready failed');
   if (f.textEdited()) return wait('someone edited its text');
+  if (!f.atBottom()) return wait('a PR below it merges first');
   return { do: 'ready' };
 }
 
@@ -151,5 +184,7 @@ function openAs(step: 'draft' | 'open', attempt: () => Attempt, f: Ask): Act {
   const to = f.destination();
   if (to === 'wait') return wait("the PR's head is not read yet");
   if (to === 'problem') return { do: 'refuse', step, why: 'destination' };
+  if (f.rebaseOwed()) return wait('its author is to rebase it');
+  if (!f.belowThere()) return wait('GitHub does not have what it builds on');
   return { do: step };
 }
