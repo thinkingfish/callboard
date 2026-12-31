@@ -192,26 +192,32 @@ const READERS = new Set(['cat', 'bat', 'head', 'tail', 'less', 'more', 'nl', 'se
 /** What a reader's output is piped to when the file is searched or counted rather than read. */
 const SIFTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'wc']);
 
-/**
- * A shell command line as its simple commands: each one's words, without
- * what it redirects its output to, and whether its output is piped to the
- * next. It stops at a here-document, whose text is no command.
- */
-function simpleCommands(line: string): { words: string[]; piped: boolean }[] {
-  const out: { words: string[]; piped: boolean }[] = [];
+/** One command of a shell command line. */
+interface SimpleCommand {
+  words: string[];
+  /** Whether its output goes to a file. */
+  saved: boolean;
+  /** What stands between it and the next: '&&', '||', '|', ';', '&', a newline, a parenthesis; '' at the end. */
+  next: string;
+}
+
+/** A shell command line as its simple commands. It stops at a here-document, whose text is no command. */
+function simpleCommands(line: string): SimpleCommand[] {
+  const out: SimpleCommand[] = [];
   let words: string[] = [];
   let word: string | null = null;
   let target = false; // the next word is where output goes
+  let saved = false;
   const endWord = () => {
     if (word !== null && !target) words.push(word);
     if (word !== null) target = false;
     word = null;
   };
-  const endCommand = (piped = false) => {
+  const endCommand = (next: string) => {
     endWord();
-    if (words.length) out.push({ words, piped });
+    if (words.length) out.push({ words, saved, next });
     words = [];
-    target = false;
+    target = saved = false;
   };
   for (let i = 0; i < line.length; i++) {
     const c = line[i]!;
@@ -229,37 +235,43 @@ function simpleCommands(line: string): { words: string[]; piped: boolean }[] {
     } else if (c === '<' && line[i + 1] === '<') {
       break;
     } else if (c === '>') {
-      if (/^\d+$/.test(word ?? '')) word = null; // 2>
+      const fd = /^\d+$/.test(word ?? '') ? word : null; // 2>
+      if (fd !== null) word = null;
       endWord();
-      while (line[i + 1] === '>' || line[i + 1] === '&' || line[i + 1] === '|') i++;
+      while (line[i + 1] === '>' || line[i + 1] === '|') i++;
+      if (line[i + 1] === '&') i++; // 2>&1: still shown
+      else if (fd === null || fd === '1') saved = true;
       target = true;
-    } else if (c === '|') {
-      const or = line[i + 1] === '|';
-      endCommand(!or);
-      if (or) i++;
-    } else if (/[;&\n()]/.test(c)) {
-      endCommand();
+    } else if (/[|&;\n()]/.test(c)) {
+      const twice = (c === '|' || c === '&') && line[i + 1] === c;
+      if (twice) i++;
+      endCommand(twice ? c + c : c);
     } else if (/[\s<]/.test(c)) {
       endWord();
     } else word = (word ?? '') + c;
   }
-  endCommand();
+  endCommand('');
   return out;
 }
 
-/** The files a command line reads, as it names them, from the directory it runs in. */
-function filesRead(line: string, cwd: string): string[] {
-  const out: string[] = [];
+/**
+ * The files whose text a command line shows, as it names them, from the
+ * directory it runs in; and whether its exit status of 0 says that each was
+ * read. It does only where && alone joins the commands: otherwise the status
+ * is a later command's.
+ */
+function filesRead(line: string, cwd: string): { files: string[]; sure: boolean } {
+  const files: string[] = [];
   let dir = cwd;
   const commands = simpleCommands(line);
-  commands.forEach(({ words, piped }, i) => {
+  commands.forEach(({ words, saved, next }, i) => {
     const [name, ...args] = words;
     if (name === 'cd' && args[0]) dir = posix.resolve(dir, args[0]);
-    if (!name || !READERS.has(name) || (name === 'sed' && args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a)))) return;
-    if (piped && SIFTERS.has(commands[i + 1]?.words[0] ?? '')) return;
-    out.push(...args.filter((a) => !a.startsWith('-')).map((a) => posix.resolve(dir, a)));
+    if (!name || !READERS.has(name) || saved || (name === 'sed' && args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a)))) return;
+    if (next === '|' && SIFTERS.has(commands[i + 1]?.words[0] ?? '')) return;
+    files.push(...args.filter((a) => !a.startsWith('-')).map((a) => posix.resolve(dir, a)));
   });
-  return out;
+  return { files, sure: commands.every(({ next }, i) => next === '&&' || (i === commands.length - 1 && ['', ';', '\n'].includes(next))) };
 }
 
 /** The skill whose SKILL.md a path names: its directory's name. */
@@ -270,22 +282,23 @@ function skillOfPath(path: string): string | null {
 
 /**
  * The skills whose SKILL.md a Codex rollout line records as read: an
- * item_completed event whose item is a CommandExecution (Codex 0.179). Codex
- * takes a simple command apart itself (parsed_cmd: read, list_files, search),
- * and gives a longer one as unknown, or nothing of it, which is read here word
- * by word. When the command failed, as one whose last part did, the skill's
- * name at the head of the file has to be in its output.
+ * item_completed event whose item is a CommandExecution (Codex 0.179). The
+ * command line says which files it shows. Codex's own reading of it
+ * (parsed_cmd) is not used: it gives a longer line as unknown, and does not
+ * say how its parts were joined. Where the exit status does not show that the
+ * file was read (filesRead), the skill's name at the head of the file has to
+ * be in the output.
  */
 function codexSkillReads(line: string): SkillUse[] {
   if (!line.includes('"CommandExecution"') || !line.includes('SKILL.md')) return [];
   try {
-    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; cwd?: string; command?: string[]; exit_code?: number; aggregated_output?: string; parsed_cmd?: { type?: string; cmd?: string; path?: string }[] } } };
+    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; cwd?: string; command?: string[]; exit_code?: number; aggregated_output?: string } } };
     const it = o.payload?.item;
     if (it?.type !== 'CommandExecution') return [];
-    const cwd = (it.cwd ?? '/').replace(/^file:\/\//, '');
-    const parts = it.parsed_cmd?.length ? it.parsed_cmd : [{ type: 'unknown', cmd: it.command?.at(-1), path: '' }];
-    const files = parts.flatMap((p) => (p.type === 'read' ? [posix.resolve(cwd, p.path ?? '')] : p.type === 'unknown' ? filesRead(p.cmd ?? '', cwd) : []));
-    const shown = (skill: string) => it.exit_code === 0 || (it.aggregated_output ?? '').split('\n').includes(`name: ${skill}`);
+    // ["/usr/bin/zsh", "-lc", "<the command line>"]
+    const { files, sure } = filesRead(it.command?.at(-1) ?? '', (it.cwd ?? '/').replace(/^file:\/\//, ''));
+    const output = (it.aggregated_output ?? '').split('\n');
+    const shown = (skill: string) => (sure && it.exit_code === 0) || output.includes(`name: ${skill}`);
     const skills = new Set(files.map(skillOfPath).filter((s) => s !== null).filter(shown));
     return [...skills].map((skill) => ({ skill, how: 'read', source: `rollout:${it.id ?? o.timestamp}`, at: o.timestamp ?? null }));
   } catch {

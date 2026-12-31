@@ -99,28 +99,52 @@ test('a Codex session that reads a skill\'s SKILL.md used it, marked as read; on
   assert.deepEqual(names('{"type":"CommandExecution","SKILL.md'), [], 'a partial last line');
 });
 
-test('a command Codex itself does not take apart is read word by word', () => {
+/** The head of each skill's file, as a command that read it shows it. */
+const heads = (...skills: string[]) => skills.map((x) => `---\nname: ${x}\ndescription: x\n---\nTEXT\n`).join('');
+
+test('a longer command reads a skill\'s file when its words say so and its output shows the file', () => {
   const read: [string, string[]][] = [
     ['cat /s/pr-guide/SKILL.md; git status --short', ['pr-guide']],
-    ["git status && sed -n '1,240p' '/s/pr-guide/SKILL.md'", ['pr-guide']],
+    ['git status; sed -n \'1,240p\' \'/s/pr-guide/SKILL.md\'', ['pr-guide']],
     ['cat /s/pr-guide/SKILL.md /s/review-exchange/SKILL.md\ndate', ['pr-guide', 'review-exchange']],
     ['cd /s/pr-guide && cat SKILL.md 2>/dev/null; date', ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md 2>&1; date', ['pr-guide']],
     ['head -c 900 "/s/pr-guide/SKILL.md" | tr a b', ['pr-guide']],
-    // Named, and not read.
+    ['cat /s/pr-guide/SKILL.md || true', ['pr-guide']],
+    // Named, and not read, whatever the output shows.
     ["find / -ipath '*/review-exchange/SKILL.md' 2>/dev/null; date", []],
     ['ls -la /s/pr-guide/SKILL.md; wc -l /s/pr-guide/SKILL.md', []],
-    ['grep -n x /s/pr-guide/SKILL.md; date', []],
+    ['grep -n name /s/pr-guide/SKILL.md; date', []],
+    ['cat /s/pr-guide/SKILL.md | grep name:', []],
     ['echo "then cat /s/pr-guide/SKILL.md"; date', []],
     ['cat notes.md > /s/pr-guide/SKILL.md; date', []],
+    ['cat /s/pr-guide/SKILL.md > /tmp/copy; date', []],
     ["sed -i 's/a/b/' /s/pr-guide/SKILL.md; date", []],
     ['cat /s/*/SKILL.md; date', []],
   ];
-  for (const [cmd, want] of read) assert.deepEqual(names(unparsed(cmd)), want, cmd);
-  assert.deepEqual(names(ran('cat ~/s/pr-guide/SKILL.md; date', [])), ['pr-guide'], 'a command Codex says nothing of');
-  // A later part of the line failed: the output says whether the file was there.
-  const failed = (output: string) => names(unparsed('cat /s/pr-guide/SKILL.md; find /none', { status: 'failed', exit_code: 1, aggregated_output: output }));
-  assert.deepEqual(failed('---\nname: pr-guide\ndescription: x\n---\nTEXT\nfind: /none: No such file or directory\n'), ['pr-guide']);
-  assert.deepEqual(failed('cat: /s/pr-guide/SKILL.md: No such file or directory\n'), []);
+  const shown = { aggregated_output: heads('pr-guide', 'review-exchange') };
+  for (const [cmd, want] of read) assert.deepEqual(names(unparsed(cmd, shown)), want, cmd);
+  assert.deepEqual(names(ran('cat ~/s/pr-guide/SKILL.md; date', [], shown)), ['pr-guide'], 'a command Codex says nothing of');
+  // A later part of the line failed.
+  assert.deepEqual(names(unparsed('cat /s/pr-guide/SKILL.md; find /none', { status: 'failed', exit_code: 1, ...shown })), ['pr-guide']);
+});
+
+test('an exit status of 0 shows a read only where it is the reader\'s own', () => {
+  // The output is not looked at: Codex may keep it cut short.
+  for (const cmd of ['cat /s/pr-guide/SKILL.md', 'git status && cat /s/pr-guide/SKILL.md', 'cat /s/pr-guide/SKILL.md && date;']) assert.deepEqual(names(unparsed(cmd)), ['pr-guide'], cmd);
+  const missing = 'cat: /missing/pr-guide/SKILL.md: No such file or directory\n';
+  for (const [cmd, output] of [
+    ['cat /missing/pr-guide/SKILL.md 2>/dev/null || true', ''],
+    ['cat /missing/pr-guide/SKILL.md; date', missing],
+    ['cat /missing/pr-guide/SKILL.md | head -5', missing],
+    ['cat /missing/pr-guide/SKILL.md &', ''],
+    ['cat /missing/pr-guide/SKILL.md\ntrue', missing],
+  ] as const) assert.deepEqual(names(unparsed(cmd, { aggregated_output: output })), [], cmd);
+  // Codex's own reading may give each part of a line apart: a read, and what its output goes to.
+  const path = '/s/pr-guide/SKILL.md';
+  const parts = [{ type: 'read', cmd: `cat ${path}`, name: 'SKILL.md', path }, { type: 'unknown', cmd: 'wc -l' }];
+  assert.deepEqual(names(ran(`cat ${path} | wc -l`, parts, { aggregated_output: '17\n' })), []);
+  assert.deepEqual(names(ran(`cat ${path} | grep name:`, [parts[0]!, { type: 'search', cmd: 'grep name:' }], { aggregated_output: 'name: pr-guide\n' })), []);
 });
 
 test('a script that names a skills server\'s tool and the skill, and calls neither, is no use of it', () => {

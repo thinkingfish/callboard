@@ -319,6 +319,22 @@ test('a workspace\'s view counts every run in progress, whoever\'s, and says wha
   stop();
 });
 
+test('in the console, whose times are whole minutes, a waiting run says of the one in progress what its own row says, in its last half minute and just past it', async (t) => {
+  const { q, db, author, put, ticket } = world(t);
+  writeFileSync(join(q, 'callboard-test-runs.log'), `${nowIso()} finished pid=1 took=900s cost=8 baseline=alone\n`);
+  await ticket(pidOf(), 60_000, { cwd: author });
+  for (const [ran, want] of [[880_000, 'about 0s left'], [920_000, 'about 0s left'], [1_000_000, 'past its usual 15m']] as const) {
+    const pid = pidOf();
+    const stop = await put(`callboard-test-run-${pid}.lock`, { pid, started: nowMs() - ran, cost: 8, e2e: true, e2eRuns: 2, cwd: author, named: 0 });
+    const v = testQueueView(db, { dir: q, coarse: true });
+    const [run, waiter] = v.runs;
+    assert.equal(run!.leftMs! >= 0, want.endsWith('left'), 'the row says how long it has left, or that it is past');
+    assert.ok(waiter!.waitsFor.endsWith(want), `${ran}: ${waiter!.waitsFor}`);
+    stop();
+    await until('the run ends', () => testQueueView(db, { dir: q }).runs.length === 1);
+  }
+});
+
 test('with nothing of the workspace in the queue, it does not say that nothing runs', async (t) => {
   const { other, put, view } = world(t);
   const pid = pidOf();

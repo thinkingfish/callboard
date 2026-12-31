@@ -48,10 +48,13 @@ command: `read`, `list_files`, or `search`. It gives a longer one, such as
 `cat SKILL.md; date`, as `unknown`, or with nothing.
 
 - A command that reads a skill's `SKILL.md` now counts, kept in `skill_uses` as
-  `read`. Codex's own reading decides where there is one; otherwise the command
-  line is read word by word. A listing, a search, a count, or a write is none.
-- A command whose last part failed counts only when its output holds the skill's
-  `name:` line.
+  `read`. The command line is read word by word. A listing, a search, a count, a
+  write, or a copy to a file is none. Codex's own reading is not used: it does not
+  say how the parts of a longer line were joined.
+- The exit status is the whole line's. It shows a read only where `&&` alone joins
+  the commands, so `cat SKILL.md || true` or `cat SKILL.md; date` counts only
+  when the output holds the skill's `name:` line. Round 1 of the review found that
+  such a line counted for a missing file too.
 - The coverage total says how many hits are only reads, the `--turns` export has
   a `skills_read` column, and `docs show` says "read from its SKILL.md".
 - The usage reader's version goes up, so each log still kept is read once more
@@ -136,6 +139,8 @@ Each test failed before its change:
 | `docs`, "a Codex session that reads…" and "a command Codex itself does not take apart…" | `[]`, where the skill is expected |
 | `usage`, "a skill a Codex session read from its file…" | no `read` use recorded |
 | `testqueue`, "a workspace's view counts every run…" | `Test queue: 0 running, 1 waiting; other workspaces' runs…: 1 running` |
+| `docs`, "an exit status of 0 shows a read only where…", after round 1 | `cat /missing/pr-guide/SKILL.md 2>/dev/null \|\| true` counted as a read |
+| `testqueue`, "in the console, whose times are whole minutes…", after round 1 | `past its usual 15m`, with 20 s left |
 | `testqueue`, "with nothing of the workspace…" and "a run in a worktree of no task…" | "No test run is in progress", and an empty list |
 | `console-page`, "the agents view lists the test queue…" | `2 running`, expected `3 running (1 not of this workspace)` |
 | `turn-errors`, "a turn that ends on a connection error…", at 23:00 | `go on at 2027-01-01 01:35` |

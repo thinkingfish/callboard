@@ -695,7 +695,7 @@ function waitedFor(v: TestRunView, running: readonly TestRunView[], runOf: Reado
 /** "full suite (not of this workspace), about 8m left": a run that is not listed is named by its kind alone. */
 function waitText(r: TestRunView, listed: boolean): string {
   const who = r.unlisted ? '' : listed ? ` (${r.task ? `${r.task} ${r.taskName}, ${r.role}` : r.dir ?? 'directory not recorded'})` : ' (not of this workspace)';
-  const left = r.leftMs === null ? 'time left not known' : r.leftMs > 0 ? `about ${spanText(r.leftMs)} left` : `past its usual ${spanText(r.usualMs!)}`;
+  const left = r.leftMs === null ? 'time left not known' : r.leftMs >= 0 ? `about ${spanText(r.leftMs)} left` : `past its usual ${spanText(r.usualMs!)}`;
   return `${r.unlisted ? 'a run in a sandbox, not listed' : r.kind}${who}, ${left}`;
 }
 
