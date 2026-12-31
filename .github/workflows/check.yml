@@ -69,7 +69,7 @@ jobs:
           - { part: 1, tests: unit and CLI }
           - { part: 2, tests: unit and CLI }
           - { part: 3, tests: unit and CLI }
-          - { part: 4, tests: end-to-end }
+          - { part: 4, tests: unit and CLI }
           - { part: 5, tests: end-to-end }
           - { part: 6, tests: end-to-end }
     steps:
