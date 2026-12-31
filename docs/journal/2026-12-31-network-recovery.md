@@ -77,6 +77,21 @@ Each left work waiting for the developer that could have gone on by itself.
 - **Nothing is typed** where delivery is off, into a parked task, or after the
   developer or a delegate typed last.
 
+## What review round 1 found
+
+Each case failed in a test before its fix.
+
+- **A quota menu left on the screen past its reset**, in a session the developer
+  typed into, was noted again and read as next year's date. Each session's menu
+  is now noted once. A reset with no year is the nearest such date, so a menu
+  first read just after its reset holds nothing back.
+- **A session tmux refuses to make** fails at once, on another path than one that
+  exits at startup. Its work was lost there. It now goes back to the queue.
+  `advisor restart` stops at the first refusal, so it counts as one failure.
+- **A launch waiting for memory** when the advisor stops was started once memory
+  freed. It is dropped, and its work goes back to the queue. At a limit no PR
+  text waits for a session still at work either, since all share the account.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.
@@ -97,5 +112,6 @@ The session's context was compacted, so this list may be short.
 
 - `superpowers:systematic-debugging`: how B461 lost its session.
 - `superpowers:test-driven-development`: a failing test before each fix.
+- `superpowers:receiving-code-review`: each finding checked in the code before its fix.
 - `engineering-journal`: this entry.
 - `technical-prose`: a pass over this entry.

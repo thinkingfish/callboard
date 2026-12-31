@@ -17,8 +17,9 @@ const RESET = /\b(?:resets?|try again)(?: at)? (?:([A-Z][a-z]{2})[a-z]* (\d{1,2}
  * When a usage limit resets, as its message says it: Claude Code's "resets
  * 3:45pm" and "resets Jan 4, 5pm", Codex's "try again at Jan 4th, 2027 5:50
  * PM", agy's "quota resets Jan 4 at 5:50 PM". Each gives local time; one with
- * no day or year is the next such time after `from`. ISO, or null when it
- * names none.
+ * no day is the next such time after `from`; one with a day and no year is
+ * the nearest, which may be just over, as when the message is first read after
+ * the reset. ISO, or null when it names none.
  */
 export function limitReset(text: string, from: number): string | null {
   const m = RESET.exec(text.replace(/\s+/g, ' '));
@@ -35,9 +36,9 @@ export function limitReset(text: string, from: number): string | null {
     const today = at(base.getFullYear(), base.getMonth(), base.getDate());
     return (today.getTime() > from ? today : at(base.getFullYear(), base.getMonth(), base.getDate() + 1)).toISOString();
   }
-  let on = at(year ? Number(year) : base.getFullYear(), month, Number(day));
-  // A day the month does not have.
-  if (on.getMonth() !== month || on.getDate() !== Number(day)) return null;
-  if (!year && on.getTime() <= from) on = at(base.getFullYear() + 1, month, Number(day));
-  return on.toISOString();
+  const years = year ? [Number(year)] : [-1, 0, 1].map((n) => base.getFullYear() + n);
+  // Not one in which the month lacks the day.
+  const on = years.map((y) => at(y, month, Number(day))).filter((d) => d.getMonth() === month && d.getDate() === Number(day));
+  const away = (d: Date) => Math.abs(d.getTime() - from);
+  return on.sort((a, b) => away(a) - away(b))[0]?.toISOString() ?? null;
 }

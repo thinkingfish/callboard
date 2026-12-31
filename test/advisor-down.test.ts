@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { all, one, q, run, type LaunchRow } from '../src/store.ts';
 import { reconcileLaunches } from '../src/engine.ts';
-import { advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
+import { adviceComes, advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
+import { startWaiting } from '../src/launch.ts';
 import { attention } from '../src/view.ts';
 import { nowMs } from '../src/clock.ts';
 import type { Cleanup } from './helpers.ts';
@@ -276,5 +277,117 @@ test('a session at its quota menu that the developer typed into stays theirs, an
     w.pass();
   }
   assert.equal(w.panes.size, 1);
-  assert.equal(all(w.db, "SELECT 1 FROM events WHERE kind = 'advisor-down'").length, 1);
+  const noted = () => all(w.db, "SELECT 1 FROM events WHERE kind = 'advisor-down'").length;
+  assert.equal(noted(), 1);
+
+  // The menu still stands there after the reset: the work that waited goes to another slot, and stays there.
+  w.due('demo.2');
+  w.pass();
+  assert.equal(w.briefing('demo.2').status, 'queued');
+  w.advance(71 * 60 * MIN);
+  for (let i = 0; i < 3; i++) {
+    w.pass();
+    assert.equal(w.briefing('demo.2').status, 'briefing');
+    w.advance(3000);
+  }
+  assert.equal(noted(), 1);
+  assert.equal(w.panes.size, 2);
+  assert.deepEqual(w.items().map((i) => i.key), ['advisor-waiting:B1'], 'only the briefing in the session they typed into');
+});
+
+test('work given to a session tmux refuses to make waits for the next try: briefings, a question, and a check', (t) => {
+  const w = world(t, 'demo.1', 'demo.2');
+  w.due('demo.3');
+  run(w.db, "UPDATE briefings SET status = 'skipped' WHERE task_id = 'demo.3'");
+  run(w.db, "INSERT INTO questions (id, task_id, text, status, created_at, kind) VALUES (1, 'demo.3', 'Approve?', 'open', ?, 'pr-body')", iso());
+  run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.3', 'demo.3', 'Why?', ?, 'waiting')", iso());
+  const consult = () => one<{ status: string; advisor: string | null }>(w.db, 'SELECT status, advisor FROM advisor_consults')!;
+  w.net.refuses = true;
+  w.pass();
+  assert.deepEqual(['demo.1', 'demo.2'].map((x) => w.briefing(x).status), ['queued', 'queued']);
+  assert.equal(consult().status, 'waiting');
+  assert.equal(w.launches().length, 1, 'one failure holds the rest back');
+  // The question alone, then a check alone: each is the first to meet the refusal once.
+  const only = (kind: 'consult' | 'check') => {
+    run(w.db, "UPDATE briefings SET status = 'skipped'");
+    if (kind === 'check') {
+      run(w.db, "UPDATE advisor_consults SET status = 'answered'");
+      run(w.db, "INSERT INTO advisor_checks (question_id, task_id, client, version, purpose, requested_at, status) VALUES (1, 'demo.3', 'acme', 1, 'edit', ?, 'waiting')", iso());
+    }
+  };
+  only('consult');
+  w.advance(5 * MIN);
+  w.pass();
+  assert.equal(w.launches().length, 2);
+  assert.deepEqual({ ...consult() }, { status: 'waiting', advisor: null });
+  only('check');
+  w.advance(30 * MIN);
+  w.pass();
+  assert.equal(w.launches().length, 3);
+  const check = () => one<{ status: string; advisor: string | null }>(w.db, 'SELECT status, advisor FROM advisor_checks')!;
+  assert.deepEqual({ ...check() }, { status: 'waiting', advisor: null });
+  run(w.db, "UPDATE briefings SET status = 'queued' WHERE task_id != 'demo.3'");
+  w.net.refuses = false;
+  w.advance(120 * MIN);
+  w.pass();
+  assert.deepEqual(['demo.1', 'demo.2'].map((x) => w.briefing(x).status), ['briefing', 'briefing']);
+  assert.ok(check().advisor);
+});
+
+test('advisor restart that tmux refuses counts as one failure, and keeps every briefing', (t) => {
+  const w = world(t, 'demo.1', 'demo.2');
+  w.pass();
+  w.net.refuses = true;
+  const said = restartAdvisor(w.c, 'acme');
+  assert.match(said, /the briefings on demo\.1, demo\.2 wait: the advisor's sessions do not start \(L\d+: fork failed.*\); Callboard tries again at /);
+  assert.doesNotMatch(said, /next pass/);
+  assert.deepEqual(['demo.1', 'demo.2'].map((x) => w.briefing(x).status), ['queued', 'queued']);
+  w.net.refuses = false;
+  w.advance(5 * MIN);
+  w.pass();
+  assert.deepEqual(['demo.1', 'demo.2'].map((x) => w.briefing(x).status), ['briefing', 'briefing'], 'after 5 minutes, not 30');
+});
+
+test('at a usage limit what waits for memory to start goes back to the queue, and memory that frees starts none of it before the reset', (t) => {
+  const w = world(t, 'demo.1', 'demo.2');
+  run(w.db, "UPDATE briefings SET status = 'skipped' WHERE task_id = 'demo.2'");
+  w.pass();
+  w.memory(1);
+  run(w.db, "UPDATE briefings SET status = 'queued' WHERE task_id = 'demo.2'");
+  run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.2', 'demo.2', 'Why?', ?, 'waiting')", iso());
+  run(w.db, "INSERT INTO advisor_proposals (client, action, because, source, proposed_by, proposed_at, status) VALUES ('acme', 'add', 'x', 'advisor', 'a', ?, 'waiting')", iso());
+  w.pass();
+  const waits = () => all<{ participant_id: string }>(w.db, 'SELECT participant_id FROM launch_waits ORDER BY participant_id').map((x) => x.participant_id);
+  const consult = () => one<{ status: string; advisor: string | null }>(w.db, 'SELECT status, advisor FROM advisor_consults')!;
+  assert.deepEqual(waits(), ['advisor-acme-2.advisor', 'advisor-acme-memory.advisor']);
+  assert.equal(w.briefing('demo.2').status, 'briefing');
+  assert.equal(consult().advisor, 'advisor-acme-2.advisor');
+  assert.equal(adviceComes(w.db, w.briefing('demo.2')), true);
+
+  hitsLimit(w, 'advisor-acme.advisor', `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  w.pass();
+  assert.deepEqual(waits(), []);
+  assert.equal(w.briefing('demo.2').status, 'queued');
+  assert.deepEqual({ ...consult() }, { status: 'waiting', advisor: null });
+  assert.equal(adviceComes(w.db, w.briefing('demo.2')), false, 'no PR text waits for it');
+  assert.match(w.items()[0]!.text, /your briefing on demo\.1, .*demo\.2.* and 1 proposal for its memory wait\./);
+  const n = w.launches().length;
+  w.memory(64);
+  w.pass();
+  startWaiting(w.c);
+  assert.equal(w.launches().length, n);
+
+  w.advance(71 * 60 * MIN);
+  w.pass();
+  assert.deepEqual(['demo.1', 'demo.2'].map((x) => w.briefing(x).status), ['briefing', 'briefing']);
+  assert.equal(w.launches().filter((l) => l.participant_id === 'advisor-acme-memory.advisor').length, 1);
+});
+
+test('a session still at work when another finds the limit brings no advice before the reset', (t) => {
+  const w = world(t, 'demo.1', 'demo.2');
+  w.pass();
+  hitsLimit(w, 'advisor-acme.advisor', `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  w.pass();
+  assert.equal(w.briefing('demo.2').status, 'briefing', 'it may still finish');
+  assert.equal(adviceComes(w.db, w.briefing('demo.2')), false, 'but nothing waits for it');
 });

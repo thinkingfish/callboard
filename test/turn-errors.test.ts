@@ -184,6 +184,9 @@ test('when a limit resets, as each harness says it, in local time', () => {
   assert.equal(reads("You've hit your session limit · resets 3:45pm"), 'Dec 31 2026 15:45');
   assert.equal(reads("You've hit your session limit · resets 2am (Europe/Paris)"), 'Jan 01 2027 02:00', 'tomorrow, once that hour has passed');
   assert.equal(reads("You've hit your weekly limit · resets Jan 4, 5pm (Europe/Paris)"), 'Jan 04 2027 17:00', 'the next such day');
+  const late = Date.parse(limitReset('resets Jan 4, 5pm', from)!) + 60_000;
+  assert.equal(limitReset('resets Jan 4, 5pm', late), new Date(late - 60_000).toISOString(), 'first read just after it: over, not a year away');
+  assert.equal(new Date(limitReset('resets Dec 31, 11pm', new Date(2027, 0, 1, 0, 5).getTime())!).getFullYear(), 2026);
   assert.equal(reads("You've hit your usage limit. Upgrade to Pro or try again at Jan 4th, 2027 5:50 PM."), 'Jan 04 2027 17:50');
   assert.equal(reads("You've hit your usage limit. Try again at 5:50 PM."), 'Dec 31 2026 17:50');
   assert.equal(reads('Wait until quota resets Jan 4 at 5:50 PM'), 'Jan 04 2027 17:50');

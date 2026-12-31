@@ -19,7 +19,7 @@ export interface Pane { launchId: number; alive: boolean; screen: string; argv: 
 export interface StubWorld {
   c: Ctx; db: DB; home: string; repo: string; profile: string;
   /** Whether a harness that starts exits at once, as Codex does with no network. */
-  net: { down: boolean };
+  net: { down: boolean; /** Whether tmux refuses to make a session at all. */ refuses?: boolean };
   /** The sessions there are, by name. */
   panes: Map<string, Pane>;
   /** What Callboard typed, and into which session. */
@@ -51,7 +51,7 @@ export function stubWorld(t: Cleanup): StubWorld {
   const at = new Date(0).toISOString();
   run(db, "INSERT INTO clients (name, fake_profile) VALUES ('acme', ?)", profile);
   run(db, "INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES ('demo', 'Demo', 'acme', 1, ?)", at);
-  const net = { down: false };
+  const net: StubWorld['net'] = { down: false };
   const panes = new Map<string, Pane>();
   const typed: StubWorld['typed'] = [];
   const info = (ref: string) => {
@@ -63,6 +63,7 @@ export function stubWorld(t: Cleanup): StubWorld {
     sessions: () => new Map([...panes].map(([ref, s]) => [ref, { ...s, pid: undefined }])),
     absent: (ref: string) => !panes.has(ref), kill: (ref: string) => void panes.delete(ref),
     launch: (ref: string, launchId: number, cmd: LaunchCommand) => {
+      if (net.refuses) throw new Error('fork failed: Resource temporarily unavailable');
       panes.set(ref, { launchId, alive: !net.down, screen: net.down ? NO_SERVICE : '❯', argv: cmd.argv });
       return 'tag';
     },
