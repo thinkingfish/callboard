@@ -29,11 +29,11 @@ import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { hasCommits, isAncestor } from './followup.ts';
-import { blocks, checkCommit, checkedCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
+import { blocks, checkCommit, checkedCommit, checkedThere, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
-import { nextPublish, NOT_THERE, type Act, type Ask, type Attempt } from './core/publish.ts';
+import { nextPublish, NOT_THERE, UNCHECKED, type Act, type Ask, type Attempt } from './core/publish.ts';
 import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { nextTry, publishesForward, readsForward, unreached, unsent } from './outage.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
@@ -1126,6 +1126,7 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean;
       if (remoteHead(task.repo, task.base) !== base) fetchBase(task.repo, task.base);
       return rest.every((x) => isAncestor(task.repo, x, base));
     },
+    scanHolds: () => checkedThere(c.db, task, commit!, () => there(task.base), () => void fetchBase(task.repo, task.base)),
     movePending: () => movePending(c.db, task.id),
     forceable: () => (found.protected = noForce(task, found.to as Checked, privateNamesFor(c.db, task))) === null,
     ours: () => putThere(c.db, task, (found.to as Checked).slug, found.head!, commit!),
@@ -1150,7 +1151,7 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
       if (!(e instanceof Unread)) throw e;
       return recordUnread(c, task, x, done.pushed, facts.approved(), e);
     }
-    if (act.do === 'wait' && act.why === NOT_THERE) logOnce(c.db, 'publish-waits', `${task.branch} is not published yet: ${NOT_THERE}`, task.id);
+    if (act.do === 'wait' && (act.why === NOT_THERE || act.why === UNCHECKED)) logOnce(c.db, 'publish-waits', `${task.branch} is not published yet: ${act.why}`, task.id);
     if (act.do === 'nothing' || act.do === 'wait') {
       // Only a pass that came as far as what is read of GitHub.
       if (facts.found.to) settleReached(c.db, task.id);
@@ -1243,6 +1244,7 @@ function triedAgain(db: DB, task: TaskRow, r: PublishRow, x: PublishInput): bool
     headConverged: () => ask.headConverged() || headUnread(db, task, x.converged!.commit),
     // Once GitHub says that it is not there, the pass settles that (settleReached).
     belowThere: () => true,
+    scanHolds: () => true,
   });
   switch (act.do) {
     // A base someone chose is refused, once this is due.

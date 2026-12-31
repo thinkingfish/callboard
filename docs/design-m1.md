@@ -320,6 +320,15 @@ base as polled; `src/core/scope.ts`; git is read in `src/scope.ts`). The journal
 `2026-12-04-check-by-blast-radius.md` has the measurements and the
 decisions.
 
+For a recorded quick check with picks, `test/changed.ts` starts at the nearest
+branch commit containing the merge base whose latest counting check passed,
+or the merge base itself. Rechecking HEAD skips its own record. The picker
+adds evidence from failures and changed blocks to the area and core tests.
+That baseline says where to compare. The reported files decide coverage.
+An older reporting CLI can fall back to all unit and CLI files. Older readers
+can disregard narrower passes. See [Checks](guide/checks.md#steps) and
+[Waiting](guide/waiting.md#only-for-tasks-on-callboard-itself).
+
 - **The declaration.** `check-scope.json` names the quick command, which
   takes end-to-end files as arguments, and ordered path classes, each a
   list of globs with a check: `full` (the test runner and its helpers, the
@@ -1395,6 +1404,13 @@ briefing carries the values in effect for its task.
   repository's preferences stop applying there. Nothing is pushed or opened
   early from it, on any layer's word, until you run
   `callboard pref confirm --repo PATH` or set a preference there.
+  At migration, old folder settings copy to every workspace using the
+  path for a task or initiative, or all existing workspaces if unused.
+  Only a `github.com/` address from the folder’s latest private check
+  joins clones then. Otherwise lookup starts by path and follows the
+  [first-origin rules](guide/workspace.md#check-a-repository-before-publishing).
+  When rows meet on workspace, address and key, draft off and `push.policy`
+  ask win for their keys. Otherwise the newest value wins.
 - **Reasons and dates.** `--because "<why>"` keeps why you chose a value. A
   session reads only that there is a reason. Keys in `NEEDS_REASON`
   (`check.full`) require one and cannot be set globally. Three months after you set
@@ -2073,7 +2089,7 @@ Follow the sessions in `callboard advisor status --workspace <workspace>`.
 
 ### Inside the lane: tmux, hooks, and the harnesses' own sandboxes
 
-- **tmux.** The server stays outside, and the pane's process is bwrap.
+- **tmux.** The server stays outside, and the pane can run bwrap or a shell managing the keyring proxy. Callboard follows the wrappers to the harness and checks its children for background work. Neither wrappers nor proxy count.
   `send-keys`, `paste-buffer`, and `capture-pane` act on the pane's
   terminal, so the lane does not change them, and the adapter reads only
   `pane_dead` and `pane_dead_status`. Inside, the tmux socket is hidden
@@ -2652,7 +2668,7 @@ and its sender is told (Refused signals).
 Each message is `X<n>` in its own table, `messages`, not a question: an
 open question pauses its task's exchange, and a message must not pause
 the sender's work. `callboard attention` lists each open one as a
-`[message]` item under "Questions for you", with its whole text; in the
+`[message]` item under "Questions for you" unless a lead holds it under Delegated; in the
 console, `a` on it opens a dialog to deliver it, edited if you like, or
 decline it with a reason. `callboard message deliver X<n> [--file F|-]`
 and `callboard message decline X<n> [--reason TEXT]` do the same, and
@@ -2664,14 +2680,16 @@ Deliver makes a handoff of kind `message` to the target, which goes
 through the engine's own path (`sendHandoff`): at once when the session is
 idle at an empty input box, otherwise when a pass finds it so. It respects
 the developer's typed hold and `callboard release`, waits for a parked
-task's resume, and goes with delivery on or off, as delivering is the
-developer's explicit step. Unlike `say`, it leaves no hold of its own
+task's resume, and goes with delivery on or off because the developer
+or authorized lead approved it. Unlike `say`, it leaves no hold of its own
 behind. Like Callboard's other prompts (#135), it waits behind an answer
 to the same session that has not gone, or whose send was cut short; with
 delivery on, it is sent after that pass's answers. The prompt names the
 sender's agent, role, and task, says when
-the developer edited it, and tells the recipient how to answer: with a
-message back. The sender is told the outcome by a handoff of kind
+the developer or lead edited it, and tells the recipient how to answer: with a
+message back. On delivery the sender gets any edited text.
+Only the recipient prompt disclaims developer permission for a lead relay.
+An edited copy can remain listed even after withdrawal. The outcome is
 `message-outcome`: once the message is typed, once it is declined (with
 the reason), or once it cannot go (its target's task closed first, or its
 planned target was replanned away or its task discarded before it
@@ -2710,13 +2728,17 @@ only say it was queued; most checks come when a pass reads it. A refusal is
 kept in `rejected_signals` with its workspace, its task, and its sender.
 `src/rejected.ts` holds the rules.
 
+For CLI permission refusals see “Refusals are recorded” under Agent lanes.
+Two counted refusals since dismissal from one known session suffice even
+for different commands. An unknown participant triggers the alert at once.
+
 - **The sender is told.** For a submission, question, report, derived task,
   message, PR, idea, or answer to the advisor from an author, reviewer, or
   worker of an open task, with delivery on, the refusal makes a handoff of
   kind `signal-rejected`: what was refused, why, and the command that sends
   it again. No turn of the review supersedes it, and it asks for no signal,
   so a submission still owed is still owed.
-- **The developer sees only what no session will act on.** `[signal-rejected]`
+- **For queued signals, the developer sees what no session will act on.** `[signal-rejected]`
   is listed when the sender is unknown, external, or ended, when its task is
   closed, when delivery is off, and when a session that had been told sent
   the same again. So is a handoff note's refusal, since the park that asked
@@ -2923,7 +2945,9 @@ this order:
 
 1. **A private name in the converged commit** (`private`). Do not push.
    The prompt lists where the name is, without the name, and asks the
-   author to rewrite those commits and submit again.
+   author to rewrite those commits, from where the branch left origin's
+   base, and submit again. On a stack, it starts from the task's own
+   commits, and a name below them is a question for the developer.
 2. **A PR is open.** Callboard pushes the converged commit itself (below).
    If the branch changes a journal entry that is not closed with the PR's
    number in its `prs:` (`journal`, trigger `converged:<round>:journal:<pr>`),
@@ -3164,7 +3188,16 @@ case:
   before, and a hit holds the push.
 - **No commits.** A converged commit with no commits beyond the base is
   never pushed and gets no PR, whatever was approved.
-- **Failures.** Every attempt is a `publishes` row. A failed one raises
+- **Connectivity.** Recognized network errors and timeouts (an HTTP 502
+  alone doesn’t qualify) group tasks in one `[github]` item, showing a
+  publication ahead of a read for the same task. Approval stands. Guarded
+  publication attempts resume after 1, 2, 4, 8, 16 then 30 minutes, capped
+  there. An answered call can advance reads. A previously unreachable poll
+  or publication succeeding also advances waiting publications. An inapplicable
+  push drops out while review reopens and can return. Disappearance proves
+  neither success nor recovery. For uncertain processes and stale reads
+  follow [Publication steps 5 and 7](guide/publication.md#steps).
+- **Failures.** Every attempt is a `publishes` row. An ordinary failure raises
   `[publish]` with git's or gh's error and the command to run by hand, and
   is not tried again until `callboard pr retry <task>`. It clears when the
   work is done by hand: `origin/<branch>` at the commit, or a PR recorded
@@ -3174,7 +3207,7 @@ case:
   commit, not the converged one. Each operation (a push of one commit, opening
   the PR or setting a body for one question) is judged by its own latest
   attempt, so a later success at another (a newer commit pushed) never
-  hides a failure still outstanding.
+  hides a failure still outstanding. A successful read of the approved title and body clears an edit failure even on a ready PR.
 - **An edited body.** The watcher reads the PR's `body`. When it differs
   from the approved body Callboard last set (line ends and trailing space
   aside), `[pr-body-edited]` shows the lines that differ. `callboard pr
@@ -3230,7 +3263,7 @@ The first approval normally sets the approved title and body and marks the PR re
   the PR ready, so a PR someone turns back into a draft stays
   one. Text edited on GitHub in between, the title too, raises
   `[pr-body-edited]`, and the ready goes on after `pr restore` or `pr keep`.
-- **Failures** raise `[publish]`, as for any other step. An approval after a
+- **Ordinary failures** raise `[publish]`, as for any other step. An approval after a
   draft that could not be opened opens the PR itself. A PR that may be
   someone else's is named there and nowhere else, and counts as unapproved
   if the developer records it.
@@ -3243,7 +3276,7 @@ read-only. It polls at most every `pr-poll` seconds (default 120;
 `callboard config set pr-poll <s>`), and at once after the task's own
 push: a move of the local `origin/<branch>`, or a push Callboard made. A poll that
 returns the same thing as the last only reschedules. A `gh` that fails is
-logged once (`pr-watch-failed`), listed as `[pr-watch]`, and retried at
+logged once (`pr-watch-failed`), listed as `[pr-watch]` or grouped under `[github]` for connectivity, and retried at
 twice the interval each time, up to 30 minutes. A merged PR is no longer
 polled; a closed one is polled every 10 minutes.
 
@@ -3263,9 +3296,11 @@ at GitHub before it records anything:
 - An open PR is Callboard's when it is newer than any found before the
   create, on the converged commit, by the same `gh` account, with the
   approved title and body. Then it is recorded, whatever its state. With any
-  other new PR, or none, `[publish]` asks, and only `callboard pr retry`
-  leads to another create.
-- An edit that is not on the PR is never sent again by itself. `callboard pr
+  other new PR, inspect the ambiguity before retrying. With none, a
+  connectivity failure can retry automatically. A replacement approval
+  uses the latest failed open’s comparison number when available, falling
+  back to draft evidence. A newer candidate prevents blind creation.
+- For a missing edit after an ordinary failure, `callboard pr
   retry` reads the PR and writes in one step, and only over the text found
   before the first attempt. Text someone else wrote since stays, and
   `[pr-body-edited]` offers both.
@@ -3350,9 +3385,12 @@ way, the recorded one stays, and `[publish]` names the one opened.
 appear in a public repository, set by the developer on the global or
 workspace layer only. For a task, the global and workspace lists are joined.
 Callboard checks each submission's commit and each converged commit:
-every commit's own diff since the fork point (a push publishes every
-commit, so a name a later commit removed still counts), the commit
-messages, and the branch name. A merge of two parents counts for what its
+every commit's own diff since the branch left `origin/<base>` (a push
+publishes every commit, so a name a later commit removed still counts), the
+commit messages, and the branch name. The local base decides nothing here:
+it may hold commits origin lacks, which a push publishes too. So do the
+commits of a task below in a stack. Where this repository has no
+`origin/<base>`, every commit is read. A merge of two parents counts for what its
 resolution added (`git show --remerge-diff`), not for what its parents
 already had. git skips that for an octopus merge, and still exits 0, so
 an octopus merge, and any merge on a git older than 2.36, counts for its
@@ -3360,7 +3398,25 @@ whole diff against its first parent: it may report more, never less. The check a
 public according to `gh repo view`, cached for an hour, or when
 Callboard cannot tell. A commit's result is kept for the repository it
 was checked for: it is checked again when origin names another, or when
-a repository that was private is public now. A hit raises `[private-name]` and turns the
+a repository that was private is public now. It also records the commit it
+read from (`read_from`), and counts only while it read every commit the
+range now holds. One from before that was recorded is made again. A new
+check with nothing more in it keeps the developer's dismissal.
+Origin's refs may be out of date. A copy that is behind makes the check
+read too much. One that holds commits GitHub has no longer, as after a
+rewrite of the base, would make it read too little. So before each push, a
+forced one too, Callboard asks GitHub for the base's head (`checkedThere`),
+fetches it when it differs, and checks again if GitHub lacks the commit read
+from. What GitHub said is kept (`base_there:` in settings) while
+`origin/<base>` stays at the commit it disagreed with, so the next pass, the
+author's prompt, and `private-check` go by it too. While that head cannot be
+fetched, the push waits. When git cannot read the commits, a commit's changes, the
+messages, or origin's address (`Unscanned`), no result is recorded and
+nothing is pushed. The log and a `[private-name]` item say why, and each pass
+tries again. `private-check` then exits 2. A merge base git cannot give makes
+the check read every commit. Commits that only
+another branch of origin holds are read again: too much, never too little.
+`callboard ci run` pushes nothing. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 says the name is fine to publish there. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
@@ -5449,6 +5505,16 @@ for all reported files. An older runner can leave that list empty. A
 whole-run estimate is separate from each file’s limit. For the lane
 alternative see [Waiting, step 11](guide/waiting.md#only-for-tasks-on-callboard-itself).
 
+For scripts, replace boolean assumptions about `held` with `limit` for
+slow end-to-end capacity, `place` for the single quick place and null for
+neither. Lane, cost and estimates can be unknown. For a ten core-minute
+suite, eight is still fast. Listed quick checks in either lane and fast
+runs need the place only above two core-minutes. An unlisted sandbox
+run always takes it. Background quick runs too. A fast head yields when
+some fast cost has passed an eligible slow head and the next run would
+take that total over twice the dividing line. Moving first or undoing
+changes only order within the lane. See [Waiting steps 8–9 and 14](guide/waiting.md#only-for-tasks-on-callboard-itself).
+
 `callboard tests first <task>|<pid> [--undo]` moves a waiting run, or a
 task's next run, to the head of its lane ("having the ability to get to
 the head of the test queue is valuable", 2026-12-03). It writes a
@@ -6296,3 +6362,5 @@ repositories (or `q` on that idea), opens the command line again with
 what was typed and a space, and the hint under it says what to name, so
 Tab completes there instead of switching views. The "Tab completes" hint
 shows only while the command line is open.
+
+Operator decisions · [callboard@fe26427:src/db.ts:1740](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/db.ts#L1740) · [callboard@fe26427:src/background.ts:161](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/background.ts#L161) · [callboard@fe26427:src/message.ts:199](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/message.ts#L199) · [callboard@fe26427:src/engine.ts:276](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/engine.ts#L276) · [callboard@fe26427:src/core/ghwrites.ts:135](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/ghwrites.ts#L135) · [callboard@fe26427:src/publish.ts:411](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/publish.ts#L411) · [callboard@fe26427:src/publish.ts:1233](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/publish.ts#L1233) · [callboard@fe26427:src/core/testqueue.ts:312](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/testqueue.ts#L312) · [callboard@fe26427:test/changed.ts:48](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/test/changed.ts#L48)

@@ -96,6 +96,9 @@ test('an upper branch is not pushed before the commit it builds on: a private na
   a.converge({ files: [{ file: 'one.md', text: 'for Umbrella\n' }] });
   const b = s.start(2);
   b.converge({ files: [{ file: 'two.md', text: '2\n' }] });
+  // The one above is checked with the commits below it. Dismissed there alone, the name still holds the push below.
+  s.e.cb('private-name', 'dismiss', 'demo.2');
+  s.e.cb('tick');
   s.e.cb('answer', `Q${b.askPrBody().id}`, '--approve');
   s.e.cb('tick');
   s.e.cb('tick');

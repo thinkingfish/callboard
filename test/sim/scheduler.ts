@@ -268,7 +268,8 @@ class SimGh {
     if (!this.pr || this.pr.state !== 'OPEN') return;
     const env = gitEnvAt(this.w.clock);
     const head = gitIn(this.w.paths.repo, ['rev-parse', `refs/remotes/origin/${this.pr.branch}`]);
-    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-m', `Merge pull request #${this.pr.n}`, head], env);
+    // GitHub's main never had what only the local one holds, as an old draft merged by hand: where the two conflict, the PR's side stands.
+    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-X', 'theirs', '-m', `Merge pull request #${this.pr.n}`, head], env);
     this.pr.merge = gitIn(this.w.paths.repo, ['rev-parse', 'HEAD']);
     this.pr.state = 'MERGED';
     this.write();

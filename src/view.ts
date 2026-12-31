@@ -31,7 +31,7 @@ import { short } from './core/docs.ts';
 import { localTime } from './ideas.ts';
 import { goesOnAt, type TurnError } from './turnerrors.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
-import { blockingCheck, hitsOf } from './privacy.ts';
+import { blockingCheck, hitsOf, unscanned } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
@@ -866,6 +866,14 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
 function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
   const items: AttentionItem[] = [];
   const base = { initiative: t.ini_name, task: t.id };
+  const unread = unscanned(c.db, t.id);
+  if (unread) {
+    items.push({
+      ...base, key: `private-name:${t.id}:${unread.commit}:unread`, kind: 'private-name', at: unread.at,
+      text: `Commit ${unread.commit.slice(0, 10)} of ${t.id} could not be checked for private names, so Callboard does not push it: ${unread.why}.`,
+      action: `nothing, if it clears by itself: Callboard tries again on each pass. If it stays, look at the repository: git -C ${t.repo} fsck`,
+    });
+  }
   const check = blockingCheck(c.db, t.id);
   if (check) {
     const hits = hitsOf(check);

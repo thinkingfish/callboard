@@ -338,7 +338,7 @@ test('closing a reopened task that was not started again leaves how its sessions
   d.end();
 });
 
-test('a branch merged by hand into a main origin does not have brings no private name to a public origin', { todo: 'I399: the scan leaves out what the local main holds' }, (t) => {
+test('a branch merged by hand into a main origin does not have brings no private name to a public origin', (t) => {
   const d = new Drive(t, { prFlow: true, privateName: 'Zanzibar', findingsRounds: 1 });
   d.until('the review to begin', () => d.w.actorOf('reviewer')!.busy && !d.w.actorOf('author')!.busy);
   d.dev({ act: 'by-hand' });

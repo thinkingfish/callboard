@@ -177,7 +177,7 @@ test('privacy.names holds the push of a public repository until the name is gone
   assert.doesNotMatch(e.cb('attention'), /private-name/);
   const clean = e.cbAt(wt, 'private-check', '--task', task);
   assert.equal(clean.status, 0, clean.out);
-  assert.match(clean.out, /No private names found in each commit of feat\/demo since main/);
+  assert.match(clean.out, /No private names found in each commit of feat\/demo that origin\/main, as last known here, does not hold/);
   assert.ok(gh.calls().some((c) => c === 'repo view acme/demo --json visibility'));
 
   // A private repository is not checked: names may appear there.
