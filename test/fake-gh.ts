@@ -30,6 +30,8 @@
 //   fail-run         if present, gh api's read of an Actions run fails with its text
 //   fail-ref         if present, gh api's read of a branch head fails with its text
 //                    (an error other than 404, so not "no such branch")
+//   move-after-read  {branch, to}: once gh api's read of that branch's head has answered,
+//                    the branch is at the commit to (someone pushed), once
 //   fail-graphql     if present, gh api graphql fails with its text
 //   fail-ready       if present, gh pr ready fails with its text
 //   fail-create-after, fail-edit-after, fail-ready-after  as those, once GitHub took the write
@@ -42,7 +44,8 @@
 //                    stands in (@github:<branch>, below), its title and body from the call
 //                    (--body or --body-file), and isDraft with --draft
 // gh pr ready <url> clears isDraft in pr-<n>.json.
-// gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json.
+// gh pr edit <url> --title T --body-file F sets the title and body in pr-<n>.json,
+// and --base B its base branch.
 // gh pr comment <url> --body-file F appends a comment by the developer (dev) to
 // pr-<n>.json's comments, with its body and URL, and prints the URL; with the
 // file fail-comment it fails with its text and comments nothing, and with
@@ -179,6 +182,11 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
       exit(1);
     }
     print(`${head}\n`);
+    const move = existsSync(join(dir, 'move-after-read')) ? JSON.parse(readFileSync(join(dir, 'move-after-read'), 'utf8')) as { branch: string; to: string } : null;
+    if (move && b!.endsWith(`/heads/${move.branch}`)) {
+      rmSync(join(dir, 'move-after-read'));
+      execFileSync('git', ['update-ref', `refs/heads/${move.branch}`, move.to], { cwd: remoteDir() });
+    }
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/git\/commits\/[0-9a-f]+$/.test(b ?? '')) {
     failIf('fail-commit');
     const sha = b!.slice(b!.lastIndexOf('/') + 1);
@@ -201,7 +209,9 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     print(`${JSON.stringify(args.includes('--slurp') ? [page] : page)}\n`);
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
     const file = join(dir, 'repo.json');
-    print(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
+    const repo = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> : { allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true };
+    const main = join(dir, 'default-branch');
+    print(`${JSON.stringify({ default_branch: existsSync(main) ? JSON.parse(readFileSync(main, 'utf8')) : 'main', ...repo })}\n`);
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/rules\/branches\/./.test(b ?? '')) {
     const file = join(dir, 'rules.json');
     print(existsSync(file) && policyBranch(b!.replace(/^repos\/[^/]+\/[^/]+\/rules\/branches\//, '')) ? readFileSync(file, 'utf8') : '[]\n');
@@ -330,7 +340,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     }
     const n = existsSync(join(dir, 'create-number')) ? Number(readFileSync(join(dir, 'create-number'), 'utf8').trim()) : 7;
     writeFileSync(join(dir, `pr-${n}.json`), JSON.stringify({
-      state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, mergeable: 'MERGEABLE', reviewDecision: '',
+      state: 'OPEN', mergedAt: null, mergeCommit: null, headRefOid: `@github:${opt('--head')}`, headRefName: opt('--head'), baseRefName: opt('--base'), mergeable: 'MERGEABLE', reviewDecision: '',
       statusCheckRollup: [], latestReviews: [], comments: [], title: opt('--title'), body: opt('--body') ?? readFileSync(opt('--body-file')!, 'utf8'), isDraft: args.includes('--draft'),
     }));
     failIf('fail-create-after');
@@ -345,6 +355,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
       exit(1);
     }
     const pr = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    if (opt('--base') !== undefined) pr['baseRefName'] = opt('--base');
     if (opt('--title') !== undefined) pr['title'] = opt('--title');
     if (opt('--body-file') !== undefined) pr['body'] = readFileSync(opt('--body-file')!, 'utf8');
     writeFileSync(file, JSON.stringify(pr));

@@ -18,6 +18,7 @@ import { ciJobs, pollAgain, unapproved } from './prwatch.ts';
 import { approvedBody } from './publish.ts';
 import { ciVerdict, ownRun } from './core/ci.ts';
 import { nextRetests, type Result, type RetestPr, type Retests, type Tip, tipsOf } from './core/retest.ts';
+import { measuredFrom, stackHold } from './stackwork.ts';
 import { all, one, q, type PrRow, type TaskRow } from './store.ts';
 
 /** An open PR as polled, of an open task whose full check CI runs. */
@@ -59,6 +60,8 @@ function notReady(c: Ctx, task: TaskRow, pr: Row, tip: string): string | null {
   if (unapproved(db, pr) || pr.body_question === null || approvedBody(db, task.id)?.qn.id !== pr.body_question) return 'it carries a title and body you approved';
   if (pr.draft) return 'it is ready for review and no draft';
   if (pr.base_ref !== task.base) return `it merges into ${task.base}`;
+  // Moved there after a merge below, its branch is to be rebased still: a run now would test a head about to go.
+  if (stackHold(db, task)) return `it is rebased onto ${task.base} with nothing left to merge below it`;
   if (!pr.head_repo || pr.head_repo.toLowerCase() !== pr.repo.toLowerCase()) return `its branch is in ${pr.repo}`;
   let converged: string | null = null;
   try {
@@ -76,7 +79,7 @@ function notReady(c: Ctx, task: TaskRow, pr: Row, tip: string): string | null {
   const v = ciVerdict(ciJobs(pr), pr.head_oid);
   if (v.kind === 'none' || v.kind === 'running') return OWN_RUNS;
   // Its author is asked for that commit, which replaces this head: a run on it, or of another PR after it, would be cancelled. Read last, as it asks git.
-  if (journalState(task.repo, task.base, converged, pr.number).kind === 'open') return 'its journal entry is closed';
+  if (journalState(task.repo, measuredFrom(db, task, converged), converged, pr.number).kind === 'open') return 'its journal entry is closed';
   return null;
 }
 
@@ -94,7 +97,8 @@ function standing(c: Ctx, repo: string, prs: Row[]): Retests & { prs: RetestPr[]
     prs: facts,
     ...nextRetests({
       repo, prs: facts, tips, inProgress: runs.filter((r) => r.outcome === null).length, stopped: refusal(db, repo) !== null,
-      runs: runs.map((r) => ({ task: r.task_id, head: r.head, base: r.base, baseRef: r.base_ref, after: r.after_commit, tree: r.after_tree, outcome: r.outcome })),
+      // One within a stack takes a place, and says nothing of what these rules ask for: it merged nothing first.
+      runs: runs.filter((r) => r.after_head === null).map((r) => ({ task: r.task_id, head: r.head, base: r.base, baseRef: r.base_ref, after: r.after_commit, tree: r.after_tree, outcome: r.outcome })),
     }),
   };
 }
@@ -109,7 +113,7 @@ export function retestPass(c: Ctx): void {
       // Another PR's poll saw the base move: this one is read again now, not at its own time.
       if (p.base_oid !== tip && !p.error && p.due_at) pollAgain(db, 'task_id = ?', p.task_id);
       // Whether a stacked run on the PR's head tested what the base now is.
-      if (!one(db, `SELECT 1 FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND base_ref = ? AND base != ? AND after_commit IS NOT NULL AND sent_at IS NOT NULL
+      if (!one(db, `SELECT 1 FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND base_ref = ? AND base != ? AND after_commit IS NOT NULL AND after_head IS NULL AND sent_at IS NOT NULL
          AND (outcome IS NULL OR (outcome IN ('passed', 'failed') AND after_tree IS NOT NULL))`, p.task_id, repo, p.head_oid, p.base_ref, tip)) continue;
       try {
         readTip(db, p.repo, tip, p.task_id);

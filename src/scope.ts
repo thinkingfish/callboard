@@ -152,6 +152,9 @@ export type ScopeResult =
   | { kind: 'undeclared' }
   | { kind: 'unknown'; why: string };
 
+/** In place of a base: a stacked task's own changes start where git does not tell (src/cut.ts), so its scope is unknown. */
+export const NO_CUT = '';
+
 /**
  * The scope of a commit (or the working tree, for head null) in repo,
  * against its merge base with baseRef. A base branch's tip on origin counts
@@ -167,6 +170,7 @@ export type ScopeResult =
  */
 export function scopeFor(repo: string, head: string | null, baseRef: string, whole = false, ci: CiPass | null = null): ScopeResult {
   const tip = head ?? 'HEAD';
+  if (baseRef === NO_CUT) return scopeDeclAt(repo, tip) === null ? { kind: 'undeclared' } : { kind: 'unknown', why: "git does not tell where the change's own commits start" };
   const has = (ref: string) => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]) !== null;
   const onOrigin = `refs/remotes/origin/${baseRef}`;
   const refs = has(onOrigin) ? [baseRef, onOrigin].filter(has) : [baseRef];

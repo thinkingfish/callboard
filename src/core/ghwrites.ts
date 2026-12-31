@@ -101,6 +101,8 @@ export function listArgs(slug: string, branch: string, base: string, fields: str
 export type WriteSpec =
   | { kind: 'open'; push: string[]; head: string[]; list: string[]; commit: string; after: number | null; create: string[] }
   | { kind: 'body'; view: string[]; allow: PrText[] | null; edit: string[] }
+  /** draft: only a PR that is one may go there. */
+  | { kind: 'base'; view: string[]; to: string; from: string[]; draft: boolean; edit: string[] }
   | { kind: 'ready'; view: string[]; commit: string; text: PrText; ready: string[] };
 
 /** What the child read before its write, and why it stopped short of it, if it did (its read.json). */
@@ -110,12 +112,16 @@ export interface WriteRead {
   /** The highest number of a PR from the branch into the base, in any state; 0 for none. */
   newest?: number;
   text?: PrText;
+  /** The branch the PR merged into. */
+  base?: string;
   /** On a failed open's record only: the PR it opened, while another was recorded for the task. */
   opened?: string;
   /** On a failed attempt's record only: GitHub could not be reached, on how many tries in a row, and since when. */
   unreachable?: { tries: number; since: string };
+  /** On a failed attempt's record only: what GitHub has, which is read first, could not be read, so nothing was sent. */
+  unread?: true;
   /** The step that kept it from writing, and gh's or git's error there. */
-  stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed' | 'closed' | 'ready'; error: string };
+  stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed' | 'closed' | 'ready' | 'not a draft'; error: string };
 }
 
 /** What gh, git, ssh, and Callboard's own time limits say when GitHub was not reached, or gave no answer: never what GitHub itself answered. */

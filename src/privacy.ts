@@ -5,6 +5,7 @@
 import { exactGit, execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { measuredFrom } from './stackwork.ts';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { githubRead, letPending } from './github.ts';
@@ -166,7 +167,7 @@ function namesKey(names: readonly string[]): string {
  * Checks one commit of a task's branch, once per commit and list of names,
  * and records the result. Null when no names are marked private.
  */
-export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow | null {
+export function checkCommit(db: DB, t: TaskRow, commit: string, base = measuredFrom(db, t, commit)): PrivateCheckRow | null {
   const names = privateNamesFor(db, t);
   if (!names.length) return null;
   const key = namesKey(names);
@@ -176,7 +177,7 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
   // A result holds for the repository it was checked for: origin may point elsewhere since, or that repository
   // may have been made public. A check that scanned holds while the names are the same, so a dismissal stays.
   if (had && had.names_key === key && had.remote === remote && (mayBePublic(had.visibility as Visibility) || !mayBePublic(vis.visibility))) return had;
-  const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, t.base, commit, t.branch, names) : [];
+  const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, base, commit, t.branch, names) : [];
   run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
            ON CONFLICT(task_id, commit_sha) DO UPDATE SET names_key = excluded.names_key, remote = excluded.remote, visibility = excluded.visibility,
@@ -219,7 +220,9 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
   }
   const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
   if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
-  const hits = scanBranch(t.repo, t.base, head, t.branch, names);
+  const base = measuredFrom(db, t, head);
+  const since = base === t.base ? base : base.slice(0, 12);
+  const hits = scanBranch(t.repo, base, head, t.branch, names);
   for (const f of files) {
     let text: string;
     try {
@@ -229,14 +232,14 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     }
     hits.push(...scanText(f, text, names));
   }
-  const checked = redact(`each commit of ${t.branch} since ${t.base}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
+  const checked = redact(`each commit of ${t.branch} since ${since}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
   const where = redact(vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`, names);
   return {
     code: 1,
     text: `A name the developer marked private (not shown here) appears in:\n${placesOf(hits).map((p) => `  - ${p}`).join('\n')}\n` +
       `${where}, so it must not be pushed. A push publishes every commit, so remove the name from the commits themselves, not only from the latest files: ` +
-      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, git reset --soft ${t.base} and commit again, ` +
+      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, git reset --soft ${since} and commit again, ` +
       `or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, since an interactive editor will not work here). ` +
       `Then run this check again.`,
   };

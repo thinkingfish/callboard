@@ -20,6 +20,10 @@ import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyIt
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
+import { baseOf, belowBranch, goingInto, mergedAway, moveOf, stackHold } from './stackwork.ts';
+import { ownFilesChanged } from './carry.ts';
+import { fileNames } from './core/conflicts.ts';
+import { stackItems } from './stacktrouble.ts';
 import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
@@ -32,8 +36,8 @@ import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
-import { unreached } from './outage.ts';
-import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
+import { unreached, unsent } from './outage.ts';
+import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -273,7 +277,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (waits) out.push(`    Start   ${waits.start}`);
       const stand = standOf(c.db, iq, t.id, next, opts.client);
       if (stand.place) out.push(`    Queue   ${stand.place}`);
-      if (stand.stack && only) out.push(`    Stack   ${stand.stack}`);
+      const on = belowBranch(c.db, t);
+      const stack = [only && stand.stack, on && `builds on ${on.id}'s branch, ${on.branch}`].filter(Boolean).join('; ');
+      if (stack) out.push(`    Stack   ${stack}`);
       if (stand.needs) out.push(`    Needs   ${stand.needs}`);
       const coming = pr ? null : draftComing(c.db, t);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
@@ -285,10 +291,14 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       // Said once: beside the check it dates, or, where there is none (a solo task), beside the PR's own state.
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})${checked ? '' : later}`);
       else if (coming) out.push(`    PR      ${coming}`);
-      const hold = open && prHold(c.db, pr!);
+      const below = open && stackHold(c.db, t);
+      const hold = [below, open && prHold(c.db, pr!)].filter(Boolean).join('; and ');
       // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
       const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
-      if (checked || hold || beside) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && beside ? '.' : ''}`, beside].filter(Boolean).join(' ')}`);
+      // GitHub closes a PR whose base branch is deleted by a push or by gh pr merge --delete-branch, and does not reopen it without that branch.
+      const above = open ? goingInto(c.db, t) : [];
+      const keep = above.length ? `When it merges, keep ${t.branch} on GitHub until Callboard has moved ${above.map((x) => `PR #${x.number}`).join(' and ')} off it: deleting it can close ${above.length > 1 ? 'those PRs' : 'that PR'}.` : null;
+      if (checked || hold || beside || keep) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && (beside || keep) ? '.' : ''}`, beside, keep].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -625,11 +635,33 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   // The advisor's briefing on this convergence, once one is due: nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
+  const pr = q.pr(c.db, t.id);
+  const waits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(c.db, t) : null;
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${against}${ask}${briefed}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}`,
     action: `callboard ack ${t.id}`,
   };
+}
+
+/**
+ * How to reopen a closed PR. One that went into the branch below may have been
+ * closed by GitHub when that branch was deleted: it reopens only with the
+ * branch back, and takes another base only once it is open.
+ */
+function reopening(db: DB, t: TaskRow, pr: PrRow): string {
+  const { want } = baseOf(db, t);
+  const below = pr.base_ref && pr.base_ref !== want ? one<{ head: string | null }>(db, 'SELECT p.head_oid AS head FROM tasks b JOIN prs p ON p.task_id = b.id WHERE b.repo = ? AND b.branch = ? AND b.id IN (SELECT on_task FROM stack_moves WHERE task_id = ?)', t.repo, pr.base_ref, t.id) : undefined;
+  if (!below?.head) return 'reopen it on GitHub';
+  return `if GitHub closed it because ${pr.base_ref} was deleted, bring it back with: git -C ${t.repo} push origin ${below.head}:refs/heads/${pr.base_ref} && gh pr reopen ${pr.url} && gh pr edit ${pr.url} --base ${want}; ${pr.base_ref} can then be deleted. Or reopen it on GitHub`;
+}
+
+/** For a task in a stack, whose branch is rebased: the files whose own change is not what it was when the developer approved the PR's text. */
+function textStands(db: DB, t: TaskRow, commit: string): string {
+  const approved = moveOf(db, t.id) ? approvedBody(db, t.id) : undefined;
+  if (!approved?.qn.commit_sha || approved.qn.commit_sha === commit) return '';
+  const files = ownFilesChanged(db, t, approved.qn.commit_sha, commit);
+  return files?.length ? ` The title and body you approved in Q${approved.qn.id} still stand; its own change differs since then in ${fileNames(files)}.` : '';
 }
 
 /**
@@ -668,7 +700,7 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
   if (!pr || pr.state !== 'OPEN' || pr.head_oid !== commit) return undefined;
   if (pr.mergeable === 'CONFLICTING' || pr.checks === 'failing' || pr.error) return undefined;
   if (pr.review_at && pr.review_at > (pr.seen_at ?? '')) return undefined;
-  if (unapproved(db, pr)) return undefined;
+  if (unapproved(db, pr) || stackHold(db, q.task(db, taskId)!)) return undefined;
   if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyWanted(db, taskId) ? 'by Callboard, as you asked' : readyCommand(db, pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
@@ -760,6 +792,7 @@ function publishWhat(db: DB, t: TaskRow, failed: PublishRow): string {
   switch (failed.step) {
     case 'push': return `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`;
     case 'draft': return `open a draft PR for ${t.branch}`;
+    case 'retarget': return `set the branch PR #${q.pr(db, t.id)!.number} merges into`;
     case 'ready': return `mark PR #${q.pr(db, t.id)!.number} ready for review`;
     case 'open': return `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}`;
     default: return `set the body you approved in Q${failed.question_id} on the PR`;
@@ -837,10 +870,13 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     });
   } else if (failed && !unreached(failed)) { // else in the outage's item (outageItem)
     const what = publishWhat(c.db, t, failed);
+    const over = overCommit(failed);
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
-      action: failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
+      action: over ? `see what it holds: git -C ${t.repo} fetch origin ${t.branch}, then git -C ${t.repo} log ${failed.commit_sha!.slice(0, 10)}..${over.slice(0, 10)}; if it may be replaced: callboard pr retry ${t.id} --over ${over.slice(0, 10)}`
+        : unsent(failed) ? `see whether gh is logged in and reaches GitHub: gh auth status (gh auth login logs it in); once it does: callboard pr retry ${t.id}`
+        : failed.step === 'draft' ? `${failed.command ? `if it is the task's PR, record it: ${failed.command}; or ` : ''}fix the cause, then: callboard pr retry ${t.id}, or turn drafts off: callboard pref set --repo ${t.repo} pr.draft-at-convergence off`
         : failed.command ? `run it by hand: ${failed.command}; or fix the cause, then: callboard pr retry ${t.id}` : `fix the cause, then: callboard pr retry ${t.id}`,
     });
   }
@@ -861,7 +897,9 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     });
   }
   const seen = pr.seen_at ?? '';
-  if (pr.state === 'MERGED') {
+  if (mergedAway(c.db, t, pr)) {
+    // [stack] says so.
+  } else if (pr.state === 'MERGED') {
     // What the watcher's close still waits on, each named once and only while it does.
     const waits = mergedCloseWaits(c, t);
     const close = `callboard close ${t.id}`;
@@ -889,7 +927,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     items.push({
       ...base, key: `pr-closed:${t.id}:${pr.number}:${pr.state_at}`, kind: 'pr-closed', at: pr.state_at,
       text: `PR #${pr.number} (${pr.url}) was closed without merging. Its author has not been told.`,
-      action: `decide: reopen it on GitHub, or end the task with callboard close ${t.id} (or --abandon --reason TEXT); then callboard pr seen ${t.id}`,
+      action: `decide: ${reopening(c.db, t, pr)}, or end the task with callboard close ${t.id} (or --abandon --reason TEXT); then callboard pr seen ${t.id}`,
     });
   } else if (pr.state === 'OPEN' && pr.review_at && pr.review_at > seen) {
     const what = pr.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented';
@@ -1168,6 +1206,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       });
     }
   }
+  items.push(...stackItems(c.db, client));
   const outage = outageItem(c, tasks);
   if (outage) items.push(outage);
   // A closed task is hidden, except for a session its close left running, in any initiative.
