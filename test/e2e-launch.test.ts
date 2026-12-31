@@ -69,7 +69,7 @@ test('a reviewer that failed to start is said to start again by itself while the
   assert.equal(rows(e, 'SELECT 1 FROM submissions').length, 0, 'the author is still working');
   // Not an item while Callboard tries again (test/start-again.test.ts); status says when, and how to try now.
   assert.doesNotMatch(e.cb('attention'), /launch-failed/);
-  assert.match(e.cb('status'), /model "bogus" is not available[^\n]* · starts again by itself at \d\d:\d\d \(try 2 of 4\), or now with: callboard retry demo\.1\.reviewer/);
+  assert.match(e.cb('status'), /model "bogus" is not available[^\n]* · starts again by itself at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d \(try 2 of 4\), or now with: callboard retry demo\.1\.reviewer/);
   openGate(prof, 'draft');
 
   rmSync(join(prof, 'reviewer.fail'));

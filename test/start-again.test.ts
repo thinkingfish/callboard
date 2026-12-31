@@ -43,7 +43,7 @@ test('a session that failed to start is started again after 5 minutes, 30 minute
   w.pass();
   assert.deepEqual(statuses(w), ['failed']);
   assert.deepEqual(w.failedItems(), [], 'not while Callboard tries again');
-  assert.match(statusText(w.c), /starts again by itself at \d\d:\d\d \(try 2 of 4\), or now with: callboard retry demo\.1\.worker/);
+  assert.match(statusText(w.c), /starts again by itself at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d \(try 2 of 4\), or now with: callboard retry demo\.1\.worker/);
   assert.match(statusText(w.c), /waiting to start: L1 did not start: harness exited with status 1: Error: account\/read failed/);
   let n = 1;
   for (const pause of [5, 30, 120]) {

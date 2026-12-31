@@ -109,6 +109,21 @@ after them, so a run that held the queue could stand behind "0 running".
 The runner's own waiting line in `npm test` output is unchanged: it knows no
 workspaces.
 
+## A time after midnight
+
+Added by the lead while the task ran: main's CI failed at 21:3x UTC on
+2026-12-31 (run 53041252364). `status` prints a time of another day with its
+date, and `turn-errors` expected a bare `HH:MM` for the next try.
+
+Each message that prints such a time (`clock` in `src/view.ts`) was compared with
+the tests that match it. Two more expected a bare time: `start-again` and
+`e2e-launch`, both for a failed start's next try. All three now accept the date,
+as the other tests do.
+
+A sweep with `CALLBOARD_TEST_MIDNIGHT=1` finds the last two, but not
+`turn-errors`: its clock starts at 23:59, and the test is past midnight before it
+looks. With the clock at 23:00, 19 unit files that read or set times pass.
+
 ## Results
 
 Each test failed before its change:
@@ -123,6 +138,8 @@ Each test failed before its change:
 | `testqueue`, "a workspace's view counts every run…" | `Test queue: 0 running, 1 waiting; other workspaces' runs…: 1 running` |
 | `testqueue`, "with nothing of the workspace…" and "a run in a worktree of no task…" | "No test run is in progress", and an empty list |
 | `console-page`, "the agents view lists the test queue…" | `2 running`, expected `3 running (1 not of this workspace)` |
+| `turn-errors`, "a turn that ends on a connection error…", at 23:00 | `go on at 2027-01-01 01:35` |
+| `start-again`, "a session that failed to start…", and `e2e-launch`, "a reviewer that failed to start…", at 23:59 | `starts again by itself at 2027-01-01 00:04` |
 | `prompt-rules`, with `answered in round` reworded | five rules named |
 
 `docs`, "a script that names a skills server's tool…" passed before the change
