@@ -123,14 +123,14 @@
       "name": "tasks",
       "about": "tasks before they start, ideas, delegation, the journal",
       "source": [
-        "src/core/ideas.ts", "src/core/names.ts", "src/core/stacks.ts", "src/core/standing.ts", "src/delegate.ts", "src/ideas.ts", "src/journal.ts", "src/queue.ts",
+        "src/core/ideas.ts", "src/core/names.ts", "src/core/stacks.ts", "src/core/stackwork.ts", "src/core/standing.ts", "src/delegate.ts", "src/ideas.ts", "src/journal.ts", "src/queue.ts",
         "src/reposearch.ts", "src/standing.ts", "src/tasks.ts"
       ],
       "tests": [
         "test/cli-delegated-tab.test.ts", "test/cli-delegation.test.ts", "test/cli-ideas.test.ts", "test/cli-initiative-queue.test.ts", "test/cli-queued.test.ts",
         "test/cli-standing.test.ts", "test/cli-task-create.test.ts", "test/delegate.test.ts", "test/e2e-delegation.test.ts",
         "test/e2e-task-create.test.ts", "test/ideas.test.ts", "test/journal.test.ts", "test/names.test.ts", "test/queue.test.ts",
-        "test/reposearch.test.ts", "test/stacks.test.ts", "test/standing.test.ts"
+        "test/reposearch.test.ts", "test/stacks.test.ts", "test/stackwork.test.ts", "test/standing.test.ts"
       ]
     },
     {
