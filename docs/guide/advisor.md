@@ -24,7 +24,7 @@ for: ["operator"]
 
    Often the advisor has nothing to add, and says so in one line. Ask for more whenever you want it.
 
-   **Approve with or without it.** The approval has one line on where the advisor stands: why it didn’t read the change, still reading, nothing to add, or what it says. Once the author has asked for your approval, the advisor also checks the PR’s text and lists anything unsupported, overstated or left out under **what it found in the PR’s text**. **What became of each point** shows what the author fixed or kept, and why.
+   **Approve with or without it.** The approval has one line on where the advisor stands: why it didn’t read the change, still reading, nothing to add, or what it says. Once the author has asked for your approval, the advisor also checks the PR’s text and lists anything unsupported, overstated or left out under **what it found in the PR’s text**. The first line says how much of all that is still open. What the author fixed or kept, and why, comes last, folded under a count such as **5 settled (4 fixed, 1 kept), 0 open**.
 
    **Put it on the PR only if you want it there.** Anyone who can read the repository can read the comment. In the console, the line beside **Approve** names the briefing that goes with your approval. In a terminal, add its number: `callboard answer Q2 --approve --briefing B12`. Without `--briefing`, the briefing stays here. One that arrives after you open the dialog counts once the dialog shows it. See [which briefing reaches the PR](publication.md#which-briefing-reaches-the-pr).
 
@@ -86,7 +86,9 @@ The first rule that holds decides.
 
 1. **The advisor’s read:** its briefing and its check of the PR’s text, for at most 15 minutes. They start when neither a review nor CI holds the question.
 2. **The author’s answers.** Whatever the advisor held against the change by then goes to the author once, in one prompt. The author answers each point with `callboard advisor settle`: fixed in a commit, fixed in the text, or kept, with the reason. The question waits for every answer, and for the commit or the new text that an answer names. A commit goes through review again. With every point kept, the question opens at once.
-3. **A check of the fixes**, when there are any, for at most 15 minutes more. What it finds comes to you. Nothing goes back to the author a second time. A finding that came too late for the author stays with you too: if another text replaces the one it was about, the approval still shows it until you read it.
+3. **A check of the fixes**, when there are any, for at most 15 minutes more. What it finds comes to you, and holds nothing. So does a finding that came too late for the author.
+
+**A finding stays open until the author answers it.** They can, with the same command, until you approve the text. If you send the text back, or its change moves on, Callboard gives the author the open findings with the request for the new text. If another text replaces the one a finding was about, the finding says so first, with the commit it was made on and how many commits came after it. A fix the author names at this stage gets no second check from the advisor, and the approval says so.
 
 The task’s **[converged]** item says what the question waits for. It opens without the answers if the author’s session ends, the task is parked or delivery is off. A point then shows as open, even one the author said they fixed, until the question carries the fix. What the advisor says after its 15 minutes comes to you beside the question.
 

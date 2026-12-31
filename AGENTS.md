@@ -578,9 +578,11 @@ text. Change it here, not in a harness-specific copy.
 - `src/points.ts` holds what a PR body's question waits for once neither a
   review nor CI holds it (`questions.advice`): the advisor's read, the author's
   answers to its points (`callboard advisor settle`, `advisor_points`), and one
-  check of the fixes; when a point counts as fixed (`isFixed`); and the comment
-  an approval may post, kept with the question. `src/core/points.ts` holds its
-  pure rules. `test/advice.ts` sets such a question up for the tests.
+  check of the fixes; when a point counts as fixed (`isFixed`); the comment
+  an approval may post, kept with the question; and what a look found too late
+  to be sent (`openFindings`), which stands open, also beside a later text,
+  until the author answers it with the same command. `src/core/points.ts` holds
+  its pure rules. `test/advice.ts` sets such a question up for the tests.
 - `src/overview.ts` holds a stack's overview, the advisor's page about the
   whole stack (`callboard stack`): its members, kept after they close; when an
   update is due; the stack's files in a session's case, and the reading that

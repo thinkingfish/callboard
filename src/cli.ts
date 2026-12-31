@@ -419,7 +419,8 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
                                         the advisor asks the task's author, for the briefing, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
   advisor settle --task T --file F      the author answers each of the advisor's points, before you are asked to approve the
-                                        PR's text: fixed in a commit, in the text, or in both; or kept, and why
+                                        PR's text: fixed in a commit, in the text, or in both; or kept, and why. What the
+                                        advisor found later may be answered too, until you approve the text
   advisor reply C<n> --file F           the advisor answers your question
   advisor checked K<n> --file F | --none  the advisor's findings on the PR's text, or none
   advisor propose --kind K --topic "<topic>" --because "<why>" [--replaces N<n> | --forget N<n>] [--developer "<their words>"]

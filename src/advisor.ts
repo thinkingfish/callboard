@@ -68,7 +68,7 @@ import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './
 import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
 import { keptHere, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
-import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
+import { adviceStands, codeChange, dropPointTexts, findingsLeft, findingsText, questionBeside, heldByAdvice, passedLooks, passedText, passedTitle, pointLooks, pointsStand, pointViews, requestLook, secondRead, skipWait, textLeft, textOpen } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
 import { briefOf, flagOf, sampleTally, type SampleResult } from './core/digest.ts';
@@ -2495,11 +2495,17 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
   const look = !k || k.status === 'replaced' || !['written', 'skipped'].includes(b.status) && k.status === 'waiting' ? ''
     : k.status === 'waiting' ? " It is checking the PR's text."
       : k.status === 'clean' ? " It checked the PR's text and found nothing."
-        : k.status === 'findings' ? ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
+        : k.status === 'findings' ? !openCount(db, k) ? '' : ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
           : ` It could not check the PR's text: ${k.reason}.`;
-  const passed = (qn ? passedLooks(db, qn) : []).map((x) => ` It also found ${plural(x.count ?? 0, 'thing')} in the text of Q${x.question_id}, which this one replaced${where === 'console' ? '' : `: ${show} K${x.id}`}.`).join('');
+  const passed = (qn ? passedLooks(db, qn) : []).map((x) => {
+    const p = passedText(db, x)!;
+    return ` On ${p.on}, which this one replaced, it also found ${plural(x.count ?? 0, 'thing')}; ${p.since}${where === 'console' ? '' : `: ${show} K${x.id}`}.`;
+  }).join('');
   return first + look + stands + passed;
 }
+
+/** How many of a look's findings are open: not answered, or said to be fixed by what has not come. */
+const openCount = (db: DB, k: CheckRow): number => findingsText(db, k) ? k.count ?? 1 : pointViews(db, k.task_id).filter((v) => v.standing === 'open' && v.name.startsWith(`K${k.id}.`)).length;
 
 /**
  * The task's disagreements the developer has not read, oldest first. A later
@@ -2537,7 +2543,8 @@ export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
     const left = findingsLeft(db, k);
     if (!left) continue;
     const more = left.n - 1;
-    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : k.replaced ? `the text of Q${k.question_id}, which a later one replaced` : `the text of ${k.task_id}'s PR`}: "${left.first}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
+    const passed = k.replaced ? passedText(db, k) : null;
+    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `${passed ? `On ${passed.on}, which a later one replaced, the advisor found ${plural(left.n, 'thing')}` : `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : `the text of ${k.task_id}'s PR`}`}: "${left.first}"${more ? `, and ${more} more` : ''}.${passed ? ` ${capital(passed.since)}.` : ''}`, approved: true, closed: !!k.closed });
   }
   return out;
 }
@@ -2598,24 +2605,30 @@ export function readBriefing(db: DB, taskId: string, briefing?: number, look?: n
   return `${taskId}: your read of the briefing is recorded`;
 }
 
-/** An earlier briefing or finding of the task's that waits for the developer's read, beside what is shown: its ref, a title, and its Markdown. */
+/** An earlier briefing the developer has not read, and each finding on an earlier text that nobody answered, beside what is shown: its ref, a title, and its Markdown. What the author answered is among the points. */
 export function unreadBeside(db: DB, taskId: string, shown: readonly string[]): { ref: string; title: string; text: string }[] {
   const qn = questionBeside(db, taskId);
   const refs = new Set([...unreadAdvice(db).filter((u) => u.task === taskId).map((u) => u.ref), ...(qn?.status === 'open' ? passedLooks(db, qn).map((k) => `K${k.id}`) : [])]);
-  return [...refs].filter((ref) => !shown.includes(ref)).map((ref) => {
+  return [...refs].filter((ref) => !shown.includes(ref)).flatMap((ref) => {
     const id = Number(ref.slice(1));
     if (ref[0] === 'K') {
       const k = one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id)!;
-      return { ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${ref})`, text: k.findings! };
+      const [text, passed] = [findingsText(db, k), passedText(db, k)];
+      return text ? { ref, title: passed ? passedTitle(passed, k) : `what it found in the PR's text for Q${k.question_id}, which you have not read (${ref})`, text } : [];
     }
     const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', id)!;
     return { ref, title: `an earlier briefing you have not read (${ref}, on round ${b.round})`, text: b.text! };
   });
 }
 
+/** The earlier briefings among what unreadBeside gives, which count towards what is open. */
+export const briefingsOf = (db: DB, beside: readonly { ref: string }[]): BriefingRow[] =>
+  beside.filter((u) => u.ref[0] === 'B').map((u) => one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', Number(u.ref.slice(1)))!);
+
 /**
  * The briefing as the developer reads it, and what the advisor's look at the
- * PR's text found, after it; with ref (B<n> or K<n>), that one alone. Each
+ * PR's text found, after it: how many of its points are open first, then what
+ * is open, and last what the author settled. With ref (B<n> or K<n>), that one alone. Each
  * read is counted, and the first recorded. Another that waits for a read is
  * named, not shown. full: a briefing from when it had a depth, with the
  * addendum a short one left out.
@@ -2629,11 +2642,17 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   if (opts.ref && !b && !lookAlone) throw new Error(`${taskId} has no ${opts.ref.startsWith('B') ? 'briefing' : 'look'} ${opts.ref}`);
   const k = opts.ref ? lookAlone : taskLook(db, taskId);
   const found = k?.status === 'findings' && k.findings ? k : undefined;
-  const others = unreadBeside(db, taskId, [b ? `B${b.id}` : '', found ? `K${found.id}` : '']).map((u) => `Also waiting for you, ${u.title}: callboard briefing show ${taskId} ${u.ref}`);
+  const beside = unreadBeside(db, taskId, [b ? `B${b.id}` : '', found ? `K${found.id}` : '']);
+  const others = beside.map((u) => `Also waiting for you, ${u.title}: callboard briefing show ${taskId} ${u.ref}`);
+  const stand = opts.ref ? null : pointsStand(db, taskId, briefingsOf(db, beside));
+  const passed = found ? passedText(db, found) : null;
+  // By its own name a look shows whole, whatever became of it; beside the points, what is not among them.
+  const findings = found && (findingsText(db, found) ?? (opts.ref ? found.findings! : null));
   const look = [
-    ...(found ? ['', `${found.second ? 'What its check of the fixes found' : "What it found in the PR's text"} for Q${found.question_id} (K${found.id}):`, '', found.findings!] : []),
-    ...(opts.ref ? [] : pointLines(db, taskId)),
+    ...(findings ? ['', passed ? `${capital(passedTitle(passed, found!))}:` : `${found!.second ? 'What its check of the fixes found' : "What it found in the PR's text"} for Q${found!.question_id} (K${found!.id}):`, '', findings] : []),
+    ...(opts.ref ? [] : openLines(db, taskId)),
     ...(others.length ? ['', ...others] : []),
+    ...(opts.ref ? [] : settledLines(db, taskId, stand?.settled ?? '')),
   ];
   if (lookAlone) {
     if (!found) throw new Error(`the look K${lookAlone.id} found nothing to read`);
@@ -2651,6 +2670,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   const qs = questionsOf(db, b.id);
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
   const bySection = bySectionOf(qs.map((x) => x.section));
+  const left = opts.full || opts.ref ? b.text : textOpen(db, b);
   return [
     `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
     ...[stackLine(db, taskId, `callboard stack show ${taskId}`)].filter((x) => x !== null),
@@ -2658,7 +2678,8 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
     ...(task.closed_at ? [] : [`To ask about it: callboard advisor consult briefing:${taskId} "<question>"`]),
     '',
-    opts.full ? b.text : shownText(b.text, b.depth, taskId),
+    ...(stand ? [stand.top, ''] : []),
+    opts.full ? b.text : left ? shownText(left, b.depth, taskId) : 'The author settled every point of the briefing: they are below.',
     ...look,
   ].join('\n');
 }
@@ -2687,15 +2708,24 @@ export function forDocsLine(b: BriefingRow): string {
   return `For the docs: nothing; ${b.docs_none}.`;
 }
 
-/** Each point the author was sent, with what became of it, and the comment their approval would post when it is not the whole briefing. */
-function pointLines(db: DB, taskId: string): string[] {
+const pointLines = (views: ReturnType<typeof pointViews>): string[] => views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`);
+
+/** Each point the author was sent or answered that is still open. */
+function openLines(db: DB, taskId: string): string[] {
+  const open = pointViews(db, taskId).filter((v) => v.standing === 'open');
+  return open.length ? ['', 'Still open:', '', ...pointLines(open)] : [];
+}
+
+/** Each point the author settled, under the count of all, and the comment their approval would post when it is not the briefing as shown. */
+function settledLines(db: DB, taskId: string, count: string): string[] {
   const views = pointViews(db, taskId);
   if (!views.length) return [];
+  const settled = views.filter((v) => v.standing !== 'open');
   const b = offeredBriefing(db, taskId);
-  const text = b && b.text && publicText(textLeft(db, b)) !== b.text.trim() ? offeredText(db, b) : null;
-  return ['', 'What became of each point the author was asked to answer first:', '',
-    ...views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`),
-    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed or about the stack:`, '', text] : [])];
+  const without = !!b?.text && publicText(textLeft(db, b)) !== b.text.trim();
+  const text = b?.text && (without || textOpen(db, b) !== b.text) ? offeredText(db, b) : null;
+  return [...(settled.length ? ['', `${count}:`, '', ...pointLines(settled)] : []),
+    ...(text ? ['', `As --briefing B${b!.id} would post it${without ? ', without the points that are fixed or about the stack' : ''}:`, '', text] : [])];
 }
 
 /** callboard briefing skip: the developer calls off a briefing they do not want, its look at the PR's text with it, and a question that waits for either, or for the author's answers, comes to them now. */

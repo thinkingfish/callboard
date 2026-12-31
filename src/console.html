@@ -4056,6 +4056,7 @@ function openDialog(item) {
   let shown = null;
   const reads = readCounter(item.task);
   const earlier = new Map();
+  const fold = {};
   const drawBriefing = () => {
     // The task and the question as the board has them now: what the advisor says while the dialog is open shows when the board refreshes.
     const now = task(item.task);
@@ -4068,16 +4069,21 @@ function openDialog(item) {
     const says = !!(b && b.text && !b.nothing);
     const look = b && b.look && b.look.question === qn.id ? b.look : null;
     shown = says && b.offered ? b.id : null;
-    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.${b.comment ? ` The points the author fixed${/^\W*\[stack\]/m.test(b.text) ? ', and those about the stack,' : ''} are left out: the comment is shown below the points.` : ''}` : '';
-    postsLine.hidden = !shown;
     const points = b ? b.points : [];
+    const onStack = shown && /^\W*\[stack\]/m.test(b.text);
+    // Points the author kept are in the comment, though the text above leaves them to the settled ones.
+    const keepsAll = shown && !onStack && points.some((p) => p.standing === 'kept') && !points.some((p) => p.standing === 'fixed' && p.name.startsWith(`B${b.id}.`));
+    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.${!b.comment ? '' : keepsAll ? ' The comment is shown below the points.' : ` The points the author fixed${onStack ? ', and those about the stack,' : ''} are left out: the comment is shown below the points.`}` : '';
+    postsLine.hidden = !shown;
     for (const u of keepUnread(earlier, b)) reads(...u);
     briefingTop.hidden = !says && !look && !points.length && !earlier.size;
     briefingEl.replaceChildren(
-      ...(says ? [h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}`), MD.render(b.text)] : []),
+      ...standLine(b),
+      ...(says ? [h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}`), b.left ? MD.render(b.left) : ''] : []),
       ...(look ? lookFound(look) : []),
-      ...pointsAnswered(points),
+      ...pointsOpen(points),
       ...earlierSaid(earlier),
+      ...pointsSettled(b, fold),
       ...(shown && b.comment ? [heading('the comment, as Approve posts it'), MD.render(b.comment.replace(/^<!--.*-->\n/, ''))] : []));
     reads(says ? b.id : null, look ? look.id : null);
     for (const k of pointLooks(points)) reads(null, k);
@@ -5469,19 +5475,40 @@ function readCounter(taskId) {
 /** What the advisor's look at the PR's text found: a heading, then its findings. */
 const lookFound = (k) => [heading(`${k.second ? 'what its check of the fixes found' : "what it found in the PR's text"} (K${k.id})`), MD.render(k.findings)];
 
-/** Adds the earlier briefings and findings not read yet to those a dialog keeps, as the read it records takes each off the board while it is still before you; returns each as readCounter takes it. */
-const keepUnread = (kept, b) => ((b && b.unread) || []).map((u) => {
-  kept.set(u.ref, u);
-  return u.ref[0] === 'B' ? [u.ref.slice(1), null] : [null, u.ref.slice(1)];
-});
+/** Adds the earlier briefings and findings the board has to those a dialog keeps, as the read it records takes some off the board while they are still before you, and drops the findings the author answered since, which are points now; returns each as readCounter takes it. */
+const keepUnread = (kept, b) => {
+  for (const k of pointLooks((b && b.points) || [])) kept.delete(`K${k}`);
+  return ((b && b.unread) || []).map((u) => {
+    kept.set(u.ref, u);
+    return u.ref[0] === 'B' ? [u.ref.slice(1), null] : [null, u.ref.slice(1)];
+  });
+};
 const earlierSaid = (kept) => [...kept.values()].flatMap((u) => [heading(u.title), MD.render(u.text)]);
 
 /** The looks whose findings are among the points shown. */
 const pointLooks = (points) => [...new Set(points.map((p) => /^K(\d+)\./.exec(p.name)).filter(Boolean).map((m) => m[1]))];
 
-/** Each point of the advisor's that the author answered before you were asked, with what became of it. */
-const pointsAnswered = (points) => (points.length ? [heading('what became of each point'), h('div', { class: 'points' }, points.map((p) => h('div', { class: 'point' },
-  h('b', null, p.name), ' ', MD.render(p.text), h('div', { class: p.standing === 'open' ? 'hold' : 'dim' }, p.words))))] : []);
+/** Points of the advisor's, each with what became of it. */
+const pointList = (points) => h('div', { class: 'points' }, points.map((p) => h('div', { class: 'point' },
+  h('b', null, p.name), ' ', MD.render(p.text), h('div', { class: p.standing === 'open' ? 'hold' : 'dim' }, p.words))));
+
+/** How much of what the advisor said is open, for the top of what it says. */
+const standLine = (b) => (b && b.stand ? [h('div', { class: `detail ${b.stand.open ? 'hold' : ''}` }, b.stand.top)] : []);
+
+/** The points still open, of those the author was sent or answered. */
+const pointsOpen = (points) => {
+  const open = points.filter((p) => p.standing === 'open');
+  return open.length ? [heading('still open'), pointList(open)] : [];
+};
+
+/** The points the author settled, folded under their count, for after what is open. fold keeps whether you opened it, as a board refresh draws it anew. */
+const pointsSettled = (b, fold) => {
+  const settled = b ? b.points.filter((p) => p.standing !== 'open') : [];
+  if (!settled.length) return [];
+  const el = h('details', { class: 'settled', ontoggle: () => { fold.open = !!el.open; } }, h('summary', null, b.stand ? b.stand.settled : `${settled.length} settled`), pointList(settled));
+  el.open = !!fold.open;
+  return [el];
+};
 
 /** The briefing's header: what it briefs, how it stands, and how many questions it took. */
 function briefingMeta(id, b) {
@@ -5520,6 +5547,7 @@ function openBriefing(id) {
     if (!r || !r.ok) err.textContent = (r && (r.error || r.output)) || 'callboard briefing ask failed';
   } }, 'Ask for a briefing');
   const earlier = new Map();
+  const fold = {};
   const draw = () => {
     const b = (task(id) || t).briefing;
     const look = b && b.look;
@@ -5530,10 +5558,12 @@ function openBriefing(id) {
     const { stack } = task(id) || t;
     meta.replaceChildren(...(stack ? [h('div', { class: 'detail stack-line' }, stack.place)] : []), ...(b ? briefingMeta(id, b) : []));
     body.replaceChildren(
-      b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
+      ...standLine(b),
+      b && b.text ? (b.left ? MD.render(b.left) : '') : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
       ...(look ? lookFound(look) : []),
-      ...pointsAnswered(b ? b.points : []),
-      ...earlierSaid(earlier));
+      ...pointsOpen(b ? b.points : []),
+      ...earlierSaid(earlier),
+      ...pointsSettled(b, fold));
     panel.refresh();
   };
   d.refreshAdvice = draw;
@@ -7228,6 +7258,8 @@ table.pivot tr.total td { font-weight: bold; border-bottom: 1px solid var(--line
 .codediff .add { color: var(--go); }
 .codediff .del-n { color: var(--bad); }
 .codediff details.file { margin-top: 8px; }
+.settled { margin-top: 8px; }
+.settled > summary { cursor: pointer; color: var(--dim); }
 .codediff details.file > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
 .codediff .diff { max-height: none; margin-top: 4px; white-space: pre-wrap; }
 .codediff .diff .del { text-decoration: none; }

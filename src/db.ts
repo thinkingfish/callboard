@@ -1100,7 +1100,8 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
 
 -- The advisor's points the author was asked to answer before the developer is
 -- asked to approve the PR's text: one batch a task (src/points.ts). What
--- became of each; a point the author never got has no row. A fix counts once
+-- became of each. A finding that came too late to be sent has no row until
+-- the author answers it; its sent_at is when it was found. A fix counts once
 -- fixed_at is set: the question it was shown beside carried what fixes it.
 CREATE TABLE IF NOT EXISTS advisor_points (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

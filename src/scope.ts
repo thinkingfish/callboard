@@ -50,6 +50,12 @@ export function changedBetween(repo: string, from: string, to: string): string[]
   return git(repo, ['diff', '--name-only', '--no-renames', '-z', from, to, '--'])?.split('\0').filter(Boolean) ?? null;
 }
 
+/** How many commits one has that another does not; null when git cannot say. */
+export function commitsSince(repo: string, from: string, to: string): number | null {
+  const n = git(repo, ['rev-list', '--count', `${from}..${to}`, '--'])?.trim();
+  return n ? Number(n) : null;
+}
+
 /** Whether dir is the top of a git repository's checkout: where a scope can be declared for it. */
 export function repoTop(dir: string): boolean {
   const top = git(dir, ['rev-parse', '--show-toplevel'])?.trim();

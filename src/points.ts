@@ -9,18 +9,22 @@
 // question carries it: its commit has the commit the author named, or its text
 // is another than the one the point was made on. src/core/points.ts holds the
 // pure rules.
+//
+// What a look found too late for the author, as the check of the fixes always
+// does, was never sent, so it has no row: it stands open. The author may answer
+// it all the same, and it is a point like the others from then on.
 import { crashPoint } from './faults.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { all, one, q, type QuestionRow, run, type TaskRow } from './store.ts';
-import { answerWords, type Carried, countsFixed, listItems, parseSettle, withoutPoints } from './core/points.ts';
+import { answerWords, type Carried, countsFixed, listItems, namedList, parseSettle, withoutPoints } from './core/points.ts';
 import { firstClaim, pointsPrompt, sectionText } from './core/advisor.ts';
 import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
-import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes } from './advisor.ts';
+import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes, lookOf } from './advisor.ts';
 import { commentText, publicText, saysNothing } from './briefingpost.ts';
 import { isAncestor } from './followup.ts';
-import { changedBetween, commitAt } from './scope.ts';
+import { changedBetween, commitAt, commitsSince } from './scope.ts';
 import { deferring } from './park.ts';
 import { plural } from './view.ts';
 import type { Ctx } from './engine.ts';
@@ -84,6 +88,19 @@ function itemsOf(list: string): string[] {
   return problem ? [list] : items;
 }
 
+/** What a look found that the author has not answered and was not sent: each finding by the name they may answer it by. None once its findings are points. */
+export function openFindings(db: DB, k: CheckRow): { name: string; text: string }[] {
+  if (k.purpose !== 'look' || k.status !== 'findings' || !k.findings || one(db, "SELECT 1 FROM advisor_points WHERE name LIKE ?", `K${k.id}.%`)) return [];
+  return itemsOf(k.findings).map((text, i) => ({ name: `K${k.id}.${i + 1}`, text }));
+}
+
+/** Every finding on a task's texts that its author may still answer though it was never sent as a point: none before the batch of points closed, which takes in what came in time, nor once a text was approved. */
+export function unsentFindings(db: DB, taskId: string): { name: string; text: string; look: CheckRow }[] {
+  if ((!isClosed(db, taskId) && !isOver(db, taskId)) || isApproved(db, taskId)) return [];
+  return all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings' ORDER BY id", taskId)
+    .flatMap((look) => openFindings(db, look).map((f) => ({ ...f, look })));
+}
+
 /** The PR-body question the advisor's points on a task stand beside: the one before the developer or on its way there, else the approved one, else the latest. */
 export function questionBeside(db: DB, taskId: string): QuestionRow | undefined {
   return one<QuestionRow>(db, `SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body'
@@ -113,6 +130,8 @@ const isOver = (db: DB, taskId: string): boolean =>
   !!one(db, "SELECT 1 FROM questions WHERE task_id = ? AND advice IN ('answered', 'checked', 'unchecked', 'gone', 'skipped')", taskId);
 
 const isClosed = (db: DB, taskId: string): boolean => !!one(db, 'SELECT 1 FROM questions WHERE task_id = ? AND advice_closed IS NOT NULL', taskId);
+
+const isApproved = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", taskId);
 
 const set = (db: DB, qn: QuestionRow, to: Partial<QuestionRow>): void => {
   const cols = Object.keys(to);
@@ -181,7 +200,7 @@ export function adviceOpens(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   // Its wait ended before a newer revision's review took it back. With no read yet, a skipped change that grew may get its first now.
   if (qn.advice && qn.advice !== 'none' && !HOLDS.includes(qn.advice)) return end(db, qn, qn.advice);
   // Once a text was approved, no read starts by itself, and none holds the next.
-  if (one(db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)) return end(db, qn, 'none');
+  if (isApproved(db, task.id)) return end(db, qn, 'none');
   if (isOver(db, task.id)) return end(db, qn, 'none');
   if (!isClosed(db, task.id) && !firstRead(c, task, qn)) return false;
   return answersIn(c, task, qn);
@@ -287,29 +306,49 @@ export function secondRead(db: DB, k: CheckRow): { fixed: { name: string; text: 
 
 // ---------------------------------------------------------------- the author's answers
 
-/** What is wrong with an author's answers, in words; else the answers, each commit in full. */
-export function settleRead(db: DB, taskId: string, text: string): { problems: string[]; answers: { id: number; kept: number; commit: string | null; text: number; why: string }[] } {
+/** An author's answer to one point: the row it is kept in, or, for a finding they were never sent, what its row is made of. */
+interface Answered { id: number | null; name: string; text: string; look: CheckRow | null; kept: number; commit: string | null; fixText: number; why: string }
+
+/**
+ * What is wrong with an author's answers, in words; else the answers, each
+ * commit in full. While a question waits for them, every point sent needs one.
+ * After that any still open may be answered, or answered anew; so may what a
+ * look found too late to be sent, all of one look's findings at once.
+ */
+export function settleRead(db: DB, taskId: string, text: string): { problems: string[]; answers: Answered[] } {
   const none = (why: string) => ({ problems: [why], answers: [] });
   const task = q.task(db, taskId);
   if (!task) return none(`no task ${taskId}`);
+  if (isApproved(db, taskId)) return none(`the developer approved the text already, with the points as they were`);
   const points = pointsOf(db, taskId);
-  if (!points.length) return none(`the advisor has sent the author of ${taskId} no points`);
-  if (isOver(db, taskId)) return none(`the question went to the developer already, with the points as they were`);
+  const unsent = unsentFindings(db, taskId);
+  if (!points.length && !unsent.length) return none(`the advisor has sent the author of ${taskId} no points`);
+  const over = isOver(db, taskId);
   // The second read is of these fixes: another claim now would go unread. A later commit goes through review as any does.
-  if (points.some((p) => p.fixed_at)) return none('Callboard has your answers, and the advisor is checking the fixes you named: they stand as they are');
-  const { answers, problems } = parseSettle(text, points.map((p) => p.name));
+  if (!over && points.some((p) => p.fixed_at)) return none('Callboard has your answers, and the advisor is checking the fixes you named: they stand as they are');
+  const { answers, problems } = parseSettle(text, [...points, ...unsent].map((p) => p.name), (said) => [
+    ...(over ? [] : points.filter((p) => p.kept === null).map((p) => p.name)),
+    ...unsent.filter((f) => unsent.some((x) => x.look.id === f.look.id && said.includes(x.name))).map((f) => f.name),
+  ]);
   if (problems.length) return { problems, answers: [] };
-  const out = answers.map((a) => {
-    const p = points.find((x) => x.name === a.name)!;
+  const beside = questionBeside(db, taskId);
+  const out = answers.map((a): Answered => {
+    const p = points.find((x) => x.name === a.name);
+    const f = unsent.find((x) => x.name === a.name);
+    if (p && isFixed(db, p, beside)) problems.push(`${a.name} counts as fixed already: its answer stands`);
+    const made = p?.commit_sha ?? madeOn(db, f!.look);
     const commit = a.commit ? commitAt(task.repo, a.commit) : null;
     if (a.commit && (!commit || !isAncestor(task.repo, commit, `refs/heads/${task.branch}`))) problems.push(`${a.name}: ${a.commit} is no commit of ${task.branch}`);
-    else if (commit && isAncestor(task.repo, commit, p.commit_sha)) problems.push(`${a.name}: the point was made on ${p.commit_sha.slice(0, 10)}, which has ${a.commit} already; name the commit that fixes it`);
-    return { id: p.id, kept: Number(a.kept), commit, text: Number(a.text), why: a.why };
+    else if (commit && isAncestor(task.repo, commit, made)) problems.push(`${a.name}: the point was made on ${made.slice(0, 10)}, which has ${a.commit} already; name the commit that fixes it`);
+    return { id: p?.id ?? null, name: a.name, text: p?.text ?? f?.text ?? '', look: f?.look ?? null, kept: Number(a.kept), commit, fixText: Number(a.text), why: a.why };
   });
   return { problems, answers: problems.length ? [] : out };
 }
 
-/** callboard advisor settle: the author's answer to every point, which may be given again until the question carries every fix they named. */
+/** The commit a look's findings were made on: its question's. */
+const madeOn = (db: DB, k: CheckRow): string => one<{ commit: string | null }>(db, 'SELECT commit_sha AS "commit" FROM questions WHERE id = ?', k.question_id)?.commit ?? '';
+
+/** callboard advisor settle: the author's answers, each of which may be given again until it counts as fixed or the text is approved. */
 export function ingestSettle(c: Ctx, d: Record<string, unknown>): void {
   const taskId = String(d['task'] ?? '');
   const p = d['participant'] ? q.participant(c.db, String(d['participant'])) : undefined;
@@ -319,8 +358,10 @@ export function ingestSettle(c: Ctx, d: Record<string, unknown>): void {
   const at = String(d['at'] ?? now());
   tx(c.db, () => {
     for (const a of answers) {
-      run(c.db, 'UPDATE advisor_points SET kept = ?, fix_commit = ?, fix_text = ?, answer = ?, answered_by = ?, answered_at = ? WHERE id = ?',
-        a.kept, a.commit, a.text, a.why, p.id, at, a.id);
+      const id = a.id ?? run(c.db, 'INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at) VALUES (?, ?, ?, ?, ?, ?)',
+        a.name, taskId, a.look!.question_id, madeOn(c.db, a.look!), a.text, a.look!.done_at ?? at).lastId;
+      run(c.db, 'UPDATE advisor_points SET kept = ?, fix_commit = ?, fix_text = ?, answer = ?, answered_by = ?, answered_at = ?, fixed_at = NULL WHERE id = ?',
+        a.kept, a.commit, a.fixText, a.why, p.id, at, id);
     }
     const kept = answers.filter((a) => a.kept).length;
     logEvent(c.db, 'advice-settled', `${p.agent_name} answered the advisor's ${plural(answers.length, 'point')}: ${answers.length - kept} fixed, ${kept} kept`, { task: taskId, participant: p.id });
@@ -385,15 +426,52 @@ function standsAs(db: DB, p: PointRow, qn: QuestionRow | undefined): { fixed: bo
   return { fixed, words: answerWords({ ...p, fixed_at: fixed ? p.fixed_at ?? 'now' : null }, at) };
 }
 
-/**
- * The looks whose findings the developer has not read, at a text that the one
- * before them replaced: nobody answered those, as they came too late for the
- * author, so they stay before the developer.
- */
+/** The looks at a text that the question replaced whose findings nobody answered: they stay before the developer, read or not, until the author does. */
 export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
   if (qn.advice === null) return [];
-  return all<CheckRow>(db, `SELECT * FROM advisor_checks k WHERE k.task_id = ? AND k.purpose = 'look' AND k.status = 'findings' AND k.findings IS NOT NULL AND k.read_at IS NULL AND k.question_id < ?
-    AND NOT EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') ORDER BY k.id`, qn.task_id, qn.id);
+  return all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings' AND question_id < ? ORDER BY id", qn.task_id, qn.id)
+    .filter((k) => openFindings(db, k).length);
+}
+
+/** Where a look's findings stand, for one at a text that another replaced: the text and commit it was made on, and what came after. Null for a look at the text the points stand beside. */
+export function passedText(db: DB, k: CheckRow): { on: string; by: number; since: string } | null {
+  const qn = questionBeside(db, k.task_id);
+  if (!qn || qn.id <= k.question_id) return null;
+  const made = madeOn(db, k);
+  const n = made && qn.commit_sha ? since(commitsSince, q.task(db, k.task_id)!.repo, made, qn.commit_sha) : null;
+  const came = n === null ? 'the change may have moved on' : n ? `${plural(n, 'commit')} came after it` : 'no commit came after it';
+  const open = openFindings(db, k).length;
+  return { on: `the text of Q${k.question_id}${made ? ` at commit ${made.slice(0, 10)}` : ''}`, by: qn.id, since: `${came}${open ? `, and the author has not answered ${(k.count ?? open) > 1 ? 'them' : 'it'}` : ''}` };
+}
+
+/** The heading over a look's findings at a text that another replaced. */
+export const passedTitle = (p: NonNullable<ReturnType<typeof passedText>>, k: CheckRow): string => `what it found on ${p.on}, which Q${p.by} replaced; ${p.since} (K${k.id})`;
+
+/** A look's unanswered findings as a list, each by its name; null when the author answered them, or it found none. */
+export const findingsText = (db: DB, k: CheckRow | undefined): string | null => (k && namedList(openFindings(db, k))) || null;
+
+/** A briefing's text without the points the author fixed or kept, which show below what is open; null when nothing is left. */
+export function textOpen(db: DB, b: BriefingRow): string | null {
+  const settled = pointViews(db, b.task_id).filter((v) => v.standing !== 'open' && v.name.startsWith(`B${b.id}.`)).map((v) => Number(v.name.split('.')[1]));
+  return b.text ? withoutPoints(b.text, settled) || null : null;
+}
+
+/** How everything the advisor holds against a task's change and texts stands: what is still open, by name, whether the author was asked or not; and how many they settled, in words. Null when it holds nothing. */
+export function pointsStand(db: DB, taskId: string, besides: readonly BriefingRow[] = []): { open: number; top: string; settled: string } | null {
+  const views = pointViews(db, taskId);
+  const qn = questionBeside(db, taskId);
+  const b = latestBriefing(db, taskId);
+  const [look, known] = [qn && lookOf(db, qn.id), new Set(views.map((v) => v.name))];
+  const open = new Set([
+    ...views.filter((v) => v.standing === 'open').map((v) => v.name),
+    ...[...(b?.status === 'written' && !b.deleted_at ? [b] : []), ...besides].flatMap((x) => briefingItems(x).map((_, i) => `B${x.id}.${i + 1}`)).filter((n) => !known.has(n)),
+    ...[...(look ? [look] : []), ...(qn ? passedLooks(db, qn) : [])].flatMap((k) => openFindings(db, k).map((f) => f.name)),
+  ]).size;
+  const n = (s: string) => views.filter((v) => v.standing === s).length;
+  const settled = n('fixed') + n('kept');
+  if (!open && !settled) return null;
+  const how = settled ? `${settled} settled (${n('fixed')} fixed, ${n('kept')} kept)` : '0 settled';
+  return { open, top: open ? `Of what the advisor said, ${open} open, ${settled} settled.` : `Nothing the advisor said is still open: ${settled} settled.`, settled: `${how}, ${open} open` };
 }
 
 /**
@@ -422,7 +500,16 @@ export function codeChange(db: DB, b: BriefingRow): 'yes' | 'open' | 'no' {
 export const pointLooks = (db: DB, taskId: string): number[] =>
   [...new Set(pointsOf(db, taskId).map((p) => /^K(\d+)\./.exec(p.name)?.[1]).filter((x) => x !== undefined).map(Number))];
 
-const changedSince = new Map<string, number | null>();
+const counted = new Map<string, number | null>();
+
+/** A count git makes between two commits, which never changes: made once. */
+function since(count: (repo: string, from: string, to: string) => number | null, repo: string, from: string, to: string): number | null {
+  const key = `${count.name} ${from} ${to}`;
+  if (!counted.has(key)) counted.set(key, count(repo, from, to));
+  return counted.get(key)!;
+}
+
+const filesSince = (repo: string, from: string, to: string): number | null => changedBetween(repo, from, to)?.length ?? null;
 
 /** How the points and the change stand beside a question before the developer, in sentences; none when there is nothing to say. */
 export function adviceStands(db: DB, qn: QuestionRow): string[] {
@@ -433,14 +520,15 @@ export function adviceStands(db: DB, qn: QuestionRow): string[] {
     out.push(`The author answered its ${plural(views.length, 'point')} first: ${n('fixed')} fixed, ${n('kept')} kept, ${n('open')} open.`);
     if (n('fixed')) {
       const k = lookOfTask(db, qn.task_id!, 1);
-      out.push(k && ['clean', 'findings'].includes(k.status) ? 'It checked the fixes.' : k?.status === 'waiting' ? 'Its check of the fixes has not ended.' : 'Nobody checked the fixes.');
+      // Its one check is of the fixes that stood when it was asked for.
+      const fixed = new Set(views.filter((v) => v.standing === 'fixed').map((v) => v.name));
+      const later = pointsOf(db, qn.task_id!).filter((p) => fixed.has(p.name) && !(k && p.fixed_at && p.fixed_at <= k.requested_at)).map((p) => p.name);
+      out.push(k && ['clean', 'findings'].includes(k.status) ? `It checked the fixes${later.length ? `, but not ${later.length > 1 ? 'those' : 'that'} of ${later.join(', ')}` : ''}.` : k?.status === 'waiting' ? 'Its check of the fixes has not ended.' : 'Nobody checked the fixes.');
     }
   }
   const read = lastRead(db, qn.task_id!);
   if (read && qn.commit_sha && read.commit !== qn.commit_sha) {
-    const key = `${read.commit} ${qn.commit_sha}`;
-    if (!changedSince.has(key)) changedSince.set(key, changedBetween(q.task(db, qn.task_id!)!.repo, read.commit, qn.commit_sha)?.length ?? null);
-    const files = changedSince.get(key);
+    const files = since(filesSince, q.task(db, qn.task_id!)!.repo, read.commit, qn.commit_sha);
     out.push(`It read ${read.round ? `round ${read.round}` : `commit ${read.commit.slice(0, 10)}`}; ${files == null ? 'the change moved on' : `${plural(files, 'file')} ${files === 1 ? 'has' : 'have'} changed`} since.`);
   }
   return out;
