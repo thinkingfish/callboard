@@ -1731,8 +1731,26 @@ export function ingestReply(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /**
+ * Sends the approval of an edited text whose check found nothing, as the
+ * developer gave it: the text checked, the comment, ready or draft, and the
+ * briefing. Once: the check is then decided and the question answered. The
+ * caller says that the question may be answered now. False where no such
+ * approval waits.
+ */
+export function sendChecked(c: Ctx, qn: QuestionRow): boolean {
+  const k = one<CheckRow>(c.db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status = 'clean' ORDER BY id DESC LIMIT 1", qn.id);
+  const version = k && one<{ text: string }>(c.db, 'SELECT text FROM documents WHERE question_id = ? AND version = ?', qn.id, k.version);
+  if (!k || !version) return false;
+  answerWithDocument(c.db, qn, { approve: true, comment: k.comment, body: version.text, ready: k.pr_ready === null ? undefined : k.pr_ready === 1, briefing: k.briefing_id }, `after the advisor's check K${k.id} found nothing`);
+  run(c.db, "UPDATE advisor_checks SET decision = 'sent', decided_at = ? WHERE id = ?", now(), k.id);
+  c.out(`Q${qn.id}: the advisor's check found nothing; your approval goes to the author`);
+  return true;
+}
+
+/**
  * The advisor's check of a PR's text. Of the developer's edit: with nothing
- * found, their approval goes to the author at once, as they sent it; with
+ * found, their approval goes to the author, as they sent it, at once or when
+ * the question they answered stops waiting for a newer revision; with
  * findings, the question stays open for them. A look at the author's text
  * only records what it found: the approval is the developer's alone.
  */
@@ -1752,12 +1770,8 @@ export function ingestChecked(c: Ctx, d: Record<string, unknown>): void {
       return;
     }
     const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
-    const version = one<{ text: string }>(db, 'SELECT text FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
-    if (qn && qn.status === 'open' && version) {
-      answerWithDocument(db, qn, { approve: true, comment: k.comment, body: version.text, ready: k.pr_ready === null ? undefined : k.pr_ready === 1, briefing: k.briefing_id }, `after the advisor's check K${k.id} found nothing`);
-      run(db, "UPDATE advisor_checks SET decision = 'sent', decided_at = ? WHERE id = ?", now(), k.id);
-      c.out(`Q${k.question_id}: the advisor's check found nothing; your approval goes to the author`);
-    }
+    // One whose question waits for a newer revision's review goes once that converges (settleQuestions).
+    if (qn?.status === 'open') sendChecked(c, qn);
     return;
   }
   const text = String(d['text'] ?? '').trim();

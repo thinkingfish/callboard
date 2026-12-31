@@ -103,6 +103,53 @@ onAsked('a text the developer edited and approved, whose check is not settled, s
   assert.match(item(e), new RegExp(`Its text was written for commit ${short(first)}\\.`));
 });
 
+/** The developer approves an edited text, to stay a draft; then a newer revision goes to review, and only then does the advisor find nothing in the edit. */
+function checkedWhileItWaits({ e, s, id }: Asked): void {
+  const body = join(e.dir, 'mine.md');
+  writeFileSync(body, MINE);
+  e.cb('pref', 'set', 'advisor', 'on');
+  assert.match(e.cb('answer', `Q${id}`, '--approve', '--draft', '--body', body), /the advisor checks your body/);
+  s.commit('more.md', 'v2\n');
+  s.submit();
+  e.cb('tick');
+  assert.equal(statusOf(e, id), 'waiting');
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.prepare("INSERT OR IGNORE INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('advisor-acme', 'Advisor for acme', 'acme', 'advisor', '2026-01-01')").run();
+  db.prepare("INSERT OR IGNORE INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme', 'advisor-acme', ?, 'advisor', '', '', '2026-01-01')").run(e.home);
+  db.prepare("INSERT OR IGNORE INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme.advisor', 'advisor-acme', 'advisor', 'fake', ?, 'fake-advisor', 'planned')").run(e.home);
+  db.prepare("UPDATE advisor_checks SET status = 'waiting', advisor = 'advisor-acme.advisor' WHERE question_id = ? AND purpose = 'edit'").run(id);
+  db.close();
+  const [k] = rows<{ id: number }>(e, "SELECT id FROM advisor_checks WHERE question_id = ? AND purpose = 'edit'", id);
+  assert.equal(e.cbRaw({ CALLBOARD_PARTICIPANT: 'advisor-acme.advisor' }, 'advisor', 'checked', `K${k!.id}`, '--none').status, 0);
+  e.cb('tick');
+  assert.deepEqual([checkOf(e, id), statusOf(e, id)], ['clean null', 'waiting'], 'nothing is approved while the new revision is under review');
+}
+const MINE = '## TL;DR\n\nThe change, in my words.\n';
+const checkOf = (e: Env, id: number) => rows<{ status: string; decision: string | null }>(e, "SELECT status, decision FROM advisor_checks WHERE question_id = ? AND purpose = 'edit'", id).map((k) => `${k.status} ${k.decision}`).join();
+
+onAsked('an approval whose check found nothing while a newer revision was under review goes once that converges, as it was given, and once (I402)', (a) => {
+  const { e, s, id } = a;
+  checkedWhileItWaits(a);
+  s.review('converged');
+  e.cb('tick');
+  e.cb('tick');
+  assert.equal(checkOf(e, id), 'clean sent');
+  const [qn] = rows<{ status: string; text: string; pr_ready: number }>(e, 'SELECT x.status, d.text, x.pr_ready FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.id = ?', id);
+  assert.deepEqual({ ...qn }, { status: 'answered', text: MINE, pr_ready: 0 });
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'answer'").length, 1);
+  assert.equal(prompts(e).length, 1);
+});
+
+onAsked('nor does it go once a newer text replaced that question (I402)', (a) => {
+  const { e, s, id } = a;
+  checkedWhileItWaits(a);
+  const newer = s.askPrBody('## TL;DR\n\nThe second text.\n').id;
+  s.review('converged');
+  e.cb('tick');
+  assert.deepEqual([statusOf(e, id), statusOf(e, newer)], ['withdrawn', 'open']);
+  assert.equal(rows(e, 'SELECT 1 FROM questions WHERE approved_doc IS NOT NULL').length, 0);
+});
+
 onAsked('a newer text answered with a comment ends the older one for good: after the next convergence the author is asked for a text, and the older question never returns (I402)', ({ e, s, id }) => {
   const newer = s.askPrBody('## TL;DR\n\nThe second text.\n').id;
   e.cb('answer', `Q${newer}`, '--comment', 'wait');

@@ -119,7 +119,9 @@ CI's first full check, on `a61fa70`, failed in five tests. One, in
 `cli-publish-briefing`, found a fault: a text the developer had edited and
 approved, while the advisor still checked it, went back to the author when a
 newer round converged, and the approval was lost. Such a text now stays the
-developer's. The change had made the other four out of date: one in
+developer's. The review then found an older gap beside it: an approval whose
+check ended while the newer round was still under review never went either. It
+now goes when that round converges. The change had made the other four out of date: one in
 `cli-briefing`, and one each in `e2e-publish`, `e2e-docs`, and `e2e-advisor`. Two
 of their fake reviewers matched the old words of a re-review request, and two
 tests expected an old PR text back without its author. No quick check had picked
