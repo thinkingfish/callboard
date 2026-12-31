@@ -12,7 +12,7 @@ import { openDb } from '../src/db.ts';
 import { onPausePoint } from '../src/faults.ts';
 import { bwrapStatus } from '../src/lanes.ts';
 import { run } from '../src/store.ts';
-import { agentDid, basicInitiative, openGate, ROOT, rows, setup, type Env } from './helpers.ts';
+import { agentDid, basicInitiative, openGate, ROOT, rows, sessionsOver, setup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
 const noBwrap = 'problem' in bw ? `bubblewrap cannot run lanes here: ${bw.problem}` : false;
@@ -68,7 +68,7 @@ test('with a pair, an advisor on standby, and the writer running, the rename nam
   assert.equal(back.length, 2);
   for (const c of now) e.cb(...c.split(' '));
   openGate(prof, 'request');
-  await e.tickUntil('every session ended', () => e.sessions().length === 0);
+  await sessionsOver(e);
   const before = launches(e, all[1]!).length;
 
   const out = e.cb('workspace', 'rename', 'acme', 'globex');
@@ -156,7 +156,8 @@ test('the writer takes no input while its folder has still to move, and takes it
   // One input done first, so the writer has its folder.
   e.cb('writer', 'ask', '--workspace', 'acme', 'Say how to start the watcher.');
   const input = (id: number) => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = ?', id)[0]?.status;
-  await e.tickUntil('the first input done, and its session ended', () => input(1) === 'closed' && e.sessions().length === 0);
+  await e.tickUntil('the first input done', () => input(1) === 'closed');
+  await sessionsOver(e);
   writeFileSync(join(e.home, 'writers', 'acme', 'kept.md'), 'kept\n');
   e.cb('writer', 'ask', '--workspace', 'acme', 'Say how to stop the watcher.');
   assert.equal(e.cbRaw({ CALLBOARD_CRASH_AT: 'rename-after-commit' }, 'workspace', 'rename', 'acme', 'globex').status, 70);

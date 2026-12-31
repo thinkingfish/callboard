@@ -178,6 +178,71 @@ export function codexSkillCall(line: string): { skill: string; source: string; a
   }
 }
 
+/** A skill a Codex session used: observed, called as a tool; read, its SKILL.md read with a shell command. */
+export interface SkillUse {
+  skill: string;
+  how: 'observed' | 'read';
+  source: string;
+  at: string | null;
+}
+
+/** The least of a skill's text, in lines, that its file has to show after the front matter to count as read. */
+const TEXT_LINES = 5;
+
+/**
+ * The skills whose files a command's output shows: a whole front matter with
+ * a skill's name in it, and its text after that, a heading in it. The front
+ * matter alone is what a look over the skills shows, with perhaps a line of
+ * the command's own between two; and a search shows less, unless it shows as
+ * much around what it found.
+ */
+function skillsShown(output: string): string[] {
+  // nl and cat -n number the lines.
+  const lines = output.split('\n').map((l) => l.replace(/^\s*\d+\t/, '').trimEnd());
+  // Where a front matter opens: a key follows, as it does not follow a rule in a text; one in a code block is an example.
+  let fence: string | null = null; // the code block the line is in, by what opened it
+  const opens = lines.flatMap((l, i) => {
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
+    if (mark && fence === null) fence = mark[1]!;
+    else if (mark && mark[1]!.startsWith(fence!) && !mark[2]) fence = null;
+    return fence === null && l === '---' && /^[\w-]+:/.test(lines[i + 1] ?? '') ? [i] : [];
+  });
+  const out = opens.flatMap((from, n) => {
+    const all = lines.slice(from + 1, opens[n + 1]);
+    const end = all.indexOf('---');
+    const name = all.slice(0, Math.max(0, end)).map((x) => /^name:\s*(["']?)([a-z0-9]+(?:-[a-z0-9]+)*)\1$/.exec(x)?.[2]).find(Boolean);
+    const next = all.findIndex((x) => x.startsWith('==> ')); // head's own heading for the next file
+    const text = all.slice(end + 1, next < 0 ? undefined : next).filter(Boolean);
+    return name && text.length >= TEXT_LINES && text.some((x) => /^#{1,6} /.test(x)) ? [name] : [];
+  });
+  return [...new Set(out)];
+}
+
+/**
+ * The skills whose SKILL.md a Codex rollout line records as read: an
+ * item_completed event whose item is a CommandExecution (Codex 0.179) that
+ * names a SKILL.md and whose output shows one. The output decides, not the
+ * command, its exit status, or Codex's own reading of it (parsed_cmd): none
+ * of them says what the session saw. Nothing of the output is kept.
+ */
+function codexSkillReads(line: string): SkillUse[] {
+  if (!line.includes('"CommandExecution"') || !line.includes('SKILL.md')) return [];
+  try {
+    const o = JSON.parse(line) as { timestamp?: string; payload?: { item?: { type?: string; id?: string; command?: string[]; aggregated_output?: string } } };
+    const it = o.payload?.item;
+    if (it?.type !== 'CommandExecution' || !it.command?.some((x) => x.includes('SKILL.md'))) return [];
+    return skillsShown(it.aggregated_output ?? '').map((skill) => ({ skill, how: 'read', source: `rollout:${it.id ?? o.timestamp}`, at: o.timestamp ?? null }));
+  } catch {
+    return []; // a partial last line
+  }
+}
+
+/** The skills a Codex rollout line records as used. A script that only names a skill or its tool (a custom_tool_call) is no use: each call it makes has a record of its own. */
+export function codexSkillUses(line: string): SkillUse[] {
+  const x = codexSkillCall(line);
+  return x ? [{ ...x, how: 'observed' }] : codexSkillReads(line);
+}
+
 /** A skill name as it matches another: a plugin prefix (plugin:skill) is ignored. */
 export function sameSkill(a: string, b: string): boolean {
   const bare = (s: string) => s.slice(s.lastIndexOf(':') + 1).toLowerCase();

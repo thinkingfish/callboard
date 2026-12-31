@@ -707,15 +707,16 @@ CREATE TABLE IF NOT EXISTS readers (
 );
 
 -- A skill a session invoked. observed: the harness's own record (a Claude
--- hook, a Codex rollout); declared: the session named it in a round or a
--- submission note. source identifies the record, so a pass never counts
+-- hook, a Codex rollout); read: a Codex session read the skill's SKILL.md with
+-- a shell command; declared: the session named it in a round or a submission
+-- note. source identifies the record, so a pass never counts
 -- one twice.
 CREATE TABLE IF NOT EXISTS skill_uses (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   participant_id TEXT NOT NULL REFERENCES participants(id),
   launch_id      INTEGER,
   skill          TEXT NOT NULL,
-  how            TEXT NOT NULL,      -- observed | declared
+  how            TEXT NOT NULL,      -- observed | read | declared
   source         TEXT NOT NULL,
   at             TEXT NOT NULL,
   UNIQUE (participant_id, source, skill)

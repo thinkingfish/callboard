@@ -268,7 +268,9 @@ text. Change it here, not in a harness-specific copy.
 - `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests
   run in tmux; it writes a progress marker for each step it takes. With
   `--harness agy` (`fakeAgy` in `test/helpers.ts`) it draws agy's screens
-  and runs the hooks file an agy lane provides.
+  and runs the hooks file an agy lane provides. `test/prompt-rules.test.ts`
+  renders every prompt and fails for a `match` rule of an end-to-end test that
+  none matches any more: give a new prompt function its forms there.
   `test/inprocess.ts` runs a Callboard command through the CLI's `main()`
   in the test's process, for the end-to-end tests and the simulator.
   `test/run.ts` is the runner behind `npm test` and

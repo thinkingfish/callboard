@@ -8,7 +8,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { classify, sameCode, stripComments, syntaxFor } from '../src/core/textonly.ts';
-import { DOCS_SKILLS, checkSkills, codexSkillCall, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
+import { DOCS_SKILLS, checkSkills, codexSkillCall, codexSkillUses, docsSection, parseDeclared, parseTrack, resolveSkills, skillOfTool } from '../src/core/docs.ts';
 import { predict, type Assigned, type DocsBlock } from '../src/core/predict.ts';
 import type { Round } from '../src/core/thread.ts';
 import { briefing, convergedPrompt, findingsPrompt, firstReviewPrompt } from '../src/core/prompts.ts';
@@ -79,6 +79,78 @@ test('track specs, declared skills, and observed tool calls parse', () => {
   assert.equal(codexSkillCall(mcp({ id: 'call_3', server: 'codex_apps', tool: 'github.fetch_pr' })), null);
   assert.equal(codexSkillCall(mcp({ id: 'call_4', server: 'skills', tool: 'pr-guide', status: 'failed' })), null);
   assert.equal(codexSkillCall('{"type":"McpToolCall"'), null, 'a partial last line');
+});
+
+/** A Codex rollout's record of a shell command, as 0.179 writes it. */
+const ran = (cmd: string, output: string, o: Record<string, unknown> = {}) => JSON.stringify({ timestamp: '2026-12-31T10:00:00.000Z', type: 'event_msg', payload: { type: 'item_completed', item: {
+  type: 'CommandExecution', id: 'exec-1', command: ['/usr/bin/zsh', '-lc', cmd], cwd: 'file:///w/repo', parsed_cmd: [{ type: 'unknown', cmd }], status: 'completed', aggregated_output: output, exit_code: 0, ...o } } });
+const names = (line: string) => codexSkillUses(line).map((x) => x.skill);
+/** A skill's file: its front matter, then its text. */
+const file = (skill: string) => `---\nname: ${skill}\ndescription: |\n  What it is for: this.\n---\n\n# Title\n\nTEXT\n\n## Steps\n\n1. One.\n2. Two.\n`;
+/** Its front matter alone, as a look over what skills there are shows it. */
+const head = (skill: string) => `---\nname: ${skill}\ndescription: |\n  What it is for: this.\n---\n`;
+
+test('a Codex session whose command showed a skill\'s SKILL.md used it, marked as read, however the command showed it', () => {
+  assert.deepEqual(codexSkillUses(ran('cat /s/review-exchange/SKILL.md', file('review-exchange'))),
+    [{ skill: 'review-exchange', how: 'read', source: 'rollout:exec-1', at: '2026-12-31T10:00:00.000Z' }]);
+  const pg = file('pr-guide');
+  const read: [string, string, string[], Record<string, unknown>?][] = [
+    ['cat /s/pr-guide/SKILL.md; git status --short', `${pg} M a.ts\n`, ['pr-guide']],
+    ['git log -1; cat SKILL.md', `Subject\n---\n${pg}`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md /s/review-exchange/SKILL.md', pg + file('review-exchange'), ['pr-guide', 'review-exchange']],
+    ['for f in /s/*/SKILL.md; do cat $f; done', pg + file('review-exchange'), ['pr-guide', 'review-exchange']],
+    ['nl -ba /s/pr-guide/SKILL.md', pg.split('\n').map((l, i) => `     ${i + 1}\t${l}`).join('\n'), ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md; find /none', `${pg}find: /none: No such file or directory\n`, ['pr-guide'], { status: 'failed', exit_code: 1 }],
+    ['cat /s/quoted/SKILL.md', file('quoted').replace('name: quoted\ndescription: |\n  What it is for: this.', 'description: x\nname: "quoted"'), ['quoted']],
+    ['for f in /s/*/SKILL.md; do sed -n 1,99p $f; done', head('x') + pg, ['pr-guide']],
+    // A skill that quotes a skill's file in its own text.
+    ['cat /s/pr-guide/SKILL.md', `${pg}\n\`\`\`markdown\n${file('an-example')}\`\`\`\n`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md # a blank line first', `${pg}\n\`\`\`markdown\n\n${file('an-example')}\`\`\`\n`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md # a block in the example', `${pg}\n\`\`\`\`markdown\n\`\`\`sh\nls\n\`\`\`\n\n${file('an-example')}\`\`\`\`\n`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md /s/x/SKILL.md # after a closed block', `${pg}\n~~~\nls\n~~~\n${file('x')}`, ['pr-guide', 'x']],
+    // A search with enough around what it found shows the file as cat does.
+    ["grep -C 99 '^name:' /s/pr-guide/SKILL.md", pg, ['pr-guide']],
+  ];
+  for (const [cmd, output, want, more] of read) assert.deepEqual(names(ran(cmd, output, more)), want, cmd);
+});
+
+test('a command that lists, searches, or only names a SKILL.md, or shows no more of it than its description, is no read', () => {
+  const missing = 'cat: /missing/pr-guide/SKILL.md: No such file or directory\n';
+  const not: [string, string][] = [
+    ["find / -ipath '*/pr-guide/SKILL.md'", '/s/pr-guide/SKILL.md\n'],
+    ['ls -la /s/pr-guide/SKILL.md', '-rw-r--r-- 1 a a 53 /s/pr-guide/SKILL.md\n'],
+    ['grep -n name: /s/pr-guide/SKILL.md', '2:name: pr-guide\n'],
+    ["sed -n '/^name:/p' /s/pr-guide/SKILL.md", 'name: pr-guide\n'],
+    ["sed -n -e '1000p' -e '/^name:/p' /s/pr-guide/SKILL.md", 'name: pr-guide\n'],
+    ['sed 5q README.md /missing/pr-guide/SKILL.md', '# Callboard\n\nSome text.\n\nMore.\n'],
+    ['cat /missing/pr-guide/SKILL.md 2>/dev/null || true', ''],
+    ['cat /missing/pr-guide/SKILL.md; date', `${missing}Thu Dec 31\n`],
+    ['cat /s/pr-guide/SKILL.md | wc -l', '17\n'],
+    ['cat /s/pr-guide/SKILL.md > /tmp/copy', ''],
+    ['cat /dev/null # cat /s/pr-guide/SKILL.md', ''],
+    // A look over what skills there are: each one's front matter, and nothing after it.
+    ['head -6 /s/pr-guide/SKILL.md /s/x/SKILL.md', '==> /s/pr-guide/SKILL.md <==\n---\nname: pr-guide\ndescription: x\n---\n\n==> /s/x/SKILL.md <==\n---\nname: x\ndescription: y\n---\n'],
+    ["for f in /s/*/SKILL.md; do sed -n '1,/^---$/p' $f; done", head('pr-guide') + head('x')],
+    ['for f in /s/*/SKILL.md; do echo "== $f"; head -5 $f; done', `== /s/pr-guide/SKILL.md\n${head('pr-guide')}== /s/x/SKILL.md\n${head('x')}`],
+    ['head -5 /s/pr-guide/SKILL.md; date; git status --short', `${head('pr-guide')}Thu Dec 31\n M a.ts\n`],
+    ['head -5 /s/pr-guide/SKILL.md; ls', `${head('pr-guide')}a\nb\nc\nd\ne\nf\n`],
+    ['head -3 /s/pr-guide/SKILL.md', '---\nname: pr-guide\ndescription: x\n'],
+    // Front matter that is no skill's, or in a command that names no SKILL.md.
+    ['cat docs/x.md; ls /s/pr-guide/SKILL.md', '---\nstatus: open\n---\n# X\nname: pr-guide\n'],
+    ['cat other.md', file('pr-guide')],
+  ];
+  for (const [cmd, output] of not) assert.deepEqual(names(ran(cmd, output)), [], cmd);
+  assert.deepEqual(names('{"type":"CommandExecution","SKILL.md'), [], 'a partial last line');
+});
+
+test('a script that names a skills server\'s tool and the skill, and calls neither, is no use of it', () => {
+  // How Codex 0.179 calls tools: a script, whose nested calls the rollout records as items of their own.
+  const script = (input: string) => JSON.stringify({ timestamp: '2026-12-31T10:00:00.000Z', type: 'response_item', payload: { type: 'custom_tool_call', id: 'ctc_1', call_id: 'call_1', name: 'exec', status: 'completed', input } });
+  assert.deepEqual(names(script("text(ALL_TOOLS.filter(x=>x.name.endsWith('skill_catalog')));text((await tools.exec_command({cmd:'find / -ipath \"*/review-exchange/SKILL.md\"'})).output)")), []);
+  assert.deepEqual(names(script("text(ALL_TOOLS.find(t=>t.name.endsWith('__review_exchange')).description)")), [], 'it reads the tool\'s entry in the list of tools');
+  assert.deepEqual(names(script('text(await tools.mcp__skills__review_exchange({}))')), [], 'the call it makes is counted from its own record, once');
+  const nested = JSON.stringify({ timestamp: '2026-12-31T10:00:01.000Z', type: 'event_msg', payload: { type: 'item_completed', item: { type: 'McpToolCall', id: 'exec-2', server: 'skills', tool: 'review-exchange', arguments: {}, status: 'completed' } } });
+  assert.deepEqual(codexSkillUses(nested), [{ skill: 'review-exchange', how: 'observed', source: 'rollout:exec-2', at: '2026-12-31T10:00:01.000Z' }]);
 });
 
 test('templates: a saved one without the new fields keeps working; docs is Codex writing, Claude as editor', () => {
