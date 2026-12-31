@@ -166,9 +166,14 @@ developer.
 4. An empty batch opens the question at once. Otherwise the question now waits
    for the author, who gets the whole batch in one prompt.
 5. The author answers each point with
-   `callboard advisor settle --task T --file F`: `B459.1 fixed: <how>`, or
-   `B459.1 kept: <why>`. An answer that leaves a point out is refused. The
-   prompt tells them to check each point in the code first, to change code only
+   `callboard advisor settle --task T --file F`, one line each:
+   - `B459.1 fixed in <commit>: <how>`, a commit of the branch that the point
+     was not made on;
+   - `K24.1 fixed in text: <how>`, the next text the author asks with;
+   - `B459.2 fixed in <commit> and text: <how>`, when it takes both;
+   - `B459.3 kept: <why>`.
+
+   An answer that leaves a point out is refused. The prompt tells them to check each point in the code first, to change code only
    for a fault that someone would meet, and to propose the rest as an idea.
 6. What happens then depends on the answers:
    - **All kept:** the question opens, with both sides of each point.
@@ -176,19 +181,34 @@ developer.
      replaces the question.
    - **Code changed:** the author submits it. A submission made after the
      batch was sent withdraws the question if it is unanswered, since its text
-     describes the older commit. After the review converges, Callboard asks for a text again.
+     describes the older commit. After the review converges, Callboard asks
+     for a text again.
 
 A closed batch never opens again. What comes later goes along with the question
 and is not sent to the author.
 
-**`fixed` is a claim until something carries it.** A point counts as fixed only
-beside a question that was asked after the batch was sent, and whose text or
-commit differs from the one the point was made on. The order of `settle` and
-the new text or submission does not matter; the new question waits for the
-answers. If the old question opens instead, because the author's session ended
-or the developer called the wait off, each point shows as open there, with
-"the author says it is fixed, but not in this text and commit". Such a point
-also counts as open for the PR comment and for `[advisor]`.
+**`fixed` is a claim until its own replacement carries it.** Each point is
+judged by itself, against the question it would be shown beside:
+
+| The author said | It counts as fixed when |
+|---|---|
+| fixed in a commit | the question's commit contains that commit |
+| fixed in text | the question was asked after the batch was sent, and its text differs from the one the point was made on |
+| fixed in both | both hold |
+
+- So a new text on the old commit fixes no point that needs code, and a new
+  commit with the old text fixes none that needs wording.
+- While any claim is not carried yet, the author still owes a text or a
+  submission, and the question goes on waiting for them. The order of `settle`
+  and a new text does not matter.
+- If a question opens anyway, because the author's session ended or the
+  developer called the wait off, each point not carried shows as open, with
+  "the author says it is fixed, but not in this text", or "commit". It also
+  counts as open for the PR comment and for `[advisor]`.
+- Once a point has counted as fixed, a later rebase, which replaces its commit,
+  does not open it again.
+- Callboard checks that the named replacement is there, not that it is right.
+  The second read checks that. Without one, the question says so.
 
 **The look during the wait.** Today a look is asked for only when the question
 is `open`, starts only after a written briefing, and is dropped without one
@@ -206,7 +226,7 @@ figure, needs no briefing: a session gets the change's case and then the text.
 | Anything after the batch closed | no | yes, or as an `[advisor]` item once approved |
 | The bigger picture | no | yes |
 
-- **The second read** happens only once a fix counts, in a new text or commit.
+- **The second read** happens only once every claimed fix is carried.
   It is narrow: is each fixed point fixed, and is anything wrong in what changed
   since? The new question waits for it, with 15 minutes of its own, but its
   points never go back by themselves. If it does not end in time, the question
@@ -298,8 +318,8 @@ where the author's own fix of a point moves the change. The rest stays an idea.
 ## Schema
 
 - `advisor_points`: the point's name, its task, its text, the question and commit
-  it was made on, `fixed` or `kept`, the author's answer, and the times it was
-  sent and answered.
+  it was made on, `kept` or what fixes it (a commit, the text, or both), the
+  author's answer, and the times it was sent, answered, and counted as fixed.
 - `questions` gains when its wait for the advisor began, when its batch closed,
   and the briefing's comment that its approval offers.
 - `briefings` gains why it was read or skipped, whether it was picked at random,
@@ -324,6 +344,10 @@ implementation.
   answer that leaves a point out; no third read. For both kinds of fix, the
   author's session ends, or the developer calls the wait off, between `settle`
   and the new text or submission: the old question shows the point as open.
+- **CLI, a mixed batch:** one point needs code and one needs wording. With only
+  the new text, and with only the new commit, the question waits. Once the
+  author's session ends and no second read can run, it opens with the other
+  point as open, in the comment and in `[advisor]` too.
 - **CLI, the comment:** a batch with kept points of a briefing and of a look,
   where only the briefing's is offered and no reason is; an approval without
   `--briefing`, which posts nothing; a point that comes after the question
@@ -333,8 +357,8 @@ implementation.
   the answers.
 - **Simulator:** authors that fix, keep, and ignore points. New invariants: at
   most two reads by themselves and one return a task, and no question waits for
-  the advisor past its limit, and no point is shown as fixed beside the text and
-  commit it was made on.
+  the advisor past its limit, and no point is shown as fixed beside a question
+  that lacks the commit, or the new text, its author named for it.
 
 The guide's pages `advisor.md`, `review.md`, `publication.md`, and
 `attention.md` change with it, as do `AGENTS.md` and `docs/design-m1.md`.
@@ -360,4 +384,4 @@ Open: the plan is under review.
   replaced its approval gates.
 - `engineering-journal`: opened this entry.
 - `technical-prose`: word pass over the plan.
-- `superpowers:receiving-code-review`, `review-exchange`: review round 1.
+- `superpowers:receiving-code-review`, `review-exchange`: review rounds 1 and 3.
