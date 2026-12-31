@@ -33,7 +33,7 @@ import { nextPublish, type Act, type Ask, type Attempt } from './core/publish.ts
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
-import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, moveOf, movePending, rebaseOwed } from './stackwork.ts';
+import { atBottom, baseOf, belowBranch, cutOf, goingInto, measuredFrom, moveOf, movePending, rebaseOwed } from './stackwork.ts';
 import { storeVersion } from './documents.ts';
 import { copiesArgs } from './copies.ts';
 import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
@@ -1146,13 +1146,15 @@ function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
   throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve` : ', and its author has not asked you to'}`);
 }
 
-/** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them. */
+/** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them, and why its branch must stay. */
 export function draftsLeft(db: DB, task: TaskRow): string[] {
   const pr = q.pr(db, task.id);
   const left = all<{ number: number; url: string }>(db, 'SELECT number, url FROM draft_prs WHERE task_id = ? AND own = 1 AND approved_at IS NULL ORDER BY number', task.id)
     .filter((d) => !(pr && samePr(pr.url, d.url) && (pr.state === 'MERGED' || pr.state === 'CLOSED')))
     .map((d) => `PR #${d.number} stays open on GitHub as a draft with placeholder text; to close it: gh pr close ${d.url}`);
   if (writeOf(db, task.id)?.step === 'draft') left.push(`Callboard is still opening a draft PR for ${task.branch}, which stays open on GitHub with placeholder text; callboard log ${task.id} gives its URL once it is open`);
+  const above = goingInto(db, task);
+  if (above.length) left.push(`do not delete ${task.branch} on GitHub: ${above.map((x) => `PR #${x.number} of ${x.task}`).join(' and ')} ${above.length > 1 ? 'go' : 'goes'} into it. Callboard moves ${above.length > 1 ? 'them' : 'it'} off first`);
   return left;
 }
 

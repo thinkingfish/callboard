@@ -233,7 +233,7 @@ export function reviewCheckLine(t: TaskCtx, commit: string, s: CheckStanding | u
 }
 
 /** Why a branch Callboard pushed before the approval is not rewritten. */
-const ADD_COMMITS = 'The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed unless Callboard asks for a rebase: only then does it replace what is on GitHub.';
+const ADD_COMMITS = (t: TaskCtx) => `The branch is public from then on: add commits to it, and do not amend or rebase the ones pushed, ${t.below ? 'unless Callboard asks for a rebase: only then does it replace what is on GitHub' : 'since Callboard never force-pushes'}.`;
 
 /**
  * The author's briefing only says that the steps to an open PR come later:
@@ -249,7 +249,7 @@ const PR_BODY = (t: TaskCtx) =>
   `${t.journal ? ', then closing the journal entry with the PR number once the PR is open' : ''}. ` +
   (draftsAtConvergence(t.prefs)
     ? `Callboard itself pushes ${t.branch} and opens a draft PR with placeholder text once the review converges, pushes each later revision whose review converges, and sets the title and body once the developer approves them: ` +
-      `never push this branch or open its PR yourself. ${ADD_COMMITS}\n`
+      `never push this branch or open its PR yourself. ${ADD_COMMITS(t)}\n`
     : `Callboard itself pushes ${t.branch} and opens the PR once the developer approves the body, and pushes each later revision whose review converges: ` +
       `never push this branch or open its PR yourself.\n`);
 
@@ -904,8 +904,8 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const later = a.journal === 'open' ? ` Leave the journal entry open: once the PR is open${a.pr || a.drafting ? ' with the approved text' : ''}, Callboard tells you to set its status, updated, and prs, and nothing else.` : '';
   // Published before the approval: the branch is on GitHub, so its commits are not rewritten.
   const onPr = !!a.pr || !!a.drafting;
-  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS}`
-    : a.drafting ? ` Callboard pushes the reviewed commits and opens a draft PR with placeholder text. ${ADD_COMMITS}`
+  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS(t)}`
+    : a.drafting ? ` Callboard pushes the reviewed commits and opens a draft PR with placeholder text. ${ADD_COMMITS(t)}`
     : ` No PR is open yet${why}.`;
   return (
     `${head}${state}\n` +
@@ -1037,7 +1037,7 @@ export function conflictPrompt(t: TaskCtx, a: { id: number; number: number; url:
     return (
       head +
       `\nNext:\n` +
-      `1. git fetch origin, then git merge origin/${base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard replaces pushed commits only after a rebase it asked for in a stack.\n` +
+      `1. git fetch origin, then git merge origin/${base}, and resolve the conflicts in that one merge commit. Do not rebase: the branch is pushed, and Callboard never force-pushes.\n` +
       `2. ${t.ci ? capital(authorCheckStep(t)) : "Rerun the repository's checks"}.\n` +
       `3. Submit the merged branch for review: callboard submit --task ${t.taskId} --revision HEAD --note "Merges origin/${base} to resolve PR #${a.number}'s conflicts; the resolution: git show --remerge-diff HEAD"\n` +
       `Then stop. When the review converges, Callboard pushes it to the PR, as it does every converged revision. Do not push it yourself.`

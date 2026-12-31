@@ -97,4 +97,24 @@ onTwo('a new plan below, or its PR closed, is told as a change of mind', (s) => 
   assert.match(promptsOf(s.e, 'demo.2', 'stack-note').at(-1)!.prompt, /has a new plan/);
 });
 
+onTwo('a PR and those it builds on are not told as conflicting with each other, but another one is', (s) => {
+  s.e.cb('task', 'add', 'demo', '--repo', s.e.repo, '--branch', 'feat/other', '--title', 'Other', '--brief', 'Go on.');
+  s.gh.createNumber(9);
+  const o = s.start(3);
+  o.converge({ files: [{ file: 'two.md', text: 'mine\n' }] });
+  // The one below changes the same file as the one above, which has not been rebased yet.
+  s.a.commit('two.md', 'theirs\n');
+  s.a.submit();
+  s.a.review('converged');
+  s.e.cb('tick');
+  s.e.cb('tick');
+  const check = /Check +(.*)/.exec(s.e.cb('status', 'demo.2'))![1]!;
+  assert.match(check, /PR #8 conflicts with open PR #9 \(demo\.3\) in "two\.md": once one of them merges, the other may conflict with main/);
+  assert.doesNotMatch(check, /conflicts with[^.]*PR #7/);
+});
+
+onTwo('closing the task below says not to delete a branch that a PR above still goes into', (s) => {
+  assert.match(s.e.cb('close', 'demo.1', '--force'), /do not delete feat\/demo on GitHub: PR #8 of demo\.2 goes into it/);
+});
+
 runOnTwo();

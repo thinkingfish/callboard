@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { merge, promptsOf, rebase, stack } from './stack.ts';
+import { basicInitiative } from './helpers.ts';
 
 test('a task started before the one below is out starts from the base, and is asked to move onto the branch once its review converges', (t) => {
   const s = stack(t, 2);
@@ -41,4 +42,15 @@ test('a task whose lower neighbor is in another repository waits for its merge a
   s.e.cb('tick');
   s.e.cb('close', 'demo.1', '--force');
   assert.ok(s.ready().includes('demo.2'));
+});
+
+test("the merge hold names no other workspace's task", (t) => {
+  const s = stack(t, 1);
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  basicInitiative(s.e, { id: 'secret', client: 'umbrella', profileDir: s.e.profile('umbrella') });
+  s.e.cb('task', 'after', 'demo.1', 'secret.1');
+  for (const out of [s.e.cb('status', '--workspace', 'acme'), s.e.cb('attention', '--workspace', 'acme')]) {
+    assert.match(out, /waits for a task of another workspace, below it/);
+    assert.doesNotMatch(out, /secret/i);
+  }
 });

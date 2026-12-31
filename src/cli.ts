@@ -16,6 +16,7 @@ import { writeSpool } from './spool.ts';
 import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
+import { goingInto, startPoint } from './stackwork.ts';
 import { checkBase } from './cut.ts';
 import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
@@ -3649,6 +3650,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const use = branchUse(t.repo, t.branch);
       // Where a new branch would start, as origin was last fetched: the start fetches it again (branchStart).
       const from = (fetched: string) => {
+        const below = startPoint(db, t);
+        if (below) return below.text;
         const at = branchStart(t.repo, t.base, { fetch: false });
         if (!at) return `${t.base}, which names no commit here yet`;
         return `${at.text}${hasOrigin(t.repo) ? fetched : ''}`;

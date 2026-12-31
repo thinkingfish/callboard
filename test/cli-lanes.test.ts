@@ -217,7 +217,7 @@ test('a task that waits for another workspace\'s task names it only in the devel
   assert.equal(waiting.status, 0, waiting.out);
   clean(waiting.out, 'status from an iop session');
   assert.match(waiting.out, /queued after a task of another workspace, iopwork\.1/);
-  assert.match(waiting.out, /waits for a task of another workspace, iopwork\.1 to close or merge/);
+  assert.match(waiting.out, /waits for iopwork\.1's review to converge, and for a task of another workspace to close or merge/);
   clean(e.cb('status', '--workspace', 'iop'), 'status --workspace iop');
   // The developer's full view names it.
   assert.match(e.cb('status'), /queued after custwork\.1, iopwork\.1/);

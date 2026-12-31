@@ -84,6 +84,17 @@ export function standing(db: DB, task: TaskRow, waits: readonly { id: string; do
   }), holdsBranch(db));
 }
 
+/** Whether one of two tasks builds on the other's branch, directly or through others. */
+export const sameLine = (db: DB, a: string, b: string): boolean => holdsBranch(db)(a, b) || holdsBranch(db)(b, a);
+
+/** The PRs of open tasks above that still go into a task's branch, which must not be deleted before they are moved off it. */
+export function goingInto(db: DB, task: TaskRow): { number: number; task: string }[] {
+  return all<{ number: number; task: string }>(db, `SELECT p.number, p.task_id AS task FROM prs p JOIN tasks t ON t.id = p.task_id
+    WHERE t.repo = ? AND t.id != ? AND t.closed_at IS NULL AND COALESCE(p.state, 'OPEN') = 'OPEN'
+      AND COALESCE(p.base_ref, (SELECT o.branch FROM stack_moves m JOIN tasks o ON o.id = m.on_task WHERE m.id = (SELECT MAX(id) FROM stack_moves WHERE task_id = p.task_id))) = ? ORDER BY p.number`, task.repo, task.id, task.branch)
+    .filter((x) => moveOf(db, x.task));
+}
+
 const clientOf = (db: DB, t: TaskRow) => q.initiative(db, t.initiative_id)?.client;
 
 /** Whether Callboard opens a draft of the task's work once its review converges. */
@@ -143,9 +154,11 @@ export function linkRunning(db: DB, task: TaskRow, other: TaskRow): boolean {
   return true;
 }
 
-const gitAt = (repo: string, ref: string): string | null => {
+const gitAt = (repo: string, ref: string): string | null => gitLine(repo, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
+
+const gitLine = (repo: string, ...args: string[]): string | null => {
   try {
-    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
   } catch {
     return null;
   }
@@ -163,6 +176,9 @@ const hasAuthor = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM 
  */
 export function stackHold(db: DB, task: TaskRow): string | null {
   const waits = linksOf(db, task.id).filter((l) => !l.done).map(({ id }) => {
+    // Shown in views and prompts of the task's own workspace, which name no other's task.
+    const t = q.task(db, id);
+    if (t && clientOf(db, t) !== clientOf(db, task)) return 'a task of another workspace';
     const pr = q.pr(db, id);
     return pr && pr.state !== 'MERGED' ? `PR #${pr.number} (${id})` : id;
   });
@@ -182,6 +198,33 @@ export function startPoint(db: DB, task: TaskRow): { on: string; commit: string;
   const below = q.task(db, s.on)!;
   const commit = lastConverged(db, below)!;
   return { on: s.on, commit, text: `${below.branch} of ${s.on} at ${commit.slice(0, 10)}, where its review converged` };
+}
+
+/**
+ * Whether a branch holds what a task below it has on GitHub, for a run of CI
+ * after that one: the commit of it that it holds, and those it lacks, which
+ * only Callboard checked; or the lowest task that has to be rebased first.
+ * null when the upper task does not build on the lower. headOf reads the
+ * head of a task's branch on GitHub.
+ */
+export function heldBelow(db: DB, upper: TaskRow, lower: TaskRow, headOf: (t: TaskRow) => string): { commit: string; without: string[] } | { rebase: string } | null {
+  if (!holdsBranch(db)(upper.id, lower.id)) return null;
+  const held = (t: TaskRow, below: TaskRow): string | null => {
+    const [mine, theirs] = [headOf(t), headOf(below)];
+    if (holds(t.repo, theirs, mine)) return theirs;
+    const from = gitLine(t.repo, 'merge-base', theirs, mine);
+    return from && checkedOnly(db, below, from, theirs) ? from : null;
+  };
+  let behind: string | null = null;
+  for (let t = upper; t.id !== lower.id;) {
+    const below = q.task(db, moveOf(db, t.id)!.on_task!)!;
+    if (!held(t, below)) behind = t.id;
+    t = below;
+  }
+  const commit = held(upper, lower);
+  if (behind || !commit) return { rebase: behind ?? upper.id };
+  const without = (gitLine(lower.repo, 'rev-list', '--reverse', `${commit}..${headOf(lower)}`) ?? '').split('\n').filter(Boolean);
+  return { commit, without };
 }
 
 /** Whether the first commit is one the second contains; false when this repository lacks either. */

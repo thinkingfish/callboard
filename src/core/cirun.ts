@@ -158,6 +158,8 @@ export interface AskedRun {
   after: string | null;
   /** The task whose PR's head `after` was. */
   afterTask: string | null;
+  /** The branch builds on that task's, so nothing was merged first: the base it ran on, which is not the PR's. */
+  within?: { baseRef: string; base: string };
   askedAt: string;
   sentAt: string | null;
   /** gh's error while the run could not be read as last tried. */
@@ -167,7 +169,8 @@ export interface AskedRun {
 
 /** What the Check line says of a request: only a pass that is not stacked stands in for the check before merging. */
 export function askedSentence(r: AskedRun, t: CiTarget): string {
-  const on = `it merged with ${t.baseRef} at ${t.base.slice(0, 12)}${r.after ? ` after ${r.afterTask}'s ${r.after.slice(0, 12)}` : ''}`;
+  const { baseRef, base } = r.within ?? t;
+  const on = `it merged with ${baseRef} at ${base.slice(0, 12)}${r.after && r.within ? ` with ${r.afterTask}'s ${r.after.slice(0, 12)} in it` : r.after ? ` after ${r.afterTask}'s ${r.after.slice(0, 12)}` : ''}`;
   const asked = `asked for at ${r.askedAt}`;
   const what = r.run === null ? '' : ` (run ${r.run}, ${asked}${r.jobs.length ? `: ${eachJob(r.jobs)}` : ''})`;
   switch (r.outcome) {

@@ -446,6 +446,7 @@ CREATE TABLE IF NOT EXISTS ci_runs (
   base         TEXT NOT NULL,
   after_task   TEXT,                  -- a stacked run: the task whose PR's head goes into the base first
   after_commit TEXT,
+  after_head   TEXT,                  -- a run within a stack: the head of that task's PR, whose commits the branch holds up to after_commit, so nothing goes in first
   after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
   asked_by     TEXT NOT NULL,         -- developer, or the delegate
   asked_at     TEXT NOT NULL,
@@ -1613,6 +1614,7 @@ export function setUp(db: DB): void {
   // Where a push went, and whether git confirmed that it moved the branch: an earlier row does not say, and gives no right to replace a commit.
   for (const col of ['repo', 'ref', 'over_sha']) addColumn(db, 'publishes', col, 'TEXT');
   addColumn(db, 'publishes', 'confirmed', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'ci_runs', 'after_head', 'TEXT');
   // Whether the PR is a draft on GitHub, and its title there, as last polled.
   addColumn(db, 'prs', 'draft', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'prs', 'title', 'TEXT');

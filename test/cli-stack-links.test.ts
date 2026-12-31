@@ -6,6 +6,7 @@ import { logOf, merge, onTwo, rebase, runOnTwo } from './stack.ts';
 onTwo('two tasks that depend on one both build on its branch, and both move to the base when it merges', (s) => {
   s.e.cb('task', 'add', 'demo', '--repo', s.e.repo, '--branch', 'feat/three', '--title', 'Task 3', '--brief', 'Go on.', '--after', 'demo.1');
   assert.deepEqual(s.ready(), ['demo.3']);
+  assert.match(s.e.cb('plan', 'demo.3', '--template', 'fakepair'), new RegExp(`Branch feat/three in .*: new: starts from feat/demo of demo\\.1 at ${s.cut.slice(0, 10)}, where its review converged`));
   s.gh.createNumber(9);
   const c = s.start(3);
   c.converge({ files: [{ file: 'three.md', text: '3\n' }] });
