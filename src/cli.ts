@@ -291,8 +291,8 @@ Signals (run by agents)
                                         hand work off to a new task in another repo or branch
   message send --task T --to <task>.<role> ("<text>" | --file F)
                                         news another task's session in your workspace needs (a branch you
-                                        rewrote under its work): the developer approves it, then Callboard types
-                                        it into that session and tells you; use ask for what needs their judgment
+                                        rewrote under its work): the developer, or an agent they let do it, approves
+                                        it, then Callboard types it into that session and tells you; use ask for what needs their judgment
   idea propose --task T "<title>" [--note-file F] [--as NAME]
                                         work you think should be done later, outside this task: the
                                         developer's ideas list it as proposed, in your task's workspace; F is
@@ -500,6 +500,8 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         park       park a task (callboard park) and resume it (never --force)
                                         tests      move a task's test run to the head of its lane of the test
                                                    queue, and put it back (callboard tests first)
+                                        messages   deliver a message between two tasks it covers, edited or
+                                                   not, or decline it; never one the delegate sent
                                         Never delegated: delivery, workspace, pref set|unset, answer,
                                         answered, verdict, delegate add|rm, and another workspace's work
   delegate rm <agent> [--what <kind>[,...]] [--workspace W | --initiative I | --repo PATH]
@@ -3030,7 +3032,7 @@ function dispatch(argv: string[], given: CliIo): void {
       }
     }
     writeSpool('message', { task: a.values.task, participant: from, launch: process.env['CALLBOARD_LAUNCH'] || null, to: a.values.to, text: text.trim(), at: now() });
-    process.stdout.write(`message to ${a.values.to} queued: the developer approves it before Callboard delivers it, and you are told when it is delivered or declined. Keep working: do not wait for it.\n`);
+    process.stdout.write(`message to ${a.values.to} queued: the developer, or an agent they let do it, approves it before Callboard delivers it, and you are told when it is delivered or declined. Keep working: do not wait for it.\n`);
     return;
   }
 
@@ -4973,6 +4975,8 @@ function dispatch(argv: string[], given: CliIo): void {
         die((e as Error).message);
       }
       if (sub === 'add') {
+        // Decisions are recorded by name: a delegate of this one would read as the developer.
+        if (agent.trim().toLowerCase() === 'developer') die('delegate add: Callboard records you by the name developer, so no delegate can have it; choose another');
         say(addDelegation(db, agent, kinds!, scope!));
         for (const k of kinds!) say(`  ${k}: ${KIND_HELP[k]}`);
         say(`Never delegated: delivery on|off, workspace and profile settings, preferences, answers to a task's question, verdicts, and another workspace's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
@@ -5059,6 +5063,11 @@ function dispatch(argv: string[], given: CliIo): void {
       if (id === null) die(`usage: message ${sub} X<n>, as callboard attention names it`);
       const who = requester();
       const by = who.by === 'delegate' ? who.agent : 'developer';
+      /** A delegate's decision, on both tasks. */
+      const logBoth = (what: string) => {
+        const a = acting as Acting | null;
+        for (const task of a?.tasks ?? []) logDelegated(db, a!, what, task);
+      };
       // Under the tick lock, as say: no pass types into the session while this does.
       const lock = tickLock(db, `callboard message ${sub}`, say, (h) => say(`waiting up to ${LOCK_WAIT_S}s for the tick lock, which ${holderText(h)} holds`));
       if ('heldBy' in lock) die(`message ${sub}: nothing was done. ${notTaken(db, lock.heldBy)}`);
@@ -5069,6 +5078,7 @@ function dispatch(argv: string[], given: CliIo): void {
           const a = args(rest.slice(2), { reason: { type: 'string' } });
           const r = declineMessage(c, id, by, a.values.reason ?? null);
           if ('refuse' in r) die(`message decline: ${r.refuse}`);
+          logBoth(`decline of X${id} to ${messageOf(db, id)!.to_participant}`);
           say(`X${id} declined; ${r.told ? `Callboard tells ${r.told.agent_name} (${r.told.id}) at its next pass${a.values.reason ? ', with your reason' : ''}` : 'its sender\'s task is closed, so nobody is told'}`);
           return;
         }
@@ -5085,6 +5095,7 @@ function dispatch(argv: string[], given: CliIo): void {
         if ('refuse' in r) die(`message deliver: ${r.refuse}`);
         const m = messageOf(db, id)!;
         const to = q.participant(db, m.to_participant)!;
+        logBoth(`delivery of X${id} to ${to.id}${m.sent_text !== null ? ', edited,' : ''}`);
         if (r.waits === null) say(`X${id} typed into ${to.id} (${to.agent_name}) as H${r.handoff}${m.sent_text !== null ? ', with your edit' : ''}; Callboard tells the sender at its next pass`);
         else say(`X${id} waits for ${to.id}: ${r.waits}. Callboard types it once the session is idle; the sender is told then`);
       } finally {
