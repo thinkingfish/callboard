@@ -54,7 +54,7 @@ onTwo('a push that waits because GitHub refuses to say what it has reaches the d
   assert.equal(reads(s), before, 'not before the developer asks');
   const item = items(s, 'publish');
   assert.match(item, new RegExp(`could not push ${commit.slice(0, 10)}.*Bad credentials`));
-  assert.match(item, /→ .*gh auth status.*callboard pr retry demo\.2/);
+  assert.match(item, /→ .*gh auth status.*\n {5}once it does: callboard pr retry demo\.2/);
   assert.equal(s.there('feat/two'), old);
   s.gh.fail(null);
   s.e.cb('pr', 'retry', 'demo.2');

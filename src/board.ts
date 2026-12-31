@@ -13,7 +13,7 @@ import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
 import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q, submissionRefs } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionSection, attentionSection, itemRef } from './core/attention.ts';
+import { type AttentionSection, attentionSection, itemRef, type ActionStep, actionSteps } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
 import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
@@ -291,8 +291,14 @@ export interface QuestionView {
   title: string | null;
   /** The question as the asker wrote it. */
   text: string;
+  /** What it rests on, when the asker gave that apart. */
+  context: string | null;
   /** The participant that asked, when it is a session Callboard knows; its session is where the answer goes. */
   asker: string | null;
+  /** Who asked, by name: the session's agent, or what an asker Callboard does not know called itself; null when nobody is recorded. */
+  agent: string | null;
+  /** The asker is no session Callboard launched, so it cannot type the answer there: the developer replies where it runs. */
+  outside: boolean;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
   /** For a pr-body question whose text was written for an earlier commit: which, the one it would now describe, and what differs (ageLine). Also an approval of yours that did not go (heldApproval). */
@@ -369,6 +375,8 @@ export interface AttentionView extends AttentionItem {
   /** The heading the attention view lists it under (src/core/attention.ts). */
   section: AttentionSection;
   act: ConsoleAct;
+  /** Its action, a step at a time: the console shows one to a line. */
+  steps: ActionStep[];
   /** The item's own number, shown in its heading beside the task's ID (itemRef); null when its command needs none. */
   ref: string | null;
   question: QuestionView | null;
@@ -655,9 +663,9 @@ function threadRows(c: Ctx, t: TaskRow, rounds: ReturnType<typeof taskSnapshot>[
     const verdict = r.role === 'reviewer' ? ` · ${r.verdict ?? 'no verdict'}` : '';
     rows.push({ label: `r${r.n}`, text: `${r.agent} · ${r.role}${verdict} · ${r.commit.slice(0, 10)}`, tone, at: seen ?? (r.written || null), body: clip(r.body) });
   }
-  for (const x of all<{ id: number; text: string; status: string; answer: string | null; answered_via: string | null; created_at: string }>(c.db,
-    'SELECT id, text, status, answer, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
-    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status, ...(x.status === 'answered' && x.answer !== null ? { answer: x.answer } : {}) });
+  for (const x of all<{ id: number; text: string; context: string | null; status: string; answer: string | null; answered_via: string | null; created_at: string }>(c.db,
+    'SELECT id, text, context, status, answer, answered_via, created_at FROM questions WHERE task_id = ? ORDER BY id', t.id)) {
+    rows.push({ label: `Q${x.id}`, text: `${x.text} (${x.status === 'open' ? 'open' : `${x.status}${x.answered_via ? ` via ${x.answered_via}` : ''}`})`, tone: x.status === 'open' ? 'hold' : 'dim', at: x.created_at, status: x.status, ...(x.context ? { body: clip(x.context) } : {}), ...(x.status === 'answered' && x.answer !== null ? { answer: x.answer } : {}) });
   }
   for (const r of all<ReportRow>(c.db, 'SELECT * FROM reports WHERE task_id = ? ORDER BY id', t.id)) {
     const state = r.superseded_at ? 'superseded' : r.acked_at ? 'acknowledged' : 'not acknowledged';
@@ -877,7 +885,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   if (qn.task_id === null) {
     const agent = qn.raised_by ?? 'the delegate';
     return {
-      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: null, doc: null, pr: null, delegate: qn.raised_by,
+      id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: null, agent: qn.raised_by, outside: false, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
@@ -886,7 +894,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const held = doc ? heldApproval(c.db, qn.id) : null;
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
-    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
+    id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: asker?.id ?? null, agent: asker?.agent_name ?? qn.raised_by, outside: !asker || asker.status === 'external',
     doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? [ageLine(c.db, q.task(c.db, qn.task_id)!, qn), held && `${held.text} To approve that text now: ${held.command}`].filter(Boolean).join(' ') || null : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
@@ -950,7 +958,7 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, 
     const question = questionView(c, i);
     const report = itemReport(c, i);
     return {
-      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i, i.kind === 'advisor' && !!q.task(c.db, i.task)?.closed_at), ref: itemRef(i), question, report,
+      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i, i.kind === 'advisor' && !!q.task(c.db, i.task)?.closed_at), steps: actionSteps(i.action), ref: itemRef(i), question, report,
       digest,
       attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
       notes: isHeld(i) && i.task !== '-'

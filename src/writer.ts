@@ -15,6 +15,7 @@
 // rules), or closes the input with the reason. It never edits docs itself.
 // Once its turn ends after the decision, its notes are in: the session ends,
 // and the next input starts a fresh one.
+import { type Asked, askedItem } from './core/attention.ts';
 import { execFileSync } from './spawn.ts';
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -1484,7 +1485,7 @@ export function dismissInput(db: DB, ref: string): string {
 }
 
 /** Writer work that needs the developer, for attention: its questions, failed inputs, and an input that has stalled. */
-export function writerItems(c: Ctx, client?: string): { key: string; kind: string; initiative: string; task: string; at: string | null; participant?: string; text: string; action: string; brief?: string }[] {
+export function writerItems(c: Ctx, client?: string): { key: string; kind: string; initiative: string; task: string; at: string | null; participant?: string; text: string; asks?: Asked; action: string; brief?: string }[] {
   const db = c.db;
   const out: ReturnType<typeof writerItems> = [];
   const clients = all<{ client: string }>(db, `SELECT DISTINCT client FROM writer_inputs UNION SELECT client FROM writer_repos UNION SELECT i.client FROM initiatives i WHERE i.lifecycle = 'writer'`)
@@ -1497,7 +1498,7 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
       const where = p!.adapter_ref ? `, or reply in ${c.adapter.attachCommand(p!.adapter_ref)} then: callboard answered Q${qn.id}` : '';
       out.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: ini, task: ids.task, at: qn.created_at, participant: p!.id,
-        text: `Q${qn.id} from the writer ${p!.agent_name} for workspace ${cl}, about the docs: ${qn.text}`, brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
+        ...askedItem(`Q${qn.id} from the writer ${p!.agent_name} for workspace ${cl}, about the docs`, qn), brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
         action: `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }

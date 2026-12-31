@@ -763,6 +763,7 @@ CREATE TABLE questions (
   text_commit  TEXT,                -- the commit a pr-body question's text was written for: it stays when a later convergence moves commit_sha
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
+  context      TEXT,                -- what the question rests on, given apart from it (ask --context)
   approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER, advice TEXT, advice_from TEXT, advice_closed TEXT, offer_text TEXT, offer_briefing INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );

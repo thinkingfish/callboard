@@ -123,7 +123,7 @@ test('a merge tells its author to stop and asks the developer to close; the othe
   await e.tickUntil("demo.1's author idle after the merge prompt", () => agentDid(prof, 'turn-end', { role: 'author', detail: 'merged as' }) > 0
     && rows(e, "SELECT 1 FROM participants WHERE id = ? AND state = 'idle'", `${one}.author`).length === 1);
   const att = e.cb('attention', '--workspace', 'acme');
-  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\. Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\.\n {3}→ callboard ack demo\.1; Callboard then closes it, or close it now: callboard close demo\.1/);
+  assert.match(att, /\[merged\] Initiative demo · demo\.1[^\n]*\n {3}PR #1 \(https:\/\/github\.com\/acme\/demo\/pull\/1\) merged as [0-9a-f]{10}\. Its author was told the work is done\. Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\.\n {3}→ callboard ack demo\.1\n {5}Callboard then closes it\n {5}or close it now: callboard close demo\.1/);
   e.cb('workspace', 'set', 'other', '--fake', e.profile('other'));
   assert.doesNotMatch(e.cb('attention', '--workspace', 'other'), /merged/);
   assert.match(e.cb('status'), /PR\s+PR #1 merged as [0-9a-f]{10}/);

@@ -82,7 +82,30 @@ const viewKey = (mode) => `:${VIEWS.findIndex((v) => v.mode === mode) + 1}`;
 const screens = {};
 /** Each mirrored session's terminal width, as the server last read it. */
 const screenCols = {};
-const drafts = {};
+/** What you typed to each session and have not sent, by participant: a draft like any form's, so a reload keeps it. */
+const SAY_KEY = 'callboard.say.';
+const SAID = new Map();
+/** This page's hold on each one's draft (Drafts.own). */
+const SAID_OWN = new Map();
+// What this page's box holds is read from storage once, when it is first drawn. From then on the page's own text
+// is the one drawn and sent, whatever another tab writes there, and also when storage takes no more.
+const drafts = new Proxy({}, {
+  get: (_, id) => {
+    if (!SAID.has(id)) {
+      SAID_OWN.set(id, Drafts.own(SAY_KEY + String(id)));
+      SAID.set(id, SAID_OWN.get(id).value || '');
+    }
+    return SAID.get(id);
+  },
+  set: (_, id, text) => {
+    if (!SAID_OWN.has(id)) SAID_OWN.set(id, Drafts.own(SAY_KEY + id));
+    SAID.set(id, text);
+    if (text) SAID_OWN.get(id).save(text); else SAID_OWN.get(id).drop();
+    return true;
+  },
+});
+/** The sessions a message is on its way to: each one's box takes no typing until its reply, since the box is emptied then. */
+const SENDING = new Set();
 const expanded = new Set();
 
 // ---------------------------------------------------------------- this viewer's choices
@@ -223,6 +246,14 @@ function drawDialogWs(d) {
     : [h('b', null, name), h('span', null, ' workspace')]));
 }
 
+/** While the page is older than the console, a dialog says so itself, with a Reload button, since it covers the notice that does. */
+function drawDialogStale(d) {
+  if (d.staleEl || !pageStale()) return;
+  d.staleEl = h('div', { class: 'hold stale' }, 'This page is older than the console. Reload opens this dialog again, with what you typed. ',
+    h('button', { type: 'button', class: 'small', onclick: () => { savePlace(); location.reload(); } }, 'Reload'));
+  d.el.insertBefore(d.staleEl, d.el.children[1] || null);
+}
+
 // ---------------------------------------------------------------- markdown
 // MD.render(text) draws a document (a PR body, a brief, a report) as
 // Markdown: headings, lists, code, tables, quotes, and links that open in a
@@ -328,34 +359,365 @@ function diffSummary(a, b) {
 // allows, so it survives a redraw and a reload; when it does not, for this
 // page only. Each form keeps its draft under its own key.
 
+/** Each draft as this page last kept it. */
 const memDrafts = {};
+/** The drafts storage refused, or could not take at all: only this page has them, and storage may still hold an older one. */
+const REFUSED = new Set();
+/** Each draft's text as this page last got it into storage: what there is this page's, while it still reads the same. */
+const PUT = {};
 const Drafts = {
-  load(key) {
+  /** The text storage has under the key, or null; null too where there is no storage. */
+  stored(key) {
     try {
-      const v = localStorage.getItem(key);
+      return localStorage.getItem(key) || null;
+    } catch {
+      return null;
+    }
+  },
+  load(key) {
+    const v = REFUSED.has(key) ? null : Drafts.stored(key);
+    try {
       if (v) return JSON.parse(v);
     } catch {
-      /* no storage here: the page's own copy below */
+      /* not a draft: the page's own copy below */
     }
     return memDrafts[key] === undefined ? null : memDrafts[key];
   },
+  /** Keeps it, and says whether storage took it. */
   save(key, value) {
     memDrafts[key] = value;
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      const v = JSON.stringify(value);
+      localStorage.setItem(key, v);
+      PUT[key] = v;
+      REFUSED.delete(key);
+      return true;
     } catch {
-      /* kept for this page only */
+      REFUSED.add(key);
+      return false;
     }
   },
-  drop(key) {
-    delete memDrafts[key];
+  /**
+   * Whether storage holds each text of this page's as the page holds it: each
+   * draft it kept, and each message box's text, one a reload brought back
+   * included. Not one storage refused, or one another tab wrote over since.
+   */
+  allStored() {
+    const held = [...Object.entries(memDrafts), ...[...SAID].filter(([, text]) => text).map(([id, text]) => [SAY_KEY + id, text])];
+    try {
+      return held.every(([key, value]) => localStorage.getItem(key) === JSON.stringify(value));
+    } catch {
+      return held.length === 0;
+    }
+  },
+  /**
+   * One form's hold on its draft: value, what was kept when it opened; save
+   * and drop. It knows apart what it has in storage and what it has in this
+   * page, which differ once storage refused a text. A drop takes away only
+   * those, never what another tab, or the same dialog opened again
+   * meanwhile, wrote there since.
+   */
+  own(key) {
+    const page = () => (memDrafts[key] === undefined ? null : JSON.stringify(memDrafts[key]));
+    const there = Drafts.stored(key);
+    // Opened on a text storage refused: what storage has is another's, unless this page put it there.
+    let inStorage = !REFUSED.has(key) || there === PUT[key] ? there : null;
+    let inPage = page();
+    return {
+      value: Drafts.load(key),
+      save(value) {
+        if (Drafts.save(key, value)) inStorage = PUT[key];
+        inPage = page();
+      },
+      drop() {
+        if (inStorage !== null && Drafts.stored(key) === inStorage) Drafts.unstore(key);
+        if (inPage !== null && page() === inPage) { delete memDrafts[key]; REFUSED.delete(key); }
+        inStorage = inPage = null;
+      },
+    };
+  },
+  unstore(key) {
+    delete PUT[key];
     try {
       localStorage.removeItem(key);
     } catch {
       /* nothing stored */
     }
   },
+  drop(key) {
+    delete memDrafts[key];
+    REFUSED.delete(key);
+    Drafts.unstore(key);
+  },
 };
+
+/**
+ * Keeps what you type in a dialog's one-line boxes and choices: fields, by
+ * name. Only what you changed is kept, so a value that changed elsewhere
+ * since is not put back over the new one. el says when it holds edits from
+ * an earlier opening, with a button that undoes them; after() runs once the
+ * boxes were set. drop() forgets the draft, once it was saved where it belongs.
+ */
+function keptFields(key, fields, after) {
+  const own = Drafts.own(key);
+  const names = Object.keys(fields);
+  const start = Object.fromEntries(names.map((n) => [n, fields[n].value]));
+  const changed = () => names.filter((n) => fields[n].value !== start[n]);
+  const undo = h('button', { type: 'button', class: 'small', title: 'Put back what was there', onclick: () => { for (const n of names) fields[n].value = start[n]; keep(); } }, 'undo my edits');
+  const el = h('div', { class: 'hold kept' }, 'unsaved edits, kept from when you last had this open ', undo);
+  const keep = () => {
+    const c = changed();
+    if (c.length) own.save(Object.fromEntries(c.map((n) => [n, fields[n].value]))); else own.drop();
+    if (!c.length) el.hidden = true;
+    if (after) after();
+  };
+  const saved = own.value || {};
+  for (const n of names) {
+    if (typeof saved[n] === 'string') fields[n].value = saved[n];
+    for (const type of ['input', 'change']) fields[n].addEventListener(type, keep);
+  }
+  el.hidden = !changed().length;
+  return {
+    el,
+    /** While what they hold is on its way: they take no typing, which would go with the draft. */
+    lock: (on) => {
+      for (const n of names) if (fields[n].tagName === 'SELECT') fields[n].disabled = on; else fields[n].readOnly = on;
+      undo.disabled = on;
+      if (!on && after) after();
+    },
+    drop: () => own.drop(),
+  };
+}
+
+// ---------------------------------------------------------------- where you are
+// Which item is selected is known by its key, not its place in the list: new
+// state moves the focus with its item, and once the item is gone, to the
+// nearest one. A board that could not be built has no items, and moves
+// nothing. The same record, with the view, the dialog open, and the
+// conversations, is kept in this tab's sessionStorage, so a reload comes
+// back to it with the first board. Another tab has a place of its own. What
+// you typed is not in it: each form keeps a draft of its own (Drafts).
+
+const PLACE_KEY = 'callboard.place';
+/** The panes' keys where the focus was last known, in order, and its index among them; up: the same for the list a task was opened from. */
+let HERE = { spot: '', keys: [], at: 0, up: null };
+/** The place a reload kept, until the first whole board brings it back. */
+let BACK = null;
+
+/** What has the panes in view: a place in another view, or in another task, says nothing of this one. */
+const spot = () => JSON.stringify([S.mode, S.level, S.level ? (S.mode === 'repos' ? S.repo : S.stream) : null, S.level === 2 ? S.task : null, !!S.search]);
+/** Whether the view has its panes: not before the first board, on a board that is only an error, or while its own read is on its way. */
+const whole = () => (S.mode === 'health' ? !!(HEALTH && HEALTH.data) : !!B && !B.error && !(S.mode === 'repos' && S.level === 0 && S.search && !S.search.hits));
+
+/** Where in now the thing at keys[at] is; once it is gone, the first one after it that is still there, else the last one before it. */
+function nearest(keys, at, now) {
+  const i = Math.max(0, Math.min(at, keys.length - 1));
+  const k = [...keys.slice(i), ...keys.slice(0, i).reverse()].find((x) => now.includes(x));
+  return k === undefined ? 0 : now.indexOf(k);
+}
+
+/** Records the selected pane, before what the panes come from changes. */
+function markSpot() {
+  if (!whole()) return;
+  const keys = panesNow().map((p) => p.key);
+  let up = null;
+  if (S.level === 2 && (S.mode === 'streams' || S.mode === 'repos')) {
+    S.level = 1;
+    const tasks = panesNow().map((p) => p.key);
+    S.level = 2;
+    up = { keys: tasks, at: Math.max(0, tasks.indexOf(`task:${S.task}`)) };
+    // Its task just closed: the list as it was is what says which one is nearest.
+    if (!tasks.includes(`task:${S.task}`)) up = HERE.up;
+  }
+  HERE = { spot: spot(), keys, at: S.focus, up };
+}
+
+/** Selects the recorded pane again, wherever it now stands. */
+function keepSpot() {
+  if (whole() && HERE.keys.length && HERE.spot === spot()) S.focus = nearest(HERE.keys, HERE.at, panesNow().map((p) => p.key));
+}
+
+/** The same for a picked row (an idea, a session): st.pick is its id, and st.ids the rows as last shown. */
+function keepPick(st, ids) {
+  if (!ids.length) return null;
+  const at = ids.includes(st.pick) ? ids.indexOf(st.pick) : st.pick && st.ids && st.ids.includes(st.pick) ? nearest(st.ids, st.ids.indexOf(st.pick), ids) : 0;
+  st.ids = ids;
+  st.pick = ids[at];
+  return st.pick;
+}
+
+/** Keeps the place for a reload of this tab. */
+function savePlace() {
+  // A place still to come back to stays until its board does.
+  let p = BACK;
+  if (!p) {
+    if (!whole()) return;
+    const { mode, level, stream, repo, task, focus, only, ag, use, ideas, search, msg, tone, out } = S;
+    // A dialog whose action is on its way is not opened again: the board says how that ended.
+    const dialog = !DLG || DLG.busy || !DLG.again ? null : typeof DLG.again === 'function' ? DLG.again() : DLG.again;
+    p = { S: { mode, level, stream, repo, task, focus, only, ag, use, ideas, search: search && { ...search, hits: null, error: null }, ...(RUNNING ? {} : { msg, tone, out }) }, here: HERE, convos, expanded: [...expanded], dialog, later: LATER };
+  }
+  try {
+    sessionStorage.setItem(PLACE_KEY, JSON.stringify(p));
+  } catch {
+    /* no storage here: a reload starts afresh */
+  }
+}
+
+/** Before the first drawing: the view as the page had it when it was reloaded. A place this page cannot read is dropped. */
+function readPlace() {
+  try {
+    const p = JSON.parse(sessionStorage.getItem(PLACE_KEY) || 'null');
+    // Kept again once the page has drawn from it, so one it cannot draw is not tried twice.
+    sessionStorage.removeItem(PLACE_KEY);
+    if (!p || !VIEWS.some((v) => v.mode === p.S.mode) || ![0, 1, 2].includes(p.S.level) || !Array.isArray(p.here.keys) || !Array.isArray(p.convos) || !Array.isArray(p.expanded)) return;
+    const { ag, use, ideas, ...rest } = p.S;
+    Object.assign(S, rest, { ag: { ...S.ag, ...ag }, use: { ...S.use, ...use }, ideas: { ...S.ideas, ...ideas } });
+    HERE = p.here;
+    convos.push(...p.convos);
+    for (const k of p.expanded) expanded.add(k);
+    BACK = p;
+  } catch {
+    /* none, or none that can be read */
+  }
+}
+
+/** With the first whole board: the dialog that was open, on what it was open on, with what you typed in it. */
+function reopenDialog(again) {
+  const [kind, ...args] = again;
+  const opened = OPENERS[kind] ? OPENERS[kind](...args) : null;
+  if (opened !== null) return;
+  say('what the dialog you had open was about is not on the board any more, so it was not opened again; what you typed in it is kept', 'hold');
+}
+
+/** How to open each dialog again, by the again each one carries; null when what it was about is gone. */
+const OPENERS = (() => {
+  const on = (x, open) => (x ? (open(x), undefined) : null);
+  const item = (key) => B.attention.find((i) => i.key === key);
+  return {
+    answer: (key) => on(item(key), openDialog),
+    message: (id) => on((item(`message:X${id}`) || {}).message, messageDialog),
+    digest: (id) => { openDigestById(id); },
+    report: (taskId, id) => on([...B.attention.map((i) => i.report), ...((task(taskId) || {}).thread || []).map((r) => r.report)].find((r) => r && r.id === id), openReport),
+    drop: (id) => on(ideaById(id), dropIdeaDialog),
+    label: (id) => on(ideaById(id), labelIdeaDialog),
+    split: (id) => on(ideaById(id), splitIdeaDialog),
+    'idea-edit': (id) => on(ideaById(id), editIdea),
+    'idea-answer': (id) => on(ideaById(id), answerIdea),
+    'idea-ask': (id) => on(ideaById(id), (x) => loadIdea().then(() => { if (!DLG) openIdeaAsk(x); })),
+    brief: (id) => on(task(id), () => openBrief(id)),
+    briefing: (id) => on(task(id), () => openBriefing(id)),
+    title: (id) => on(task(id), () => openTitle(id)),
+    name: (id) => on(task(id), () => openName(id)),
+    initiative: (id) => on(stream(id), () => openInitiative(id)),
+    memory: (client) => { openMemory(client); },
+    new: (repos, ideaId) => (ideaId ? on(ideaById(ideaId), (x) => newTaskFrom(x, repos)) : void openNewTask(repos)),
+    // Not one started, or discarded, since.
+    plan: (repos, plan) => (plan.ids.every((id) => task(id) && waiting(task(id))) ? void openNewTask(repos, { plan }) : null),
+  };
+})();
+
+/** How many actions this page sent and has no reply to yet. */
+let RUNNING = 0;
+/** When you last pressed a key or a button, or scrolled. */
+let TOUCHED = Date.now();
+const RELOADED_KEY = 'callboard.reloaded';
+const IDLE_MS = 10_000;
+
+/** Whether this tab already reloaded itself for the console that serves it now; true too when it cannot tell. */
+function reloadedAlready() {
+  try {
+    return sessionStorage.getItem(RELOADED_KEY) === S.server.version.id;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Reloads a page older than the console by itself, once for each console,
+ * when nothing would be interrupted: no dialog, question, or command line
+ * open, no text typed to a session in view, none marked, no action on its
+ * way or failed, no key or button pressed for ten seconds, and every draft
+ * of this page's in storage as it holds it.
+ */
+function reloadWhenIdle() {
+  if (!pageStale() || lost() || BACK || !whole() || reloadedAlready()) return;
+  if (DLG || S.cmd !== null || S.confirm || S.searching || S.insert || S.pending || !$('help').hidden) return;
+  if (RUNNING || AWAY.size || Object.keys(NOT_SENT).length || selecting() || Date.now() - TOUCHED < IDLE_MS) return;
+  if (panesNow().some((p) => p.session && drafts[p.session.id].trim())) return;
+  // Text only this page holds, in any view: a reload would lose it, or put another tab's in its place.
+  if (!Drafts.allStored()) return;
+  try {
+    sessionStorage.setItem(RELOADED_KEY, S.server.version.id);
+  } catch {
+    return;
+  }
+  savePlace();
+  location.reload();
+}
+
+// ---------------------------------------------------------------- marked text
+// Drawing again replaces the text you marked with the mouse, which unmarks
+// it. So a drawing marks the same text again: where it was in its pane or
+// line, or, once text above it changed, the nearest place that holds it. Text
+// that is gone, since its line changed, is not marked.
+
+/** The text nodes under an element, in order. */
+const textsIn = (el) => (el.nodeType === 3 ? [el] : [...el.childNodes].flatMap(textsIn));
+
+/** How many characters of el's text come before a point in it, given as a selection gives it. */
+function charsBefore(el, node, offset) {
+  const stop = node.nodeType === 3 ? node : null;
+  const before = stop ? null : new Set([...node.childNodes].slice(offset).flatMap(textsIn));
+  let n = 0;
+  let inside = false;
+  const own = stop ? null : new Set(textsIn(node));
+  for (const t of textsIn(el)) {
+    if (t === stop) return n + offset;
+    if (before && before.has(t)) return n;
+    if (own && own.has(t)) inside = true;
+    else if (inside) return n;
+    n += t.textContent.length;
+  }
+  return n;
+}
+
+/** Where marked text, which stood at `at`, is in text now: the same place, or the nearest one that holds it; -1 when none does. */
+function findMarked(text, marked, at) {
+  let best = -1;
+  for (let i = text.indexOf(marked); i >= 0; i = text.indexOf(marked, i + 1)) if (best < 0 || Math.abs(i - at) < Math.abs(best - at)) best = i;
+  return best;
+}
+
+/** Draws in root, keeping the text marked in it marked. */
+function keepMarked(root, draw) {
+  const sel = selecting() ? document.getSelection() : null;
+  if (!sel || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return draw();
+  const home = [...root.querySelectorAll('.pane')].find((p) => p.contains(sel.anchorNode) && p.contains(sel.focusNode));
+  const el = home || root;
+  const a = charsBefore(el, sel.anchorNode, sel.anchorOffset);
+  const f = charsBefore(el, sel.focusNode, sel.focusOffset);
+  const all = (x) => textsIn(x).map((t) => t.textContent).join('');
+  const marked = all(el).slice(Math.min(a, f), Math.max(a, f));
+  const drawn = draw();
+  const now = home ? [...root.querySelectorAll('.pane')].find((p) => p.dataset.key === home.dataset.key) : root;
+  // Not drawn again after all, or nothing left to mark.
+  if (!marked || !now || (root.contains(sel.anchorNode) && root.contains(sel.focusNode) && !sel.isCollapsed)) return drawn;
+  const at = findMarked(all(now), marked, Math.min(a, f));
+  if (at < 0) return drawn;
+  const point = (n, end) => {
+    for (const t of textsIn(now)) {
+      const len = t.textContent.length;
+      if (n < len || (end && n === len)) return [t, n];
+      n -= len;
+    }
+    return null;
+  };
+  const first = point(at, false);
+  const last = point(at + marked.length, true);
+  if (first && last) sel.setBaseAndExtent(...(a <= f ? [...first, ...last] : [...last, ...first]));
+  return drawn;
+}
 
 // ---------------------------------------------------------------- editor
 // Editor(o) is a multi-line text box for any console form: the answer dialog,
@@ -385,7 +747,8 @@ const Drafts = {
 
 function Editor(o) {
   const area = h('textarea', { rows: String(o.rows || 10), spellcheck: 'true', autocomplete: 'off', 'aria-label': o.label, placeholder: o.placeholder || '', data: { edit: '' } });
-  const kept = o.draft ? Drafts.load(o.draft) : null;
+  const own = o.draft ? Drafts.own(o.draft) : null;
+  const kept = own ? own.value : null;
   area.value = typeof kept === 'string' ? kept : o.value || '';
   const has = o.original !== undefined && o.original !== null;
   const note = h('span', { class: 'dim' });
@@ -411,6 +774,9 @@ function Editor(o) {
   let current = 'edit';
   // Where the cursor was in the text box when another view replaced it.
   let caret = null;
+
+  /** Text put back as it started is no draft: the next opening starts from what the form then holds. */
+  const keepDraft = () => { if (!own) return; if (area.value === saved) own.drop(); else own.save(area.value); };
 
   function drawEdits() {
     const d = lineDiff(o.original, area.value);
@@ -456,15 +822,15 @@ function Editor(o) {
     refresh();
     if (current === 'preview') drawPreview();
   }
-  area.addEventListener('input', () => { if (o.draft) Drafts.save(o.draft, area.value); if (o.onInput) o.onInput(area.value); changed(); });
+  area.addEventListener('input', () => { keepDraft(); if (o.onInput) o.onInput(area.value); changed(); });
 
   const api = {
     el: h('div', { class: 'editor' }, h('div', { class: 'editor-head' }, h('label', null, o.label), keptNote, note, h('span', { class: 'grow' }), reset, views.map((v) => v.button)), views.map((v) => v.el)),
     area,
     value: () => area.value,
-    set: (text) => { area.value = text; if (o.draft) Drafts.save(o.draft, text); changed(); },
+    set: (text) => { area.value = text; keepDraft(); changed(); },
     /** Forgets the kept draft: after the text was saved where it belongs. */
-    dropDraft: () => { if (o.draft) Drafts.drop(o.draft); },
+    dropDraft: () => { if (own) own.drop(); },
     /** Read only while on is true: the text is on its way. */
     lock: (on) => { area.readOnly = on; if (reset) reset.disabled = on; },
     /** The text box, with its cursor where you left it. */
@@ -566,6 +932,9 @@ function taskRows(t) {
   return t.thread.slice(-6).map((r) => row(r.label, r.text, '', r.tone));
 }
 
+/** The task's latest report, which a opens; a superseded one opens only by its row. */
+const latestReport = (t) => (t.thread.filter((r) => r.report && !r.report.superseded).at(-1) || {}).report || null;
+
 function taskPane(t) {
   return {
     key: `task:${t.id}`, kind: 'task', ...numbered('', t.id), sub: t.name || '', tag: `${t.template} · ${t.branch}`,
@@ -590,7 +959,9 @@ function taskPane(t) {
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
-    act: () => (t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : waiting(t) && t.brief !== null ? openBrief(t.id) : show(`the thread: ${t.peek}`, t.peek)),
+    // A finished task's report is read before it is acknowledged, in its dialog.
+    act: () => ((t.state === 'finished' || t.state === 'no-go') && latestReport(t) ? openReport(latestReport(t))
+      : t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : waiting(t) && t.brief !== null ? openBrief(t.id) : show(`the thread: ${t.peek}`, t.peek)),
   };
 }
 
@@ -624,6 +995,7 @@ function sessionPane(t, s, releaseHow) {
         onblur: () => { S.insert = false; renderStatus(); },
       });
       input.value = drafts[s.id] || '';
+      input.readOnly = SENDING.has(s.id);
       out.push(h('form', { class: 'say', data: { who: s.id }, onsubmit: (e) => { e.preventDefault(); sendTyped(s, input, releaseHow ? how : null); } }, input));
       if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, `If you send a message here, Callboard stops typing into this session so it doesn't talk over you. When you're done, release the session to hand it back: ${how}.`));
     }
@@ -643,9 +1015,7 @@ function sessionPane(t, s, releaseHow) {
 }
 
 function threadPane(t) {
-  // The task's latest report, which a opens; a superseded one only by its row.
-  const reports = t.thread.filter((r) => r.report && !r.report.superseded);
-  const latest = reports.length ? reports[reports.length - 1].report : null;
+  const latest = latestReport(t);
   return {
     key: `thread:${t.id}`, kind: 'thread', ...numbered('thread ·', t.id), sub: t.name || '', tag: `${t.branch} · ${t.stage}`,
     body: () => [
@@ -677,16 +1047,33 @@ const COUNTS_HELP = 'Open tasks, by what each does. running: started, whoever ha
 /** A task's state as a word, for its row: the word its workstream counts it under, or what sets it apart from the other running ones. */
 const stateWord = (t) => (t.state === 'you' ? 'needs you' : t.state === 'idle' || t.state === 'waiting' ? t.state : t.word);
 
+/** Makes a task's row in a workstream or repository a way to the task: a click opens it there, as Enter on its pane does. */
+function clickOpens(el, id, from) {
+  el.className += ' clickable';
+  el.dataset.task = id;
+  el.setAttribute('title', `A click opens ${id}: its sessions and thread`);
+  el.addEventListener('click', (e) => {
+    // A link or button in the row does its own; a drag that marked text ends in a click; a double click's second lands on what the first opened.
+    if ((e.target.closest && e.target.closest('a, button')) || e.detail > 1) return;
+    e.stopPropagation();
+    if (selecting()) return;
+    openTask(id, from);
+    say('');
+    render();
+  });
+  return el;
+}
+
 /** A task's row in its workstream's pane. */
 function streamTaskRow(id) {
   const t = task(id);
   if (!t) return '';
   const word = h('span', { class: `state ${STATE_TONE[t.state] || ''}` }, stateWord(t));
   const at = t.queue || {};
-  return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
+  return clickOpens(row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
     h('div', null, word, prOf(id) || t.name ? ' ·' : '', prOf(id) ? [' ', prLink(prOf(id))] : '', t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : ''),
     waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next),
-    at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
+    at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]), id, 'streams');
 }
 
 /** A workstream's stack: its rows, top first, joined by a line; a task alone is only its row. */
@@ -837,7 +1224,7 @@ function heldPane(i) {
         ? row('waits on', `${d.waits}, so it stays with ${d.agent} without a status`, 'dim')
         : row('returns', `in ${d.leftMin} min, unless ${d.agent} posts a status${d.near ? ' (soon)' : ''}`, d.near ? 'hold' : 'dim'),
       sep(),
-      h('div', { class: 'v' }, i.text),
+      itemText(i),
       sep(),
       row('act', `a → ${d.agent}'s notes and the command it would run`, 'fx'),
       row('take', `:take ${i.takeRef} → it is yours until ${d.agent} posts again`, 'dim'),
@@ -996,6 +1383,26 @@ function leftPane({ d, why }) {
   };
 }
 
+/** An item's text: a question in a box of its own, after who asks it and before its context and what Callboard adds. */
+function itemText(i) {
+  if (!i.asks) return h('div', { class: 'v' }, i.text);
+  const context = i.question && i.question.context;
+  return [h('div', { class: 'dim' }, i.asks.from), h('div', { class: 'question' }, i.asks.question),
+    i.asks.rest.map((x, n) => (n === 0 && context ? MD.render(x) : h('div', { class: 'v' }, x)))];
+}
+
+/** An item's action, a step to a row: k beside the first, and then or or beside one that follows it or stands in for it. */
+const stepsOf = (i) => i.steps || [{ how: '', text: i.action }];
+const stepRows = (k, i) => stepsOf(i).map((x, n) => row(n ? x.how : k, x.text, 'dim'));
+
+/** a on an item the console cannot act on: its action, to run in a terminal, copied. */
+function showSteps(i) {
+  const steps = stepsOf(i);
+  if (steps.length < 2 || i.act.run !== i.action) return show(`run in a terminal: ${i.act.run}`, i.act.run);
+  show('run in a terminal:', i.act.run);
+  S.out = steps.map((x) => (x.how ? `${x.how} ${x.text}` : x.text)).join('\n');
+}
+
 function attentionPane(i) {
   const qn = i.question;
   const doc = qn && qn.kind === 'pr-body' ? qn.doc : null;
@@ -1004,6 +1411,7 @@ function attentionPane(i) {
   // A question with a PR body: what is asked, of which task, then the body itself, rendered.
   const docBody = () => [
     h('div', { class: 'summary', title: qn.text }, qn.text.split('\n')[0]),
+    qn.context ? MD.render(qn.context) : '',
     taskRow(i.task, i.name),
     h('div', { class: 'detail' }, `${doc.path}${doc.source ? ` · copied from ${doc.source} when it was asked` : ''}`),
     qn.written ? h('div', { class: 'hold' }, qn.written) : '',
@@ -1014,7 +1422,7 @@ function attentionPane(i) {
     qn.advisor ? row('advisor', qn.advisor, 'dim') : advisorHoldRow(t, 'beside the body'),
     keptRow(i),
     row('act', 'a → read it in the dialog, with what the advisor says above it; edit it if you want, then approve it or send a comment', 'fx'),
-    row('cli', i.action, 'dim'),
+    stepRows('cli', i),
     tail(),
   ];
   return {
@@ -1024,7 +1432,7 @@ function attentionPane(i) {
     tone: i.delegated && !i.delegated.stale ? 'dim' : i.kind === 'decision' || i.kind === 'permission' || i.kind === 'typed' || i.kind === 'stopped' ? 'hold' : i.kind === 'no-go' ? 'bad' : '',
     body: () => doc ? docBody() : [
       delegateRow(i),
-      h('div', { class: 'v' }, i.text),
+      itemText(i),
       i.kind === 'converged' && t && t.briefing ? row('briefing', `${t.briefing.text ? `${t.briefing.nothing ? 'nothing to add: b asks the advisor' : 'b reads it, with the advisor beside it'}` : t.briefing.line}`, 'dim') : '',
       i.report ? consultRows(`report:R${i.report.id}`) : '',
       qn ? advisorHoldRow(t, 'beside your answer') : i.report ? advisorHoldRow(t, 'beside the report') : '',
@@ -1032,12 +1440,13 @@ function attentionPane(i) {
       i.message ? messageRows(i.message) : '',
       qn ? keptRow(i) : '',
       qn ? row('act', 'a → answer it', 'fx') : i.message ? row('act', 'a → deliver it, edited if you like, or decline it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx')
-        : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
-      row('cli', i.action, 'dim'),
+        : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : i.act.run && i.act.run !== i.action ? row('run', i.act.run, 'dim') : '',
+      // The action is all there is to run: said once.
+      stepRows(i.act.run === i.action && !qn && !i.message && !i.report && !i.digest && !i.act.command ? 'run' : 'cli', i),
       tail(),
     ],
     enter: t ? () => openTask(i.task, 'streams') : null,
-    act: () => (qn ? openDialog(i) : i.message ? messageDialog(i.message) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+    act: () => (qn ? openDialog(i) : i.message ? messageDialog(i.message) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : showSteps(i)),
   };
 }
 
@@ -1054,17 +1463,25 @@ function messageRows(m) {
 /** a on a [message]: the text to deliver, which you may edit first, or a reason to decline it. */
 function messageDialog(m) {
   const x = `X${m.id}`;
-  const ed = Editor({ label: `${x}'s text`, value: m.text, original: m.text, rows: 12, preview: true });
+  const key = `callboard.message.${x}`;
+  const ed = Editor({ label: `${x}'s text`, value: m.text, original: m.text, rows: 12, preview: true, draft: `${key}.text` });
   const reason = textInput({ 'aria-label': 'Why you decline it', placeholder: `why it does not go (optional): ${m.from.split(' ')[0]} reads it` });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'message', ws: taskWs(m.to.replace(/\.[^.]*$/, '')), el: null, keep: () => {}, busy: false, err };
+  const kept = keptFields(key, { reason });
+  const d = { kind: 'message', again: ['message', m.id], ws: taskWs(m.to.replace(/\.[^.]*$/, '')), el: null, keep: () => {}, busy: false, err };
   const finish = async (run) => {
     if (d.busy) return;
     d.busy = true;
+    ed.lock(true);
+    kept.lock(true);
     err.textContent = '';
     const r = await run();
     d.busy = false;
+    ed.lock(false);
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard message failed' : 'callboard message failed'; return; }
+    ed.dropDraft();
+    kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
     render();
   };
@@ -1077,7 +1494,7 @@ function messageDialog(m) {
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Relay ${x}`, tabindex: '-1' },
     h('h2', null, `${x} · relay ${m.from.split(' ')[0]}'s message to ${m.to}`),
     h('div', { class: 'detail' }, `to ${m.to} (${m.toAgent}), ${m.toState} now`),
-    ed.el, reason, err,
+    ed.el, reason, kept.el, err,
     h('div', { class: 'buttons' },
       h('button', { type: 'button', class: 'primary', onclick: deliver }, 'Deliver'),
       h('button', { type: 'button', onclick: decline }, 'Decline'),
@@ -1099,7 +1516,7 @@ function repoPane(r) {
       r.primary.warning ? h('div', { class: 'warn' }, `⚠ ${r.primary.warning}`, h('pre', { class: 'dim' }, r.primary.paths.join('\n') + (r.primary.dirty > r.primary.paths.length ? `\n… ${r.primary.dirty - r.primary.paths.length} more` : ''))) : '',
       r.primary.error ? row('primary', r.primary.error, 'bad') : row('primary', `${r.primary.branch || 'detached'}${r.primary.dirty ? '' : ', clean'}`, 'dim'),
       heading(`tasks (${r.tasks.length})`),
-      r.tasks.length ? r.tasks.map((t) => row(`${GLYPH[t.state] || '·'} ${t.id}`, [prOf(t.id) ? [prLink(prOf(t.id)), ' '] : '', nameOf(t.id) || t.branch, h('span', { class: 'dim' }, ` · ${t.branch} · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state])) : h('div', { class: 'dim' }, 'no open tasks'),
+      r.tasks.length ? r.tasks.map((t) => clickOpens(row(`${GLYPH[t.state] || '·'} ${t.id}`, [prOf(t.id) ? [prLink(prOf(t.id)), ' '] : '', nameOf(t.id) || t.branch, h('span', { class: 'dim' }, ` · ${t.branch} · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state]), t.id, 'repos')) : h('div', { class: 'dim' }, 'no open tasks'),
       heading(`worktrees under .callboard-worktrees (${r.worktrees.length})`),
       r.worktrees.length ? r.worktrees.map((w) => row(w.kind === 'in-use' ? 'in use' : w.kind === 'left-over' ? 'left' : 'other', [w.name, h('span', { class: 'dim' }, ` · ${w.head}${w.created ? ` · ${w.created === 'callboard' ? 'made by Callboard' : w.created === 'before' ? 'existed before launch' : 'maker not recorded'}` : ''}`), h('div', { class: w.tone }, w.why)], '', w.tone)) : h('div', { class: 'dim' }, 'none'),
       heading(`sessions (${r.sessions.length})`),
@@ -1188,9 +1605,18 @@ async function fetchSearch(rescan) {
   const n = ++searchSeq;
   const j = await getJson(`/api/repos?q=${encodeURIComponent(sr.q)}${rescan ? '&rescan=1' : ''}`);
   if (n !== searchSeq || S.search !== sr) return;
-  if (!j.ok) { say(`E: cannot search: ${j.error}`, 'bad'); renderCmd(); return; }
+  sr.error = j.ok ? null : j.error;
+  if (!j.ok) {
+    say(`E: cannot search: ${j.error}`, 'bad');
+    renderCmd();
+    // With no results from before, the panes say it too.
+    if (!sr.hits) renderPanes();
+    return;
+  }
+  markSpot();
   sr.hits = j.results;
   sr.roots = j.roots;
+  keepSpot();
   if (rescan) say(`rescanned ${j.roots.length ? j.roots.join(', ') : 'no roots (callboard pref set repos.roots ~/src)'}`, 'dim');
   if (holds($('panes'))) heldBoard = true;
   else renderPanes();
@@ -1265,7 +1691,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
 
 /** Scrolls the picked row into view: after you open a view or move, never on a background refresh. */
 function revealPick() {
-  const pick = $('panes').querySelector('.pick');
+  const pick = $('panes').querySelector('.pane.focus .pick') || $('panes').querySelector('.pick');
   if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
 }
 
@@ -1296,12 +1722,11 @@ function ideaRowsShown() {
     && (!f.blocker || x.blockerKind === f.blocker) && (!f.label || x.labels.includes(f.label)));
 }
 
-/** The picked idea, kept while it is shown; otherwise the first one shown. */
+/** The picked idea, kept while it is shown; then the one nearest it; the first one before you pick. */
 function pickedIdea() {
   const rows = ideaRowsShown();
-  const x = rows.find((r) => r.id === S.ideas.pick) || rows[0] || null;
-  S.ideas.pick = x ? x.id : null;
-  return x;
+  const id = keepPick(S.ideas, rows.map((r) => r.id));
+  return rows.find((r) => r.id === id) || null;
 }
 
 const ideaTone = (x) => (x.shown === 'proposed' ? 'hold' : x.shown === 'in progress' ? 'go' : x.shown === 'done' || x.shown === 'dropped' ? 'dim' : '');
@@ -1429,7 +1854,13 @@ function schedulePanes(list) {
 
 const writerTone = (i) => (i.status === 'failed' ? 'bad' : i.status === 'working' ? (i.reason ? 'hold' : 'go') : i.status === 'waiting' ? '' : 'dim');
 
+/** The docs task picked in a writer's pane: the one j and k moved to, else the first that is open; null with none. */
+const pickedStart = (starts) => (starts && starts.length ? (starts.includes(S.ag.start) ? S.ag.start : starts[0]) : null);
+
 function writerPane(w, view) {
+  // The docs tasks it started that are still open, which Enter opens; the agents view picks among them.
+  const starts = (w.started || []).map((i) => i.task).filter((id) => task(id));
+  const pick = view === 'agents' ? pickedStart(starts) : null;
   const working = w.queue.find((i) => i.status === 'working');
   return {
     key: `${view}:writer:${w.client}`, kind: 'item', title: `writer · ${w.client}`, ws: w.client,
@@ -1444,14 +1875,17 @@ function writerPane(w, view) {
       (() => {
         const started = w.started || [];
         return [heading(`docs tasks it started (${started.length})`),
-          started.length ? started.map((i) => h('div', null, taskOpener(i.task), h('span', { class: 'dim' }, `${i.stage ? ` · ${i.stage}` : ''} · for ${i.id}`)))
-            : h('div', { class: 'dim' }, 'None yet: it starts one for each input it decides needs docs.')];
+          started.length ? started.map((i) => h('div', { class: i.task === pick ? 'start pick' : 'start' }, taskOpener(i.task), h('span', { class: 'dim' }, `${i.stage ? ` · ${i.stage}` : ''} · for ${i.id}`)))
+            : h('div', { class: 'dim' }, 'None yet: it starts one for each input it decides needs docs.'),
+          pick ? h('div', { class: 'dim' }, `${starts.length > 1 ? 'j and k pick one; ' : ''}Enter opens ${pick}`) : ''];
       })(),
       heading('tracks for drift'),
       w.tracked.length ? w.tracked.map((r) => h('div', { class: r.untracked ? 'dim' : '' }, `${r.repo}: ${r.untracked ? 'untracked by you' : `${r.why}; ${r.result || 'not checked yet'}`}`))
         : h('div', { class: 'dim' }, 'Nothing yet: each repository where a task of this workspace merges is tracked from then on.'),
       row('memory', `${plural(w.notes, 'note')}: callboard writer memory --workspace ${w.client} --log`, 'dim'),
     ],
+    starts: view === 'agents' ? starts : undefined,
+    enter: pick ? () => openTask(pick, 'streams') : null,
     act: () => say(`callboard writer status --workspace ${w.client} shows it all; callboard writer ask --workspace ${w.client} "<request>" asks for docs`, 'fx'),
   };
 }
@@ -1553,35 +1987,44 @@ function queueIdea(x, repoKey) {
   }
   if (!repos.length) return say(`${x.id}'s ${x.initiative ? `initiative ${x.initiative}` : `workspace ${x.client}`} has no repository in view: find one in ${viewKey('repos')} with /, then :queue ${x.id} <repository>`, 'dim');
   if (repos.length > 1) return askMore(`queue ${x.id}`, `${x.id} can go in ${repos.map((r) => r.key).join(', ')}: name the repository (Tab completes)`);
-  if (!x.hasBrief || x.briefPath) return openNewTask([repos[0]], { idea: x });
+  return newTaskFrom(x, [repos[0]]);
+}
+
+/** The new-task form for an idea, in these repositories. */
+function newTaskFrom(x, repos) {
+  if (!x.hasBrief || x.briefPath) return openNewTask(repos, { idea: x });
   // The brief's text, which the board leaves out.
   return getJson(`/api/idea?id=${encodeURIComponent(x.id)}`).then((j) => {
     if (!j.ok) { say(`E: cannot read ${x.id}'s brief: ${j.error}`, 'bad'); return; }
-    openNewTask([repos[0]], { idea: x, brief: j.idea.brief || '' });
+    openNewTask(repos, { idea: x, brief: j.idea.brief || '' });
   });
 }
 
-/** A one-box dialog: a title, what it does, a text box or editor, and Save. save(value) returns the action's reply. */
+/** A one-box dialog: a title, what it does, a text box or editor, and Save. save(value) returns the action's reply. again: what opens it again (OPENERS), which its draft is kept by too. */
 function ideaDialog(o) {
-  const ed = o.lines ? Editor({ label: o.label, value: o.value || '', rows: o.lines, placeholder: o.placeholder }) : null;
+  const ed = o.lines ? Editor({ label: o.label, value: o.value || '', rows: o.lines, placeholder: o.placeholder, draft: `callboard.idea-${o.again.join('.')}` }) : null;
   const input = ed ? null : textInput({ 'aria-label': o.label, value: o.value || '', placeholder: o.placeholder });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'idea', ws: o.ws, el: null, keep: () => {}, busy: false, err };
+  const kept = input ? keptFields(`callboard.idea-${o.again.join('.')}`, { input }) : null;
+  const d = { kind: 'idea', again: o.again, ws: o.ws, el: null, keep: () => {}, busy: false, err };
   const value = () => (ed ? ed.value() : input.value);
   const save = async () => {
     if (d.busy) return;
     const p = o.check ? o.check(value()) : null;
     if (p) { err.textContent = p; return; }
     d.busy = true;
+    (ed || kept).lock(true);
     const r = await o.save(value());
     d.busy = false;
+    (ed || kept).lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || `${o.what} failed` : `${o.what} failed`; return; }
+    if (kept) kept.drop(); else ed.dropDraft();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
     render();
   };
   if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': o.title, tabindex: '-1' },
-    h('h2', null, o.title), o.intro ? h('div', { class: 'v' }, o.intro) : '', ed ? ed.el : input, err,
+    h('h2', null, o.title), o.intro ? h('div', { class: 'v' }, o.intro) : '', ed ? ed.el : [input, kept.el], err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, o.button || 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, o.help));
   d.save = save;
@@ -1593,7 +2036,7 @@ function ideaDialog(o) {
 
 /** x: drop an idea, with the reason, which is kept so it is not proposed again. */
 function dropIdeaDialog(x) {
-  return ideaDialog({ ws: x.client, title: `${x.id} · drop`, intro: x.title, label: `Why ${x.id} is dropped`, placeholder: 'why: kept with the idea, so it is not proposed again', what: 'callboard idea drop',
+  return ideaDialog({ again: ['drop', x.id], ws: x.client, title: `${x.id} · drop`, intro: x.title, label: `Why ${x.id} is dropped`, placeholder: 'why: kept with the idea, so it is not proposed again', what: 'callboard idea drop',
     check: (v) => (v.trim() ? null : 'Say why it is dropped.'), button: 'Drop',
     save: (v) => runAction('idea', ['drop', x.id, `--reason=${v.trim()}`]),
     help: 'Drop keeps the idea, with your reason, in callboard idea list --all, so nobody proposes it again (callboard idea drop). R reopens it.' });
@@ -1601,7 +2044,7 @@ function dropIdeaDialog(x) {
 
 /** L: the idea's labels, as words; Save adds the new ones and takes off the ones you removed. */
 function labelIdeaDialog(x) {
-  return ideaDialog({ ws: x.client, title: `${x.id} · labels`, intro: x.title, label: `Labels of ${x.id}`, value: x.labels.join(' '), placeholder: 'words, such as soon console testing', what: 'callboard idea label',
+  return ideaDialog({ again: ['label', x.id], ws: x.client, title: `${x.id} · labels`, intro: x.title, label: `Labels of ${x.id}`, value: x.labels.join(' '), placeholder: 'words, such as soon console testing', what: 'callboard idea label',
     save: async (v) => {
       const want = [...new Set(v.split(/[\s,]+/).filter(Boolean))];
       const add = want.filter((l) => !x.labels.includes(l));
@@ -1617,7 +2060,7 @@ function labelIdeaDialog(x) {
 
 /** s: stages under the idea, one title per line. */
 function splitIdeaDialog(x) {
-  return ideaDialog({ ws: x.client, title: `${x.id} · split into stages`, intro: x.title, label: 'Stages', lines: 6, placeholder: 'One stage per line: what each does for you.', what: 'callboard idea split',
+  return ideaDialog({ again: ['split', x.id], ws: x.client, title: `${x.id} · split into stages`, intro: x.title, label: 'Stages', lines: 6, placeholder: 'One stage per line: what each does for you.', what: 'callboard idea split',
     check: (v) => (lines(v).length ? null : 'Write at least one stage.'), button: 'Split',
     save: (v) => runAction('idea', ['split', x.id, ...lines(v)]),
     help: `Each line becomes an idea under ${x.id}, with its workspace, initiative, first discussed day, and source (callboard idea split). ${x.id} then shows its stages' progress.` });
@@ -1645,9 +2088,10 @@ function editIdeaDialog(x) {
   const discussed = textInput({ 'aria-label': 'First discussed', value: x.firstDiscussed, placeholder: 'YYYY-MM-DD' });
   const source = textInput({ 'aria-label': 'Source', value: x.source || '', placeholder: 'a conversation, journal entry, design doc, PR, or review finding' });
   const briefPath = textInput({ 'aria-label': 'Brief document', value: x.briefPath || '', placeholder: 'or the path of a design document that is the brief' });
-  const brief = Editor({ label: 'Brief', value: full ? full.brief || '' : '', original: full ? full.brief || '' : '', rows: 10, preview: true, opens: 'preview', placeholder: 'What the work is and why; a task queued from the idea starts from this.' });
+  const brief = Editor({ label: 'Brief', value: full ? full.brief || '' : '', original: full ? full.brief || '' : '', rows: 10, preview: true, opens: 'preview', draft: `callboard.idea-edit.${x.id}.brief`, placeholder: 'What the work is and why; a task queued from the idea starts from this.' });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'idea-edit', ws: x.client, el: null, keep: () => {}, busy: false, err, fields: { title, kind, ref, what, discussed, source, briefPath, brief }, keys: (e) => {
+  const kept = keptFields(`callboard.idea-edit.${x.id}`, { title, kind, ref, what, discussed, source, briefPath }, () => sync());
+  const d = { kind: 'idea-edit', again: ['idea-edit', x.id], ws: x.client, el: null, keep: () => {}, busy: false, err, fields: { title, kind, ref, what, discussed, source, briefPath, brief }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 'e') { e.preventDefault(); brief.toggle('edits'); return true; }
@@ -1655,7 +2099,6 @@ function editIdeaDialog(x) {
     return false;
   } };
   const sync = () => { ref.disabled = kind.value !== 'task' && kind.value !== 'idea'; what.disabled = kind.value === 'none'; };
-  kind.addEventListener('change', sync);
   const save = async () => {
     if (d.busy) return;
     if (!title.value.trim()) { err.textContent = 'Write the title: one line on what it does for you.'; return; }
@@ -1676,9 +2119,15 @@ function editIdeaDialog(x) {
     else if (brief.changed() && brief.value().trim()) args.push(`--brief=${brief.value()}`);
     if (args.length === 2) { err.textContent = 'Nothing changed.'; return; }
     d.busy = true;
+    kept.lock(true);
+    brief.lock(true);
     const out = await runAction('idea', args);
     d.busy = false;
+    kept.lock(false);
+    brief.lock(false);
     if (!out || !out.ok) { err.textContent = out ? out.error || out.output || 'callboard idea edit failed' : 'callboard idea edit failed'; return; }
+    kept.drop();
+    brief.dropDraft();
     IDEA = null;
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
     loadIdea();
@@ -1688,9 +2137,9 @@ function editIdeaDialog(x) {
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit ${x.id}`, tabindex: '-1' },
     h('h2', null, `${x.id} · edit`),
     field('title', title), field('blocker', kind), field('waits on', ref), field('waits for', what),
-    field('discussed', discussed), field('source', source), field('document', briefPath), brief.el, err,
+    field('discussed', discussed), field('source', source), field('document', briefPath), brief.el, kept.el, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
-    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief. A written brief opens rendered, with the focus on it: i edits it, p shows it rendered again, e shows your edits once you have made some, p or e again goes to the text box, and t edits the title. Esc leaves a text box; Esc again, or Cancel, closes this.'));
+    h('div', { class: 'help-line' }, 'Save changes what you changed (callboard idea edit); the old values stay in Callboard\'s event log. A blocker of a task or an idea names it under waits on; a decision of yours or something outside says what it waits for. A document path replaces a written brief. A written brief opens rendered, with the focus on it: i edits it, p shows it rendered again, e shows your edits once you have made some, p or e again goes to the text box, and t edits the title. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your edits.'));
   sync();
   showDialog(d);
   if (brief.view() === 'edit') title.focus(); else brief.focusView();
@@ -1730,7 +2179,7 @@ function openIdeaAnswer(x) {
   const dropB = button('Drop', '', 'drop');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
   // Stale: the idea was answered, edited, or dropped elsewhere since the dialog opened (applyBoard marks it).
-  const sync = () => { const off = !!(DLG && (DLG.busy || DLG.stale)) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
+  const sync = () => { answer.lock(!!(DLG && DLG.busy)); const off = !!(DLG && (DLG.busy || DLG.stale)) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
   const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
     : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
     : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
@@ -1750,7 +2199,7 @@ function openIdeaAnswer(x) {
       `Answer and queue then opens the new-task form from ${x.id}, as q does. Drop drops ${x.id} with what you wrote as the reason, kept so nobody proposes it again (callboard idea drop). ` +
       'Beside it, ask the advisor about the idea before you decide. ' +
       'Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. In the dialog: i or c edits your answer, and b writes a question for the advisor.'));
-  showDialog({ kind: 'idea-answer', ws: x.client, x, answer, el, err, sync, keep: () => {}, busy: false, stale: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+  showDialog({ kind: 'idea-answer', again: ['idea-answer', x.id], ws: x.client, x, answer, el, err, sync, keep: () => {}, busy: false, stale: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
     if (e.key === 'b') { e.preventDefault(); panel.focus(); return true; }
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); answer.focus(); return true; }
     return false;
@@ -1776,13 +2225,14 @@ async function submitIdeaAnswer(how) {
   const asked = `--question=${d.x.blocker || ''}`;
   const r = await runAction('idea', how === 'drop' ? ['drop', d.x.id, `--reason=${text}`, asked] : ['answer', d.x.id, text, asked]);
   d.busy = false;
+  // Recorded, though you closed the dialog meanwhile.
+  if (r && r.ok) d.answer.dropDraft();
   if (DLG !== d) return;
   if (!r || !r.ok) {
     d.err.textContent = r ? r.error || r.output || `${what} failed` : `${what} failed`;
     d.sync();
     return;
   }
-  d.answer.dropDraft();
   DLG = null;
   $('dialog').hidden = true;
   $('dialog').replaceChildren();
@@ -1899,7 +2349,10 @@ function openAgentRow(r) {
   S.ag.open = null;
   if (s && s.kind === 'writer') {
     const i = panesNow().findIndex((p) => p.key === `agents:writer:${s.client}`);
-    if (i >= 0) { S.focus = i; S.only = false; return say(`the writer's pane for ${s.client}`, 'dim'); }
+    if (i >= 0) {
+      S.focus = i; S.only = false;
+      return say(`the writer's pane for ${s.client}: ${pickedStart(focusedPane().starts) ? 'Enter opens the docs task picked, and ' : ''}1 returns to the sessions`, 'dim');
+    }
     return say(`callboard writer status --workspace ${s.client} shows the writer`, 'dim');
   }
   if (s) {
@@ -1913,10 +2366,11 @@ function openAgentRow(r) {
   say(`${r.task} is closed`, 'dim');
 }
 
-/** The sessions pane's picked row: the one j and k moved to, or a click picked, else the first. */
+/** The sessions pane's picked row: the one j and k moved to, or a click picked; the one nearest it once it is gone; else the first. */
 function pickedAgentRow() {
   const rows = agentRowsShown();
-  return rows.find((r) => r.id === S.ag.pick) || rows[0] || null;
+  const id = keepPick(S.ag, rows.map((r) => r.id));
+  return rows.find((r) => r.id === id) || null;
 }
 
 /**
@@ -1925,6 +2379,13 @@ function pickedAgentRow() {
  */
 function agentsKey(k) {
   const p = focusedPane();
+  // The docs tasks the writer started: j and k pick one, which Enter opens (the pane's enter).
+  if (p && p.starts && (k === 'j' || k === 'ArrowDown' || k === 'k' || k === 'ArrowUp')) {
+    const next = p.starts[p.starts.indexOf(pickedStart(p.starts)) + (k === 'j' || k === 'ArrowDown' ? 1 : -1)];
+    if (!next) return false;
+    S.ag.start = next;
+    return 'moved';
+  }
   if (!p || p.key !== 'agents:sessions') return false;
   const rows = agentRowsShown();
   const at = rows.indexOf(pickedAgentRow());
@@ -2148,6 +2609,16 @@ const useQuery = () => [
   ...Object.entries(useWhere()).map(([d, vs]) => `where=${encodeURIComponent(`${d}=${vs.join(',')}`)}`),
 ].join('&');
 
+/** Keeps the usage cursor on its row and column, by what they name, when the same choice is read again. */
+function keepCell(R, key) {
+  if (!R) return;
+  const rows = useLines(R).map((l) => JSON.stringify(l.row.keys));
+  const cols = [...(R.cols ? R.colKeys : []), 'total'];
+  const was = S.use.seen;
+  if (was && was.key === key) S.use.cur = { r: nearest(was.rows, S.use.cur.r, rows), c: nearest(was.cols, S.use.cur.c, cols) };
+  S.use.seen = { key, rows, cols };
+}
+
 /** Reads the usage for the pane's choice. background: only when the choice changed or the last read is 30 s old. */
 function loadUsage(background) {
   if (useBusy) return;
@@ -2156,6 +2627,7 @@ function loadUsage(background) {
   useBusy = true;
   getJson(`/api/usage?${useQuery()}`).then((j) => {
     useBusy = false;
+    keepCell(j.ok ? j.usage : null, key);
     USE = j.ok ? { key, read: Date.now(), error: null, report: j.usage } : { key, read: Date.now(), error: j.error, report: null };
     // The choice changed while this was read: read again for the new one.
     if (useKey() !== key) return loadUsage(false);
@@ -2244,7 +2716,7 @@ function usagePane() {
   const lines = R ? useLines(R) : [];
   // The cursor's column: one of the columns, or the total (the last; the only one without a column dimension).
   const ncol = R && R.cols ? R.colKeys.length : 0;
-  if (zoomed) {
+  if (zoomed && R) {
     S.use.cur.r = Math.max(0, Math.min(S.use.cur.r, lines.length - 1));
     S.use.cur.c = Math.max(0, Math.min(S.use.cur.c, ncol));
   }
@@ -2469,7 +2941,9 @@ async function loadHealth() {
   healthBusy = true;
   const r = await getJson('/api/health');
   healthBusy = false;
+  markSpot();
   HEALTH = r && r.ok ? { data: r, read: Date.now(), error: null } : { data: HEALTH ? HEALTH.data : null, read: HEALTH ? HEALTH.read : 0, error: (r && r.error) || 'no answer' };
+  keepSpot();
   if (S.mode === 'health' && !holds($('panes'))) renderPanes();
 }
 
@@ -2653,7 +3127,7 @@ function emptyText() {
   if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for workspace ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos' && S.level === 0 && S.search) {
-    if (!S.search.hits) return 'searching…';
+    if (!S.search.hits) return S.search.error ? `The results could not be read: ${S.search.error}. / tries again.` : 'searching…';
     const roots = S.search.roots.length ? `and those under ${S.search.roots.join(', ')}` : 'and, once you set them, those under your roots (callboard pref set repos.roots ~/src)';
     return `No repository matches "${S.search.q}". The search covers every repository Callboard knows ${roots}${B.client ? `, for workspace ${B.client}` : ''}.`;
   }
@@ -2825,6 +3299,8 @@ function relayout() {
 
 let resizeTimer = null;
 if (typeof window !== 'undefined' && window.addEventListener) {
+  // The last word on where you are, however the page goes.
+  window.addEventListener('pagehide', () => savePlace());
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => { metricsCache = null; relayout(); }, 150);
@@ -2851,14 +3327,21 @@ function moveRow(d) {
 // ---------------------------------------------------------------- rendering
 
 function renderPanes() {
+  const ps = keepMarked($('panes'), drawPanes);
+  markSpot();
+  savePlace();
+  return ps;
+}
+
+function drawPanes() {
   // A full redraw draws every screen from the latest text, so nothing waits any more.
   heldBoard = false;
   heldScreens.clear();
   pruneConvos();
   renderDelegatedBar();
   const ps = panesNow();
-  S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
-  shownKeys = ps.map((p) => p.key);
+  // Without its panes, as on a board that could not be built, the view keeps the focus for when it has them again.
+  if (whole()) S.focus = Math.max(0, Math.min(S.focus, ps.length - 1));
   const root = $('panes');
   // Keep what the developer is doing across a re-render: scroll positions and the input in use.
   // A pane scrolled to the end stays at the end, so a live screen keeps showing its newest line.
@@ -2871,11 +3354,16 @@ function renderPanes() {
     scroll[el.dataset.key] = { top: b.scrollTop, end };
   }
   const area = { top: root.scrollTop, left: root.scrollLeft };
+  // The selected pane while it is in sight: where it stood in the view, so that panes that come or go above it do not move it out.
+  const old = [...root.querySelectorAll('.pane')].find((el) => el.dataset.key === shownFocus);
+  const stood = old && old.offsetTop + old.offsetHeight > area.top && old.offsetTop < area.top + root.clientHeight ? old.offsetTop - area.top : null;
   const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.say : null;
   const sel = active ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   root.replaceChildren();
   if (!ps.length) {
     L = null;
+    // Nothing is in sight: the selected pane comes into view when it is drawn again.
+    shownFocus = null;
     styleGrid(root, null);
     root.append(h('div', { class: 'empty' }, emptyText()));
     return ps;
@@ -2899,7 +3387,7 @@ function renderPanes() {
       headEls.set(c.row, el);
     }
     const body = h('div', { class: 'pane-body' }, p.body());
-    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': [p.title, p.says, p.sub].filter(Boolean).join(' ') },
+    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${p.enter && clickGoesIn() ? ' goes-in' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': [p.title, p.says, p.sub].filter(Boolean).join(' ') },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name${p.sub !== undefined ? ' id' : ''} ${p.tone || ''}` }, p.head ? p.head() : p.ws ? [p.title.slice(0, -p.ws.length), wsTag(p.ws)] : p.title), p.more ? p.more() : '',
         p.sub ? h('span', { class: 'sub', title: p.sub }, p.sub) : '', h('span', { class: 'tag' }, p.tag || '')),
       body);
@@ -2915,7 +3403,8 @@ function renderPanes() {
     if (s) body.scrollTop = s.end ? body.scrollHeight : s.top;
   }
   // The pane area keeps where it was scrolled to, and brings the focused pane into view when focus moved.
-  root.scrollTop = area.top;
+  const same = stood === null ? null : [...root.querySelectorAll('.pane')].find((el) => el.dataset.key === shownFocus);
+  root.scrollTop = same ? same.offsetTop - stood : area.top;
   root.scrollLeft = area.left;
   const fk = ps[S.focus] ? ps[S.focus].key : null;
   if (fk !== shownFocus) {
@@ -2974,7 +3463,8 @@ function renderTabs() {
   parts.forEach((p, i) => { if (i) c.append(' ▸ '); c.append(i === parts.length - 1 ? h('b', null, p) : p); });
 }
 
-function renderStatus() {
+function renderStatus() { keepMarked($('status'), drawStatus); }
+function drawStatus() {
   const ps = panesNow();
   const mode = S.cmd !== null ? 'COMMAND' : S.searching ? 'SEARCH' : S.insert ? 'INSERT' : 'NORMAL';
   const lvl = S.mode === 'health' ? 'HEALTH' : S.mode === 'attention' ? 'ATTENTION' : S.mode === 'delegated' ? 'DELEGATED' : S.mode === 'agents' ? 'AGENTS' : S.mode === 'ideas' ? 'IDEAS'
@@ -3007,7 +3497,8 @@ function renderStatus() {
   $('status').replaceChildren(...bits);
 }
 
-function renderCmd() {
+function renderCmd() { keepMarked($('cmd'), drawCmd); }
+function drawCmd() {
   const el = $('cmd');
   if (S.searching && S.search) {
     if (!el.querySelector('input')) {
@@ -3058,6 +3549,10 @@ function render() {
   renderPanes();
   renderStatus();
   renderCmd();
+  if (!DLG && LATER.length && whole() && !BACK) {
+    const [repos, plan] = LATER.shift();
+    openNewTask(repos, { plan });
+  }
 }
 
 /**
@@ -3186,6 +3681,7 @@ async function runAction(cmd, args, track) {
   // An answer's body can be long: show the command, not the text.
   say(`running callboard ${cmd} ${args.map((a) => (/^--(body|brief|question)=/.test(a) ? `${a.split('=')[0]}=…` : a.length > 60 ? `${a.slice(0, 57)}…` : a)).join(' ')}…`, 'dim');
   redraw();
+  RUNNING++;
   const id = track ? track.id : actionId();
   const ctl = track && typeof AbortController !== 'undefined' ? new AbortController() : null;
   if (track && ctl) track.abort = () => ctl.abort();
@@ -3205,20 +3701,27 @@ async function runAction(cmd, args, track) {
   } catch (e) {
     say(e && e.name === 'AbortError' ? `callboard ${cmd}: cancelled before the console received it` : `E: ${e.message}`, 'bad');
   }
+  RUNNING--;
   redraw();
+  // Once the dialog that sent it has taken the reply: one that stays open is there to come back to again.
+  setTimeout(savePlace, 0);
   return r;
 }
 
 // note: what to tell you once the text is sent, in place of the server's words.
 async function sendTyped(s, input, note) {
   const text = input.value;
-  if (!text.trim()) return;
+  if (!text.trim() || SENDING.has(s.id)) return;
+  SENDING.add(s.id);
+  const boxes = () => [input, ...[...$('panes').querySelectorAll('.say')].filter((f) => f.dataset.who === s.id).map((f) => f.children[0])];
+  for (const x of boxes()) x.readOnly = true;
+  RUNNING++;
   say(`sending to ${s.agent}…`, 'dim');
   renderCmd();
   try {
     const r = await api('/api/type', { participant: s.id, text });
     if (r.ok) {
-      input.value = '';
+      for (const x of boxes()) x.value = '';
       drafts[s.id] = '';
       // The hold this message makes reaches the board later: until then its conversation stays.
       for (const c of convos) if (c.participant === s.id) c.awaiting = true;
@@ -3228,6 +3731,9 @@ async function sendTyped(s, input, note) {
   } catch (e) {
     say(`E: ${e.message}`, 'bad');
   }
+  RUNNING--;
+  SENDING.delete(s.id);
+  for (const x of boxes()) x.readOnly = false;
   renderCmd();
 }
 
@@ -3242,7 +3748,9 @@ const DRAFT_KEY = 'callboard.answer.Q';
 /**
  * The open dialog, or null. Every dialog has el, keep() (saves its drafts
  * when it closes), and may have keys(e), its own keys while no text box has
- * focus; the answer dialog also has kind 'answer', item, and qn.
+ * focus; the answer dialog also has kind 'answer', item, and qn. again says
+ * how to open it again after a reload: a name in OPENERS and its arguments,
+ * or a function that gives them, null while it should not be.
  */
 let DLG = null;
 
@@ -3297,6 +3805,8 @@ function showDialog(d) {
   root.replaceChildren(d.el);
   root.hidden = false;
   DLG = d;
+  drawDialogStale(d);
+  savePlace();
 }
 
 /**
@@ -3379,9 +3889,11 @@ function openDialog(item) {
   const asker = t && qn.asker ? t.sessions.find((s) => s.id === qn.asker) : null;
   // A delegate's question that names no task: no session of Callboard's asked it.
   const delegate = qn.delegate || null;
-  const who = asker ? asker.agent : delegate || 'the asker';
+  // An asker with no task here, such as the writer, is named by its question.
+  const who = asker ? asker.agent : delegate || qn.agent || 'the asker';
   const draft = draftFor(qn, item.task) || {};
-  const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value() });
+  const ready = doc && qn.pr && qn.pr.choice ? readyChoice(qn.pr.choice, draft.ready, () => keep()) : null;
+  const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value(), ...(ready && ready.changed() ? { ready: ready.flag() } : {}) });
   const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep,
     preview: true, opens: 'preview', kept: typeof draft.body === 'string', views: [codeDiffView(qn)] }) : null;
   const comment = Editor({
@@ -3399,7 +3911,6 @@ function openDialog(item) {
   }
   const err = h('div', { class: 'err bad', role: 'alert' });
   const approve = doc ? h('button', { type: 'button', class: 'primary', onclick: () => submitAnswer(true) }, 'Approve') : null;
-  const ready = doc && qn.pr && qn.pr.choice ? readyChoice(qn.pr.choice) : null;
   const send = h('button', { type: 'button', class: doc ? '' : 'primary', onclick: () => submitAnswer(false) }, doc ? 'Send comment' : 'Send answer');
   // While your answer goes, Cancel cancels it; otherwise it closes the dialog and keeps your drafts.
   const cancel = h('button', { type: 'button', onclick: () => { if (DLG && DLG.busy && DLG.track) { cancelTracked(DLG); return; } closeDialog(); render(); } }, 'Cancel');
@@ -3462,7 +3973,8 @@ function openDialog(item) {
     h('h2', null, doc ? [`Q${qn.id} · approve the PR body for `, tidHead(item.task, nameOf(item.task) || item.name || '', item.pr)]
       : delegate ? `Q${qn.id} · answer ${who}, delegate in ${item.initiative.replace(/^Delegate \S+ of /, '')}` : [`Q${qn.id} · answer ${who} on `, tidHead(item.task, nameOf(item.task) || item.name || '', item.pr)]),
     attach,
-    h('div', { class: 'v' }, qn.text),
+    h('div', { class: 'question' }, qn.text),
+    qn.context ? MD.render(qn.context) : '',
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc && qn.written ? h('div', { class: 'hold' }, qn.written) : '',
     doc && qn.pr ? h('div', { class: 'detail' }, qn.pr.line) : '',
@@ -3478,11 +3990,11 @@ function openDialog(item) {
         `otherwise its findings show here, and you fix the body and Approve again, or Approve anyway. A comment you wrote goes with the approval as a note. ` +
         `Send comment instead asks ${who} to revise the body and ask you again; edits you made go with it.`
       : delegate ? `Send answer records your answer: ${who} reads your answer in its handoff (${qn.handoff}).`
+        : qn.outside ? `Send answer records your answer. ${who} runs outside Callboard, so also reply in its terminal: Callboard cannot type it there.`
         : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
     ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts; Esc while your answer goes closes this too, and the question's pane then says how it stands. ` +
-      (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'In the dialog: i or c edits your answer.'),
-    asker || delegate ? '' : ` ${qn.asker || 'The asker'} runs outside Callboard, so also reply in its terminal: Callboard records the answer but cannot type it there.`));
-  showDialog({ kind: 'answer', ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, ready, posts: () => shown, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
+      (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'Type your answer in the box. After Esc, i or c returns to it.')));
+  showDialog({ kind: 'answer', again: ['answer', item.key], ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, ready, posts: () => shown, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
@@ -3508,7 +4020,7 @@ function openDialog(item) {
 function openReport(rep) {
   const err = h('div', { class: 'err bad', role: 'alert' });
   const nogo = rep.outcome === 'no-go';
-  const d = { kind: 'report', ws: taskWs(rep.task), rep, el: null, err, keep: () => {}, busy: false };
+  const d = { kind: 'report', again: ['report', rep.task, rep.id], ws: taskWs(rep.task), rep, el: null, err, keep: () => {}, busy: false };
   const ack = h('button', { type: 'button', class: 'primary', onclick: () => run('ack') }, 'Acknowledge');
   const close = h('button', { type: 'button', class: rep.acked ? 'primary' : '', onclick: () => run('close') }, 'Close the task');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
@@ -3595,24 +4107,36 @@ function openReport(rep) {
  */
 function openDigest(dg) {
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'digest', ws: dg.client, dg, el: null, err, keep: () => {}, busy: false };
-  runAction('digest', ['read', `D${dg.id}`]);
+  const d = { kind: 'digest', again: ['digest', dg.id], ws: dg.client, dg, el: null, err, keep: () => {
+    if (!d.busy && Object.keys(picked).length) say(`D${dg.id}: your answers about its docs are kept, not recorded: :digest D${dg.id} opens it again`, 'hold');
+  }, busy: false };
+  // One opened again is read already.
+  if (!dg.read) runAction('digest', ['read', `D${dg.id}`]);
   const chosen = {};
   for (const x of dg.docs) if (x.read) chosen[x.task] = x.read;
-  const picked = {};
+  // The answers you chose and have not recorded, which a reload keeps.
+  const key = `callboard.digest.D${dg.id}`;
+  const own = Drafts.own(key);
+  const picked = { ...own.value };
+  Object.assign(chosen, picked);
   const record = h('button', { type: 'button', class: 'primary', onclick: () => save() }, 'Record');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close');
-  const sync = () => { record.disabled = d.busy || !Object.keys(picked).length; };
+  const choices = [];
+  // While your answers go they stay as sent: one changed now would go with the draft, unrecorded.
+  const sync = () => { record.disabled = d.busy || !Object.keys(picked).length; for (const b of choices) b.disabled = d.busy; };
   const answers = dg.docs.map((x) => {
     const btns = ['yes', 'partly', 'no'].map((v) => h('button', {
       type: 'button', 'data-task': x.task, class: chosen[x.task] === v ? 'chosen' : '',
       onclick: () => {
+        if (d.busy) return;
         picked[x.task] = v;
         chosen[x.task] = v;
+        own.save(picked);
         btns.forEach((b, n) => { b.className = ['yes', 'partly', 'no'][n] === v ? 'chosen' : ''; });
         sync();
       },
     }, v));
+    choices.push(...btns);
     return row(x.task, [h('span', null, `${x.title} `), ...btns], 'dim');
   });
   async function save() {
@@ -3622,12 +4146,15 @@ function openDigest(dg) {
     sync();
     const r = await runAction('digest', ['helped', `D${dg.id}`, ...dg.docs.filter((x) => picked[x.task]).map((x) => `${x.task}=${picked[x.task]}`)]);
     d.busy = false;
+    // Recorded, though you closed the dialog meanwhile.
+    if (r && r.ok) own.drop();
     if (DLG !== d) return;
     if (!r || !r.ok) {
       err.textContent = r ? r.error || r.output || 'callboard digest helped failed' : 'callboard digest helped failed';
       sync();
       return;
     }
+    for (const t of Object.keys(picked)) delete picked[t];
     closeDialog();
     render();
   }
@@ -3640,6 +4167,17 @@ function openDigest(dg) {
     h('div', { class: 'buttons' }, ...(dg.docs.length ? [record] : []), cancel));
   showDialog(d);
   d.el.focus();
+}
+
+/** A digest by its number: attention's, or once it is read and so off the board, the console's copy of it. */
+async function openDigestById(id) {
+  const dg = B && !B.error ? B.attention.map((i) => i.digest).find((x) => x && x.id === id) : null;
+  if (dg) return openDigest(dg);
+  const r = await getJson(`/api/digest?id=${id}`);
+  if (!r || !r.ok) { say(`E: cannot open D${id}: ${(r && r.error) || 'no answer'}. :digest D${id} tries again`, 'bad'); renderCmd(); return; }
+  // Something else opened while it was read.
+  if (DLG) return;
+  openDigest(r.digest);
 }
 
 function closeDialog() {
@@ -4184,6 +4722,9 @@ function textInput(o) {
 const selectInput = (o, options) => h('select', { data: { edit: '' }, style: 'font:inherit; color:var(--fg); background:var(--well); border:1px solid var(--line); max-width:100%', ...o },
   options.map(([value, text]) => h('option', { value }, text)));
 
+/** Launch plans of tasks added while another dialog took the form's place, each as openNewTask takes it: they come up as dialogs close (render). */
+const LATER = [];
+
 /**
  * Opens the form for one repository, or for several marked in search: with a
  * docs template the first is the repository the task writes to and the rest
@@ -4196,7 +4737,8 @@ function openNewTask(targets, from) {
   // From an idea (q in the ideas view): its title and brief to start from, its workspace's initiatives only, and the task linked to it.
   const idea = from && from.idea ? from.idea : null;
   const key = NEW_KEY + (idea ? `idea:${idea.id}:` : '') + first.path;
-  const saved = Drafts.load(`${key}.form`) || {};
+  const own = Drafts.own(`${key}.form`);
+  const saved = own.value || {};
   const offered = initiativeChoices(repos);
   const mine = idea ? offered.filter((s) => s.client === idea.client) : offered;
   const choices = idea && !mine.length ? B.streams.filter((s) => s.client === idea.client) : mine;
@@ -4249,7 +4791,7 @@ function openNewTask(targets, from) {
   const each = h('div', { class: 'hold' });
 
   const template = () => tpls.find((t) => t.name === tpl.value) || null;
-  const keep = () => Drafts.save(`${key}.form`, {
+  const keep = () => own.save({
     ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newWorkspace: newWorkspace.value,
     tpl: tpl.value, swap: swap.checked, title: title.value, tname: tname.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
   });
@@ -4265,6 +4807,10 @@ function openNewTask(targets, from) {
     if (DLG && DLG.kind === 'new') drawDialogWs(DLG);
     // Once sent, the tasks go where the form said then: what decides that waits for a refusal.
     for (const x of [ini, newId, newWorkspace]) x.disabled = NT.busy;
+    // The rest takes no typing meanwhile: it would go with the draft once the task is added.
+    for (const x of [newName, newGoal, title, tname, branch, base]) x.readOnly = NT.busy;
+    for (const x of [readers, tracks, brief]) x.lock(NT.busy);
+    for (const x of [tpl, swap, after]) x.disabled = NT.busy;
     binds.textContent = c ? `Its sessions run as workspace ${c}, under: ${profilesOf(c)}. callboard workspace set changes that, never this form.` : '';
     const t = template();
     swapBox.hidden = !t || t.shape !== 'pair';
@@ -4293,7 +4839,8 @@ function openNewTask(targets, from) {
     branchNote.className = problems.length ? 'detail bad' : 'detail';
     branchNote.textContent = problems.length ? problems.map((x) => x.problem).join('; ')
       : out.length ? out.map((x) => x.note).join('; ') : NT.branchEdited ? 'free here and on origin' : `named from the ${tname.value.trim() ? 'name' : 'title'}; free here and on origin. Type to name it yourself`;
-    keep();
+    // Closed while git was asked: the draft may be a newer form's by now.
+    if (!NT.dlg || DLG === NT.dlg) keep();
     return problems.map((x) => x.problem);
   }
   let timer = null;
@@ -4366,7 +4913,7 @@ function openNewTask(targets, from) {
       const pl = await runAction('plan', [m[1], `--template=${t.name}`, ...(t.shape === 'pair' && swap.checked ? ['--swap'] : [])]);
       NT.plans.push({ id: m[1], ok: !!(pl && pl.ok), text: pl ? pl.output || pl.error || '' : 'no reply from the console' });
     }
-    for (const x of [`${key}.form`]) Drafts.drop(x);
+    own.drop();
     brief.dropDraft();
     readers.dropDraft();
     tracks.dropDraft();
@@ -4384,13 +4931,23 @@ function openNewTask(targets, from) {
   /** The second step: the plan, then Start now, Queue, Hold, or Discard. */
   function showPlan() {
     const ids = NT.ids;
+    if (NT.after === undefined) NT.after = after.value;
+    if (err.textContent) NT.said = err.textContent;
+    const plan = { ids, names: NT.names, plans: NT.plans, ws: NT.ws, after: NT.after, said: NT.said };
+    // You closed the form and opened something else meanwhile: that stays, and the plan comes up after it.
+    if (DLG && DLG !== NT.dlg) {
+      LATER.push([repos, plan]);
+      say(`${ids.join(', ')} added and held: ${ids.length === 1 ? 'its' : 'their'} launch plan shows once you close this dialog`, 'hold');
+      redraw();
+      return;
+    }
     const failed = NT.plans.filter((x) => !x.ok);
-    const said = h('div', { class: 'err bad', role: 'alert' }, err.textContent);
+    const said = h('div', { class: 'err bad', role: 'alert' }, NT.said || '');
     const startBtn = h('button', { type: 'button', class: 'primary', disabled: failed.length > 0, onclick: () => finish('start') }, 'Start now');
     const queueBtn = h('button', { type: 'button', onclick: () => finish('queue') }, 'Queue');
     const holdBtn = h('button', { type: 'button', onclick: () => finish('hold') }, 'Hold');
     const discardBtn = h('button', { type: 'button', onclick: () => finish('discard') }, 'Discard');
-    const waits = after.value;
+    const waits = NT.after;
     // The new tasks' rows may not have reached this page yet: their names come from task add's reply.
     const named = ids.map((id) => tidText(id, NT.names[id] || nameOf(id))).join(', ');
     const el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Launch plan for ${named}`, tabindex: '-1' },
@@ -4406,7 +4963,7 @@ function openNewTask(targets, from) {
         `Discard removes ${ids.length === 1 ? 'it' : 'them'}: no session has started. Esc is Queue.`,
         failed.length ? ` The plan failed for ${failed.map((x) => x.id).join(', ')}: Start now waits until it plans; fix what it says with callboard plan, or Discard.` : ''));
     NT.step = { startBtn, queueBtn, holdBtn, discardBtn, said };
-    showDialog({ kind: 'plan', ws: NT.ws, el, keep: () => {}, ids, close: () => finish('queue') });
+    showDialog({ kind: 'plan', again: () => (NT.busy ? null : ['plan', repos, plan]), ws: NT.ws, el, keep: () => {}, ids, close: () => finish('queue') });
     el.focus();
   }
 
@@ -4436,7 +4993,7 @@ function openNewTask(targets, from) {
           return;
         }
       }
-      say(`${NT.ids.join(', ')} planned and queued${after.value ? ` after ${after.value}` : ', [ready]'}: :start ${NT.ids[0]} starts ${n}, or a delegate with ready may. :hold ${NT.ids[0]} keeps ${n} back`, 'go');
+      say(`${NT.ids.join(', ')} planned and queued${NT.after ? ` after ${NT.after}` : ', [ready]'}: :start ${NT.ids[0]} starts ${n}, or a delegate with ready may. :hold ${NT.ids[0]} keeps ${n} back`, 'go');
       render();
       return;
     }
@@ -4468,6 +5025,9 @@ function openNewTask(targets, from) {
   for (const x of [title, tname]) x.addEventListener('input', () => { keep(); if (!NT.branchEdited) later(); });
   branch.addEventListener('input', () => { NT.branchEdited = branch.value.trim() !== ''; keep(); later(); });
 
+  // The plan of tasks already added, which a reload interrupted: its choices alone.
+  if (from && from.plan) { Object.assign(NT, from.plan); showPlan(); return; }
+
   const addBtn = h('button', { type: 'button', class: 'primary', onclick: submit }, 'Add and plan');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
   const where = repos.length > 1 ? `${first.name} and ${repos.slice(1).map((r) => r.name).join(', ')}` : first.name;
@@ -4490,12 +5050,13 @@ function openNewTask(targets, from) {
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
-  showDialog({ kind: 'new', ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+  NT.dlg = { kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
     return false;
-  } });
+  } };
+  showDialog(NT.dlg);
   sync();
   checkBranch();
   if (brief.view() !== 'edit') brief.focusView(); else (ini.value ? title : ini).focus();
@@ -4505,6 +5066,8 @@ function openNewTask(targets, from) {
 function newTaskHere() {
   if (S.mode !== 'repos') return say(`n starts a new task from the repositories view (${viewKey('repos')}): focus a repository, then press n`, 'dim');
   if (S.search) {
+    // A search a reload brought back knows its marks before its results.
+    if (!S.search.hits) return say(S.search.error ? `the results could not be read: ${S.search.error}. / tries again` : 'the results are still being read: press n again once they show', S.search.error ? 'bad' : 'dim');
     const marked = S.search.marked.map((p) => S.search.hits.find((x) => x.path === p)).filter(Boolean);
     const p = focusedPane();
     const hits = marked.length ? marked : p && p.hit ? [p.hit] : [];
@@ -4534,7 +5097,7 @@ function openBrief(id) {
     beside(ed.el, panel.el), err,
     h('div', { class: 'buttons' }, save, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, `Save replaces the brief (callboard task brief); the old text stays in callboard log ${id}. It can change until a session of ${id} starts. Esc leaves the text box; Esc again, or Cancel, closes this and keeps your draft. The brief opens rendered. In the dialog: i edits it, p shows it rendered again, e shows your edits once you have made some, and p or e again goes to the text box; b writes a question for the advisor.`));
-  const d = { kind: 'brief', ws: taskWs(id), el, keep: () => {}, busy: false, itemAttach: attach || null, refreshAdvice: () => panel.refresh(), keys: (e) => {
+  const d = { kind: 'brief', again: ['brief', id], ws: taskWs(id), el, keep: () => {}, busy: false, itemAttach: attach || null, refreshAdvice: () => panel.refresh(), keys: (e) => {
     if (e.key === 'b') { e.preventDefault(); panel.focus(); return true; }
     if (e.key === 'i') { e.preventDefault(); ed.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); ed.toggle('preview'); return true; }
@@ -4546,8 +5109,10 @@ function openBrief(id) {
     if (!ed.value().trim()) { err.textContent = 'The brief is empty: a task needs one to start.'; return; }
     if (!ed.changed()) { err.textContent = 'Nothing changed.'; return; }
     d.busy = true;
+    ed.lock(true);
     const r = await runAction('task', ['brief', id, `--brief=${ed.value()}`]);
     d.busy = false;
+    ed.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task brief failed' : 'callboard task brief failed'; return; }
     ed.dropDraft();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
@@ -4563,20 +5128,24 @@ function openTitle(id) {
   if (!t) return say(`no open task ${id}`, 'bad');
   const input = textInput({ 'aria-label': `Title of ${id}`, value: t.ownTitle, placeholder: 'one sentence: what the task does' });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'title', ws: taskWs(id), el: null, keep: () => {}, busy: false };
+  const kept = keptFields(`callboard.title.${id}`, { title: input });
+  const d = { kind: 'title', again: ['title', id], ws: taskWs(id), el: null, keep: () => {}, busy: false };
   const save = async () => {
     if (d.busy) return;
     if (!input.value.trim()) { err.textContent = 'Write the title: one sentence on what the task does.'; return; }
     d.busy = true;
+    kept.lock(true);
     const r = await runAction('task', ['title', id, input.value.trim()]);
     d.busy = false;
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task title failed' : 'callboard task title failed'; return; }
+    kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
     render();
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the title of ${id}`, tabindex: '-1' },
-    h('h2', null, tidHead(id), ' · edit the title'), input, err,
+    h('h2', null, tidHead(id), ' · edit the title'), input, kept.el, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, 'Enter or Save sets it (callboard task title). A title is a one-sentence tagline of what the task does; the workstream panes show it.'));
   showDialog(d);
@@ -4590,20 +5159,24 @@ function openInitiative(id) {
   const name = textInput({ 'aria-label': `Name of ${id}`, value: s.name });
   const goal = textInput({ 'aria-label': `Goal of ${id}`, value: s.goal || '', placeholder: 'optional: left empty, no goal is shown' });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'initiative', ws: s.client, el: null, keep: () => {}, busy: false };
+  const kept = keptFields(`callboard.initiative.${id}`, { name, goal });
+  const d = { kind: 'initiative', again: ['initiative', id], ws: s.client, el: null, keep: () => {}, busy: false };
   const save = async () => {
     if (d.busy) return;
     if (!name.value.trim()) { err.textContent = 'Write the name: a workstream needs one.'; return; }
     d.busy = true;
+    kept.lock(true);
     const r = await runAction('initiative', ['edit', id, `--name=${name.value.trim()}`, `--goal=${goal.value.trim()}`]);
     d.busy = false;
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard initiative edit failed' : 'callboard initiative edit failed'; return; }
+    kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
     render();
   };
   for (const x of [name, goal]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the workstream ${id}`, tabindex: '-1' },
-    h('h2', null, id, ' · edit the name and the goal'), field('name', name), field('goal', goal), err,
+    h('h2', null, id, ' · edit the name and the goal'), field('name', name), field('goal', goal), kept.el, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, 'Enter or Save sets both (callboard initiative edit). The ID stays. Sessions already running keep the goal their briefing gave them.'));
   showDialog(d);
@@ -4616,22 +5189,26 @@ function openName(id) {
   if (!t) return say(`no open task ${id}`, 'bad');
   const input = textInput({ 'aria-label': `Name of ${id}`, value: t.ownName || '', maxlength: String(NAME_MAX), placeholder: 'two to four words, such as "advisor console"' });
   const err = h('div', { class: 'err bad', role: 'alert' });
-  const d = { kind: 'name', ws: taskWs(id), el: null, keep: () => {}, busy: false };
+  const kept = keptFields(`callboard.name.${id}`, { name: input });
+  const d = { kind: 'name', again: ['name', id], ws: taskWs(id), el: null, keep: () => {}, busy: false };
   const save = async () => {
     if (d.busy) return;
     const v = input.value.replace(/\s+/g, ' ').trim();
     if (v.length > NAME_MAX) { err.textContent = `The name is ${v.length} characters: keep it to two to four words, at most ${NAME_MAX}.`; return; }
     if (v === (t.ownName || '')) { err.textContent = 'Nothing changed.'; return; }
     d.busy = true;
+    kept.lock(true);
     const r = await runAction('task', ['name', id, v]);
     d.busy = false;
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task name failed' : 'callboard task name failed'; return; }
+    kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
     render();
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
   d.el = h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Edit the name of ${id}`, tabindex: '-1' },
-    h('h2', null, tidHead(id), ' · edit the name'), h('div', { class: 'v' }, t.title), input, err,
+    h('h2', null, tidHead(id), ' · edit the name'), h('div', { class: 'v' }, t.title), input, kept.el, err,
     h('div', { class: 'buttons' }, h('button', { type: 'button', class: 'primary', onclick: save }, 'Save'), h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel')),
     h('div', { class: 'help-line' }, `Enter or Save sets it (callboard task name). The name shows beside ${id} in every pane, heading, and push. Saved empty, it is cleared, and the title's first words show instead. The branch keeps its name.`));
   showDialog(d);
@@ -4682,7 +5259,7 @@ function askPanel(key, o = {}) {
   const err = h('div', { class: 'ask-err bad', role: 'alert' });
   const send = h('button', { type: 'button', onclick: () => submit() }, 'Ask');
   let busy = false;
-  const sync = () => { send.disabled = busy || !box.value().trim(); };
+  const sync = () => { box.lock(busy); send.disabled = busy || !box.value().trim(); };
   const draw = () => {
     const xs = consultsOf(key);
     list.replaceChildren(...(xs.length ? xs.map(consultRow) : [h('div', { class: 'dim' }, 'No questions to the advisor about it yet.')]));
@@ -4806,7 +5383,7 @@ function openBriefing(id) {
   const body = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${id}` });
   const panel = askPanel(`briefing:${id}`);
   const attach = itemAttachLine(itemFor(id));
-  const d = { kind: 'briefing', ws: taskWs(id), task: id, el: null, keep: () => {}, busy: false, itemAttach: attach || null };
+  const d = { kind: 'briefing', again: ['briefing', id], ws: taskWs(id), task: id, el: null, keep: () => {}, busy: false, itemAttach: attach || null };
   const reads = readCounter(id);
   const err = h('div', { class: 'err bad', role: 'alert' });
   const ask = h('button', { type: 'button', onclick: async () => {
@@ -4859,7 +5436,7 @@ function openIdeaAsk(x) {
   const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
     : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
     : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief is not read yet: pick the idea in the ideas view first.');
-  const d = { kind: 'ask', ws: x.client, el: null, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
+  const d = { kind: 'ask', again: ['idea-ask', x.id], ws: x.client, el: null, keep: () => {}, busy: false, refreshAdvice: () => panel.refresh(), keys: (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
     return false;
   } };
@@ -4890,7 +5467,7 @@ async function openBriefRead(id) {
   say('');
   const panel = askPanel(`brief:${id}`);
   const attach = itemAttachLine(item);
-  const d = { kind: 'brief-read', ws: taskWs(id), el: null, keep: () => {}, busy: false, itemAttach: attach || null, refreshAdvice: () => panel.refresh(), keys: (e) => {
+  const d = { kind: 'brief-read', again: ['brief', id], ws: taskWs(id), el: null, keep: () => {}, busy: false, itemAttach: attach || null, refreshAdvice: () => panel.refresh(), keys: (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
     return false;
   } };
@@ -4982,7 +5559,7 @@ async function openMemory(client) {
     ...((m.waiting || []).length ? [heading(`waiting for the memory-maker (${m.waiting.length})`), m.waiting.map((x) => proposal(x, 'change'))] : []),
     ...((m.declined || []).length ? [heading(`declined (${m.declined.length})`), m.declined.map((x) => proposal(x, 'change'))] : []),
   ];
-  const d = { kind: 'memory', ws: name, client: name, el: null, keep: () => {}, busy: false };
+  const d = { kind: 'memory', again: ['memory', name], ws: name, client: name, el: null, keep: () => {}, busy: false };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `What the advisor for ${name} remembers`, tabindex: '-1' },
     h('h2', null, `${name} · what the advisor remembers`),
     beside([h('div', { class: 'report', tabindex: '0', 'aria-label': 'Its notes' }, notes)],
@@ -4995,11 +5572,13 @@ async function openMemory(client) {
   return d;
 }
 
-/** The approval dialog's choice for the PR: ready for review, or a draft (callboard answer --ready, --draft). */
-function readyChoice(choice) {
+/** The approval dialog's choice for the PR: ready for review, or a draft (callboard answer --ready, --draft); kept: the one your draft holds. */
+function readyChoice(choice, kept, onChange) {
+  const start = kept === '--ready' || kept === '--draft' ? kept === '--ready' : choice.ready;
   const radio = (value, text) => {
     const input = h('input', { type: 'radio', name: 'pr-ready', value, data: { edit: '' } });
-    input.checked = choice.ready === (value === 'ready');
+    input.checked = start === (value === 'ready');
+    input.addEventListener('change', () => onChange());
     return { input, label: h('label', null, input, ` ${text}`) };
   };
   const ready = radio('ready', choice.opens ? 'Open it ready for review' : 'Mark it ready for review');
@@ -5007,6 +5586,7 @@ function readyChoice(choice) {
   return {
     el: h('div', { class: 'ready', role: 'radiogroup', 'aria-label': 'When you approve, the PR' }, ready.label, draft.label),
     flag: () => (draft.input.checked ? '--draft' : '--ready'),
+    changed: () => draft.input.checked === choice.ready,
     lock: (busy) => { ready.input.disabled = busy; draft.input.disabled = busy; },
   };
 }
@@ -5051,7 +5631,9 @@ function startConvo(item, at, did) {
   const qn = item.question;
   // A delegate's question that names no task: no session to show, and the delegate reads the answer in its handoff.
   if (qn.delegate) { say(`Q${qn.id} ${did}. ${qn.delegate} reads your answer in its handoff (${qn.handoff}).`, 'go'); return; }
-  if (!qn.asker) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
+  if (!qn.asker || qn.outside) { say(`Q${qn.id} ${did}. Reply in the asker's terminal too: it runs outside Callboard.`, 'go'); return; }
+  // The writer's own task has no panes here, so there is no session to show.
+  if (!task(item.task)) { say(`Q${qn.id} ${did}: Callboard types it into ${qn.agent || 'the asker'}'s session.`, 'go'); return; }
   const i = convos.findIndex((c) => c.qid === qn.id);
   if (i >= 0) convos.splice(i, 1);
   convos.push({ qid: qn.id, key: item.key, task: item.task, section: item.section, participant: qn.asker, at, did, stage: null, held: false, awaiting: false });
@@ -5078,9 +5660,6 @@ function attentionOut() {
   say(`closed the conversation with ${c.participant} (Q${c.qid}); back to the list`);
 }
 
-/** The keys of the panes last drawn, in order: what S.focus counts in, whatever board came since. */
-let shownKeys = [];
-
 /** Whether you are typing to this session: its box has focus or holds a draft. */
 function typingTo(participant) {
   const a = document.activeElement;
@@ -5092,11 +5671,8 @@ function typingTo(participant) {
  * question is answered (its item gone) and whose session holds nothing you
  * typed, released or never held, unless you are typing to it. Each message
  * you send there keeps it open until the board shows the hold it makes (a
- * hold seen before does not count), and then until you release it. Focus
- * stays on the pane you were on, counted in the panes last drawn, not the
- * new board's; when that pane is gone (a closed conversation, or an item the
- * board dropped), it goes to the first pane after it that is still shown, or
- * the list's top.
+ * hold seen before does not count), and then until you release it. The
+ * focus goes where any pane's does once it is gone (keepSpot).
  */
 function closeFinishedConvos() {
   if (S.mode !== 'attention' || !B || !convos.length) return;
@@ -5112,12 +5688,7 @@ function closeFinishedConvos() {
     convos.splice(convos.indexOf(c), 1);
   }
   if (!closed.length) return;
-  const ps = panesNow().map((p) => p.key);
-  const at = Math.min(S.focus, shownKeys.length - 1);
-  const was = shownKeys[at];
-  const next = [was, ...shownKeys.slice(at + 1)].find((k) => ps.includes(k));
-  S.focus = next ? ps.indexOf(next) : 0;
-  if (closed.some((c) => `convo:Q${c.qid}` === was)) S.only = false;
+  if (closed.some((c) => `convo:Q${c.qid}` === HERE.keys[HERE.at])) S.only = false;
   say(closed.map((c) => `Q${c.qid} answered${c.held ? ' and released' : ''}`).join(', ') + ': back to attention', 'go');
 }
 
@@ -5402,11 +5973,11 @@ function runCommand(line) {
       return openBriefing(t);
     }
     case 'digest': {
-      // :digest skip D<n> leaves it unread; :digest [D<n>] opens one attention lists.
+      // :digest skip D<n> leaves it unread; :digest opens the one attention lists, and :digest D<n> any of this console's.
       if (args[0] === 'skip') return /^D\d+$/.test(args[1] || '') ? runAction('digest', ['skip', args[1]]) : say('E471: name the digest to skip: :digest skip D<n>', 'bad');
-      const all = (B.attention || []).filter((x) => x.digest).map((x) => x.digest);
-      const dg = args[0] ? all.find((x) => `D${x.id}` === args[0]) : all[0];
-      return dg ? openDigest(dg) : say(`${args[0] ? `${args[0]} is not` : 'no digest is'} waiting in attention; to read any digest: callboard digest show [D<n>]`, 'dim');
+      if (args[0]) return /^D\d+$/i.test(args[0]) ? openDigestById(Number(args[0].slice(1))) : say('E471: name a digest by its number: :digest D<n>', 'bad');
+      const dg = (B.attention || []).map((x) => x.digest).find(Boolean);
+      return dg ? openDigest(dg) : say('no digest is waiting in attention; :digest D<n> opens one you read, and callboard digest list lists them', 'dim');
     }
     case 'advisor':
       // :advisor free <session>: end a busy advisor session so the work waiting for one starts in its slot ([advisor-full]).
@@ -5778,17 +6349,32 @@ document.addEventListener('keydown', (e) => {
   if (S.cmd !== null) e.preventDefault();
 });
 
+/** Whether a click on a pane goes into it, rather than only move the focus to it: in the lists of workstreams, repositories, and their tasks. */
+const clickGoesIn = () => (S.mode === 'streams' || (S.mode === 'repos' && !S.search)) && S.level < 2;
+
 function wireBoard() {
 $('panes').addEventListener('click', (e) => {
   if (e.target.closest('input, button, a, form')) return;
   // A drag that selected text ends in a click; keep the selection rather than move focus.
   if (selecting()) return;
   const p = e.target.closest('.pane');
-  if (!p || Number(p.dataset.i) === S.focus) return;
-  S.focus = Number(p.dataset.i);
+  // By its key: a board that came while a redraw waited may have moved its place.
+  const at = p ? panesNow().findIndex((x) => x.key === p.dataset.key) : -1;
+  if (at < 0) return;
+  // In workstreams and repositories a click goes in, as Enter does: to a list's tasks, or a task's sessions.
+  if (clickGoesIn()) {
+    if (e.detail > 1) return;
+    const f = panesNow()[at];
+    S.focus = at;
+    if (f.enter) { f.enter(); S.only = false; say(''); }
+    render();
+    return;
+  }
+  if (at === S.focus) return;
+  S.focus = at;
   render();
 });
-$('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
+$('panes').addEventListener('dblclick', (e) => { if (S.mode !== 'streams' && (S.mode !== 'repos' || S.search) && e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
 $('notice-short').addEventListener('click', () => toggleNotice());
 $('notice-reload').addEventListener('click', () => location.reload());
@@ -5890,7 +6476,8 @@ const screenBusy = new Set();
 setInterval(pollScreens, 1500);
 setInterval(() => { if (S.mode === 'health' && document.visibilityState === 'visible') loadHealth(); }, 2000);
 // The answer dialog's line on its action counts the seconds.
-setInterval(() => { if (DLG && DLG.track) trackAction(DLG, null); }, 1000);
+setInterval(() => { if (DLG && DLG.track) trackAction(DLG, null); reloadWhenIdle(); }, 1000);
+for (const type of ['keydown', 'pointerdown', 'wheel']) document.addEventListener(type, () => { TOUCHED = Date.now(); }, { passive: true, capture: true });
 document.addEventListener('visibilitychange', pollScreens);
 
 // ---------------------------------------------------------------- the connection
@@ -5924,7 +6511,7 @@ function notices() {
   if (pageStale()) {
     // The console was restarted with another Callboard: this page's code may not match what it serves.
     out.push({ id: 'page', short: 'page outdated', reload: true, head: 'This page is older than the console. ',
-      text: `The console was restarted with ${versionText(S.server.version)}; this page came from ${versionText(PAGE_VERSION)}. Reload it to use the console's page: until then, what you do here may not work as it shows.` });
+      text: `The console was restarted with ${versionText(S.server.version)}; this page came from ${versionText(PAGE_VERSION)}. Reload it to use the console's page: until then, what you do here may not work as it shows. You come back to where you are, with what you typed.${reloadedAlready() ? '' : ' It reloads by itself once nothing is open, typed, or on its way.'}` });
   }
   const b = S.build;
   // A board that is only an error says so in the panes.
@@ -6025,6 +6612,7 @@ function applyHello(hello) {
   if (pageStale() !== was) {
     renderNotice();
     renderTabs();
+    if (DLG) drawDialogStale(DLG);
   }
 }
 
@@ -6067,6 +6655,7 @@ async function checkToken(es) {
 
 function applyBoard(board) {
   const first = !B;
+  markSpot();
   B = board;
   renderWorkspace();
   if (DLG) drawDialogWs(DLG);
@@ -6087,7 +6676,12 @@ function applyBoard(board) {
   const open = P.open.filter((id) => { const st = stream(id); return !st || st.quiet; });
   const openRepos = P.openRepos.filter((k) => { const r = repo(k); return !r || r.quiet; });
   if (open.length !== P.open.length || openRepos.length !== P.openRepos.length) { P.open = open; P.openRepos = openRepos; savePrefs(); }
-  if (S.level === 2 && !task(S.task)) { S.level = 1; say(`${S.task} is not open any more`, 'dim'); }
+  if (S.level === 2 && !task(S.task)) {
+    S.level = 1;
+    // The tasks beside it, as they were: the nearest is selected.
+    if (HERE.up) HERE = { spot: spot(), ...HERE.up, up: null };
+    say(`${S.task} is not open any more`, 'dim');
+  }
   // The picked idea's brief, once: the board carries the rest.
   if (S.mode === 'ideas') loadIdea(true);
   // A lost reply, or a command that ran too long, and the board shows the answer recorded, though its item has not gone yet.
@@ -6131,7 +6725,7 @@ function applyBoard(board) {
   // A dialog opened from an attention item: that item's session as it stands now, or why it is not offered once the item is gone.
   if (DLG && DLG.itemAttach) DLG.itemAttach.update(itemAttachNow(DLG.itemAttach.itemKey));
   // Your questions to the advisor, its answers, and its check, beside what the dialog shows.
-  if (DLG && DLG.refreshAdvice) DLG.refreshAdvice();
+  if (DLG && DLG.refreshAdvice) keepMarked($('dialog'), () => DLG.refreshAdvice());
   // The report in the report dialog was acknowledged, superseded, or followed by another somewhere else.
   if (DLG && DLG.kind === 'report') DLG.refresh();
   // The idea in the answer dialog was answered, edited, or dropped somewhere else.
@@ -6144,8 +6738,19 @@ function applyBoard(board) {
   }
   renderTabs();
   renderDelegatedBar();
-  if (holds($('panes'))) heldBoard = true;
-  else { closeFinishedConvos(); renderPanes(); }
+  // The place a reload kept, with the board it waited for.
+  const back = BACK;
+  BACK = null;
+  if (holds($('panes'))) { heldBoard = true; keepSpot(); }
+  else { closeFinishedConvos(); keepSpot(); renderPanes(); }
+  if (back) {
+    if (S.search) fetchSearch(false);
+    revealPick();
+    if (back.dialog && !DLG) reopenDialog(back.dialog);
+    // Not one started, or discarded, since.
+    LATER.push(...(back.later || []).filter(([, plan]) => plan.ids.every((id) => task(id) && waiting(task(id)))));
+    if (LATER.length && !DLG) setTimeout(render, 0);
+  }
   renderStatus();
   if (S.cmd === null) renderCmd();
   if (first) pollScreens();
@@ -6154,6 +6759,7 @@ function applyBoard(board) {
 /** Once the document is parsed: its elements wired, the board drawn, and the connection opened. */
 function init() {
   wireBoard();
+  readPlace();
   if (!TOKEN) say('this URL has no token: open the URL that callboard console printed', 'bad');
   render();
   if (TOKEN) connect();
@@ -6279,6 +6885,8 @@ body {
 .workspace-name, .dialog-ws { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .dialog-ws { position: sticky; top: -4vh; z-index: 1; margin: -12px -16px 10px; padding: 3px 16px; font-size: 12px; }
 .dialog-ws b { font-size: 15px; }
+.dialog .stale { margin-bottom: 8px; }
+.dialog .kept { margin-top: 6px; font-size: 12px; }
 /* Drawn in the reverse of the bar: its fill is the text color every workspace color carries at 4.5:1 or more. */
 .notice { position: absolute; top: 50%; right: 14px; transform: translateY(-50%); display: flex; gap: 4px; }
 .notice[hidden] { display: none; }
@@ -6366,7 +6974,10 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
 .h { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 2px; }
 .warn { border: 1px solid var(--hold); color: var(--hold); padding: 4px 6px; margin: 6px 0; }
-.clickable { cursor: pointer; }
+.question { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--hold); background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
+.clickable, .pane.goes-in { cursor: pointer; }
+.pane.goes-in:hover { border-color: var(--dim); }
+.pane.goes-in.focus:hover { border-color: var(--focus); }
 .clickable:hover .v { text-decoration: underline dotted; }
 .body { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 4px 0 6px; max-height: 24em; overflow: auto; }
 .say { display: flex; gap: 6px; margin-top: 8px; }
@@ -6424,6 +7035,7 @@ table.agents { border-collapse: collapse; width: 100%; }
 table.agents th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
 table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
 table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
+.start.pick { background: var(--sel); box-shadow: inset 2px 0 0 var(--focus); padding-left: 6px; }
 table.agents tr.agent { cursor: pointer; }
 table.agents tr.agent:hover td, table.agents tr.pick td { background: var(--sel); }
 table.agents tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }
@@ -6575,7 +7187,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
       <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, one pane holds the sessions idle on their turn whose work still makes progress, such as a test run in the queue (a delegated task's count in the delegated banner instead): they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
-      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
+      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions. A click on a pane there does the same, and a click on a task's row opens the task at once.</td></tr>
       <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
@@ -6588,7 +7200,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>b</td><td>Read with the advisor beside you: the focused task's briefing (the advisor's, once its review converged), or its brief before then; a [converged] item's briefing; a PR body's approval dialog; a report; or, in ideas, the picked idea. Beside it, ask the advisor about it: your question goes, in your words, to the advisor session for it, or a fresh one, and its answer shows there. The advisor asks the author when it cannot settle something itself. The PR-body dialog says in one line where the advisor stands, shows what it says above the body when it says something, and names the briefing Approve posts on the PR; when you approve a body you edited, the advisor checks each claim before the approval goes.</td></tr>
       <tr><td>i</td><td>Type into the focused session (insert mode). Enter sends, Esc leaves. What you send reaches the session as if you typed it in tmux, and Callboard then stops typing into that session so it doesn't talk over you. When you're done, release the session to hand it back: the release button, a, or :release.</td></tr>
       <tr><td>:</td><td>Command mode. Esc leaves, Tab completes.</td></tr>
-      <tr><td>!</td><td>Open the notice in the workspace bar in full, or close it (also :notice, or a click on it). It shows while the page is not connected, is older than the console, or shows a board that is old or could not be built again.</td></tr>
+      <tr><td>!</td><td>Open the notice in the workspace bar in full, or close it (also :notice, or a click on it). It shows while the page is not connected, is older than the console, or shows a board that is old or could not be built again. A reload comes back to the same view, item, and dialog, with what you typed; a page older than the console reloads by itself once nothing would be interrupted.</td></tr>
       <tr><td>T</td><td>Change the theme: today's dark, then Solarized Light, then Solarized Dark (:theme names one).</td></tr>
       <tr><td>?</td><td>This help. Esc closes it.</td></tr>
     </table>
@@ -6628,7 +7240,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
       <tr><td>:briefing [TASK]</td><td>What the advisor says of a converged task: where it disagrees, and the bigger picture; and what it found in the PR's text. The advisor is beside it for your questions (b), with a briefing or without one, and Ask for a briefing asks for one when none is on its way. Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts on the PR only the briefing your approval showed and named.</td></tr>
-      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
+      <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists, or with its number any digest of this console's, read or not: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>
       <tr><td>:advisor free SESSION</td><td>When every advisor session of a workspace is busy and work waits for one ([advisor-full] in attention, where a puts this on the command line): end that session (its participant ID), so the waiting work starts in its slot. What it was doing waits for the next free session. Advisor sessions count apart from resources.max-sessions; advisor.max-sessions limits them.</td></tr>
       <tr><td>:memory [WORKSPACE]</td><td>What the workspace's advisor remembers of you and the project, read only, and each change with the proposals behind it, then the proposals declined or waiting. You never edit it: tell an advisor, and it proposes the change as yours, which wins over its own inference. Every advisor session of the workspace reads it; the workspace's memory-maker alone writes it.</td></tr>

@@ -46,7 +46,7 @@ test('a message from a session is recorded at the next pass and attention lists 
   const att = e.cb('attention');
   assert.match(att, /\[message\] Initiative demo · demo\.1/);
   assert.ok(att.includes(`X1 from fake-author (author on demo.1) to demo.2.author (fake-author, author on demo.2): ${TEXT}`), att);
-  assert.match(att, /callboard message deliver X1 \[--file <your edited copy>\]; or callboard message decline X1 \[--reason "<why>"\]/);
+  assert.match(att, /callboard message deliver X1 \[--file <your edited copy>\]\n {5}or callboard message decline X1 \[--reason "<why>"\]/);
   // It goes under "Questions for you", and the list shows it whole.
   assert.match(att, /Questions for you[\s\S]*\[message\]/);
   assert.ok(e.cb('message', 'list').includes(TEXT));

@@ -52,7 +52,7 @@ test('ask --kind pr-body --file keeps a copy that later edits to the file do not
   assert.equal(v1!.path, join(e.home, 'documents', 'Q1', 'v1-agent.md'));
   assert.equal(readFileSync(v1!.path, 'utf8'), BODY);
   assert.equal(statSync(v1!.path).mode & 0o222, 0, "Callboard's copy is read-only");
-  assert.match(e.cb('attention'), new RegExp(`PR body ready \\(the body to approve: ${v1!.path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}; the PR's title: "Add the answer dialog"\\)`));
+  assert.match(e.cb('attention'), new RegExp(`\\n\\n {3}PR body ready\\n\\n {3}The body to approve: ${v1!.path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}; the PR's title: "Add the answer dialog"\\.`));
   assert.match(e.cb('attention'), /callboard answer Q1 --approve/);
 
   // A plain ask works as before.

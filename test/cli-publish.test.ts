@@ -71,7 +71,7 @@ test('the PR opens only on the converged commit as GitHub has it: a branch GitHu
   gh.createPrints('Warning: 1 uncommitted change\n');
   item = await retryUntil(e, task, 'no URL reported', /printed no PR URL/);
   assert.match(item, /gh pr create printed no PR URL: Warning: 1 uncommitted change\./);
-  assert.match(e.cb('attention'), /→ run it by hand: gh pr create --repo acme\/demo --base main --head feat\/demo .*, then record it: callboard pr --task demo\.1 --url <the URL gh printed>/);
+  assert.match(e.cb('attention'), /→ run it by hand: gh pr create --repo acme\/demo --base main --head feat\/demo .*\n {5}then record it: callboard pr --task demo\.1 --url <the URL gh printed>/);
   assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
 
   gh.createPrints(null);
@@ -105,7 +105,7 @@ test('a failing gh pr edit leaves the newly approved body for the developer, wit
   await e.tickUntil('the edit refused', () => /could not set the body/.test(publishItem(e)));
   const att = e.cb('attention');
   assert.match(att, new RegExp(`Callboard could not set the body you approved in Q${q2} on the PR: GraphQL: Resource not accessible by integration \\(updatePullRequest\\)\\. It tries again only when you ask; nothing was forced\\.`));
-  assert.match(att, new RegExp(`→ run it by hand: gh pr edit https://github\\.com/acme/demo/pull/7 --title 'Do the demo' --body-file \\S+Q${q2}/v1-agent\\.md; or fix the cause, then: callboard pr retry demo\\.1`));
+  assert.match(att, new RegExp(`→ run it by hand: gh pr edit https://github\\.com/acme/demo/pull/7 --title 'Do the demo' --body-file \\S+Q${q2}/v1-agent\\.md\\n {5}or fix the cause\\n {5}then callboard pr retry demo\\.1`));
   assert.match(e.cb('log', task), new RegExp(`could not set the body you approved in Q${q2} on PR #7: GraphQL`));
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(gh.calls().filter((c) => c.startsWith('pr edit')).length, 1, 'not tried again on its own');
