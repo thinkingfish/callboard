@@ -252,6 +252,8 @@ export interface Stop {
    * saw background work it waited on making progress.
    */
   at: string;
+  /** Whether owed is a delegate's message, which asked for no signal, so the turn on it is all that broke off. */
+  message?: true;
   /** The error its turn ended on, and the turns in a row that did. */
   error?: TurnError;
   /** The draft it wrote in its harness's plan folder since that prompt, which nobody is told of. */
@@ -349,7 +351,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const at = [stop.at, p.background_live_at, turn.who === 'own' ? turn.began : null].filter((x): x is string => !!x).sort().at(-1)!;
   const error = stop.event === TURN_FAILED ? turnError(c.db, p, launch) : null;
   const draft = draftSince(c.db, p, promptStart(c.db, p, launch, owed));
-  return { last, owed, at, ...(error ? { error } : {}), ...(draft ? { draft } : {}) };
+  return { last, owed, at, ...(due.asked ? {} : { message: true as const }), ...(error ? { error } : {}), ...(draft ? { draft } : {}) };
 }
 
 /**

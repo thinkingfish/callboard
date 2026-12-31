@@ -846,12 +846,12 @@ test("a delegate's work that keeps breaking off while the reviewer has the turn 
   minutes(w, 24 * 60);
   tick(w.c);
   assert.equal(goOns(w), 3);
-  assert.match(stopped(w)[0]?.text ?? '', /with no submission, round, question, or report since claude-lead's message M1 .*4 times in a row.*stream disconnected/);
+  assert.match(stopped(w)[0]?.text ?? '', /^codex-author's turn on claude-lead's message M1 \(callboard say\) broke off at .*, with no submission, round, question, or report since\. .*4 times in a row.*stream disconnected/);
 
   const limit = given();
   limit.fails("You've hit your usage limit.");
   minutes(limit.w, 3);
-  assert.match(stopped(limit.w)[0]?.text ?? '', /claude-lead's message M1 .*usage limit/);
+  assert.match(stopped(limit.w)[0]?.text ?? '', /^codex-author's turn on claude-lead's message M1 .* broke off at .*usage limit/);
 
   // Answered in the chat, at once or by the turn that went on after an error: a later turn that breaks off is not the message's.
   for (const retried of [false, true]) {

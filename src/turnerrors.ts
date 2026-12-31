@@ -69,43 +69,51 @@ function dueAt(e: TurnError): string | null {
   return pause === null ? null : new Date(Date.parse(e.at) + pause).toISOString();
 }
 
-/** Whether Callboard may type into the task's sessions by itself. */
-function delivers(db: DB, task: TaskRow): boolean {
+/** Whether Callboard may type into the session by itself now. What stops it can end: delivery off, a park, a hold. */
+function mayType(db: DB, task: TaskRow, p: ParticipantRow): boolean {
   const ini = q.initiative(db, task.initiative_id)!;
-  return !task.closed_at && !deferring(task) && (ini.lifecycle === 'active' ? ini.delivery === 1 : ['advisor', 'writer'].includes(ini.lifecycle));
+  return !deferring(task) && !typedHold(db, p) && (ini.lifecycle === 'active' ? ini.delivery === 1 : ['advisor', 'writer'].includes(ini.lifecycle));
 }
 
 /**
- * When Callboard asks the session to go on by itself after the error its turn
- * ended on; null when it does not, when the developer typed into it last or
- * anyone holds it, or when a task's session has nothing left to do
- * (leftUndone). The advisor's, the memory-maker's, and the writer's sessions
- * always go on: not all they do is a signal, and they change no task's branch.
+ * The error a session is to go on after, and when, whether or not Callboard
+ * may type into it now; null once the session has gone on, when it is not
+ * asked to, when the developer typed into it last, or when a task's session
+ * has nothing left to do (leftUndone). The advisor's, the memory-maker's, and
+ * the writer's sessions always go on: not all they do is a signal, and they
+ * change no task's branch.
  */
-export function goesOnAt(c: Ctx, p: ParticipantRow): { e: TurnError; at: string } | null {
+function goOnWanted(c: Ctx, p: ParticipantRow): { e: TurnError; at: string } | null {
   const db = c.db;
   const e = turnError(db, p);
   const at = e && dueAt(e);
   const task = q.task(db, p.task_id);
-  if (!at || !task || !delivers(db, task) || typedHold(db, p) || promptsOf(db, p)[0]?.speaker.who === 'developer') return null;
+  if (!at || !task || task.closed_at || promptsOf(db, p)[0]?.speaker.who === 'developer') return null;
   if (q.initiative(db, task.initiative_id)!.lifecycle === 'active' && !leftUndone(c, p)) return null;
   return { e: e!, at };
 }
 
-/** Whether a prompt to go on is still for the error its session's last turn ended on: not once the session has gone on. */
+/** When Callboard asks the session to go on by itself after the error its turn ended on; null when it does not, or may not type there now. */
+export function goesOnAt(c: Ctx, p: ParticipantRow): { e: TurnError; at: string } | null {
+  return mayType(c.db, q.task(c.db, p.task_id)!, p) ? goOnWanted(c, p) : null;
+}
+
+const keyOf = (due: { e: TurnError } | null) => due && `${GO_ON}:${due.e.spool}`;
+
+/** Whether a prompt to go on may be typed now: it is for the error its session's last turn ended on. */
 export function goOnStands(c: Ctx, h: HandoffRow): boolean {
-  return h.trigger_key === `${GO_ON}:${goesOnAt(c, q.participant(c.db, h.to_participant)!)?.e.spool}`;
+  return h.trigger_key === keyOf(goesOnAt(c, q.participant(c.db, h.to_participant)!));
 }
 
 /** Asks each session whose turn ended on an error to go on, once its pause is over. */
 export function goOnPass(c: Ctx): void {
   const db = c.db;
   const procs = lazyProcs(c);
-  // One not typed yet that something else has overtaken.
+  // One not typed yet that something else has overtaken. One that only may not be typed now waits.
   for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE kind = ? AND status = 'pending'", GO_ON)) {
-    if (goOnStands(c, h)) continue;
-    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the session has gone on' WHERE id = ?", h.id);
-    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: the session has gone on`, { task: h.task_id, participant: h.to_participant });
+    if (h.trigger_key === keyOf(goOnWanted(c, q.participant(db, h.to_participant)!))) continue;
+    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the session has gone on, or has nothing left to do' WHERE id = ?", h.id);
+    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: the session has gone on, or has nothing left to do`, { task: h.task_id, participant: h.to_participant });
   }
   for (const p of all<ParticipantRow>(db, `SELECT * FROM participants WHERE status = 'running' AND state = 'idle'
       AND EXISTS (SELECT 1 FROM hook_events h WHERE h.participant_id = participants.id AND h.event = '${TURN_FAILED}') ORDER BY id`)) {
@@ -115,7 +123,11 @@ export function goOnPass(c: Ctx): void {
     const bg = idleBackground(procs, p);
     if (bg && !bg.stale) continue;
     const task = q.task(db, p.task_id)!;
-    const id = addHandoff(db, task, `${GO_ON}:${due.e.spool}`, GO_ON, p.id, (h) => goOnPrompt({ id: h, task: q.initiative(db, task.initiative_id)!.lifecycle === 'active' ? task.id : null, error: due.e.error, limit: due.e.of === 'limit' }));
+    const id = addHandoff(db, task, keyOf(due)!, GO_ON, p.id, (h) => goOnPrompt({ id: h, task: q.initiative(db, task.initiative_id)!.lifecycle === 'active' ? task.id : null, error: due.e.error, limit: due.e.of === 'limit' }));
+    // Cancelled while the session had nothing left to do, which it has again: the same prompt, never typed.
+    if (run(db, "UPDATE handoffs SET status = 'pending', hold_reason = NULL WHERE id = ? AND status = 'cancelled'", id).changes) {
+      logEvent(db, 'handoff-requeued', `H${id} waits again: the session has work left`, { task: task.id, participant: p.id });
+    }
     const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', id)!;
     if (h.status === 'pending') sendHandoff(c, task, h);
   }

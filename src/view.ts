@@ -1023,7 +1023,10 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const read = c.adapter.readCommand(part.adapter_ref!);
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
-    text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
+    // A delegate's message can be its work while another session has the task's turn.
+    text: (stop.message
+      ? `${who}'s turn on ${owed} broke off at ${clock(stop.at)}, with no submission, round, question, or report since. `
+      : `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. `) +
       (stop.error
         ? errorText(c, part, stop.error)
         : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +

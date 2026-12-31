@@ -154,6 +154,19 @@ that ends well after the message now settles it (`endedWell`), one that went on
 after an error included. Codex reports a prompt and its turn's end in one event,
 which counts as that end.
 
+## What the advisor's second briefing found
+
+**A prompt to go on was lost** when its first send was refused and delivery was then
+off for a pass, or the task parked or the session held. The pass cancelled it, and
+its key, one for each error, let no other be made, while status promised the retry
+and `[stopped]` stayed hidden. Whether it is still wanted (`goOnWanted`) is now
+apart from whether Callboard may type now (`mayType`), and only the first cancels
+it. One cancelled since nothing was left to do waits again if work comes back for
+the same error.
+
+`[stopped]` also said a session on a delegate's message had "stopped on its turn"
+while the other side had the turn. It now says the turn on that message broke off.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.

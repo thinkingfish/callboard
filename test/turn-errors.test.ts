@@ -135,6 +135,35 @@ test('a prompt to go on that could not be typed at once is not typed after a tur
   }
 });
 
+/** What stops Callboard typing for a while, or leaves nothing to go on with, and what ends it. */
+const PAUSES: Record<string, [on: (w: World) => void, off: (w: World) => void, status: string]> = {
+  'delivery is off': [(w) => run(w.db, 'UPDATE initiatives SET delivery = 0'), (w) => run(w.db, 'UPDATE initiatives SET delivery = 1'), 'pending'],
+  'the task is being parked': [(w) => run(w.db, 'UPDATE tasks SET park_requested_at = ?', iso()), (w) => run(w.db, 'UPDATE tasks SET park_requested_at = NULL'), 'pending'],
+  'the session is held': [
+    (w) => run(w.db, "UPDATE participants SET typed_at = ?, typed_hook = (SELECT spool_name FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1)", iso()),
+    (w) => run(w.db, 'UPDATE participants SET typed_at = NULL, typed_hook = NULL'), 'pending'],
+  'it has nothing left to do, until it has again': [(w) => SIGNALS['a submission']!(w), (w) => run(w.db, 'DELETE FROM submissions'), 'cancelled'],
+};
+for (const [what, [on, off, status]] of Object.entries(PAUSES)) test(`a prompt to go on that could not be typed at once is typed after a pass in which ${what}`, (t) => {
+  const w = world(t);
+  const adapter = w.c.adapter as unknown as { deliver: (ref: string, text: string) => { accepted: boolean; detail: string } };
+  const deliver = adapter.deliver;
+  adapter.deliver = () => ({ accepted: false, detail: 'copy mode' });
+  w.fails();
+  w.pass();
+  w.advance(5 * MIN);
+  tick(w.c);
+  adapter.deliver = deliver;
+  on(w);
+  goOnPass(w.c);
+  assert.equal(goOns(w), 0);
+  assert.deepEqual(all(w.db, "SELECT status FROM handoffs WHERE kind = 'go-on'").map((h) => (h as { status: string }).status), [status]);
+  off(w);
+  w.advance(MIN);
+  goOnPass(w.c);
+  assert.equal(goOns(w), 1);
+});
+
 test('nothing is typed where delivery is off, or into a parked task', (t) => {
   const w = world(t);
   w.fails();
