@@ -734,6 +734,52 @@ export function queuedAt(transcript: string, prompt: string, at: number): string
   return [];
 }
 
+/** A prompt that is nothing but one message from another Claude session, as Claude Code wraps it: it runs the prompt hook once for each. */
+const PEER_BLOCK = /^<cross-session-message(?: [a-z-]+="[^"<>\n\r]*")*>\n[\s\S]*\n<\/cross-session-message>$/;
+
+/**
+ * A hash of a prompt that looks like a message from another Claude session,
+ * or null for any other. It proves nothing by itself, as anyone can type the
+ * wrapper: peerRecords finds the harness's own word for it.
+ */
+export function peerHash(prompt: string): string | null {
+  const text = prompt.trim();
+  return PEER_BLOCK.test(text) ? createHash('sha256').update(text).digest('hex') : null;
+}
+
+/** Claude Code's record that a session got a message from another one: its ID, when it came, and the sender's name. */
+export interface PeerRecord {
+  id: string;
+  at: string;
+  name: string;
+}
+
+/**
+ * The records in a Claude Code transcript of a message with this hash, by
+ * their origin, which only Claude Code writes: "peer" for a message from
+ * another session, "human" for a prompt someone typed or pasted, the same
+ * text included. An idle session writes a user message with a line of Claude
+ * Code's around the block, just before the prompt hook runs; one taken in
+ * mid-turn is an attachment, written just after it and dated when it was
+ * queued. Checked with 2.1.358.
+ */
+export function peerRecords(transcript: string, hash: string): PeerRecord[] {
+  const out: PeerRecord[] = [];
+  for (const l of logLines(transcript, '"peer"')) {
+    const d = l as { type?: unknown; timestamp?: unknown; origin?: unknown; message?: { content?: unknown }; attachment?: { type?: unknown; prompt?: unknown; origin?: unknown } };
+    const queued = d.type === 'attachment' && d.attachment?.type === 'queued_command';
+    const origin = (queued ? d.attachment!.origin : d.origin) as { kind?: unknown; msg_id?: unknown; name?: unknown } | undefined;
+    const text = queued ? d.attachment!.prompt : d.type === 'user' ? d.message?.content : undefined;
+    if (origin?.kind !== 'peer' || typeof origin.msg_id !== 'string' || typeof text !== 'string' || typeof d.timestamp !== 'string') continue;
+    const from = text.indexOf('<cross-session-message');
+    const close = '</cross-session-message>';
+    const to = text.lastIndexOf(close);
+    if (from < 0 || to < from || peerHash(text.slice(from, to + close.length)) !== hash) continue;
+    out.push({ id: origin.msg_id, at: d.timestamp, name: typeof origin.name === 'string' ? origin.name : '' });
+  }
+  return out;
+}
+
 /** How far into a Codex thread Callboard has judged: the messages judged, and the chain hash of the last. */
 export interface ThreadCursor {
   judged: number;

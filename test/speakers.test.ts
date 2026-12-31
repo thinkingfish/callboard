@@ -5,7 +5,7 @@
 // listed for the developer within minutes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
@@ -949,4 +949,177 @@ test('no session is called stopped while tmux does not answer: what it waits on 
   tick(w.c);
   assert.equal(stopped(w).length, 0);
   assert.equal(attention(w.c)[0]?.kind, 'tmux');
+});
+
+// ---------------------------------------------------------------- messages between Claude sessions (I423)
+
+/**
+ * The author as a Claude Code session with its transcript, and a colleague
+ * session that messages it. Records as Claude Code 2.1.358 writes them: a
+ * probe session logged its hooks and transcript, messaged while idle (a user
+ * record), in mid-turn (a queued_command attachment), and with the same text
+ * pasted by hand (docs/agent-harnesses.md).
+ */
+function claudeWorld(t: Cleanup) {
+  const w = world(t);
+  const profile = join(tempDir(t), 'claude');
+  mkdirSync(join(profile, 'projects', 'demo'), { recursive: true });
+  const transcript = join(profile, 'projects', 'demo', 'thread-1.jsonl');
+  writeFileSync(transcript, '');
+  run(w.db, "UPDATE participants SET harness = 'claude', profile = ? WHERE id = 'demo.1.author'", profile);
+  const hook = (payload: object) => assert.equal(callboard(['hook', 'claude', '--launch', '1'], JSON.stringify({ ...payload, session_id: 'thread-1', transcript_path: transcript })).status, 0);
+  const at = () => new Date(nowMs()).toISOString();
+  const append = (r: object) => appendFileSync(transcript, `${JSON.stringify(r)}\n`);
+  const block = (text: string) => `<cross-session-message from="uds:/run/user/1000/cc-socks/1.sock" from-name="other task" from-mode="prompting">\n${text}\n</cross-session-message>`;
+  let n = 0;
+  const origin = () => ({ kind: 'peer', from: 'uds:/run/user/1000/cc-socks/1.sock', msg_id: `msg-${++n}`, name: 'other task', fromMode: 'prompting', verifiedLocal: true });
+  return {
+    ...w, block,
+    /** Claude Code's record of a peer's message: as an idle session writes it, or one taken in mid-turn. */
+    record: (text: string, midTurn = false) => append(midTurn
+      ? { type: 'attachment', timestamp: at(), attachment: { type: 'queued_command', prompt: block(text), commandMode: 'prompt', origin: origin(), isMeta: true } }
+      : { type: 'user', timestamp: at(), isMeta: true, promptSource: 'system', origin: origin(), message: { role: 'user', content: `Another Claude session sent a message:\n${block(text)}\n\nThis came from another Claude session, not typed by your user.` } }),
+    recordTyped: (text: string) => append({ type: 'user', timestamp: at(), promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }),
+    /** The session takes a prompt, and ends its turn a second later. */
+    prompt: (text: string) => {
+      sleepSync(1000);
+      hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
+      sleepSync(1000);
+      hook({ hook_event_name: 'Stop' });
+    },
+    held: () => typedHold(w.db, author(w.db)),
+  };
+}
+
+test('a message from another Claude session is not the developer\'s typing: it holds nothing, and the log says who sent it (I423)', (t) => {
+  for (const midTurn of [false, true]) {
+    const w = claudeWorld(t);
+    w.prompt(BRIEFING);
+    w.record('The base moved.', midTurn);
+    w.prompt(w.block('The base moved.'));
+    tick(w.c);
+    assert.equal(w.held(), null, midTurn ? 'in mid-turn' : 'idle');
+    const log = one<{ detail: string }>(w.db, "SELECT detail FROM events WHERE kind = 'peer-message'")!;
+    assert.match(log.detail, /^codex-author got a message from another Claude session, "other task", at .*; delivery is not held/);
+    assert.equal(one(w.db, "SELECT 1 FROM events WHERE kind = 'typed'"), undefined);
+    // Its text stays in the session.
+    for (const r of all<{ payload: string }>(w.db, 'SELECT payload FROM hook_events')) assert.doesNotMatch(r.payload, /base moved/);
+  }
+});
+
+test('the wrapper alone never lifts a hold: typed by hand, with text beside it, or beside a record already used or outside the profile (I423)', (t) => {
+  let w = claudeWorld(t);
+  // Pasted by the developer: the transcript says a person typed it.
+  w.recordTyped(w.block('The base moved.'));
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.ok(w.held());
+  // A real message, then its text typed again: one record vouches for one prompt.
+  w = claudeWorld(t);
+  w.record('The base moved.');
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.equal(w.held(), null);
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.ok(w.held());
+  // Text beside the block.
+  w = claudeWorld(t);
+  w.record('The base moved.');
+  w.prompt(`${w.block('The base moved.')}\nand rebase`);
+  tick(w.c);
+  assert.ok(w.held());
+  // A transcript outside the session's profile proves nothing.
+  w = claudeWorld(t);
+  w.record('The base moved.');
+  run(w.db, "UPDATE participants SET profile = ? WHERE id = 'demo.1.author'", tempDir(t));
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  assert.ok(w.held());
+});
+
+test('a peer\'s message whose record comes late is held first, then let go; what held before, and what the developer typed or released since, stands (I423)', (t) => {
+  const text = 'The base moved.';
+  // The record is there on the next pass.
+  let w = claudeWorld(t);
+  w.prompt(w.block(text));
+  const sentAt = nowMs();
+  tick(w.c);
+  assert.ok(w.held(), 'no record yet');
+  const late = (x: typeof w, to: number) => {
+    // Its timestamp is when it was queued, before the prompt hook ran.
+    const f = one<{ p: string }>(x.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+    appendFileSync(f, `${JSON.stringify({ type: 'attachment', timestamp: new Date(to - 5000).toISOString(), attachment: { type: 'queued_command', prompt: x.block(text), origin: { kind: 'peer', msg_id: 'late-1', name: 'other task' } } })}\n`);
+  };
+  late(w, sentAt);
+  tick(w.c);
+  assert.equal(w.held(), null);
+
+  // The developer typed before it: that hold is put back as it was.
+  w = claudeWorld(t);
+  w.prompt('Wait for me.');
+  tick(w.c);
+  const before = { ...author(w.db) };
+  w.prompt(w.block(text));
+  let when = nowMs();
+  tick(w.c);
+  assert.notEqual(author(w.db).typed_at, before.typed_at);
+  late(w, when);
+  tick(w.c);
+  assert.deepEqual([author(w.db).typed_at, author(w.db).typed_hook, author(w.db).hold_since], [before.typed_at, before.typed_hook, before.hold_since]);
+
+  // The developer typed after it: theirs, from their own typing.
+  w = claudeWorld(t);
+  w.prompt(w.block(text));
+  when = nowMs();
+  tick(w.c);
+  w.prompt('Wait for me.');
+  tick(w.c);
+  late(w, when);
+  tick(w.c);
+  assert.ok(w.held());
+  assert.ok(Date.parse(author(w.db).hold_since!) > when, 'it began with the developer, not the message');
+
+  // Released meanwhile: nothing comes back.
+  w = claudeWorld(t);
+  w.prompt(w.block(text));
+  when = nowMs();
+  tick(w.c);
+  releaseHold(w.db, author(w.db));
+  const released = author(w.db).released_at;
+  late(w, when);
+  tick(w.c);
+  assert.equal(w.held(), null);
+  assert.equal(author(w.db).released_at, released);
+});
+
+test('a peer\'s message is activity, not a speaker: it revives no obligation the developer took over, and a stop counts from after it (I423)', (t) => {
+  // The developer typed last and released; then a message, and quiet: still the developer's.
+  let w = claudeWorld(t);
+  w.prompt(BRIEFING);
+  w.prompt('Leave it, I will finish this.');
+  tick(w.c);
+  releaseHold(w.db, author(w.db));
+  minutes(w, 1);
+  w.record('The base moved.');
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  minutes(w, 5);
+  assert.deepEqual(stopped(w), []);
+
+  // No developer: the briefing is still owed, and the stop is the one after the message.
+  w = claudeWorld(t);
+  w.prompt(BRIEFING);
+  tick(w.c);
+  minutes(w, 10);
+  w.record('The base moved.');
+  const at = nowMs();
+  w.prompt(w.block('The base moved.'));
+  tick(w.c);
+  minutes(w, 1);
+  assert.deepEqual(stopped(w), [], 'it has just answered the message');
+  minutes(w, 2);
+  const item = stopped(w)[0]!;
+  assert.match(item.text, /after Callboard's briefing, with no submission/);
+  assert.ok(Date.parse(item.at!) > at);
 });

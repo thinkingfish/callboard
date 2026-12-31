@@ -45,6 +45,27 @@ Unverified answers say so.
 | Codex | Callboard uses only `notify`: `agent-turn-complete` with `thread-id` and every user message of the thread so far, and `approval-requested`. Startup is confirmed by the nonce in a turn's messages and a rollout under `CODEX_HOME`. `notify` comes only at the turn's end; the rollout's user messages (`response_item`) are stamped when the session takes them, and their texts are those `notify` reports, beside some Codex adds itself: the hashes agreed for all 114 of this project's threads checked (0.172, 0.173, 0.177.4; callboard.168). Codex 0.173 also lists `hooks` as `stable true` (`codex features list`), and its binary names `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `SubagentStart`, `Stop`. Not exercised; whether they could replace `notify` is open. | `src/adapters/harness.ts:197`, `:271-293`, `:464`; `src/engine.ts:990` |
 | agy | Events: `SessionStart`, `PreInvocation` (before each model call), `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`. No `SessionEnd`, no permission event. Hooks load only from files: `~/.gemini/config/hooks.json` (user), `<workspace>/.agents/hooks.json` (workspace), or a plugin. Every payload has `conversationId`, `rootConversationId`, `transcriptPath`, `cwd`, `modelName`, `lastUserInput`, `hookEventName`; `Stop` adds `terminationReason` and `fullyIdle`. The hook process inherits the session's environment (`CALLBOARD_LAUNCH=4242` reached it). Stand-ins: `SessionStart` for startup confirmation (conversation id and a transcript under `~/.gemini/antigravity-cli/brain/`); `PreInvocation` with `invocationNum` 0 for prompt receipt (`lastUserInput` held the pasted handoff nonce). A `PreToolUse` hook that prints `{}` **denied every tool call** (`tool call denied by pre-tool hook:`), although agy's guide says such errors fail open. **A session can run no hook at all** (1.6.4 and 1.5.25; callboard.201): when its first message goes out before agy has its experiments (its log says `Timed out waiting for experiments to refresh`, then `Sending user message` before the first `Experiments refreshed after login`), none of its hooks ever runs, though the log says they loaded. Of 90 advisor launches, the 3 where the message went first ran no hook, and the 87 others ran theirs. The transcript is written as usual, so Callboard confirms such a session, and reads its prompts and turn ends, from there. One of the 3 had no model list either: agy showed `⚠ failed to construct executor: plan model not specified; you must specify a valid model`, wrote no transcript, and stayed open. | `.agents/hooks.json` in the scratch repo; hook log of the runs; `~/.gemini/antigravity-cli/log/` against Callboard's hook events; `src/engine.ts` (`readUnhookedAgy`), `src/adapters/harness.ts` (`agyTurns`, `agyStartupError`) |
 
+**Messages between sessions.** Claude Code 2.1.358 lets one session message
+another on the machine (`SendMessage`). A throwaway session with a logging
+hook, on 2026-12-31 UTC, showed three cases:
+
+- **Idle.** `UserPromptSubmit` carries the message alone, in a
+  `<cross-session-message from="…" from-name="…" from-mode="…">` block. The
+  transcript already has a `user` record, dated 9 ms before the hook, with
+  `isMeta`, `promptSource: "system"`, and `origin` (`kind: "peer"`, `msg_id`,
+  `name`, `body`). Its text has a line of Claude Code's before the block and a
+  paragraph after it.
+- **In mid-turn.** Each of two messages ran the hook by itself. Each has an
+  `attachment` record (`queued_command`, the same `origin`), dated when the
+  message was queued, 20 s before. The queue's `remove` lines came 12 to 34 ms
+  after the hooks, so the record can be missing when the hook runs.
+- **The same block pasted by hand.** Its record has `origin.kind: "human"` and
+  `promptSource: "typed"`, and Claude Code wraps the paste in
+  `<pasted_content>`.
+
+No such message has been seen in Codex (0.179.0) or agy, so a prompt like it
+there holds as typing does.
+
 ## 4. Working or idle
 
 | Harness | Answer | Evidence |

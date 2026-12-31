@@ -387,6 +387,20 @@ of these forms lives in `src/adapters/harness.ts`, each with the harness
 version where it was seen. Nonces inside an internal prompt are ignored,
 since a notification can quote a command line that contains one.
 
+A message another Claude session sends (`SendMessage`) fires the hook too,
+as one `<cross-session-message …>` block. The block alone proves nothing,
+since anyone can paste it, so the hook sends its hash and still reports it
+as typed. Ingest looks for Claude Code's own record in the session's
+transcript, inside its profile: the same text with `origin.kind: "peer"`,
+where a typed or pasted prompt has `human` (`peerRecords`). Each record
+vouches for one prompt, by its `msg_id`. With a record, nothing is held,
+and the log says who sent the message (`peer-message`). A session that
+takes a message in mid-turn writes its record just after the hook, so
+the prompt holds as typing does until a pass within five minutes finds the
+record; the hold is then rebuilt from what else was typed since the last
+release. Such a message is no speaker: it changes neither who spoke last
+nor what the session owes, and `[stopped]` counts from the stop after it.
+
 The hook passes on only the nonces, whether some prompt was typed, and
 whether some prompt was harness-internal; for Codex, also those three for
 each input message, with its chained hash. The stored hook event keeps only

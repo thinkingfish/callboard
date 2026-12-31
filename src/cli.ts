@@ -20,7 +20,7 @@ import { defaultBase, fingerprint, needView, scopeDeclAt, scopeFor, standingWith
 import { terminalLines, textLines } from './core/markdown.ts';
 import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
-import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
+import { judgePrompts, judgeThread, peerHash, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
 import { CLOSE_GRACE_SETTING, answeredClose, answeredCloseReason, beginClose, closeGrace, closePreview, closeRefusals, closeTask, reopenTask, type CloseOpts } from './close.ts';
 import {
@@ -1092,6 +1092,7 @@ function hookCommand(argv: string[]): void {
       if (payload['prompt'] != null) prompts = [String(payload['prompt'])];
     }
     const judged = judgePrompts(prompts);
+    const peer = harness === 'claude' && prompts.length === 1 ? peerHash(prompts[0]!) : null;
     writeSpool('hook', {
       harness,
       launch: a.values['launch'] ?? process.env['CALLBOARD_LAUNCH'] ?? null,
@@ -1110,6 +1111,8 @@ function hookCommand(argv: string[]): void {
       ...judged,
       // Claude Code runs this hook when the session takes a prompt, which can be long after it was typed.
       ...(harness === 'claude' && judged.typed && typeof transcript === 'string' ? { typed_times: queuedAt(transcript, prompts[0] ?? '', nowMs()) } : {}),
+      // It looks like another Claude session's message: its hash, by which ingest looks for Claude Code's own record of it. Until then it counts as typed.
+      ...(peer ? { peer } : {}),
       // Codex reports every message of the thread so far: each one judged,
       // with a chained hash, so ingest judges only those it has not seen.
       ...(harness === 'codex' ? { messages: judgeThread(prompts) } : {}),

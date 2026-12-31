@@ -268,8 +268,10 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
+  // A message from another Claude session is no speaker, so it moves neither who spoke last nor what is owed, but the session worked on it.
+  const peer = one<{ at: string | null }>(c.db, "SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ? AND at > ? AND json_extract(payload, '$.peer') IS NOT NULL", launch.id, last.at)?.at;
   const after = all<{ event: string; at: string; payload: string }>(c.db,
-    `SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND ${ownThread(launch).sql} AND at >= ? ORDER BY at, spool_name`, launch.id, ...ownThread(launch).args, last.at);
+    `SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND ${ownThread(launch).sql} AND at >= ? ORDER BY at, spool_name`, launch.id, ...ownThread(launch).args, peer ?? last.at);
   const stop = after.find((r) => stateOfEvent(p.harness, r.event, r.payload) === 'idle');
   // A turn its provider ended with an error did not finish what was asked, whatever is left to do.
   if (!stop || (rests && stop.event !== TURN_FAILED)) return null;

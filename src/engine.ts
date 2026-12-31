@@ -19,7 +19,7 @@ import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OU
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -264,6 +264,10 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
   // A Codex turn's messages: only those past what was judged of the thread are the turn's.
   const thread = Array.isArray(d['messages']) && launch && session ? turnPrompts(c, launch, session, d['messages'] as ThreadMessage[]) : null;
   if (thread) ({ nonces, typed, internal } = thread.turn);
+  // A message from another Claude session, which nobody typed: only the transcript's own record of it says so.
+  const peerHash = launch && event === 'UserPromptSubmit' && typeof d['peer'] === 'string' ? d['peer'] : null;
+  const peer = peerHash ? peerMessage(c, launch!, d['transcript_path'], peerHash, at) : null;
+  if (peer) typed = false;
   // When each was typed, where the harness's own record says: both harnesses can report a prompt long after.
   const times = !typed ? [] : (thread ? codexTypedTimes(c, launch!, session!, d['messages'] as ThreadMessage[], thread.from, at) : Array.isArray(d['typed_times']) ? d['typed_times'] as unknown[] : [])
     .map((x) => (typeof x === 'string' && Number.isFinite(Date.parse(x)) && x <= at && !timeReported(c, launchId, name, x) ? x : at));
@@ -281,7 +285,9 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}) }),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}),
+        // Its record not there yet: peersAgain looks again.
+        ...(peer ? { peer: peer.id } : peerHash ? { peer_hash: peerHash } : {}) }),
     );
     if (r.changes && thread) {
       run(c.db, `INSERT INTO prompt_cursors (launch_id, session_id, judged, head) VALUES (?, ?, ?, ?)
@@ -294,12 +300,62 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
         + `${thread.rejudged.now < thread.rejudged.was ? 'fewer than' : 'not beginning with'} the ${thread.rejudged.was} already judged (a resumed or compacted thread); all of them were judged again`,
         { task: p?.task_id ?? null, participant: launch!.participant_id });
     }
+    if (r.changes && peer) logPeer(c, launch!, peer, at);
     // A known subagent's prompt never holds; an unknown thread's holds until confirmation decides (otherThreadHold).
     if (r.changes && launch && typed && source !== 'subagent') noteTypedPrompt(c, name, at, launch, event, session, times.length ? times : [at]);
     return r;
   });
   // A skill the session invoked: the proof a docs task's skills check reads.
   if (r.changes && launch && typeof d['skill'] === 'string' && d['skill']) recordObservedSkill(c.db, launch.participant_id, launch.id, d['skill'], name, at);
+}
+
+/** How long Callboard looks for the record of a message that looks like another Claude session's (observed: under a second). */
+const PEER_RECORD_MS = 5 * 60_000;
+
+/**
+ * Claude Code's record of the message a session's prompt hook reported, in
+ * the session's transcript inside its profile, or null: a record from before
+ * the report that no other prompt of the launch has used. One record vouches
+ * for one prompt, so the same text typed later holds as any typing does.
+ */
+function peerMessage(c: Ctx, launch: LaunchRow, transcript: unknown, hash: string, at: string): PeerRecord | null {
+  const p = q.participant(c.db, launch.participant_id);
+  if (p?.harness !== 'claude' || typeof transcript !== 'string' || !inside(transcript, resolve(p.profile))) return null;
+  return peerRecords(transcript, hash).find((x) => Date.parse(x.at) <= Date.parse(at)
+    && !one(c.db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND json_extract(payload, '$.peer') = ?", launch.id, x.id)) ?? null;
+}
+
+function logPeer(c: Ctx, launch: LaunchRow, peer: PeerRecord, at: string): void {
+  const p = q.participant(c.db, launch.participant_id)!;
+  const from = peer.name.replace(/\p{C}+/gu, ' ').trim().slice(0, 80);
+  logEvent(c.db, 'peer-message', `${p.agent_name} got a message from another Claude session${from ? `, "${from}"` : ''}, at ${at}; delivery is not held`, { task: p.task_id, participant: p.id });
+}
+
+/**
+ * Looks again for the record of each recent prompt that looks like another
+ * Claude session's message and had none when it was reported: a session that
+ * takes one in mid-turn writes it just after its hook runs. Once found, the
+ * prompt is nobody's typing, and the hold is rebuilt from what else was
+ * typed since the last release, so the developer's own stands.
+ */
+function peersAgain(c: Ctx): void {
+  const since = new Date(nowMs() - PEER_RECORD_MS).toISOString();
+  for (const launch of all<LaunchRow>(c.db, "SELECT l.* FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.harness = 'claude' AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id)")) {
+    for (const e of all<{ spool_name: string; at: string; path: string | null; hash: string }>(c.db,
+      `SELECT spool_name, at, json_extract(payload, '$.transcript_path') AS path, json_extract(payload, '$.peer_hash') AS hash FROM hook_events
+       WHERE launch_id = ? AND at > ? AND event = 'UserPromptSubmit' AND json_extract(payload, '$.peer_hash') IS NOT NULL ORDER BY at, spool_name`, launch.id, since)) {
+      const peer = peerMessage(c, launch, e.path, e.hash, e.at);
+      if (!peer) continue;
+      tx(c.db, () => {
+        run(c.db, "UPDATE hook_events SET payload = json_remove(json_set(payload, '$.peer', ?, '$.typed', json('false')), '$.peer_hash', '$.typed_times', '$.hold_from') WHERE spool_name = ?", peer.id, e.spool_name);
+        logPeer(c, launch, peer, e.at);
+        const p = q.participant(c.db, launch.participant_id)!;
+        rebuildHold(c, launch, p,
+          "event = 'said' OR (event = 'UserPromptSubmit' AND json_extract(payload, '$.typed') = 1 AND (session_id IS NULL OR session_id = COALESCE(?, session_id)))",
+          [p.harness_session as string], 'the prompt that caused it was a message from another Claude session');
+      });
+    }
+  }
 }
 
 /**
@@ -2396,6 +2452,7 @@ function pass(ctx: Ctx): void {
   };
   progress('taking in what sessions reported');
   ingestSpool(c);
+  peersAgain(c);
   progress('looking at the sessions');
   withTmux(() => void c.adapter.sessions());
   withTmux(() => reconcileLaunches(c));
