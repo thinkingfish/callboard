@@ -50,7 +50,7 @@ import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
 import {
   BRIEF_LIMIT, DOC_GLOBS, NOTE_LIMIT, REASON_LIMIT, REQUEST_LIMIT, TOPIC_LIMIT, WRITER_KINDS, WRITER_KIND_HEADING,
-  citeNeedles, driftText, inputId, inputLine, isDocPath, isWriterKind, parseInputId, renderWriterMemory, writerBriefing,
+  citeNeedles, closingReason, driftText, inputId, inputLine, isDocPath, isWriterKind, parseInputId, renderWriterMemory, writerBriefing,
   type Cite, type InputKind, type InputStatus, type WriterKind, type WriterNote,
 } from './core/writer.ts';
 import type { HarnessName } from './adapters/harness.ts';
@@ -1132,7 +1132,7 @@ function startDocsTask(c: Ctx, taskId: string, by: string): string {
 /** The writer closes an input: nothing needs to change, for the reason it gives the developer. */
 export function ingestWriterClose(c: Ctx, d: Record<string, unknown>): void {
   const p = q.participant(c.db, String(d['participant'] ?? ''));
-  const because = String(d['because'] ?? '').replace(/\s+/g, ' ').trim();
+  const because = closingReason(String(d['because'] ?? ''));
   if (!because || because.length > REASON_LIMIT) throw new Error(`writer close: --because says why nothing needs to change, in one line of at most ${REASON_LIMIT} characters`);
   // Checked where nothing else can write, so a restart cannot give the input to another session in between.
   const i = tx(c.db, () => {

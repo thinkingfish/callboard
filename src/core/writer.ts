@@ -73,6 +73,9 @@ export const REQUEST_LIMIT = 4000;
 export const REASON_LIMIT = 500;
 export const BRIEF_LIMIT = 64 * 1024;
 
+/** A closing reason as Callboard keeps it and counts it: on one line. */
+export const closingReason = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 // ---------------------------------------------------------------- drift
 
 /** A file whose change is a change to docs, not to what docs describe. */

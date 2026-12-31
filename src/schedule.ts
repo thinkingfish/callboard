@@ -565,9 +565,9 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
     return;
   }
   if (st.act !== 'close') return;
-  const res = closeTask(c, t, { reason: `scheduled run of ${s.name}: ${st.why}` });
+  const res = closeTask(c, t, { reason: `scheduled run of ${s.name}: ${st.why}`, waitReady: true });
   if (res.refused.length) {
-    // A worker that just reported is often still ending its turn: tried again on each pass, and raised only once it has refused for a while.
+    // A worker that just reported is often still ending its turn, or turns busy after the readiness check: tried again on each pass, and raised only once it has refused for a while.
     const since = r.merged_at ?? q.currentReport(c.db, t.id)?.at ?? r.at;
     if (nowMs() - Date.parse(since) < CLOSE_PATIENCE_MS) return;
     const why = `Callboard could not close ${t.id}: ${res.refused.join('; ')}`;

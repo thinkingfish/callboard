@@ -35,7 +35,7 @@ test('a reviewer converging on a plan sends the author on to implement it; the P
   const first = handoffs(e, 'reviewer').at(-1)!;
   assert.equal(first.kind, 'first-review');
   assert.equal(first.commit_sha, built);
-  assert.match(first.prompt, /Author's note: It failed before: draft\.md missing/);
+  assert.match(first.prompt, /The author's note: It failed before: draft\.md missing/);
   assert.doesNotMatch(first.prompt, /This revision is a plan/);
   assert.deepEqual(outcome(e), { author: ['implement', 'pr-body'], converged: true, briefings: 1 });
 });
@@ -53,7 +53,7 @@ test('an implementation submitted before the plan\'s verdict is read: the catch-
   assert.equal(catchUp.kind, 'catch-up');
   assert.equal(catchUp.commit_sha, built);
   assert.match(catchUp.prompt, new RegExp(`git checkout --detach ${built}`));
-  assert.match(catchUp.prompt, /Author's note: It failed before: draft\.md missing/);
+  assert.match(catchUp.prompt, /The author's note: It failed before: draft\.md missing/);
   assert.match(catchUp.prompt, new RegExp(`- draft\\.md at ${built.slice(0, 12)}`));
   assert.doesNotMatch(catchUp.prompt, /This revision is a plan/);
   s.review('converged');

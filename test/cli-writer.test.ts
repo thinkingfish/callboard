@@ -3,13 +3,14 @@
 // can say does not stop one while origin cannot be reached.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { addIdea, labelIdea } from '../src/ideas.ts';
 import { run } from '../src/store.ts';
 import { githubRead, gotNoAnswer } from '../src/github.ts';
 import { collectIdeas, ensureWriter } from '../src/writer.ts';
+import { REASON_LIMIT } from '../src/core/writer.ts';
 import { advance, basicInitiative, rows, setup } from './helpers.ts';
 
 test('writer task --branch goes to the spool while origin cannot be reached, and the pass waits for origin; a branch known to be taken is refused at once', async (t) => {
@@ -70,6 +71,28 @@ test('writer task --branch goes to the spool while origin cannot be reached, and
   advance(e, 1000);
   await e.tickUntil("origin's answer", () => waits() === 0);
   assert.match(refused().join('\n'), /--branch docs\/unfetched exists already/);
+});
+
+test('writer close refuses a reason that is too long itself, and sends nothing; one at the limit is sent (I512)', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'writer.harness', 'fake');
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    ensureWriter(db, 'acme');
+  } finally {
+    db.close();
+  }
+  const spool = () => (existsSync(join(e.home, 'spool')) ? readdirSync(join(e.home, 'spool')).filter((f) => f.endsWith('.json')) : []);
+  const close = (because: string) => e.cbRaw({ CALLBOARD_PARTICIPANT: 'writer-acme.writer', CALLBOARD_TASK: 'writer-acme', CALLBOARD_LAUNCH: '901' }, 'writer', 'close', 'W1', '--because', because);
+  const long = close('x'.repeat(REASON_LIMIT + 1));
+  assert.equal(long.status, 2, long.out);
+  assert.match(long.out, new RegExp(`the reason is ${REASON_LIMIT + 1} characters; the limit is ${REASON_LIMIT}\\. Shorten it`));
+  assert.deepEqual(spool(), []);
+  // Counted as it is kept: on one line.
+  const atLimit = close(`  ${'x'.repeat(REASON_LIMIT - 2)}  \n y `);
+  assert.equal(atLimit.status, 0, atLimit.out);
+  assert.equal(spool().length, 1);
 });
 
 test('a read that runs out of time outside a pass got no answer, whether or not it said anything first', () => {

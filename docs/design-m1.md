@@ -2744,7 +2744,8 @@ for different commands. An unknown participant triggers the alert at once.
   for the note ends its session.
 - **An advisor and the writer are told too,** but only the session that sent
   the signal, by the launch it named: a later session of theirs is on other
-  work. While the notice waits, that session is not replaced or given other
+  work. A launch not confirmed yet, or confirmed late, is not over: the
+  notice waits for it (I512). While the notice waits, that session is not replaced or given other
   work, and a writer that ended its turn is not listed as undecided. Once the session is gone, the notice is cancelled and the item is the
   developer's (`dropStaleNotices`). The memory-maker is told with its next
   batch.
