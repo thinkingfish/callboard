@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, clockNow, rows, setup, type Cleanup, type Env } from './helpers.ts';
+import { openDb } from '../src/db.ts';
+import { scheduledCtx } from '../src/schedule.ts';
 import { dueAfter, parseCadence, type Cadence } from '../src/core/schedule.ts';
 
 const HOUR = 3600_000;
@@ -189,6 +191,37 @@ test('what edit and show say comes next is what the next pass does: with a run o
   assert.match(e.cb('schedule', 'edit', 'notes', '--catch-up', 'latest'), /the watcher skips it on its next pass/);
   e.cb('tick');
   assert.equal(runsOf(e).at(-1)!.status, 'skipped');
+});
+
+test('a change of zone leaves each run its date: in the text its session starts with, status, show, and what the next run is told', (t) => {
+  const { e, first } = ranOnce(t, AT2, DAILY2);
+  const day = (ms: number) => iso(ms).slice(0, 10);
+  passAt(e, first + DAY);
+  // 02:00 UTC is the evening before in Los Angeles.
+  e.cb('schedule', 'edit', 'notes', '--tz', 'America/Los_Angeles');
+  const title = rows<{ title: string }>(e, "SELECT title FROM tasks WHERE id = 'ops.2'")[0]!.title;
+  assert.equal(title, `notes (due ${day(first + DAY)})`);
+  const db = openDb(join(e.home, 'callboard.db'));
+  assert.equal(scheduledCtx(db, 'ops.2')!.due, day(first + DAY), 'as the title and the branch have it');
+  db.close();
+  assert.match(e.cb('status', 'ops.2'), new RegExp(`Run of schedule notes, due ${day(first + DAY)},`));
+  const show = e.cb('schedule', 'show', 'notes');
+  assert.ok(show.includes(`due ${day(first)}: ops.1 succeeded`), show);
+  finish(e, 'Second.\n');
+  goTo(e, first + 3 * DAY);
+  e.cb('tick');
+  const third = runsOf(e).at(-1)!.task_id!;
+  assert.equal(third, 'ops.3');
+  assert.ok(briefOf(e, third).includes(`Last time: ops.2 (due ${day(first + DAY)}, `), briefOf(e, third));
+});
+
+test('runs from before their zone was kept get their schedule\'s at the upgrade', (t) => {
+  const { e, first } = ranOnce(t, AT2, DAILY2);
+  const old = openDb(join(e.home, 'callboard.db'));
+  old.exec('ALTER TABLE schedule_runs DROP COLUMN tz');
+  old.close();
+  e.cb('schedule', 'edit', 'notes', '--tz', 'America/Los_Angeles');
+  assert.ok(e.cb('schedule', 'show', 'notes').includes(`due ${iso(first).slice(0, 10)}: ops.1 succeeded`));
 });
 
 test('an edit while paused owes nothing for the pause, and resuming does not run twice in a day', (t) => {

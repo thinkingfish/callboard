@@ -1359,6 +1359,7 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   schedule_id INTEGER NOT NULL REFERENCES schedules(id),
   due_at      TEXT NOT NULL,
+  tz          TEXT,                  -- the schedule's zone then, which its due date is read in; NULL: the schedule's now
   since       TEXT NOT NULL,         -- the window it covers, or would have
   until       TEXT NOT NULL,
   missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran (a skip: skipped with it)
@@ -1681,6 +1682,11 @@ export function setUp(db: DB): void {
   // schedule edit: when the brief changed, and what the old times owed; and what each run was told of the run before it.
   addColumn(db, 'schedules', 'brief_changed_at', 'TEXT');
   addColumn(db, 'schedules', 'owed_json', "TEXT NOT NULL DEFAULT '[]'");
+  // The zone each run came due in: no schedule's could change before this was kept.
+  if (!(db.prepare('PRAGMA table_info(schedule_runs)').all() as { name: string }[]).some((c) => c.name === 'tz')) {
+    addColumn(db, 'schedule_runs', 'tz', 'TEXT');
+    db.exec('UPDATE schedule_runs SET tz = (SELECT tz FROM schedules WHERE id = schedule_id)');
+  }
   addColumn(db, 'schedule_runs', 'previous', 'TEXT');
   addColumn(db, 'schedule_runs', 'previous_report', 'INTEGER REFERENCES reports(id)');
   // Whether the PR is a draft on GitHub, and its title there, as last polled.

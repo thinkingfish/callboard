@@ -218,7 +218,7 @@ Each was written first and shown failing, unless marked as a guard.
   whole, and removed at close. `test/harness.test.ts`: Claude Code's rule.
   `test/e2e-schedule.test.ts`: a session in a real lane reads the file and
   reports what it read.
-- `test/migration.test.ts` with the new fixture, `95-02fac1a.sql`. It made
+- `test/migration.test.ts` with the new fixture, `95-e41cf99.sql`. It made
   `99-5711aca.sql` unnecessary, which is deleted.
 
 The change touches the schema, so its scope is the full check, which CI runs.
@@ -248,9 +248,12 @@ The branch `schedule-edit` has both changes, as designed above.
   its last report settled. No real harness was started. The end-to-end test
   uses the fake one in a real lane.
 
-One thing to know when changing `--tz`: the history shows each run's due date
-in the schedule's present zone, so a past run near midnight can show a date a
-day from the one in its task's name. The due times themselves do not move.
+After convergence, the advisor found that a run queued before a `--tz` edit
+could start with two due dates: its title's, and one in the new zone in the
+section on its schedule. Each run now keeps the zone it came due in
+(`schedule_runs.tz`), and its date is read in that zone everywhere. The
+upgrade gives earlier runs their schedule's zone. A run queued before the
+upgrade still looks its last run up at launch, as the design says.
 
 ## Appendix: Skills Invoked
 

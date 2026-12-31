@@ -6030,7 +6030,8 @@ callboard schedule list|show|pause|resume|rm
   cadence, and that no pass had acted on, are kept (`owed_json`) and run
   first, so edits in a row lose none. A weekly schedule made daily counts
   from the edit, since the days before were never due. Resuming drops what
-  was owed.
+  was owed. Each run keeps the zone it came due in (`schedule_runs.tz`), so
+  its date stays the one in its task's title and branch.
 - **The briefing.** A run's sessions (worker, author, and reviewer) get a `Scheduled run` section: the
   schedule, the due date, the window, the last successful run, how its PR
   is handled, and that a decision only a human can make goes through

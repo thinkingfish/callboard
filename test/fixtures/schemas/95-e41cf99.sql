@@ -860,6 +860,7 @@ CREATE TABLE schedule_runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   schedule_id INTEGER NOT NULL REFERENCES schedules(id),
   due_at      TEXT NOT NULL,
+  tz          TEXT,                  -- the schedule's zone then, which its due date is read in; NULL: the schedule's now
   since       TEXT NOT NULL,         -- the window it covers, or would have
   until       TEXT NOT NULL,
   missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran (a skip: skipped with it)

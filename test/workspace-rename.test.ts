@@ -80,7 +80,7 @@ const NO_NAME: Record<string, string> = {
   repos: 'path',
   rounds: 'agent role verdict commit_sha hash written',
   says: 'agent text receipt',
-  schedule_runs: 'until status reason merge_head merge_error bare_head bare_since previous',
+  schedule_runs: 'until tz status reason merge_head merge_error bare_head bare_since previous',
   schedules: 'name title brief every tz template repo base branch_prefix model pr_policy catch_up readers_json counts_from owed_json',
   scope: 'pattern',
   session_logs: 'files kept dirs',
