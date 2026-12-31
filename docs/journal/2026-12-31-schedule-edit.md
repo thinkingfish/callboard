@@ -106,9 +106,15 @@ changed one, daily, with the last run due on the 31st at 02:00:
 
 - Runs around a change of time are half to one and a half periods apart. The
   window has no gap in any case, since it starts where the last successful run
-  stopped. The rule itself stores nothing, so changing the time twice gives
-  what the last change alone would, and pausing and resuming after an edit
-  cannot double a run.
+  stopped. Pausing and resuming after an edit cannot double a run.
+- Changing the time twice gives what the last change alone would, unless a due
+  time came in between: under the first change's times, or under a weekly
+  cadence made daily again. A time that came stays owed. For example, the last
+  daily run was Monday 02:00, and on Tuesday at 01:00 the time becomes 00:30,
+  then 03:00, before a pass. The first edit made Tuesday 00:30 due at once and
+  said so. That run is still queued, and the next is Wednesday 03:00. The
+  direct edit to 03:00 waits for Tuesday 03:00. Either way, Tuesday has one
+  run.
 - With no run yet, the first due time after `counts_from` stands. If the new
   time has passed since then, the first run is due at once.
 
@@ -156,8 +162,8 @@ order today.
 A new column `schedules.brief_changed_at`, empty until an edit changes the
 text. `schedule show` heads the brief with "last changed <time>", or "as saved
 when the schedule was added, <time>". It comes with an upgrade step and a
-schema fixture, as do the other new columns. Old briefs are not kept: each run's task has the one it ran
-with.
+schema fixture, as do the other new columns. Old briefs are not kept: each
+run's task has the one it ran with.
 
 ### The whole last report, in a file
 
@@ -172,8 +178,9 @@ with.
   take them from there. Today the section looks the last run up again at each
   launch, and reopening that run would drop it or select a later report
   (`reopenTask`, `runState`). A report's row is never deleted and its text
-  never changes, so the pin holds through relaunch and reopen. A run queued
-  before the upgrade has no pin and is looked up as today.
+  never changes, so the pin holds through relaunch and reopen. A run with no
+  earlier success is pinned too, with an empty `previous`. NULL means only a
+  run queued before the upgrade, which is looked up as today.
 - Each launch of the run's sessions writes the file from the database before
   the session starts, as the briefing file is written. A relaunch or a reopen
   writes it again. Closing the task removes it.
@@ -198,9 +205,9 @@ Each is written first and shown failing, unless marked as a guard.
   `{{previous}}`; an open run keeps its brief; `show` gives the time of the
   change; no second run after a change, and none lost, with `--catch-up all`
   too; weekly to daily with nothing owed and with a week overdue, under `all`
-  and `latest`; daily to weekly and back with a day overdue; pause, edit,
-  resume; refusals change nothing; a
-  session is refused (guard).
+  and `latest`; daily to weekly and back with a day overdue; 02:00 to
+  00:30 to 03:00 at 01:00, where 00:30 stays owed; pause, edit, resume;
+  refusals change nothing; a session is refused (guard).
 - The last run reopened, and reported anew, between the queueing of a run and
   its launch: brief, section, and file still agree. The run closed and
   reopened: the file is back with the same text.
