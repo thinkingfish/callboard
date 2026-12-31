@@ -924,7 +924,8 @@ tried; this is what holds.
 - **What a task builds on** follows its links, not the drawing: the task it
   depends on in the same repository, with the same base, that has a review. Of
   several, the one whose branch holds the others. Anything else it waits for
-  to close or merge. Only an event about the link changes it: a start, a link
+  to close or merge, and so does a task planned as solo, whose worker nobody
+  asks to rebase. Only an event about the link changes it: a start, a link
   made or cleared, a merge below. It moves to its base only after a fetch of
   it succeeded, since this repository's copy may be old, or from a repository
   that origin named before. The same goes for a PR that was merged into
@@ -936,8 +937,9 @@ tried; this is what holds.
   base. Until then the PR is neither marked ready nor to be merged. A task
   with no move is not stacked, and nothing about it changed.
 - **The cut** is where the task's own commits start: of the commits known of the
-  tasks it stood on, and the fork from the base, the last one the branch holds.
-  It is read from git each time. Every measure of a task's change goes from it
+  tasks it ever stood on, and the fork from the base, the last one the commit
+  holds. It is read from git each time, for an older commit too, as the one an
+  approved text was for. Every measure of a task's change goes from it
   (`measuredFrom`): diffs, the scope of a check, the private-name scan. After
   a merge of the base into an upper branch, two such commits may hold neither
   the other. Then the cut is unknown and a check is a full one.

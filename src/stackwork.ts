@@ -220,10 +220,11 @@ const gitLine = (repo: string, ...args: string[]): string | null => {
   }
 };
 
-/** Whether a task can build on another's branch: a pair task's, in the same repository and workspace, with the same base. */
+/** Whether a task can build on another's branch: a pair task's, in the same repository and workspace, with the same base. One planned as solo cannot: nobody would be asked to rebase it. One with no roles yet may. */
 const canHold = (db: DB, task: TaskRow, below: TaskRow): boolean =>
-  below.repo === task.repo && below.base === task.base && clientOf(db, below) === clientOf(db, task) && hasAuthor(db, below.id);
+  below.repo === task.repo && below.base === task.base && clientOf(db, below) === clientOf(db, task) && hasAuthor(db, below.id) && !hasWorker(db, task.id);
 
+const hasWorker = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'worker'", taskId);
 const hasAuthor = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
 
 /**
@@ -286,9 +287,14 @@ export function heldBelow(db: DB, upper: TaskRow, lower: TaskRow, headOf: (t: Ta
 /** Whether the first commit is one the second contains; false when this repository lacks either. */
 const holds = (repo: string, a: string, b: string) => isAncestor(repo, a, b);
 
-/** The commits known of the tasks a task stood on since GitHub last showed a move. */
+/**
+ * The commits known of every task a task ever stood on, those of settled moves
+ * too: a commit from before its last rebase, as the one an approval was for,
+ * is still measured from where it stood then. Only those a commit contains
+ * count for it.
+ */
 function knownBelow(db: DB, task: TaskRow): string[] {
-  const moves = movesOf(db, task.id);
+  const moves = all<MoveRow>(db, 'SELECT * FROM stack_moves WHERE task_id = ?', task.id);
   const known = new Set(moves.map((m) => m.target));
   for (const on of new Set(moves.map((m) => m.on_task).filter((x) => x !== null))) {
     for (const r of all<{ c: string }>(db, 'SELECT commit_sha AS c FROM submissions WHERE task_id = ? UNION SELECT commit_sha FROM rounds WHERE task_id = ?', on, on)) known.add(r.c);

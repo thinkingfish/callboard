@@ -3,7 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { merge, promptsOf, rebase, stack } from './stack.ts';
-import { basicInitiative } from './helpers.ts';
+import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
+import { prepareWorktree } from '../src/launch.ts';
+import { q } from '../src/store.ts';
+import { basicInitiative, rows } from './helpers.ts';
 
 test('a task started before the one below is out starts from the base, and is asked to move onto the branch once its review converges', (t) => {
   const s = stack(t, 2);
@@ -53,4 +57,21 @@ test("the merge hold names no other workspace's task", (t) => {
     assert.match(out, /waits for a task of another workspace, below it/);
     assert.doesNotMatch(out, /secret/i);
   }
+});
+
+test('a task planned as solo waits for the merge and starts from its base, since nobody would rebase it', (t) => {
+  const s = stack(t, 2);
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  assert.ok(s.ready().includes('demo.2'), 'queued, it may become a pair task');
+  s.e.cb('plan', 'demo.2', '--template', 'solo');
+  assert.match(s.e.cb('status', 'demo.2'), /waits for demo\.1 to close or merge/);
+  assert.ok(!s.ready().includes('demo.2'));
+  const db = openDb(join(s.e.home, 'callboard.db'));
+  try {
+    prepareWorktree(db, q.task(db, 'demo.2')!, q.participantsOf(db, 'demo.2')[0]!);
+  } finally {
+    db.close();
+  }
+  assert.equal(s.e.git('rev-parse', 'feat/two'), s.e.git('rev-parse', 'main'));
+  assert.deepEqual(rows(s.e, "SELECT * FROM stack_moves WHERE task_id = 'demo.2'"), []);
 });

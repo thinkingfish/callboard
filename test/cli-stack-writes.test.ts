@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkBase } from '../src/cut.ts';
+import { openDb } from '../src/db.ts';
+import { stackRange } from '../src/stackwork.ts';
+import { q } from '../src/store.ts';
 import { merge, onTwo, rebase, runOnTwo, type Stack } from './stack.ts';
 
 const ticks = (s: Stack, n = 3) => { for (let i = 0; i < n; i++) s.e.cb('tick'); };
@@ -88,6 +91,28 @@ onTwo('the commits to rewrite for a private name are the branch\'s own, not thos
   assert.equal(status, 1, out);
   assert.ok(out.includes(`git reset --soft ${s.cut.slice(0, 12)} and commit again`), out);
   assert.doesNotMatch(out, /reset --soft main/);
+});
+
+onTwo('once the task below merged and the branch is rebased, its files are not taken for changes since the approved text', (s) => {
+  s.e.cb('answer', `Q${s.b.askPrBody().id}`, '--approve');
+  ticks(s, 2);
+  const old = s.e.git('rev-parse', 'feat/two');
+  const squash = merge(s, 7, 'feat/demo');
+  ticks(s, 2);
+  rebase(s, s.b, squash, s.cut);
+  ticks(s, 4);
+  const now = s.e.git('rev-parse', 'feat/two');
+  assert.match(s.e.cb('log', 'demo.2'), /demo\.2 stands on its own base/);
+  const item = s.e.cb('attention').split('\n').find((l) => l.includes('Task demo.2 ')) ?? '';
+  assert.match(item, /converged/);
+  assert.doesNotMatch(item, /differs since/);
+  const db = openDb(join(s.e.home, 'callboard.db'));
+  try {
+    const c = (x: string) => x.slice(0, 12);
+    assert.equal(stackRange(db, q.task(db, 'demo.2')!, old, now), `git range-diff ${c(s.cut)}..${c(old)} ${c(squash)}..${c(now)}`);
+  } finally {
+    db.close();
+  }
 });
 
 onTwo('an approved text stands through a rebase, and the developer is told which files of the change differ since only where some do', (s) => {

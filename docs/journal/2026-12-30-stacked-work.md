@@ -202,7 +202,7 @@ drawn neighbor in another repository reads "waits for its merge: another
 repository".
 
 The cut is read from git, not stored. Of the commits Callboard recorded for the
-tasks it stood on from the last settled move on (submissions, rounds, pushes)
+every task it ever stood on (submissions, rounds, the targets of its moves)
 and the merge base with `tasks.base`, it is the latest one that the branch
 contains. These are ancestors of the branch, so git keeps them after the branch
 below is rewritten. If there are two such commits and neither contains the
@@ -616,6 +616,16 @@ brought into main, the item and the hold on the close stayed until the link was
 cleared. A pass now records the work as arrived, after a fetch.
 Until then nothing that waits for the task goes on, whatever this repository's
 copy of main shows; at first readiness and the merge hold still went by it.
+
+The advisor's reading of the converged change found two more. A task planned as
+solo started from the unmerged branch below, though nobody would ask its worker
+to rebase; it now waits for the merge, while one with no roles yet counts as
+before. And the cut looked only at moves since the last settled one. Once the
+task below had merged and the rebase settled, a commit from before that rebase
+was measured from main, so the merged task's files were named as changed since
+the approved text. The cut now looks at all moves. That makes no branch
+ambiguous that was not: a move settles only once all the branch still contains
+from below is in the base or in the branch it builds on.
 
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
