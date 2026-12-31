@@ -584,6 +584,13 @@ as "plan.md at <commit> (git show ...)" and the whole of that was taken for a pa
 overview that comes when its dialog is closed or the PR's text shows, and of the
 board's key when an entry goes back to "as planned" each failed before their fix.
 
+**The advisor's read of the PR** found two more faults. A task moved to an older
+stack between two passes left its old overview open with nothing in it settled.
+The names check missed a branch written as Git writes it, such as
+`origin/feat/three`. Both have tests that failed first. The move had a related
+fault: where the task that moved had joined first, its old neighbors came with it
+for a pass.
+
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own

@@ -50,8 +50,11 @@ export function membership(tasks: readonly Node[], links: readonly Joined[], kno
   const keep: Kept[] = [];
   const end: number[] = [];
   const taken = new Set<string>();
-  for (const k of has) {
-    if (k.members.some((m) => taken.has(m))) continue; // An older one took them in.
+  const replaced = new Set<number>();
+  for (const was of has) {
+    if (replaced.has(was.id)) continue; // An older one took its place.
+    // One that an older overview took only some members of, as they moved there, goes on with the others.
+    const k = { id: was.id, members: was.members.filter((m) => !taken.has(m)) };
     // Of a stack that split, the part with the open member that joined first.
     const first = k.members.find(isOpen);
     if (first === undefined) {
@@ -61,7 +64,8 @@ export function membership(tasks: readonly Node[], links: readonly Joined[], kno
     const part = parts.get(root(first))!;
     // A closed member that nothing links any more stays with what is left of its stack.
     const stray = k.members.filter((m) => !isOpen(m) && !part.includes(m) && !parts.get(root(m))!.some(isOpen));
-    const others = has.filter((o) => o.id !== k.id && !end.includes(o.id) && part.includes(o.members.find(isOpen) ?? ''));
+    // The others whose stack came here whole. One that only some members left keeps its own overview.
+    const others = has.filter((o) => o.id !== k.id && !end.includes(o.id) && !keep.some((x) => x.id === o.id) && o.members.some(isOpen) && o.members.filter(isOpen).every((m) => part.includes(m)));
     const mine = [...k.members.filter((m) => part.includes(m) || stray.includes(m)), ...others.flatMap((o) => o.members)];
     const members = [...new Set([...mine, ...part])];
     if (members.length < 2) {
@@ -69,6 +73,7 @@ export function membership(tasks: readonly Node[], links: readonly Joined[], kno
       continue;
     }
     for (const m of members) taken.add(m);
+    for (const o of others) replaced.add(o.id);
     keep.push({ id: k.id, members, replaced: others.map((o) => o.id) });
   }
   for (const part of parts.values()) {
@@ -510,7 +515,10 @@ export function namesHeld(briefing: string, members: readonly { id: string; bran
   const text = withoutStackPoints(briefing).replace(/\s+/g, ' ');
   const literal = (s: string) => s.replace(/\s+/g, ' ').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const has = (name: string, flags = '') => !!name.trim() && new RegExp(`(?<![\\w./-])${literal(name)}(?![\\w/-]|\\.\\w)`, `u${flags}`).test(text);
-  return members.flatMap((m) => [...(has(m.id) ? [m.id] : []), ...(has(m.branch) ? [m.branch] : []), ...[...new Set([m.title, m.name ?? ''])].filter((x) => has(x, 'i'))]);
+  // A branch also as Git and GitHub write it: after a remote or refs/heads/, at the end of a range, and in an address, where a path may follow.
+  const hasBranch = (name: string) => has(name) || !!name.trim() && new RegExp(
+    `(?:(?:(?<![\\w./-])|(?<=\\.\\.))(?:(?:refs/)?(?:heads|remotes/[\\w.-]+)/|(?:origin|upstream)/)?|(?<=/compare/))${literal(name)}(?![\\w/-]|\\.\\w)|/(?:tree|blob|commits)/${literal(name)}(?![\\w-]|\\.\\w)`, 'u').test(text);
+  return members.flatMap((m) => [...(has(m.id) ? [m.id] : []), ...(hasBranch(m.branch) ? [m.branch] : []), ...[...new Set([m.title, m.name ?? ''])].filter((x) => has(x, 'i'))]);
 }
 
 // ---------------------------------------------------------------- what a session reads whole

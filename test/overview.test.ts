@@ -48,6 +48,18 @@ test('of a stack that split, the part with the member that joined first keeps th
   assert.deepEqual(s.keep, [{ id: 3, members: ['a', 'b', 'c'], replaced: [] }]);
 });
 
+test('a task moved from one stack to another between two passes is in the one it moved to alone, and the other goes on or ends', () => {
+  const known = [{ id: 1, members: ['a', 'b'] }, { id: 2, members: ['c', 'd'] }];
+  // c is left alone.
+  assert.deepEqual(membership(open('a', 'b', 'c', 'd'), [link('b', 'a'), link('d', 'b')], known), { keep: [{ id: 1, members: ['a', 'b', 'd'], replaced: [] }], end: [2] });
+  // c still has e.
+  assert.deepEqual(membership(open('a', 'b', 'c', 'd', 'e'), [link('b', 'a'), link('d', 'b'), link('e', 'c')], [known[0]!, { id: 2, members: ['c', 'd', 'e'] }]),
+    { keep: [{ id: 1, members: ['a', 'b', 'd'], replaced: [] }, { id: 2, members: ['c', 'e'], replaced: [] }], end: [] });
+  // The one that moved had joined first: the others do not come with it.
+  assert.deepEqual(membership(open('a', 'b', 'c', 'd', 'e'), [link('b', 'a'), link('c', 'b'), link('e', 'd')], [known[0]!, { id: 2, members: ['c', 'd', 'e'] }]),
+    { keep: [{ id: 1, members: ['a', 'b', 'c'], replaced: [] }, { id: 2, members: ['d', 'e'], replaced: [] }], end: [] });
+});
+
 test('an overview ends with its last open member, or when one task is left alone; one open member on closed ones keeps it', () => {
   assert.deepEqual(membership(closed('a', 'b'), [link('b', 'a')], [{ id: 1, members: ['a', 'b'] }]), { keep: [], end: [1] });
   assert.deepEqual(membership(open('a', 'b'), [], [{ id: 1, members: ['a', 'b'] }]), { keep: [], end: [1] });
@@ -234,6 +246,13 @@ test('a member with no PR is named by its ID, its branch, or its full title, out
   assert.deepEqual(b('See feat/three-b.'), []);
   assert.deepEqual(b('It helps to add the  third thing.'), ['Add the third thing']);
   assert.deepEqual(namesHeld('## Where I disagree\n- [stack] It limits demo.3.', held), []);
+});
+
+test('a branch is held in each way Git and GitHub write it, and another branch or a path is not', () => {
+  const b = (s: string) => namesHeld(`## The bigger picture\n${s}`, [{ id: 'demo.3', branch: 'feat/three', title: 'Add the third thing' }]);
+  for (const s of ['origin/feat/three', 'refs/heads/feat/three', 'heads/feat/three', 'refs/remotes/fork/feat/three', 'remotes/fork/feat/three', 'main..feat/three', 'main...feat/three', 'main..origin/feat/three', 'feat/three..main', 'someone:feat/three', 'feat/three:src/a.ts',
+    'https://github.com/acme/demo/tree/feat/three', 'https://github.com/acme/demo/blob/feat/three/src/a.ts', 'https://github.com/acme/demo/compare/main...feat/three']) assert.deepEqual(b(`See ${s}.`), ['feat/three'], s);
+  for (const s of ['origin/feat/three-b', 'refs/heads/feat/three/b', 'my-feat/three', 'src/feat/three', 'xorigin/feat/three', 'refs/heads/other/feat/three', 'feat/three.ts']) assert.deepEqual(b(`See ${s}.`), [], s);
 });
 
 test('a title of one word, and the short name the developer gave, are held as a full title is', () => {

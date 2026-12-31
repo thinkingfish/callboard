@@ -341,6 +341,22 @@ test('a read of an overview that another replaced is no read of the one in its p
   assert.equal(w.overview()!.read_version, 1);
 });
 
+test('a task moved to another stack between two passes shows that stack, and the one it left ends', (t) => {
+  const w = overviewWorld(t, 2);
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/x', '--title', 'X', '--brief', 'x');
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/y', '--title', 'Y', '--brief', 'y', '--after', 'demo.3');
+  w.tick();
+  assert.deepEqual(w.overviews().map((o) => o.status), ['open', 'open']);
+  w.e.cb('task', 'after', 'demo.4', '--clear', 'demo.3');
+  linkOf(w.e, 'demo.4', 'demo.2');
+  w.tick();
+  assert.deepEqual(w.overviews().map((o) => o.status), ['open', 'ended']);
+  const shown = w.e.cb('stack', 'show', 'demo.4');
+  assert.match(shown, /demo\.1[\s\S]*demo\.2[\s\S]*demo\.4/);
+  assert.doesNotMatch(shown, /demo\.3/);
+  assert.match(w.e.cbRaw({}, 'stack', 'show', 'demo.3').out, /demo\.3 is in no stack/);
+});
+
 test('it ends with its last open member: the texts and the readings go, and the rows stay', (t) => {
   const w = overviewWorld(t, 2);
   w.written(TWO);
