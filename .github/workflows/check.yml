@@ -89,10 +89,29 @@ jobs:
         with:
           # package.json's engines asks for Node 22.18 or later: the latest 22.
           node-version: 22
-          # A run asked for on the default branch could write caches every PR reads, so none of them uses one.
+          # A run asked for on the default branch could write caches every PR reads, so none of them writes one.
           cache: ${{ github.event_name != 'workflow_dispatch' && 'npm' || '' }}
           package-manager-cache: ${{ github.event_name != 'workflow_dispatch' }}
+      # The tmux the setup builds, kept between runs. GitHub keeps a cache a
+      # pull request's run writes to that pull request alone; every one reads
+      # main's. It is saved before any test runs, by one job, and not by a run
+      # asked for, for the reason above.
+      - name: Name the tmux cache
+        id: tmux-cache
+        run: .github/setup-runner.sh --cache >> "$GITHUB_OUTPUT"
+      - name: Restore the built tmux
+        id: tmux
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ steps.tmux-cache.outputs.path }}
+          key: ${{ steps.tmux-cache.outputs.key }}
       - run: .github/setup-runner.sh
+      - name: Save the built tmux
+        if: github.event_name != 'workflow_dispatch' && matrix.part == 1 && steps.tmux.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.tmux-cache.outputs.path }}
+          key: ${{ steps.tmux-cache.outputs.key }}
       - run: npm ci
       - run: npm run typecheck
         if: matrix.part == 1

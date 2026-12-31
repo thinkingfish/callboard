@@ -11,7 +11,10 @@
 # - tmux 3.6, built from its release, the tmux Callboard runs on. Ubuntu
 #   24.04 packages 3.4, on which close, on a busy machine, finds a session's
 #   pane dead with no exit status recorded within its wait, and two close
-#   tests fail.
+#   tests fail. The workflow caches the build: `setup-runner.sh --cache`
+#   prints where it goes and its cache key, and does nothing else. A tmux
+#   restored from there that runs is kept, and the packages only a build
+#   needs are left out; otherwise it is built here.
 # - bubblewrap: Ubuntu 24.04 lets an unprivileged process make a user
 #   namespace only under an AppArmor profile that allows it; the runner is a
 #   VM of its own, so the restriction is lifted for the run. The lane tests
@@ -24,6 +27,15 @@
 set -eu
 TMUX_VERSION=3.6
 UBUNTU_SOURCES=/etc/apt/sources.list.d/ubuntu.sources
+prefix="$HOME/.local/tmux-$TMUX_VERSION"
+
+if [ "${1:-}" = --cache ]; then
+  system=$(. /etc/os-release && echo "$ID$VERSION_ID")
+  text=$(sha256sum < "$0")
+  echo "path=$prefix"
+  echo "key=tmux-$TMUX_VERSION-$system-$(uname -m)-${text%% *}"
+  exit 0
+fi
 
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *UTF-8* | *utf8*) ;;
@@ -34,12 +46,16 @@ apt_ubuntu() {
   sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist="$UBUNTU_SOURCES" -o Dir::Etc::sourceparts=/dev/null "$@"
 }
 apt_ubuntu update -q || { echo "setup-runner: apt could not update from Ubuntu's archive ($UBUNTU_SOURCES); its error is above" >&2; exit 1; }
-apt_ubuntu install -yq --no-install-recommends \
-  bubblewrap xdg-dbus-proxy make build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates \
-  || { echo "setup-runner: apt could not install the packages the suite needs from Ubuntu's archive ($UBUNTU_SOURCES); its error is above" >&2; exit 1; }
+install() {
+  apt_ubuntu install -yq --no-install-recommends "$@" \
+    || { echo "setup-runner: apt could not install the packages the suite needs from Ubuntu's archive ($UBUNTU_SOURCES); its error is above" >&2; exit 1; }
+}
+# The last two are the libraries tmux runs on.
+install bubblewrap xdg-dbus-proxy make libevent-core-2.1-7t64 libtinfo6
 
-prefix="$HOME/.local/tmux-$TMUX_VERSION"
-if ! [ -x "$prefix/bin/tmux" ]; then
+if ! found=$("$prefix/bin/tmux" -V 2>/dev/null) || [ "$found" != "tmux $TMUX_VERSION" ]; then
+  echo "setup-runner: no cached tmux $TMUX_VERSION that runs; building it"
+  install build-essential bison pkg-config libevent-dev libncurses-dev curl ca-certificates
   src=$(mktemp -d)
   curl -fsSL "https://github.com/tmux/tmux/releases/download/$TMUX_VERSION/tmux-$TMUX_VERSION.tar.gz" | tar -xz -C "$src" --strip-components=1
   (cd "$src" && ./configure --prefix="$prefix" >/dev/null && make -j"$(nproc)" >/dev/null && make install >/dev/null)
