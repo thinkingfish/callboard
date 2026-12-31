@@ -115,10 +115,14 @@ The type check and the unit, CLI, and end-to-end tests that the changes affect
 passed on each submitted commit, as `callboard check --quick` picked them. The
 full check is CI's.
 
-CI's first full check, on `a61fa70`, failed in three end-to-end tests that this
-change made out of date: `e2e-publish`, `e2e-docs`, and `e2e-advisor`. Two of
-their fake reviewers matched the old words of a re-review request, and one test
-expected an old PR text back without its author. No quick check had picked
+CI's first full check, on `a61fa70`, failed in five tests. One, in
+`cli-publish-briefing`, found a fault: a text the developer had edited and
+approved, while the advisor still checked it, went back to the author when a
+newer round converged, and the approval was lost. Such a text now stays the
+developer's. The change had made the other four out of date: one in
+`cli-briefing`, and one each in `e2e-publish`, `e2e-docs`, and `e2e-advisor`. Two
+of their fake reviewers matched the old words of a re-review request, and two
+tests expected an old PR text back without its author. No quick check had picked
 them, and I had not named them. A pick takes a changed area's light tests and
 the cheapest test known to run each changed block. These files are neither. A
 fake agent's rule depends on a prompt's words, which no record of the lines a

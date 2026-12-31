@@ -3242,6 +3242,11 @@ export function checkOf(db: DB, questionId: number): CheckRow | undefined {
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE question_id = ? ORDER BY id DESC LIMIT 1', questionId);
 }
 
+/** Whether the developer approved an edited text of this question and its check is not settled: the text is theirs, and what comes of it too. */
+export function approvalUnderWay(db: DB, questionId: number): boolean {
+  return !!one(db, "SELECT 1 FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status != 'replaced'", questionId);
+}
+
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
 export function checksBody(db: DB, qn: QuestionRow): boolean {
   if (qn.kind !== 'pr-body') return false;

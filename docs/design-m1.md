@@ -2912,8 +2912,9 @@ question keeps waiting, and its author gets the `pr-body` prompt with what
 differs and Callboard's copy of the text. They ask again, with the same
 text if it still holds, and that question replaces the old one. There is
 no separate command to confirm: asking is the confirmation. Where nobody
-would prompt the author, the developer gets the question as it is, with
-`ageLine` beside it.
+would prompt the author, or the developer has already approved an edited
+text that the advisor still checks, the question stays the developer's as
+it is, with `ageLine` beside it.
 
 The journal step comes after the PR opens, so the entry's close names the
 PR: that one commit replaces both the close before the PR and the `prs:`

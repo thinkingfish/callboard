@@ -68,7 +68,7 @@ import { finishRename, RENAME_ACTION, renameLeftText, workspacesByLaneDir } from
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
-  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, approvalUnderWay,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -1090,12 +1090,14 @@ export function bodyWait(c: Ctx, task: TaskRow, qn: QuestionRow): string {
  * its author brings up to date before the developer reads it: they ask again,
  * with the new text or the same one, and that question replaces this one.
  * Null when the change is as it was, and when nobody would prompt the author
- * (delivery is off, the task is parked, or the text is not the author's): the
- * developer then gets it as it is, and is told its age (ageLine).
+ * (delivery is off, the task is parked, or the text is not the author's), or
+ * once the developer approved an edited text that the advisor still checks:
+ * the developer then has it as it is, and is told its age (ageLine).
  */
 function textToRenew(c: Ctx, task: TaskRow, qn: QuestionRow, converged: Convergence): TextAge | null {
   if (qn.status !== 'waiting' || !delivers(c.db, task) || deferring(task)) return null;
   if (!qn.raised_by || q.participant(c.db, qn.raised_by)?.role !== 'author' || !seenFresh(c.db, task, converged.round.n)) return null;
+  if (approvalUnderWay(c.db, qn.id)) return null;
   const age = textAge(c.db, task, qn, converged.commit);
   return outdated(age) ? age : null;
 }

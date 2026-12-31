@@ -91,6 +91,18 @@ onAsked('with delivery off nobody prompts the author: the developer gets the tex
   assert.match(written(e, id), says);
 });
 
+onAsked('a text the developer edited and approved, whose check is not settled, stays theirs: it never goes back to the author (I402)', ({ e, s, id, first }) => {
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.prepare("INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at, purpose, findings, count) VALUES ('acme', ?, ?, 1, 'findings', '2026-01-01', 'edit', '- [wrong] x', 1)").run(id, s.task);
+  db.close();
+  s.commit('more.md', 'v2\n');
+  again(s);
+  e.cb('tick');
+  assert.equal(statusOf(e, id), 'open');
+  assert.equal(prompts(e).length, 1);
+  assert.match(item(e), new RegExp(`Its text was written for commit ${short(first)}\\.`));
+});
+
 onAsked('a newer text answered with a comment ends the older one for good: after the next convergence the author is asked for a text, and the older question never returns (I402)', ({ e, s, id }) => {
   const newer = s.askPrBody('## TL;DR\n\nThe second text.\n').id;
   e.cb('answer', `Q${newer}`, '--comment', 'wait');

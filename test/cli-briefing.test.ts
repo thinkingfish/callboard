@@ -275,12 +275,14 @@ from('approved', 'an unread disagreement outlives a later briefing that has noth
   assert.equal(advisorItem(e), null);
 });
 
-from('asked', 'a disagreement a later round replaced before the approval raises no item after it', ({ e, s, task, qn }) => {
+from('asked', 'a disagreement a later round replaced before the approval raises no item after it', ({ e, s, task }) => {
   brief(e, task, DISAGREE);
   again(s);
   e.cb('tick');
   brief(e, task, null);
-  e.cb('answer', `Q${open(e) ?? qn}`, '--approve');
+  // The change moved on, so the author asks again with its text.
+  assert.equal(open(e), undefined);
+  e.cb('answer', `Q${s.askPrBody().id}`, '--approve');
   assert.equal(advisorItem(e), null);
 });
 
