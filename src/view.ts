@@ -43,7 +43,7 @@ import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
+import { advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
@@ -1077,7 +1077,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
       // A text written for an earlier commit says so.
-      const written = doc ? ageLine(c.db, t, qn) : null;
+      const written = doc ? [ageLine(c.db, t, qn), heldApproval(c.db, qn.id)].filter(Boolean).join(' ') : '';
       // Where the advisor stands on it, and what of it the approval may put on the PR.
       const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
       const b = doc ? offeredBriefing(c.db, t.id) : null;

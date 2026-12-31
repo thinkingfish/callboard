@@ -127,27 +127,22 @@ function checkedWhileItWaits({ e, s, id }: Asked): void {
 const MINE = '## TL;DR\n\nThe change, in my words.\n';
 const checkOf = (e: Env, id: number) => rows<{ status: string; decision: string | null }>(e, "SELECT status, decision FROM advisor_checks WHERE question_id = ? AND purpose = 'edit'", id).map((k) => `${k.status} ${k.decision}`).join();
 
-onAsked('an approval whose check found nothing while a newer revision was under review goes once that converges, as it was given, and once (I402)', (a) => {
-  const { e, s, id } = a;
+onAsked('an approval whose check found nothing while a newer revision was under review comes back to the developer: it says what the check found and how to approve that text, and nothing goes by itself (I402)', (a) => {
+  const { e, s, id, first } = a;
   checkedWhileItWaits(a);
   s.review('converged');
   e.cb('tick');
   e.cb('tick');
-  assert.equal(checkOf(e, id), 'clean sent');
-  const [qn] = rows<{ status: string; text: string; pr_ready: number }>(e, 'SELECT x.status, d.text, x.pr_ready FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.id = ?', id);
-  assert.deepEqual({ ...qn }, { status: 'answered', text: MINE, pr_ready: 0 });
-  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'answer'").length, 1);
-  assert.equal(prompts(e).length, 1);
-});
-
-onAsked('nor does it go once a newer text replaced that question (I402)', (a) => {
-  const { e, s, id } = a;
-  checkedWhileItWaits(a);
-  const newer = s.askPrBody('## TL;DR\n\nThe second text.\n').id;
-  s.review('converged');
-  e.cb('tick');
-  assert.deepEqual([statusOf(e, id), statusOf(e, newer)], ['withdrawn', 'open']);
+  assert.deepEqual([checkOf(e, id), statusOf(e, id)], ['clean null', 'open']);
   assert.equal(rows(e, 'SELECT 1 FROM questions WHERE approved_doc IS NOT NULL').length, 0);
+  assert.equal(prompts(e).length, 1, 'nor is its author asked');
+  const [mine] = rows<{ path: string }>(e, 'SELECT path FROM documents WHERE question_id = ? AND version = 2', id);
+  for (const text of [item(e), written(e, id)]) {
+    assert.match(text, new RegExp(`Its text was written for commit ${short(first)}\\.`));
+    assert.ok(text.includes(`The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then. To approve that text now: callboard answer Q${id} --approve --draft --body ${mine!.path} --anyway`), text);
+  }
+  e.cb('answer', `Q${id}`, '--approve', '--body', mine!.path, '--anyway');
+  assert.equal(rows<{ text: string }>(e, 'SELECT d.text FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.id = ?', id)[0]!.text, MINE);
 });
 
 onAsked('a newer text answered with a comment ends the older one for good: after the next convergence the author is asked for a text, and the older question never returns (I402)', ({ e, s, id }) => {

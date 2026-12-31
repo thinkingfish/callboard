@@ -40,7 +40,7 @@ for: ["operator"]
    - Only the journal or the base changed.
    - Delivery is off, or the task is parked, so nobody would prompt the author.
    - Someone other than the author asked.
-   - You approved your own edit of the text, and the advisor’s check of it isn’t settled. If the check finds nothing, your approval still goes, once the newer revision has converged.
+   - You approved your own edit of the text, and the advisor’s check of it isn’t settled. If the check finds nothing while the question is open, your approval still goes. If it finds nothing while the question waits, you get the question back with the command that approves your text, since you haven’t seen the newer revision.
 
    The item and the dialog then say which commit the text was written for, which one it would now describe, and what differs. Press `d` to inspect the diff. Press `i` to edit or comment for a replacement.
 

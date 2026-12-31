@@ -68,7 +68,7 @@ import { finishRename, RENAME_ACTION, renameLeftText, workspacesByLaneDir } from
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
-  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, approvalUnderWay, sendChecked,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, approvalUnderWay,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -1132,8 +1132,6 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
       c.out(`question Q${qn.id} withdrawn on ${task.id}`);
     } else if (state === 'open' && qn.status === 'waiting') {
       if (converged && textToRenew(c, task, qn, converged)) continue;
-      // You approved it with edits before it waited, and the advisor found nothing in them meanwhile: that goes now, and you are not asked again.
-      if (sendChecked(c, qn)) continue;
       // Back for another commit than it was last raised for: that is news, so it is pushed again (src/notify.ts).
       if (converged && qn.commit_sha !== converged.commit) run(c.db, 'DELETE FROM notified WHERE key = ?', `decision:Q${qn.id}`);
       run(c.db, "UPDATE questions SET status = 'open', text_commit = COALESCE(text_commit, commit_sha), commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);

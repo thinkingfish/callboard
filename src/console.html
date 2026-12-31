@@ -1010,7 +1010,7 @@ function attentionPane(i) {
     sep(),
     MD.render(doc.text),
     sep(),
-    (() => { const k = openCheck(qn.id); return k ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
+    (() => { const k = openCheck(qn.id); return k && k.status !== 'clean' ? row('check', k.status === 'waiting' ? `the advisor is checking your edited body (K${k.id})` : k.status === 'findings' ? `the advisor's check found ${plural(k.items.length, 'thing')} (K${k.id}): a shows them` : `the advisor's check could not be done (K${k.id}): ${k.reason}`, 'hold') : ''; })(),
     qn.advisor ? row('advisor', qn.advisor, 'dim') : advisorHoldRow(t, 'beside the body'),
     keptRow(i),
     row('act', 'a → read it in the dialog, with what the advisor says above it; edit it if you want, then approve it or send a comment', 'fx'),
