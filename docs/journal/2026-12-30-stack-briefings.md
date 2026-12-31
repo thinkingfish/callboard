@@ -90,6 +90,15 @@ Read on commit a2dc9b7.
   change of view keeps the drafts.
 - **The console renders Markdown itself**, with no diagram format. A fenced
   block keeps its spacing and scrolls sideways (`.md pre`).
+- **The console can show an SVG without cleaning it.** Its content policy allows
+  `img-src data:` and nothing else for images (`src/console.ts`). A browser runs
+  no script in an SVG shown as an image, and loads nothing it refers to.
+- **`timg` can show an SVG in a terminal**, as the developer suggested. By its
+  documentation it uses librsvg where built with it (Ubuntu's 1.6.3 package
+  depends on that), and needs a size when its output is no terminal. In tmux it
+  draws with blocks of characters, unless the terminal is kitty and `-pk` is
+  set, so small text there cannot be read. It is not installed here, and I have
+  not tried it.
 - **Advisor commands go through the spool.** In a lane, a session cannot read
   the database, so what it needs is written to its case directory.
 
@@ -126,9 +135,8 @@ refuses another form, as it does for a briefing:
   `- demo.2 (work on the branch below): …`, with a label of at most eight words
   and then at most 40 words. Every member must have one, and no other task may.
   The label is what the place line shows (section 5).
-- `## The finished design`: a diagram in a fenced block, at most 100 columns by
-  40 lines, with a few sentences if it needs them. Each part of the diagram
-  names the task that adds it.
+- `## The finished design`: a few sentences if it needs them, and one diagram,
+  as text or as SVG. Each part of the diagram names the task that adds it.
 
 **Callboard draws the order**, above the advisor's diagram, from the links, so it
 is right when they change:
@@ -144,17 +152,33 @@ merge. Callboard reads each member's state when the page is shown: merged with
 its PR, PR open, in progress, not started, or dropped. The diagram's parts carry
 the same task IDs.
 
-The diagram is text because the console has no diagram renderer, a library is
-ruled out by the zero-dependency rule, and text also shows in a terminal
-(choice 2).
+**The diagram is text or SVG, as the advisor picks.** The prompt says to use text
+while it stays readable: a few parts, one direction. It says to draw an SVG
+otherwise, as for a design with several layers or crossing lines.
+
+- *Text* is a fenced block in the section, at most 100 columns by 40 lines.
+- *SVG* is a file handed in beside the text (`--svg F`), at most 32 KiB, with a
+  `viewBox` and a background of its own, so it reads in every theme.
+- *In the console,* an SVG shows as an image, which opens at full size.
+- *In a terminal,* `callboard stack show` writes the SVG to a file and prints its
+  path. If `timg` is installed and the output is a terminal, it also draws the
+  image there, with whatever settings `timg` has. `timg` is never required, and
+  the order above always shows as text.
+- `stack submit` refuses an SVG with a script, a style that imports, an embedded
+  image or foreign object, a document type, or a link to anything but a part of
+  itself. The console does not need that. A program such as `timg` might.
 
 ### 3. When it is written
 
-- **First:** as soon as a stack has two open tasks and one of them has started.
-  A planned stack so gets it when its first task starts, normally hours before
-  that PR's question. If it is late, the question says it is being written.
-  A stack that formed later gets it when the second task is linked, if one
-  has started, and otherwise at the first start.
+- **First:** once a stack has two open tasks and its links have not changed for
+  ten minutes. So the overview comes to be the way its stack does:
+  - *Planned:* it starts beside the plan, from the briefs, before any task has.
+    It changes as tasks are added, under the hourly limit below.
+  - *Grown:* the link that makes a single task into a stack makes it due. It
+    catches up at once with what exists: the first task's plan, change, and PR.
+
+  If a question comes before it is written, the question says so.
+
 - **After each briefing of a member**, the session that wrote it gets one more
   prompt: check the overview against that change. It hands in a new version, or
   says that the present one still holds. The prompt goes out only once the batch
@@ -230,7 +254,8 @@ pass the limit:
    always fit.
 2. The nearest three members on each side, then the members with something new:
    entry, state, files, and up to 1,200 characters of the brief.
-3. The diagram.
+3. A text diagram. For an SVG, its path and size: a session opens it only to
+   change it.
 4. The other members, nearest first: one line each, with the entry's label.
 5. In room kept for it from the start: what was left out, as counts, and the
    path and size of the full file that has it.
@@ -244,11 +269,11 @@ the index marks it as new, or where both change the same file, and then only
 those files. So the reading for one briefing depends on what changed, not on
 the length of the stack.
 
-**Quota.** For a stack of n members whose links do not change after the first
-start: one session for the overview, at most one for each plan, and one more turn
-for each briefing. An hourly update is added only where a link or a brief
-changed, or where a briefing's session was gone before its check. The briefings
-are those `callboard.258` starts anyway.
+**Quota.** One session for the first overview, at most one for each member's
+plan, and one more turn for each briefing. An hourly update is added only where
+a link or a brief changed, or where a briefing's session was gone before its
+check. A stack that is planned over several hours can so cost a few updates
+before its first start. The briefings are those `callboard.258` starts anyway.
 
 ### 5. The place in the stack: one line
 
@@ -334,8 +359,8 @@ read: in the console when the view shows it, and in a terminal with
 does not count.
 
 When there is a newer version, the page opens with "What changed since you read
-it": the reasons, then the changed lines, old and new, by section. The full text
-follows. Changed states, such as a merge, are not a new version. Opening it
+it": the reasons, then the changed lines, old and new, by section. A changed SVG
+shows as the old image and the new one. The full text follows. Changed states, such as a merge, are not a new version. Opening it
 records the read, and the changes stay shown until the page is closed.
 `callboard stack show <task> --since <version>` shows them again.
 
@@ -349,7 +374,7 @@ A new version raises no attention item.
 - `overviews`: workspace, status, reason, session, and the version last read.
 - `overview_tasks`: the members, when each joined, and the brief, plan, and
   commit that the overview has taken in.
-- `overview_versions`: the text, why, who wrote it, in which briefing, when.
+- `overview_versions`: the text, the SVG, why, who wrote it, in which briefing, when.
 - `overview_readings`: what each session was given (section 3), deleted with the
   overview's text.
 - `advisor_points`, which `callboard.258` adds, gains whether a point is a
@@ -358,27 +383,27 @@ A new version raises no attention item.
   changes, and the index's limit, all pure. `src/overview.ts`: the rows, the triggers,
   and the case's files. `src/advisor.ts` gets one more kind of work.
 - Commands: `callboard stack show | ask | skip` for the developer, and
-  `callboard stack submit --from V7 --why "…" --file F` and
+  `callboard stack submit --from V7 --why "…" --file F [--svg F]` and
   `callboard stack same --from V7` for an advisor.
 
 **At the end**, when the last member closes, the versions' text is deleted, as a
 briefing's is at its task's close. The journal is the lasting record.
 
-## Choices for the developer
+## The developer's choices
 
-They go to the developer in one `callboard ask` once this plan has converged,
-since an open question pauses the review.
+Answered on 2026-12-30 (Q372), after this plan had converged in round 3. The
+second and third answers changed sections 2 and 3.
 
-1. **What of the stack goes on the public PR.** Recommended: nothing. The
-   alternative is to post what this PR stands on and what it adds, which
-   names only public work. But the PR's text says what it adds, and GitHub
-   shows what it is based on.
-2. **Diagrams as text.** Recommended. An SVG drawn by the advisor would look
-   better, but the console would have to clean it before showing it, and a
-   terminal could not show it.
-3. **The first overview at the first start**, not when the links are made.
-   Recommended, since a queue is still being arranged before that.
-   `callboard stack ask` gives it earlier.
+1. **What of the stack goes on the public PR:** nothing, as recommended.
+2. **How diagrams are drawn:** the recommendation was text alone. The developer
+   finds text "fairly limited", and it "shouldn't be the only thing we allow";
+   they named `timg` for the terminal. So a diagram can be SVG too. The question
+   said that the console would have to clean an SVG first. That was wrong: see
+   Evidence.
+3. **When the first overview is written:** the recommendation was the first
+   start. The developer: "we should maintain overview the same way the stack
+   comes to be". So a planned stack gets it beside the plan, and a grown one
+   catches up when it becomes a stack.
 
 ## Not in this task
 
@@ -398,8 +423,10 @@ implementation.
   and a task that depends on two; the line's limit; the changed lines; the
   index's size in bytes with 100 members, with an overview that alone passes the
   limit, and with a diagram of three-byte characters, each naming the full file.
-- **CLI**, `test/cli-overview.test.ts`: each trigger, and no session for a
-  rebase or a poll; the check after a briefing, sent only once the batch closed,
+- **CLI**, `test/cli-overview.test.ts`: each trigger, with a planned stack before
+  any start and a grown one; no session for a rebase or a poll, or while links
+  still change; an SVG accepted, refused for each reason, and shown with a fake
+  `timg`, with none, and with output that is no terminal; the check after a briefing, sent only once the batch closed,
   with its session there and gone; a skipped change; the hourly limit; the
   readings: with the overview's version unchanged, a member's new commit, brief,
   or plan stays marked after `same` and after `submit`, as does a member the
@@ -410,9 +437,10 @@ implementation.
   15 minutes, one from the second read, and one after the approval: each reaches
   the developer as open, the last as an `[advisor]` item, and none the comment.
 - **End to end**, `test/e2e-overview.test.ts`: a planned stack of two gets its
-  overview before the first PR's question, and the first briefing's session
+  overview before either task starts, and the first briefing's session
   hands in the second version.
-- **Page tests**: the line, the view with a draft kept, and the changes.
+- **Page tests**: the line, the view with a draft kept, the changes, and an SVG
+  shown as an image and never put in the page itself.
 
 The test files are named again when the code starts, if `callboard.258` has moved
 what they cover. The change touches the schema and the engine's pass, so its
@@ -423,6 +451,8 @@ The guide's pages change with it (`advisor.md`, `publication.md`,
 
 ## Risks
 
+- **An SVG may be drawn badly**, and the advisor may not be able to look at it.
+  The developer can say so in the ask box, and the order as text is always there.
 - **An overview written from briefs can be wrong.** "As planned" marks each
   entry until a session has checked it against the change.
 - **`callboard.258` may merge in another form** than the plan read here. Sections
@@ -443,6 +473,7 @@ Open: the plan is under review. Nothing is implemented, and no code starts befor
 
 - `brainstorming`: read for the design step; the task's brief replaces its
   approval by the developer with the plan's review.
-- `superpowers:receiving-code-review`, `review-exchange`: review round 1.
+- `superpowers:receiving-code-review`, `review-exchange`: review round 1, and the
+  developer's answers.
 - `engineering-journal`: this entry.
 - `technical-prose`: the wording of this entry.
