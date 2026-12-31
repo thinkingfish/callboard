@@ -1245,6 +1245,8 @@ function place(c: Ctx, client: string, u: Unit): void {
       const told = given.some((o) => !untyped(db, `O${o.id}`));
       // While no session starts, the one that works on it is not ended for one that could not.
       const alone = !down && givesWay(c, target);
+      // Nor is this put behind the overview there: it stays in line, for that session once it is done, or a fresh one once they start.
+      if (down && told && givesWay(c, target)) return noteWait(c, u, downWords(down));
       if (alone || !told) giveWay(c, target, u);
       if (alone && (told || u.kind === 'briefing')) return startFresh(c, client, slotOf(client, target), u, task);
     }

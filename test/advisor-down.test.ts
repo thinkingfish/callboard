@@ -564,3 +564,53 @@ test('while sessions do not start, the session at an overview is not ended for a
   assert.equal(w.panes.get(l.adapter_ref)?.alive, true, 'its session goes on');
   assert.equal(w.briefing(o.case_task!).status, 'queued');
 });
+
+for (const kind of ['question', 'check'] as const) test(`a ${kind} on the task of an overview at work waits out the pause between starts, then goes to a fresh session, the overview not done`, (t) => {
+  const w = stacked(t);
+  w.pass();
+  const o = w.overview();
+  const l = w.launches()[0]!;
+  turn(w, o.advisor!, 'UserPromptSubmit');
+  run(w.db, "UPDATE handoffs SET status = 'delivered' WHERE kind = 'advisor-overview'");
+  w.net.down = true;
+  w.due('demo.3');
+  w.pass();
+  w.pass();
+  const table = kind === 'question' ? 'advisor_consults' : 'advisor_checks';
+  if (kind === 'question') run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', ?, 'waiting')", iso());
+  else {
+    run(w.db, "INSERT INTO questions (id, task_id, text, status, created_at, kind) VALUES (1, 'demo.1', 'Approve?', 'open', ?, 'pr-body')", iso());
+    run(w.db, "INSERT INTO advisor_checks (question_id, task_id, client, version, purpose, requested_at, status) VALUES (1, 'demo.1', 'acme', 1, 'edit', ?, 'waiting')", iso());
+  }
+  const row = () => one<{ status: string; advisor: string | null; reason: string | null }>(w.db, `SELECT status, advisor, reason FROM ${table}`)!;
+  w.pass();
+  assert.equal(w.panes.get(l.adapter_ref)?.alive, true, "the overview's session goes on");
+  assert.equal(w.overview().work, 'given');
+  assert.deepEqual([row().status, row().advisor], ['waiting', null], 'it stays in line, not behind the overview');
+  assert.match(row().reason!, /do not start/);
+
+  w.net.down = false;
+  w.advance(5 * MIN);
+  w.pass();
+  assert.equal(row().status, 'waiting');
+  const now = w.launches().filter((x) => x.participant_id === row().advisor).at(-1);
+  assert.ok(now && now.id !== l.id && w.panes.get(now.adapter_ref)?.alive, 'a session started for it');
+  assert.equal(w.overview().work, 'due', 'and the overview waits for another');
+});
+
+test('a question on the task of an overview at work goes to its session once that is done, though no other can start', (t) => {
+  const w = stacked(t);
+  w.pass();
+  const has = w.overview().advisor!;
+  turn(w, has, 'UserPromptSubmit');
+  run(w.db, "UPDATE handoffs SET status = 'delivered' WHERE kind = 'advisor-overview'");
+  w.net.down = true;
+  w.due('demo.3');
+  w.pass();
+  w.pass();
+  run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', ?, 'waiting')", iso());
+  w.pass();
+  run(w.db, 'UPDATE overviews SET work = NULL, advisor = NULL, launch_id = NULL');
+  w.pass();
+  assert.equal(one<{ advisor: string | null }>(w.db, 'SELECT advisor FROM advisor_consults')!.advisor, has);
+});

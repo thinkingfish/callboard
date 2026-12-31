@@ -610,6 +610,11 @@ starts. `callboard stack ask` has the advisor try at once, as `briefing ask`
 does. The tests are in `test/advisor-down.test.ts`; five of the six failed on the
 merge before this handling.
 
+**Round 13** found that a question or check on that session's task was still put
+behind the overview, and stayed there once sessions could start again. It now
+stays in line: that session takes it when the overview is done, or a fresh one
+when they start.
+
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own
