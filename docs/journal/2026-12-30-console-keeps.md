@@ -86,11 +86,14 @@ selected, but out of sight. It has a test now.
 - **The page does not reload itself while it holds text that storage does
   not**, in any view: a draft storage refused, or one another tab wrote over.
   The briefing found this too.
-- **What you sent stays as sent.** While a dialog's action is on its way its
-  boxes and choices take no change, since the draft goes once it is recorded.
-  Only the draft that was sent goes, also when you closed the dialog
-  meanwhile. The review found this in the digest; the other dialogs had it
-  too.
+- **What you sent stays as sent.** While an action is on its way, the boxes
+  and choices that sent it take no change, a session's message box included.
+- **Each form owns its draft** (`Drafts.own`). It drops only what it kept
+  itself. Another tab's draft stays, and so does one written in the same
+  dialog, opened again before the first reply. The review found four ways to
+  lose one while drops went by the key alone.
+- **A launch plan waits for the dialog you have open.** It comes up once that
+  closes, also after a reload.
 
 ## What changed on the page
 

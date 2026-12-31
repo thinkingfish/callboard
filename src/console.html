@@ -85,29 +85,27 @@ const screenCols = {};
 /** What you typed to each session and have not sent, by participant: a draft like any form's, so a reload keeps it. */
 const SAY_KEY = 'callboard.say.';
 const SAID = new Map();
-/** Each one's draft as storage had it when this page last wrote it: another tab may have written its own since. */
-const SAID_KEPT = new Map();
+/** This page's hold on each one's draft (Drafts.own). */
+const SAID_OWN = new Map();
 // What this page's box holds is read from storage once, when it is first drawn. From then on the page's own text
 // is the one drawn and sent, whatever another tab writes there, and also when storage takes no more.
 const drafts = new Proxy({}, {
   get: (_, id) => {
     if (!SAID.has(id)) {
-      SAID.set(id, Drafts.load(SAY_KEY + String(id)) || '');
-      SAID_KEPT.set(id, SAID.get(id));
+      SAID_OWN.set(id, Drafts.own(SAY_KEY + String(id)));
+      SAID.set(id, SAID_OWN.get(id).value || '');
     }
     return SAID.get(id);
   },
   set: (_, id, text) => {
-    const key = SAY_KEY + id;
+    if (!SAID_OWN.has(id)) SAID_OWN.set(id, Drafts.own(SAY_KEY + id));
     SAID.set(id, text);
-    if (text) {
-      Drafts.save(key, text);
-      SAID_KEPT.set(id, Drafts.load(key));
-    } else if (Drafts.load(key) === SAID_KEPT.get(id)) Drafts.drop(key);
-    else Drafts.letGo(key);
+    if (text) SAID_OWN.get(id).save(text); else SAID_OWN.get(id).drop();
     return true;
   },
 });
+/** The sessions a message is on its way to: each one's box takes no typing until its reply, since the box is emptied then. */
+const SENDING = new Set();
 const expanded = new Set();
 
 // ---------------------------------------------------------------- this viewer's choices
@@ -393,12 +391,34 @@ const Drafts = {
       return held.length === 0;
     }
   },
-  /** The draft as it stands now, for dropSent. */
-  now: (key) => JSON.stringify(Drafts.load(key)),
-  /** Forgets the draft that was sent, as it stood then; one written since, in a dialog opened again meanwhile, stays. */
-  dropSent(key, sent) { if (sent === null || Drafts.now(key) === sent) Drafts.drop(key); },
-  /** Forgets this page's own copy, and leaves storage as it is. */
-  letGo(key) { delete memDrafts[key]; },
+  /** What is kept under the key now, as text: in storage, else in this page. */
+  raw(key) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v) return v;
+    } catch {
+      /* no storage here */
+    }
+    return memDrafts[key] === undefined ? null : JSON.stringify(memDrafts[key]);
+  },
+  /**
+   * One form's hold on its draft: value, what was kept when it opened; save
+   * and drop. A drop takes away only what this form kept, never what another
+   * tab, or the same dialog opened again meanwhile, wrote there since.
+   */
+  own(key) {
+    let mine = Drafts.raw(key);
+    return {
+      value: Drafts.load(key),
+      save(value) { Drafts.save(key, value); mine = Drafts.raw(key); },
+      drop() {
+        if (Drafts.raw(key) === mine) Drafts.drop(key);
+        // Another's stays in storage; this page's copy of its own goes, unless that is another form's here.
+        else if (mine !== null && JSON.stringify(memDrafts[key]) === mine) delete memDrafts[key];
+        mine = null;
+      },
+    };
+  },
   drop(key) {
     delete memDrafts[key];
     try {
@@ -417,6 +437,7 @@ const Drafts = {
  * boxes were set. drop() forgets the draft, once it was saved where it belongs.
  */
 function keptFields(key, fields, after) {
+  const own = Drafts.own(key);
   const names = Object.keys(fields);
   const start = Object.fromEntries(names.map((n) => [n, fields[n].value]));
   const changed = () => names.filter((n) => fields[n].value !== start[n]);
@@ -424,27 +445,25 @@ function keptFields(key, fields, after) {
   const el = h('div', { class: 'hold kept' }, 'unsaved edits, kept from when you last had this open ', undo);
   const keep = () => {
     const c = changed();
-    if (c.length) Drafts.save(key, Object.fromEntries(c.map((n) => [n, fields[n].value]))); else Drafts.drop(key);
+    if (c.length) own.save(Object.fromEntries(c.map((n) => [n, fields[n].value]))); else own.drop();
     if (!c.length) el.hidden = true;
     if (after) after();
   };
-  const saved = Drafts.load(key) || {};
+  const saved = own.value || {};
   for (const n of names) {
     if (typeof saved[n] === 'string') fields[n].value = saved[n];
     for (const type of ['input', 'change']) fields[n].addEventListener(type, keep);
   }
   el.hidden = !changed().length;
-  let sent = null;
   return {
     el,
     /** While what they hold is on its way: they take no typing, which would go with the draft. */
     lock: (on) => {
-      if (on) sent = Drafts.now(key);
       for (const n of names) if (fields[n].tagName === 'SELECT') fields[n].disabled = on; else fields[n].readOnly = on;
       undo.disabled = on;
       if (!on && after) after();
     },
-    drop: () => Drafts.dropSent(key, sent),
+    drop: () => own.drop(),
   };
 }
 
@@ -514,7 +533,7 @@ function savePlace() {
     const { mode, level, stream, repo, task, focus, only, ag, use, ideas, search, msg, tone, out } = S;
     // A dialog whose action is on its way is not opened again: the board says how that ended.
     const dialog = !DLG || DLG.busy || !DLG.again ? null : typeof DLG.again === 'function' ? DLG.again() : DLG.again;
-    p = { S: { mode, level, stream, repo, task, focus, only, ag, use, ideas, search: search && { ...search, hits: null, error: null }, ...(RUNNING ? {} : { msg, tone, out }) }, here: HERE, convos, expanded: [...expanded], dialog };
+    p = { S: { mode, level, stream, repo, task, focus, only, ag, use, ideas, search: search && { ...search, hits: null, error: null }, ...(RUNNING ? {} : { msg, tone, out }) }, here: HERE, convos, expanded: [...expanded], dialog, later: LATER };
   }
   try {
     sessionStorage.setItem(PLACE_KEY, JSON.stringify(p));
@@ -706,7 +725,8 @@ function keepMarked(root, draw) {
 
 function Editor(o) {
   const area = h('textarea', { rows: String(o.rows || 10), spellcheck: 'true', autocomplete: 'off', 'aria-label': o.label, placeholder: o.placeholder || '', data: { edit: '' } });
-  const kept = o.draft ? Drafts.load(o.draft) : null;
+  const own = o.draft ? Drafts.own(o.draft) : null;
+  const kept = own ? own.value : null;
   area.value = typeof kept === 'string' ? kept : o.value || '';
   const has = o.original !== undefined && o.original !== null;
   const note = h('span', { class: 'dim' });
@@ -730,13 +750,11 @@ function Editor(o) {
   // The text box's own button only when there is another view to leave it for.
   if (views.length === 1) views[0].button.hidden = true;
   let current = 'edit';
-  // The draft as it stood when the text was sent.
-  let sent = null;
   // Where the cursor was in the text box when another view replaced it.
   let caret = null;
 
   /** Text put back as it started is no draft: the next opening starts from what the form then holds. */
-  const keepDraft = () => { if (!o.draft) return; if (area.value === saved) Drafts.drop(o.draft); else Drafts.save(o.draft, area.value); };
+  const keepDraft = () => { if (!own) return; if (area.value === saved) own.drop(); else own.save(area.value); };
 
   function drawEdits() {
     const d = lineDiff(o.original, area.value);
@@ -790,9 +808,9 @@ function Editor(o) {
     value: () => area.value,
     set: (text) => { area.value = text; keepDraft(); changed(); },
     /** Forgets the kept draft: after the text was saved where it belongs. */
-    dropDraft: () => { if (o.draft) Drafts.dropSent(o.draft, sent); },
+    dropDraft: () => { if (own) own.drop(); },
     /** Read only while on is true: the text is on its way. */
-    lock: (on) => { if (on && o.draft) sent = Drafts.now(o.draft); area.readOnly = on; if (reset) reset.disabled = on; },
+    lock: (on) => { area.readOnly = on; if (reset) reset.disabled = on; },
     /** The text box, with its cursor where you left it. */
     focus: () => { api.show('edit'); area.focus(); },
     /** The view showing: the text box, or the view in its place, so a dialog's keys (i, p) work at once. */
@@ -955,6 +973,7 @@ function sessionPane(t, s, releaseHow) {
         onblur: () => { S.insert = false; renderStatus(); },
       });
       input.value = drafts[s.id] || '';
+      input.readOnly = SENDING.has(s.id);
       out.push(h('form', { class: 'say', data: { who: s.id }, onsubmit: (e) => { e.preventDefault(); sendTyped(s, input, releaseHow ? how : null); } }, input));
       if (!s.typed) out.push(h('div', { class: 'dim', style: 'margin-top:6px' }, `If you send a message here, Callboard stops typing into this session so it doesn't talk over you. When you're done, release the session to hand it back: ${how}.`));
     }
@@ -3508,6 +3527,10 @@ function render() {
   renderPanes();
   renderStatus();
   renderCmd();
+  if (!DLG && LATER.length && whole() && !BACK) {
+    const [repos, plan] = LATER.shift();
+    openNewTask(repos, { plan });
+  }
 }
 
 /**
@@ -3666,14 +3689,17 @@ async function runAction(cmd, args, track) {
 // note: what to tell you once the text is sent, in place of the server's words.
 async function sendTyped(s, input, note) {
   const text = input.value;
-  if (!text.trim()) return;
+  if (!text.trim() || SENDING.has(s.id)) return;
+  SENDING.add(s.id);
+  const boxes = () => [input, ...[...$('panes').querySelectorAll('.say')].filter((f) => f.dataset.who === s.id).map((f) => f.children[0])];
+  for (const x of boxes()) x.readOnly = true;
   RUNNING++;
   say(`sending to ${s.agent}…`, 'dim');
   renderCmd();
   try {
     const r = await api('/api/type', { participant: s.id, text });
     if (r.ok) {
-      input.value = '';
+      for (const x of boxes()) x.value = '';
       drafts[s.id] = '';
       // The hold this message makes reaches the board later: until then its conversation stays.
       for (const c of convos) if (c.participant === s.id) c.awaiting = true;
@@ -3684,6 +3710,8 @@ async function sendTyped(s, input, note) {
     say(`E: ${e.message}`, 'bad');
   }
   RUNNING--;
+  SENDING.delete(s.id);
+  for (const x of boxes()) x.readOnly = false;
   renderCmd();
 }
 
@@ -4059,7 +4087,8 @@ function openDigest(dg) {
   for (const x of dg.docs) if (x.read) chosen[x.task] = x.read;
   // The answers you chose and have not recorded, which a reload keeps.
   const key = `callboard.digest.D${dg.id}`;
-  const picked = { ...Drafts.load(key) };
+  const own = Drafts.own(key);
+  const picked = { ...own.value };
   Object.assign(chosen, picked);
   const record = h('button', { type: 'button', class: 'primary', onclick: () => save() }, 'Record');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close');
@@ -4073,7 +4102,7 @@ function openDigest(dg) {
         if (d.busy) return;
         picked[x.task] = v;
         chosen[x.task] = v;
-        Drafts.save(key, picked);
+        own.save(picked);
         btns.forEach((b, n) => { b.className = ['yes', 'partly', 'no'][n] === v ? 'chosen' : ''; });
         sync();
       },
@@ -4086,11 +4115,10 @@ function openDigest(dg) {
     d.busy = true;
     err.textContent = '';
     sync();
-    const sent = Drafts.now(key);
     const r = await runAction('digest', ['helped', `D${dg.id}`, ...dg.docs.filter((x) => picked[x.task]).map((x) => `${x.task}=${picked[x.task]}`)]);
     d.busy = false;
     // Recorded, though you closed the dialog meanwhile.
-    if (r && r.ok) Drafts.dropSent(key, sent);
+    if (r && r.ok) own.drop();
     if (DLG !== d) return;
     if (!r || !r.ok) {
       err.textContent = r ? r.error || r.output || 'callboard digest helped failed' : 'callboard digest helped failed';
@@ -4665,6 +4693,9 @@ function textInput(o) {
 const selectInput = (o, options) => h('select', { data: { edit: '' }, style: 'font:inherit; color:var(--fg); background:var(--well); border:1px solid var(--line); max-width:100%', ...o },
   options.map(([value, text]) => h('option', { value }, text)));
 
+/** Launch plans of tasks added while another dialog took the form's place, each as openNewTask takes it: they come up as dialogs close (render). */
+const LATER = [];
+
 /**
  * Opens the form for one repository, or for several marked in search: with a
  * docs template the first is the repository the task writes to and the rest
@@ -4677,7 +4708,8 @@ function openNewTask(targets, from) {
   // From an idea (q in the ideas view): its title and brief to start from, its workspace's initiatives only, and the task linked to it.
   const idea = from && from.idea ? from.idea : null;
   const key = NEW_KEY + (idea ? `idea:${idea.id}:` : '') + first.path;
-  const saved = Drafts.load(`${key}.form`) || {};
+  const own = Drafts.own(`${key}.form`);
+  const saved = own.value || {};
   const offered = initiativeChoices(repos);
   const mine = idea ? offered.filter((s) => s.client === idea.client) : offered;
   const choices = idea && !mine.length ? B.streams.filter((s) => s.client === idea.client) : mine;
@@ -4730,7 +4762,7 @@ function openNewTask(targets, from) {
   const each = h('div', { class: 'hold' });
 
   const template = () => tpls.find((t) => t.name === tpl.value) || null;
-  const keep = () => Drafts.save(`${key}.form`, {
+  const keep = () => own.save({
     ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newWorkspace: newWorkspace.value,
     tpl: tpl.value, swap: swap.checked, title: title.value, tname: tname.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
   });
@@ -4778,7 +4810,8 @@ function openNewTask(targets, from) {
     branchNote.className = problems.length ? 'detail bad' : 'detail';
     branchNote.textContent = problems.length ? problems.map((x) => x.problem).join('; ')
       : out.length ? out.map((x) => x.note).join('; ') : NT.branchEdited ? 'free here and on origin' : `named from the ${tname.value.trim() ? 'name' : 'title'}; free here and on origin. Type to name it yourself`;
-    keep();
+    // Closed while git was asked: the draft may be a newer form's by now.
+    if (!NT.dlg || DLG === NT.dlg) keep();
     return problems.map((x) => x.problem);
   }
   let timer = null;
@@ -4851,7 +4884,7 @@ function openNewTask(targets, from) {
       const pl = await runAction('plan', [m[1], `--template=${t.name}`, ...(t.shape === 'pair' && swap.checked ? ['--swap'] : [])]);
       NT.plans.push({ id: m[1], ok: !!(pl && pl.ok), text: pl ? pl.output || pl.error || '' : 'no reply from the console' });
     }
-    for (const x of [`${key}.form`]) Drafts.drop(x);
+    own.drop();
     brief.dropDraft();
     readers.dropDraft();
     tracks.dropDraft();
@@ -4870,8 +4903,17 @@ function openNewTask(targets, from) {
   function showPlan() {
     const ids = NT.ids;
     if (NT.after === undefined) NT.after = after.value;
+    if (err.textContent) NT.said = err.textContent;
+    const plan = { ids, names: NT.names, plans: NT.plans, ws: NT.ws, after: NT.after, said: NT.said };
+    // You closed the form and opened something else meanwhile: that stays, and the plan comes up after it.
+    if (DLG && DLG !== NT.dlg) {
+      LATER.push([repos, plan]);
+      say(`${ids.join(', ')} added and held: ${ids.length === 1 ? 'its' : 'their'} launch plan shows once you close this dialog`, 'hold');
+      redraw();
+      return;
+    }
     const failed = NT.plans.filter((x) => !x.ok);
-    const said = h('div', { class: 'err bad', role: 'alert' }, err.textContent);
+    const said = h('div', { class: 'err bad', role: 'alert' }, NT.said || '');
     const startBtn = h('button', { type: 'button', class: 'primary', disabled: failed.length > 0, onclick: () => finish('start') }, 'Start now');
     const queueBtn = h('button', { type: 'button', onclick: () => finish('queue') }, 'Queue');
     const holdBtn = h('button', { type: 'button', onclick: () => finish('hold') }, 'Hold');
@@ -4892,7 +4934,7 @@ function openNewTask(targets, from) {
         `Discard removes ${ids.length === 1 ? 'it' : 'them'}: no session has started. Esc is Queue.`,
         failed.length ? ` The plan failed for ${failed.map((x) => x.id).join(', ')}: Start now waits until it plans; fix what it says with callboard plan, or Discard.` : ''));
     NT.step = { startBtn, queueBtn, holdBtn, discardBtn, said };
-    showDialog({ kind: 'plan', again: () => (NT.busy ? null : ['plan', repos, { ids, names: NT.names, plans: NT.plans, ws: NT.ws, after: NT.after }]), ws: NT.ws, el, keep: () => {}, ids, close: () => finish('queue') });
+    showDialog({ kind: 'plan', again: () => (NT.busy ? null : ['plan', repos, plan]), ws: NT.ws, el, keep: () => {}, ids, close: () => finish('queue') });
     el.focus();
   }
 
@@ -4979,12 +5021,13 @@ function openNewTask(targets, from) {
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
-  showDialog({ kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+  NT.dlg = { kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
     return false;
-  } });
+  } };
+  showDialog(NT.dlg);
   sync();
   checkBranch();
   if (brief.view() !== 'edit') brief.focusView(); else (ini.value ? title : ini).focus();
@@ -6663,6 +6706,9 @@ function applyBoard(board) {
     if (S.search) fetchSearch(false);
     revealPick();
     if (back.dialog && !DLG) reopenDialog(back.dialog);
+    // Not one started, or discarded, since.
+    LATER.push(...(back.later || []).filter(([, plan]) => plan.ids.every((id) => task(id) && waiting(task(id)))));
+    if (LATER.length && !DLG) setTimeout(render, 0);
   }
   renderStatus();
   if (S.cmd === null) renderCmd();

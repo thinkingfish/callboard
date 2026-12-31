@@ -6499,3 +6499,126 @@ test("a PR body written for an earlier commit, whose approval did not go, says s
   assert.deepEqual(dialog(p).all().filter((x) => x.className === 'question').map((x) => x.text), ['PR body ready for b-demo.1: the answer dialog']);
   assert.ok(dialog(p).all().some((x) => x.className === 'hold' && x.text === written));
 });
+
+test("what one tab sends takes away its own draft alone: another tab's, written before the send or while it goes, stays", async () => {
+  const board = { ...BOARD, attention: [{ ...item('digest', 'digest:D4', '-', null), digest: digestView() }], tasks: BOARD.tasks.map((t) => ({ ...t, brief: 'the brief', state: 'queued', ownTitle: t.id })) };
+  const pick = (p: Page, v: string): void => dialog(p).all().find((e) => e.attrs['data-task'] === 'demo.2' && e.text === v)!.fire('click');
+  // A dialog of each kind of draft: a digest's choices, a one-line box, and an editor.
+  for (const [cmd, write, send, own, theirs, key, kept] of [
+    ['digest D4', pick, 'Record', 'yes', 'partly', 'callboard.digest.D4', { 'demo.2': 'partly' }],
+    ['title demo.1', (p: Page, v: string) => type(input(p, 'Title of demo.1'), v), 'Save', 'mine', 'theirs', 'callboard.title.demo.1', { title: 'theirs' }],
+    ['brief demo.1', (p: Page, v: string) => type(input(p, 'Brief'), v), 'Save', 'mine', 'theirs', 'callboard.brief.demo.1', 'theirs'],
+  ] as const) {
+    for (const before of [true, false]) {
+      const storage = memoryStore();
+      const [a, b] = [loadPage({ storage }), loadPage({ storage })];
+      for (const p of [a, b]) { apply(p, board); p.run(`runCommand(':${cmd}'); render();`); }
+      const reply = heldAction(a);
+      write(a, own);
+      if (before) write(b, theirs);
+      button(a, send)!.fire('click');
+      if (!before) write(b, theirs);
+      await reply({ ok: true, output: 'done' });
+      assert.deepEqual(JSON.parse(storage.data.get(key) ?? 'null'), kept, `${cmd}, written ${before ? 'before' : 'after'} the send`);
+    }
+  }
+});
+
+test('a question to the advisor typed in a dialog opened again while the first one goes is kept; the box takes no typing meanwhile, and a refusal gives it back', async () => {
+  const storage = memoryStore();
+  const p = loadPage({ storage });
+  apply(p, { ...BOARD, ideas: IDEAS, advice: NO_ADVICE });
+  p.run("runCommand(':advisor I3'); render();");
+  const box = (): El => areas(p)[0]!;
+  const reply = heldAction(p);
+  type(box(), 'first');
+  button(p, 'Ask')!.fire('click');
+  assert.equal(box().readOnly, true);
+  await reply({ ok: false, error: 'no' });
+  assert.deepEqual([box().readOnly, box().value], [false, 'first']);
+  button(p, 'Ask')!.fire('click');
+  p.run("closeDialog(); runCommand(':advisor I3'); render();");
+  type(box(), 'second');
+  await reply({ ok: true, output: 'C1 asked' });
+  assert.equal(box().value, 'second');
+  assert.equal(JSON.parse(storage.data.get('callboard.ask.idea:I3') ?? 'null'), 'second');
+});
+
+test('a new task written while an earlier one is added keeps its form and its draft; the earlier plan comes up once that dialog closes, also after a reload', async () => {
+  const tab = tabOf();
+  const p = withRepos({ ...tab });
+  p.run("render(); S.focus = 0; key('n');");
+  await settle();
+  const fill = (title: string): void => { p.run(`DLG.fields.title.value = '${title}'; DLG.fields.title.fire('input'); DLG.fields.brief.set('${title} brief');`); };
+  fill('One');
+  // The plan waits; task add answers at once.
+  p.run("var planned = null; const run0 = runAction; runAction = (cmd, args) => cmd === 'plan' ? new Promise((r) => { planned = () => run0(cmd, args).then(r); }) : run0(cmd, args);");
+  p.run('var going = DLG.submit();');
+  assert.equal(p.run('DLG.fields.title.readOnly && DLG.fields.brief.area.readOnly && DLG.fields.tpl.disabled'), true, 'on its way');
+  await settle(); await settle(); await settle();
+  p.run("closeDialog(); render(); S.focus = 0; key('n');");
+  await settle();
+  fill('Two');
+  p.run('planned();');
+  await settle(); await settle(); await settle();
+  assert.deepEqual([p.run('DLG.kind'), p.run('DLG.fields.title.value')], ['new', 'Two'], 'your form stays');
+  const stored = () => [...tab.storage.data].filter(([k]) => k.startsWith('callboard.new.')).map(([, v]) => v).join();
+  assert.match(stored(), /"title":"Two"/);
+  assert.match(stored(), /Two brief/);
+  assert.match(String(p.run('S.msg')), /demo\.3 .*plan shows once you close this dialog/);
+  // A reload keeps both.
+  const board = { ...NEW_BOARD, tasks: [...NEW_BOARD.tasks, { ...taskView('demo.3'), sessions: [], state: 'planned' }] };
+  const q = withRepos({ ...tab, reload: true, board });
+  await settle();
+  for (const x of [p, q]) {
+    assert.deepEqual([x.run('DLG.kind'), x.run('DLG.fields.title.value')], ['new', 'Two']);
+    button(x, 'Cancel')!.fire('click');
+    assert.deepEqual([x.run('DLG && DLG.kind'), JSON.parse(String(x.run('JSON.stringify(DLG && DLG.ids)')))], ['plan', ['demo.3']]);
+    assert.match(dialog(x).text, /Launch plan for demo\.3/);
+  }
+});
+
+test('a new-task form whose add is refused takes typing again', async () => {
+  const p = withRepos({});
+  p.run("render(); S.focus = 0; key('n');");
+  await settle();
+  p.run("DLG.fields.title.value = 'T'; DLG.fields.brief.set('b');");
+  const reply = heldAction(p);
+  p.run('var going = DLG.submit();');
+  await settle(); await settle();
+  assert.equal(p.run('DLG.fields.title.readOnly && DLG.fields.brief.area.readOnly && DLG.fields.tpl.disabled'), true);
+  await reply({ ok: false, error: 'the branch is taken' });
+  assert.equal(p.run('DLG.fields.title.readOnly || DLG.fields.brief.area.readOnly || DLG.fields.tpl.disabled'), false);
+  assert.equal(p.run('DLG.fields.title.value'), 'T');
+});
+
+test('the message box takes no typing while a message goes, through redraws too, nor sends it twice; it is empty once sent, and a refusal gives the text back', async () => {
+  let answer: (v: unknown) => void = () => {};
+  let posts = 0;
+  const p = loadPage({ fetch: (url) => { if (!url.startsWith('/api/type')) return Promise.reject(new Error('no')); posts++; return new Promise((r) => { answer = (v) => r({ json: () => Promise.resolve(v) }); }); } });
+  apply(p, BOARD);
+  p.run("runCommand(':e demo.1'); render();");
+  const box = () => p.byId('panes').all().find((e) => e.dataset['say'] === 'demo.1.author')!;
+  const send = () => box().parent!.fire('submit', { preventDefault() {} });
+  box().value = 'first';
+  box().fire('input', { target: { value: 'first' } });
+  send();
+  assert.equal(box().readOnly, true);
+  apply(p, BOARD);
+  assert.deepEqual([box().readOnly, box().value], [true, 'first'], 'drawn again meanwhile');
+  send();
+  assert.equal(posts, 1);
+  answer({ ok: false, error: 'the screen cannot be shown' });
+  await settle(); await settle(); await settle();
+  assert.deepEqual([box().readOnly, box().value], [false, 'first']);
+  send();
+  apply(p, BOARD);
+  answer({ ok: true, detail: 'sent' });
+  await settle(); await settle(); await settle();
+  assert.deepEqual([box().readOnly, box().value], [false, '']);
+  apply(p, BOARD);
+  assert.equal(box().value, '');
+  box().fire('input', { target: { value: 'a follow-up' } });
+  apply(p, BOARD);
+  assert.equal(box().value, 'a follow-up');
+});
