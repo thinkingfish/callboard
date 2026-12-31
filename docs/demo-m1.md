@@ -41,14 +41,13 @@ For Demo 5, configure the demo's `orchard` workspace from the developer's shell.
 A workspace lane isolates each launch and keeps zero standby sessions. This
 walkthrough needs a standby, so the first command turns lanes off. Leave
 enough free memory for the pool’s sessions and for the memory-maker, which runs alongside it and
-does not count toward `advisor.max-sessions`.
+does not count toward `advisor.max-sessions`. For both fresh pairs use `every` here. It costs extra reads compared with the normal selective `on`. With `on` check the routing reason in `callboard advisor briefings --workspace orchard` before waiting. Ask for a skipped read with `callboard briefing ask demo-a.1` or `callboard briefing ask demo-a.2`.
 
 ```sh
 callboard pref set --workspace orchard lanes.enabled off
-callboard pref set --workspace orchard advisor on
+callboard pref set --workspace orchard advisor every
 callboard pref set --workspace orchard advisor.max-sessions 3
 callboard pref set --workspace orchard advisor.standby 1
-callboard pref set --workspace orchard briefing.depth normal
 ```
 
 ## Demo 1: preview, Start, reversed roles, missing profile
@@ -172,7 +171,8 @@ you’re stepping through by hand). Look for `failed` on the reviewer’s
 line, the error about `bogus`, and
 `starts again by itself at … (try 2 of 4), or now with: callboard retry demo-d.1.reviewer`.
 A quiet Attention is expected. The reviewer failed before taking a prompt,
-so Callboard has scheduled another try.
+so Callboard has scheduled another try. In `callboard log demo-d.1`, look
+for `launch-failed` with the error, then `launch-again` with the next try.
 
 Check that the author is running and note its launch number, such as `L4`. During the
 pause, clear the bad setting and retry only the reviewer.
@@ -220,9 +220,7 @@ If no evidence settles delivery, the handoff shows as uncertain in
 ## Demo 5: convergence
 
 When the reviewer signs `--verdict converged`, the review exchange ends.
-For an advisor-enabled pair such as `demo-a.1`, the watcher assigns a
-briefing while the author drafts the PR body. Keep demo-a.1 open through Demo 5 so you can
-still ask about its briefing. Closing the task removes that briefing.
+For demo-a.1, after implementation convergence and any CI hold the watcher can queue a briefing alongside the request for PR text. Either can finish first. Keep the task open through Demo 5. Save any text you need before close, since retention depends on what you’ve read.
 
 Each workspace has an advisor *pool*. A *standby* is an advisor that started
 with the workspace's notes and has no assignment yet. Its *case* prompt gives
@@ -375,7 +373,8 @@ P number to the N number cited by its change.
 | Pool says `standby was ended to free memory …` | Memory has recovered, but the watcher waits ten minutes after shedding before it refills standby. | Wait for the watcher to refill standby after the pause. Then check L22’s status against the shed row. |
 | Maker says `its launch waits for memory` | The maker needs memory to start. | Free memory or wait for it to recover. The watcher retries. |
 | `memory-maker: starts on the next pass` | The maker is due to start. | Let the watcher run or run `callboard tick`. |
-| `memory-maker:` followed by a launch problem | The maker could not start. | Resolve the named problem, such as a missing workspace profile. Leave the watcher running. It retries the launch on its next pass. |
+| `memory-maker:` followed by a launch problem | The maker shares the [advisor’s retry schedule](guide/advisor.md#advisor-startup). | Check status for the next try after 5 minutes, then 30 minutes, then 2 hours. After four failures in a row, fix the cause and run `callboard advisor restart --workspace orchard`. This ends all orchard advisor sessions. |
+| `1 proposal waits` | The displayed reason tells you what holds it. | Follow [Advisor step 5](guide/advisor.md#steps). Check uncertain handoffs before restarting or sending anything again. |
 | Question says `waiting for a free advisor session: all … are busy` | Every pool session is busy. | Wait, or release a session you typed into when you finish. |
 | Session says `you typed into it at …; release it to hand it back` | Callboard holds deliveries to this participant. | Run the displayed `callboard release` with the participant name. |
 
@@ -451,79 +450,44 @@ callboard advisor status --workspace orchard
 callboard plan demo-a.2 && callboard start demo-a.2
 ```
 
-Once the reviewer converges, run advisor status again. Match the launch
-across the two snapshots.
+After convergence and any CI wait, compare advisor status with `callboard status demo-a.2`. Look for the author’s draft request while the advisor reads. L24 is one possible assignment. Follow the launch that actually takes the case.
 
 ```text
 codex-advisor-3 (advisor-orchard-3.advisor): L24 confirmed, …; on standby: its notes loaded, no case; …
 codex-advisor-3 (advisor-orchard-3.advisor): L24 confirmed, …; serving the briefing on demo-a.2; …
 ```
 
-**Assigned advisor (L24)** — follow the case prompt in your session. Its opening
-instruction reads “Work for you, from standby.” Check the change in the case files named by the handoff, including
-`diff.patch`. The handoff gives the required
-briefing headings, its draft path, and the configured default depth (here,
-`normal`). Choose `short`, `normal` or `deep` using your notes and `case.md`,
-whose path the handoff gives. Choose `short` when little of the change is
-new to the developer. Keep TL;DR and Action Items in full. Condense the
-other sections to a few lines each. Use the handoff’s headings, with an
-“If you …” heading for each affected reader. Still write a code change’s validation
-addendum and keep it terse. “Optional” means the developer can [choose whether to read
-the evidence](guide/advisor.md) (step 2).
-Choose a deeper level as more of the change needs explaining. Pass the
-chosen depth with `--depth`. Here demo-a.2 adds one retry example, and N4
-says the developer knows backoff. A short briefing can spend its lines on
-what consumes the budget.
-(`callboard@df89c64:src/core/advisor.ts:159`,
-`callboard@df89c64:src/core/advisor.ts:479`,
-`callboard@df89c64:src/cli.ts:2349`)
+**Assigned advisor** — follow your case prompt. N4 lets you skip backoff basics. Write only what the developer needs beyond the PR and review. Use `## Where I disagree` or `## The bigger picture` or both, once each as warranted, with no preamble or placeholders. Under `## Where I disagree`, write one list item per point, starting each with a dash and a space. Stay within 250 words including headings. Use PR-safe wording. For example, if the two examples share a budget, write this to the briefing path.
 
-Write the briefing to the handoff’s draft path. Either docs option is valid
-for demo-a.2. Choose one based on what you read in the case. If readers
-would benefit from more documentation, write a future docs-task brief to
-the docs-note path. Start the docs note with `# <title>` and use the docs-note
-sections listed in the handoff. The example commands use `$CALLBOARD_HOME`, which Callboard sets in
-your session. Use the paths and task kind from your handoff. The pair
-template gives demo-a.2 kind `code` even though it adds Markdown.
-Callboard rejects a `--kind` that differs from the task’s kind.
+```md
+## The bigger picture
 
-```sh
-callboard briefing submit --task demo-a.2 \
-  --file "$CALLBOARD_HOME/advisors/orchard/cases/demo-a.2/briefing.md" \
-  --depth short --docs "$CALLBOARD_HOME/advisors/orchard/cases/demo-a.2/for-docs.md" --kind code
+Both examples draw on the same retry budget.
 ```
 
-If existing docs cover everything worth keeping, submit this form instead,
-giving your own reason.
+Substitute the path from the handoff for PATH.
 
 ```sh
-callboard briefing submit --task demo-a.2 \
-  --file "$CALLBOARD_HOME/advisors/orchard/cases/demo-a.2/briefing.md" \
-  --depth short --no-docs "docs/demo/example.md, which this change adds, covers it." --kind code
+callboard briefing submit --task demo-a.2 --file PATH
 ```
 
-Propose a lasting lesson about the developer separately with
-`callboard advisor propose`. (`callboard@bacb8c3:src/core/advisor.ts:358`)
+If neither section is warranted, use `callboard briefing submit --task demo-a.2 --nothing` instead, without a file. Fix a direct refusal in your session. For a queued refusal check [Other alerts](guide/attention.md#other-alerts).
 
-**Developer's shell** — after submission, run
-`callboard advisor briefings --workspace orchard`. Find the task and round and
-compare these columns (example values from one row).
+**Decide separately whether the docs need work.** Only for a gap, after submission write a brief at the handoff’s docs path, starting with `# ` and a title followed by the requested sections. From the writing session run `callboard briefing docs --task demo-a.2 --file PATH` with that second path. Skip this command entirely if there’s no gap.
 
-| Task | Round | Depth | For the docs |
-| --- | --- | --- | --- |
-| demo-a.2 | 2 | short | at close |
+**Developer’s shell** — after watcher processing run `callboard advisor briefings --workspace orchard`. Compare these alternative examples (selected columns). Even `--nothing` counts as written. **Says** can also be `disagrees` or `both`.
 
-In this example row, the advisor chose `short` and supplied a docs note. While the task is
-open, `callboard briefing show demo-a.2` gives the docs note's title, or
-the reason if the row says `none`. When you are ready to close the finished
-task, run `callboard close demo-a.2`, then run the briefings command again.
+| Task | Round | Words | Says | For the docs |
+| --- | --- | --- | --- | --- |
+| demo-a.2 | 2 | 11 | bigger picture | at close |
+| demo-a.2 | 2 | 0 | nothing | - |
+
+Read `callboard briefing show demo-a.2` for the docs title when supplied and the [author’s responses](guide/advisor.md#what-the-question-waits-for) to any points. Follow **[converged]** through fixes and approval. For the first row, once work is finished, run `callboard close demo-a.2` and repeat the briefings command.
 Where it said `at close`, you now see a proposed idea's ID. Use that ID
 in `callboard idea show I9` to see the proposal labeled `docs`.
 Abandoning a task drops its docs note.
 
-(`callboard@bacb8c3:src/advisor.ts:2009`,
-`callboard@bacb8c3:src/advisor.ts:2167`,
-`callboard@bacb8c3:src/advisor.ts:2370`)
+
 
 ## Demo 6: park the retry-policy task during PR review
 
@@ -667,6 +631,10 @@ The advisor checks cover these observations in Demo 5:
 | `test/advisor-memory.test.ts`, “the developer's correction wins over an advisor's inference” | The log quotes the developer and names the proposing advisor. Later inference alone cannot change or remove that note. Declines retain their reasons. |
 | `test/e2e-advisor-standby.test.ts`, “a standby session takes the next briefing at once” | The second task gets its case in the recorded standby launch. Another session starts on standby. |
 | `test/e2e-advisor-standby.test.ts`, “standby is kept per workspace within its pool” | Low memory sheds standby sessions. The pool reports the block and refills after recovery and the pause. |
-| `test/advisor.test.ts`, “a standby session is handed its case” | The briefing handoff includes changed notes when supplied and names the depth and docs options. |
+| `test/advisor.test.ts`, “a standby session is handed its case” | The prompt supplies changed notes without repeating the role. |
 | `test/e2e-advisor-pool.test.ts`, “your question about a briefing goes to the session that wrote it” | A question on an idea reaches another session and its answer is readable on the item. |
-| `test/advisor-depth.test.ts`, “a briefing is stored with the depth”, “at close, the note for the docs” and “the evidence per workspace” | Submission records depth and docs disposition. Ordinary close proposes the note once. The briefings view reports depth and docs outcome. |
+| `test/advisor-depth.test.ts`, “a briefing is stored with what it says”, “the note for the docs comes after the briefing”, “at close, the note for the docs” and “the evidence per workspace” | Content, words and the separate docs proposal can be traced through close. |
+
+Operator decisions · [callboard@fe26427:src/core/advisor.ts:160](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L160) · [callboard@fe26427:src/core/advisor.ts:258](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L258) · [callboard@fe26427:src/advisor.ts:1829](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L1829) · [callboard@fe26427:src/advisor.ts:2869](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L2869) · [callboard@fe26427:src/advisor.ts:2620](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L2620) · [callboard@fe26427:src/route.ts:44](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/route.ts#L44) · [callboard@fe26427:src/engine.ts:72](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/engine.ts#L72) · [callboard@fe26427:test/advisor-depth.test.ts:11](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/test/advisor-depth.test.ts#L11)
+
+[callboard@fe26427:src/core/advisor.ts:182](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L182)

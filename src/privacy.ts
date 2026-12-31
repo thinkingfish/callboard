@@ -9,8 +9,9 @@ import { measuredFrom } from './stackwork.ts';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { githubRead, letPending } from './github.ts';
-import { remoteOf } from './derive.ts';
+import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
+import { noBaseText, notOwnText, resetText } from './core/prompts.ts';
 import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
@@ -79,6 +80,26 @@ function git(repo: string, args: string[]): string | null {
   }
 }
 
+/** Git could not read what a check for private names needs, so whether the commits hold one is not known: never the same as none found. */
+export class Unscanned extends Error {}
+
+/** Git's answer, where a failure must not pass for an empty one: throws Unscanned with git's own reason, which may hold a name. */
+function read(repo: string, args: string[], what: string): string {
+  try {
+    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  } catch (e) {
+    const { stderr, code, message } = e as Error & { stderr?: string; code?: string };
+    throw new Unscanned(`git could not read ${what}: ${code === 'ENOBUFS' ? 'it is more than 64 MB' : stderr?.trim().split('\n')[0] || message.split('\n')[0]}`);
+  }
+}
+
+/** origin's address as remoteOf gives it. Null only where there is none, or none it can name: throws Unscanned when git cannot say. */
+function originOf(repo: string): string | null {
+  const remote = remoteOf(repo);
+  if (remote || !read(repo, ['remote'], "the repository's remotes").split('\n').includes('origin')) return remote;
+  return normalizeRemote(read(repo, ['remote', 'get-url', 'origin'], "origin's address"));
+}
+
 /**
  * The ref a revision's change is measured from: of the base and origin/<base>,
  * the one the revision forked from latest (as forkPoint picks), so a branch
@@ -118,31 +139,68 @@ export function forkPoint(repo: string, base: string, commit: string): string | 
  * than two parents) and still exits 0, so such a merge, and any merge on a git
  * without it, gets the diff against its first parent instead: that also
  * counts what the merge brought in, which over-reports but misses nothing.
+ * Throws Unscanned when git gives neither.
  */
 function commitDiff(repo: string, sha: string, parents: number): string {
   const flags = ['--format=', '--no-color', '--no-ext-diff', '--unified=0', '-M'];
-  if (parents < 2) return git(repo, ['show', ...flags, sha]) ?? '';
-  const firstParent = () => git(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha]) ?? '';
+  const what = `the changes of commit ${sha.slice(0, 7)}`;
+  if (parents < 2) return read(repo, ['show', ...flags, sha], what);
+  const firstParent = () => read(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha], what);
   if (parents > 2) return firstParent();
   return git(repo, ['show', '--remerge-diff', ...flags, sha]) ?? firstParent();
 }
 
+/** The branch of origin's whose commits count as published, as last fetched. */
+const originBase = (t: TaskRow) => `refs/remotes/origin/${t.base}`;
+
+/** Where checkedThere keeps what GitHub has of a base that this repository's copy does not show: "<the copy's commit> <GitHub's, or none>". */
+const thereKey = (t: TaskRow, remote: string | null) => `base_there:${remote}/${t.base}`;
+
 /**
- * The places in a branch that hold a name: each commit's own diff since the
- * fork point, merges included (a push publishes every commit, so a name a
- * later commit removed still counts), its commit messages, and its name.
+ * What of its base origin holds, for a check: this repository's copy, or,
+ * while that is still at the commit GitHub was found to disagree with, what
+ * GitHub said. So the author's own check, the prompt, and the next pass go by
+ * what held the push, and a fetch that moves the copy ends it. held is null
+ * when origin has nothing of it; missing: GitHub said it has no such branch.
+ * remote: origin's address, as the caller read it (originOf).
  */
-export function scanBranch(repo: string, base: string, commit: string, branch: string, names: readonly string[]): Hit[] {
-  const fork = forkPoint(repo, base, commit);
-  const range = fork ? `${fork}..${commit}` : commit;
+function heldBase(db: DB, t: TaskRow, remote: string | null): { held: string | null; missing: boolean } {
+  const copy = git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() || null;
+  const [at, there] = getSetting(db, thereKey(t, remote), '').split(' ');
+  if (!copy || at !== copy || !there) return { held: copy, missing: false };
+  return there === 'none' ? { held: null, missing: true } : { held: there, missing: false };
+}
+
+/**
+ * The commit up to which a push of `commit` publishes nothing new: where it
+ * left what origin holds (`held`, a ref or commit), or null when git finds
+ * none, and every commit counts as new. Never by the local base, which may
+ * hold commits origin does not (forkPoint is for measuring a task's change),
+ * nor by origin's other branches: that reads too much, never too little.
+ */
+const publishedTo = (repo: string, held: string | null, commit: string): string | null =>
+  held ? git(repo, ['merge-base', held, commit])?.trim() || null : null;
+
+/** Whether a check that read from `since` read all that one from `from` would. */
+const covers = (repo: string, since: string | null, from: string | null): boolean =>
+  since === '' || (!!since && !!from && git(repo, ['merge-base', '--is-ancestor', since, from]) !== null);
+
+/**
+ * The places in a branch that hold a name: each commit's own diff after
+ * `since` (all of them when null), merges included (a push publishes every
+ * commit, so a name a later commit removed still counts), its commit
+ * messages, and its name. Throws Unscanned when git cannot read any of it.
+ */
+export function scanBranch(repo: string, since: string | null, commit: string, branch: string, names: readonly string[]): Hit[] {
+  const range = since ? `${since}..${commit}` : commit;
   const hits: Hit[] = [];
   // Each line is a commit followed by its parents.
-  for (const line of (git(repo, ['rev-list', '--parents', range]) ?? '').split('\n').filter(Boolean).reverse()) {
+  for (const line of read(repo, ['rev-list', '--parents', range], 'the list of commits').split('\n').filter(Boolean).reverse()) {
     const [sha, ...parents] = line.split(' ');
     const diff = commitDiff(repo, sha!, parents.length);
     hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
   }
-  const log = git(repo, ['log', '--format=%H%x00%B%x01', range]) ?? '';
+  const log = read(repo, ['log', '--format=%H%x00%B%x01', range], 'the commit messages');
   hits.push(...scanMessages(log, names));
   if (branch) hits.push(...scanText('the branch name', branch, names).map((h) => ({ ...h, place: 'the branch name' })));
   return hits;
@@ -164,26 +222,59 @@ function namesKey(names: readonly string[]): string {
 }
 
 /**
- * Checks one commit of a task's branch, once per commit and list of names,
- * and records the result. Null when no names are marked private.
+ * Checks what a push of one commit of a task's branch would publish, once per
+ * commit, list of names, and range, and records the result. Null when no
+ * names are marked private. Throws Unscanned, and records no result, when
+ * git cannot read what it needs: the log and attention say so (unscanned)
+ * until a check of the task succeeds.
  */
-export function checkCommit(db: DB, t: TaskRow, commit: string, base = measuredFrom(db, t, commit)): PrivateCheckRow | null {
+export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow | null {
   const names = privateNamesFor(db, t);
-  if (!names.length) return null;
+  try {
+    const row = names.length ? checked(db, t, commit, names) : null;
+    if (unscanned(db, t.id)) setSetting(db, unscannedKey(t.id), '');
+    return row;
+  } catch (e) {
+    if (!(e instanceof Unscanned)) throw e;
+    const why = redact(e.message, names);
+    const had = unscanned(db, t.id);
+    if (had?.commit !== commit || had.why !== why) {
+      setSetting(db, unscannedKey(t.id), JSON.stringify({ commit, why, at: now() }));
+      logEvent(db, 'private-name', `commit ${commit.slice(0, 10)} could not be checked for private names, so it is not pushed: ${why}`, { task: t.id });
+    }
+    throw e;
+  }
+}
+
+const unscannedKey = (taskId: string) => `private_unscanned:${taskId}`;
+
+/** The commit of a task whose latest check could not be made, why (with no name in it), and since when; null when it was made. */
+export const unscanned = (db: DB, taskId: string): { commit: string; why: string; at: string } | null =>
+  JSON.parse(getSetting(db, unscannedKey(taskId), '') || 'null') as { commit: string; why: string; at: string } | null;
+
+/** checkCommit's check itself. */
+function checked(db: DB, t: TaskRow, commit: string, names: string[]): PrivateCheckRow | null {
   const key = namesKey(names);
   const had = checkedCommit(db, t.id, commit);
-  const remote = remoteOf(t.repo);
+  const remote = originOf(t.repo);
   const vis = visibilityOf(remote, db);
   // A result holds for the repository it was checked for: origin may point elsewhere since, or that repository
-  // may have been made public. A check that scanned holds while the names are the same, so a dismissal stays.
-  if (had && had.names_key === key && had.remote === remote && (mayBePublic(had.visibility as Visibility) || !mayBePublic(vis.visibility))) return had;
-  const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, base, commit, t.branch, names) : [];
-  run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+  // may have been made public. A check that scanned holds while the names are the same and it read every commit
+  // that a push would publish now, so a dismissal stays.
+  const same = had && had.names_key === key && had.remote === remote ? had : null;
+  if (same && !mayBePublic(vis.visibility)) return same;
+  const from = publishedTo(t.repo, heldBase(db, t, remote).held, commit);
+  if (same && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
+  const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, from, commit, t.branch, names) : [];
+  // Read again over other commits: what the developer dismissed stays so unless there is more.
+  const seen = new Set(same ? hitsOf(same).map((h) => JSON.stringify([h.place, h.name])) : []);
+  const more = hits.some((h) => !seen.has(JSON.stringify([h.place, h.name])));
+  run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at, read_from)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(task_id, commit_sha) DO UPDATE SET names_key = excluded.names_key, remote = excluded.remote, visibility = excluded.visibility,
-             why = excluded.why, hits_json = excluded.hits_json, checked_at = excluded.checked_at, dismissed_at = NULL`,
-  t.id, commit, key, remote, vis.visibility, vis.why, JSON.stringify(hits), now());
-  if (hits.length) {
+             why = excluded.why, hits_json = excluded.hits_json, checked_at = excluded.checked_at, dismissed_at = excluded.dismissed_at, read_from = excluded.read_from`,
+  t.id, commit, key, remote, vis.visibility, vis.why, JSON.stringify(hits), now(), more ? null : same?.dismissed_at ?? null, from ?? '');
+  if (more) {
     // The event names the places, never the names: the log is shown in scoped views.
     logEvent(db, 'private-name', redact(`commit ${commit.slice(0, 10)} holds a private name in ${placesOf(hits).length} place(s), and ${remote ?? 'its origin'} is ${vis.visibility === 'public' ? 'public' : 'possibly public'}`, names), { task: t.id });
   }
@@ -196,6 +287,48 @@ export const checkedCommit = (db: DB, taskId: string, commit: string): PrivateCh
 
 export function hitsOf(row: PrivateCheckRow): Hit[] {
   return JSON.parse(row.hits_json) as Hit[];
+}
+
+/**
+ * Whether the check of a commit stands by what GitHub has now, before a push:
+ * its base must hold what the check left out as published. Where it does not,
+ * as after its history was rewritten, or origin names another repository, the
+ * commit is checked again, leaving out only what it does hold, and so is
+ * every check until the base is fetched (heldBase). head: its
+ * base's head there, or null when it has no such branch. False while that
+ * head is not in this repository, so nothing here tells, and when the new
+ * check blocks.
+ */
+export function checkedThere(db: DB, t: TaskRow, commit: string, head: () => string | null, fetch: () => void): boolean {
+  const row = checkCommit(db, t, commit);
+  if (!row) return true;
+  // This check may have read more than the pass's first: what it found counts, however it came to read it.
+  if (blocks(row)) return false;
+  // A push goes to origin, so there is one: a check that saw none knows nothing.
+  if (row.visibility === 'none') return false;
+  if (!mayBePublic(row.visibility as Visibility) || row.read_from === '') return true;
+  const base = head();
+  const copy = () => git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() ?? '';
+  if (base && copy() !== base) fetch();
+  if (base && git(t.repo, ['cat-file', '-e', `${base}^{commit}`]) === null) return false;
+  setSetting(db, thereKey(t, row.remote), copy() === base ? '' : `${copy()} ${base ?? 'none'}`);
+  const again = checkCommit(db, t, commit);
+  // Asked of git itself, whatever was kept above: what the check left out is in what GitHub has.
+  return !blocks(again) && (again!.read_from === '' || (!!base && covers(t.repo, again!.read_from, base)));
+}
+
+/**
+ * Where the commits to rewrite for a private name start, and the commit up to
+ * which they are not the task's own: on a stack, or where GitHub has no such
+ * base, so that a push would publish all that came before the task. from:
+ * null while nothing here says what origin has of its base.
+ */
+export function rewriteFrom(db: DB, t: TaskRow, commit: string, remote: string | null): { from: string | null; notOwn: string | null } {
+  const measured = measuredFrom(db, t, commit);
+  if (measured !== t.base) return { from: measured, notOwn: measured };
+  const { held, missing } = heldBase(db, t, remote);
+  const own = missing ? forkPoint(t.repo, t.base, commit) : null;
+  return { from: own ?? publishedTo(t.repo, held, commit), notOwn: own };
 }
 
 /** A check that holds back a push: names found, and the developer has not said it is fine. */
@@ -217,16 +350,30 @@ export function blockingCheck(db: DB, taskId: string): PrivateCheckRow | null {
 export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): { code: number; text: string } {
   const names = privateNamesFor(db, t);
   if (!names.length) return { code: 0, text: `No names are marked private for ${t.id}; nothing to check.` };
-  const remote = remoteOf(t.repo);
+  // Not known is not clean: nothing may be pushed on it.
+  const unread = (e: unknown) => {
+    if (!(e instanceof Unscanned)) throw e;
+    return { code: 2, text: redact(`Callboard could not read every commit of ${t.branch}, so it cannot say whether a private name is in them: ${e.message}. Do not push. Run this check again; if it goes on failing, ask the developer.`, names) };
+  };
+  let remote: string | null;
+  try {
+    remote = originOf(t.repo);
+  } catch (e) {
+    return unread(e);
+  }
   const vis = visibilityOf(remote);
   if (!mayBePublic(vis.visibility)) {
     return { code: 0, text: `${remote ? redact(remote, names) : 'This repository'} is ${vis.visibility === 'none' ? 'not pushed anywhere (it has no origin)' : vis.visibility}, so private names may appear in it. Nothing to fix.` };
   }
   const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
   if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
-  const base = measuredFrom(db, t, head);
-  const since = base === t.base ? base : base.slice(0, 12);
-  const hits = scanBranch(t.repo, base, head, t.branch, names);
+  const { from, notOwn } = rewriteFrom(db, t, head, remote);
+  let hits: Hit[];
+  try {
+    hits = scanBranch(t.repo, publishedTo(t.repo, heldBase(db, t, remote).held, head), head, t.branch, names);
+  } catch (e) {
+    return unread(e);
+  }
   for (const f of files) {
     let text: string;
     try {
@@ -236,15 +383,16 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     }
     hits.push(...scanText(f, text, names));
   }
-  const checked = redact(`each commit of ${t.branch} since ${since}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
+  const checked = redact(`each commit of ${t.branch} that origin/${t.base}, as last known here, does not hold, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
   const where = redact(vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`, names);
   return {
     code: 1,
     text: `A name the developer marked private (not shown here) appears in:\n${placesOf(hits).map((p) => `  - ${p}`).join('\n')}\n` +
       `${where}, so it must not be pushed. A push publishes every commit, so remove the name from the commits themselves, not only from the latest files: ` +
-      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, git reset --soft ${since} and commit again, ` +
+      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, ${resetText(t.base, from && from.slice(0, 12))} and commit again, ` +
       `or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, since an interactive editor will not work here). ` +
+      (notOwn ? `${notOwnText(t.id, notOwn)} ` : from ? '' : `${noBaseText(t.id, t.base)} `) +
       `Then run this check again.`,
   };
 }

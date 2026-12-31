@@ -61,6 +61,8 @@ export interface Facts {
   rebaseOwed: boolean;
   /** GitHub has the commit it builds on, so a push publishes no other task's work. */
   belowThere: boolean;
+  /** The check for private names, held against its base as GitHub has it now: that holds what the check left out as published, or a new check without that is clean. */
+  scanHolds: boolean;
   /** What the task stands on changed, and GitHub does not show it yet. */
   movePending: boolean;
   /** A forced push reaches only the repository checked, and there the branch is neither the task's base nor the default branch. */
@@ -95,6 +97,8 @@ export type Act =
   | { do: 'refuse'; step: 'draft' | 'open'; why: 'destination' | 'private text' }
   | { do: 'refuse'; step: 'body'; why: 'private text' };
 
+/** Why a commit waits that may bring GitHub more than was checked for private names. */
+export const UNCHECKED = 'what the check for private names took as published is not known to be on GitHub';
 /** Why a commit waits whose ground is not on GitHub. */
 export const NOT_THERE = 'GitHub does not have what it builds on';
 
@@ -146,6 +150,7 @@ export function nextPublish(f: Ask): Act {
       if (to === 'problem') return { do: 'refuse', step: 'push', why: 'destination' };
       if (f.rebaseOwed()) return wait('its author is to rebase it');
       if (!f.belowThere()) return wait(NOT_THERE);
+      if (!f.scanHolds()) return wait(UNCHECKED);
       if (!f.descends()) {
         // A rebased branch: only a forced push would take it, and Callboard makes one only for a rebase it asked for, over its own commit.
         if (!f.movePending()) return { do: 'refuse', step: 'push', why: 'force' };

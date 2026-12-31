@@ -70,7 +70,7 @@ const NO_NAME: Record<string, string> = {
   predictions: 'next agent profile reason key mark mark_reason mark_note',
   prefs: 'layer key value because basis_json',
   price_dismissals: 'model',
-  private_checks: 'commit_sha names_key remote visibility why hits_json',
+  private_checks: 'commit_sha names_key remote visibility why hits_json read_from',
   prompt_cursors: 'session_id head',
   prs: 'url repo state merge_commit head_oid base_oid mergeable checks failing_json review_decision fingerprint pushed_oid error linear_history body head_repo head_ref base_ref unsettled_json ci_json ci_passed_json title',
   publishes: 'step commit_sha status error command before_json repo ref over_sha',

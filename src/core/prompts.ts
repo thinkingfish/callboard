@@ -941,8 +941,10 @@ export interface ConvergedArgs {
   drafting?: boolean;
   /** private: where a private name is, never the name. */
   places?: string[];
-  /** private: the commit the branch forked from, which an older commit's rewrite resets to (a base ref may have moved on since). */
+  /** private: the commit an older commit's rewrite resets to: where the branch left origin's base, or, with notOwn, where the task's own commits start. */
   fork?: string;
+  /** private: on a stack, or where GitHub has no such base, the commit up to which the branch's commits are not the task's. */
+  notOwn?: string;
   /** private: the origin, and whether it is public or Callboard cannot tell. */
   remote?: string;
   publicity?: 'public' | 'possibly public';
@@ -955,6 +957,20 @@ export interface ConvergedArgs {
 }
 
 const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --task ${t.taskId}${file ? ` --file ${file}` : ''}`;
+
+/** How an author goes back to before its older commits: to a commit, or, while none is known, to where the branch left origin's base once that is fetched. The local base may hold the name too. */
+export const resetText = (base: string, from: string | null) =>
+  from ? `git reset --soft ${from}` : `git fetch origin ${base}, then git reset --soft $(git merge-base origin/${base} HEAD)`;
+
+/** What an author does when origin's base is not known here, so nothing says which commits a push would publish: it may not be there to fetch. */
+export const noBaseText = (taskId: string, base: string) =>
+  `If origin/${base} cannot be fetched, or a name is in a commit that is not this task's own, do not rewrite it: ` +
+  `ask the developer with callboard ask --task ${taskId} "<what failed, or which commit>", then stop and wait.`;
+
+/** What an author does about a private name in a commit below the task's own. */
+export const notOwnText = (taskId: string, upTo: string) =>
+  `The commits up to ${upTo.slice(0, 12)} are not this task's own, though a push publishes them too: do not rewrite them. ` +
+  `If the name is in one of them, ask the developer with callboard ask --task ${taskId} "<which commit>", then stop and wait.`;
 
 function convergedHead(t: TaskCtx, a: ConvergedArgs): string {
   return `${handoffNonce(a.id)}\nYour review converged: ${a.reviewer} signed round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict converged.`;
@@ -991,8 +1007,8 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
       `The name is in (it is not shown here):\n${(a.places ?? []).map((p) => `  - ${p}`).join('\n')}\n` +
       `\nNext:\n` +
       `1. Remove it from those commits, not only from the latest files: a push publishes every commit. Rewrite those commits and reword those messages ` +
-      `(git commit --amend for the latest commit; for older ones, ${a.fork ? `git reset --soft ${a.fork} (where the branch forked)` : `git reset --soft to the commit where ${t.branch} forked from ${t.base}`} and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
-      `since an interactive editor will not work here).\n` +
+      `(git commit --amend for the latest commit; for older ones, ${resetText(t.base, a.fork ?? null)} (${a.notOwn ? "where this task's own commits start" : `where the branch left what origin has of ${t.base}`}) and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
+      `since an interactive editor will not work here).${a.notOwn ? ` ${notOwnText(t.taskId, a.notOwn)}` : a.fork ? '' : ` ${noBaseText(t.taskId, t.base)}`}\n` +
       `2. Run ${PRIVATE_CHECK(t)} until it finds nothing.\n` +
       `3. Submit the result for review: callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Then stop. When that review converges, Callboard tells you the next step.\n` +
