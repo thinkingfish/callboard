@@ -681,6 +681,7 @@ CREATE TABLE private_checks (
   hits_json    TEXT NOT NULL,        -- [{place, name}]
   checked_at   TEXT NOT NULL,
   dismissed_at TEXT,                 -- the developer said it is fine to publish
+  read_from    TEXT,                 -- the commit it read from, which origin's base held; '' when it read every commit; NULL in a check from before this was kept
   PRIMARY KEY (task_id, commit_sha)
 );
 

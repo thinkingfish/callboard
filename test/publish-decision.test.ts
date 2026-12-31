@@ -53,6 +53,7 @@ const VALUES: { [K in keyof Facts]: readonly Facts[K][] } = {
   retargetAttempt: attempt,
   rebaseOwed: either,
   belowThere: either,
+  scanHolds: either,
   movePending: either,
   forceable: either,
   ours: either,
@@ -114,6 +115,7 @@ const RULES: Record<string, (f: Ask, a: Act) => boolean> = {
   'a forced push is only of a commit that needs one, while a move is pending, over a commit Callboard put there, on a branch that may be rewritten': (f, a) =>
     a.do !== 'force-push' || (!f.descends() && f.movePending() && f.forceable() && f.ours()),
   'nothing goes to GitHub before what it builds on is there': (f, a) => !(['push', 'force-push'].includes(a.do) || opens(a)) || f.belowThere(),
+  'no push while what the check for private names left out may not be on GitHub': (f, a) => !['push', 'force-push'].includes(a.do) || f.scanHolds(),
   'nothing goes to GitHub while a rebase is owed': (f, a) => !(['push', 'force-push'].includes(a.do) || opens(a)) || !f.rebaseOwed(),
   'a PR moves only from a base it is to leave': (f, a) => a.do !== 'retarget' || (f.pr() !== 'none' && f.base() === 'retarget'),
   'a failed retarget is not repeated by itself': (f, a) => step(a) !== 'retarget' || f.retargetAttempt() !== 'failed',
@@ -137,7 +139,7 @@ const RULES: Record<string, (f: Ask, a: Act) => boolean> = {
   // A function that always waits would keep all of the above. What nothing stands in the way of is done, or refused where the developer must see why.
   'a text GitHub has is noted, whatever else waits': (f, a) =>
     a.do === 'note-text' || f.writeUnderWay() || !allowed(f) || f.pr() === 'none' || !f.hasApprovedText(),
-  'a converged commit is pushed': (f, a) => step(a) === 'push' || !(clear(f) && f.converged() && !f.pushed() && f.pushAttempt() !== 'failed' && f.destination() !== 'wait' && grounded(f)),
+  'a converged commit is pushed': (f, a) => step(a) === 'push' || !(clear(f) && f.converged() && !f.pushed() && f.pushAttempt() !== 'failed' && f.destination() !== 'wait' && grounded(f) && (f.destination() === 'problem' || f.scanHolds())),
   'a converged, pushed change is opened as a draft before the approval': (f, a) =>
     step(a) === 'draft' || !(clear(f) && out(f) && f.approval() === 'none' && f.pr() === 'none' && f.draftAttempt() !== 'failed' && f.destination() !== 'wait' && grounded(f)),
   'an approved, converged, pushed change is opened': (f, a) =>
@@ -159,6 +161,7 @@ const READS: Record<string, (r: Read) => boolean> = {
   'the setting is read only with no approval, for a round that converged, of a task that delivers and is not parked': (r) =>
     (r.draftAllowedThen === undefined && r.draftAllowedNow === undefined) || (r.approval === 'none' && r.delivery === true && r.converged === true && r.parked === false),
   'what is below is read only for a commit that is to go to GitHub': (r) => r.belowThere === undefined || (r.converged === true && (r.pushed === false || r.pr === 'none')),
+  'what the check for private names left out is looked for only for a commit that is to be pushed': (r) => r.scanHolds === undefined || (r.converged === true && r.privateCommit === false && r.pushed === false),
   'the setting now is read only where it was on then': (r) => r.draftAllowedNow === undefined || r.draftAllowedThen === true,
 };
 

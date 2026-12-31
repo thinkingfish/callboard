@@ -2891,7 +2891,9 @@ this order:
 
 1. **A private name in the converged commit** (`private`). Do not push.
    The prompt lists where the name is, without the name, and asks the
-   author to rewrite those commits and submit again.
+   author to rewrite those commits, from where the branch left origin's
+   base, and submit again. On a stack, it starts from the task's own
+   commits, and a name below them is a question for the developer.
 2. **A PR is open.** Callboard pushes the converged commit itself (below).
    If the branch changes a journal entry that is not closed with the PR's
    number in its `prs:` (`journal`, trigger `converged:<round>:journal:<pr>`),
@@ -3318,9 +3320,12 @@ way, the recorded one stays, and `[publish]` names the one opened.
 appear in a public repository, set by the developer on the global or
 workspace layer only. For a task, the global and workspace lists are joined.
 Callboard checks each submission's commit and each converged commit:
-every commit's own diff since the fork point (a push publishes every
-commit, so a name a later commit removed still counts), the commit
-messages, and the branch name. A merge of two parents counts for what its
+every commit's own diff since the branch left `origin/<base>` (a push
+publishes every commit, so a name a later commit removed still counts), the
+commit messages, and the branch name. The local base decides nothing here:
+it may hold commits origin lacks, which a push publishes too. So do the
+commits of a task below in a stack. Where this repository has no
+`origin/<base>`, every commit is read. A merge of two parents counts for what its
 resolution added (`git show --remerge-diff`), not for what its parents
 already had. git skips that for an octopus merge, and still exits 0, so
 an octopus merge, and any merge on a git older than 2.36, counts for its
@@ -3328,7 +3333,18 @@ whole diff against its first parent: it may report more, never less. The check a
 public according to `gh repo view`, cached for an hour, or when
 Callboard cannot tell. A commit's result is kept for the repository it
 was checked for: it is checked again when origin names another, or when
-a repository that was private is public now. A hit raises `[private-name]` and turns the
+a repository that was private is public now. It also records the commit it
+read from (`read_from`), and counts only while it read every commit the
+range now holds. One from before that was recorded is made again. A new
+check with nothing more in it keeps the developer's dismissal.
+Origin's refs may be out of date. A copy that is behind makes the check
+read too much. One that holds commits GitHub has no longer, as after a
+rewrite of the base, would make it read too little. So before each push, a
+forced one too, Callboard asks GitHub for the base's head (`checkedThere`),
+fetches it when it differs, and checks again if GitHub lacks the commit read
+from. While that head cannot be fetched, the push waits. Commits that only
+another branch of origin holds are read again: too much, never too little.
+`callboard ci run` pushes nothing. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 says the name is fine to publish there. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped

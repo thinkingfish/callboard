@@ -1,0 +1,78 @@
+---
+status: open
+opened: 2026-12-31
+updated: 2026-12-31
+prs: []
+---
+
+# Check every commit a push would publish for private names
+
+Callboard task `callboard.268`, for idea I399. Single-PR lifecycle: the branch
+`private-push` merges this entry.
+
+## Goal
+
+A push gives a public origin no commit that holds a name marked private,
+whoever made the commit and whichever local branch holds it.
+
+## The problem
+
+Still there on main at `fe26427`: `test/sim-close.test.ts` reproduces it. The
+check read the commits since `forkPoint`, the newer of the merge bases with
+`origin/<base>` and the local base. A commit that only the local base held was
+left out, and the push published it. On a stack, the commits below the task's
+own were left out the same way.
+
+## Decisions
+
+**Only origin's base counts as published.** The range starts at the merge base
+with `origin/<base>`. That is never later than where the old one started, so
+nothing passes that was held before. `forkPoint` is unchanged: its other
+callers measure a task's own change. Origin's other branches could be left out
+too, but a branch there may be deleted or rewritten. Such commits are read
+again, which is too much and never too little.
+
+**GitHub is asked before a push.** `origin/<base>` can be wrong in one harmful
+way: it holds commits GitHub no longer has, as after main was rewritten to
+remove a name. `nextPublish` has a new condition, `scanHolds`, before a push
+and a forced one. It reads the base's head on GitHub, fetches it when it
+differs, and checks again if GitHub lacks what the check left out. The read is
+made only where names are marked private and origin may be public. While the
+head is not here and cannot be fetched, the push waits, and the log says why.
+
+**A check records where it read from.** `private_checks.read_from`. A check
+counts while it read at least the range needed now. Older rows have none and
+are made again. A dismissal is kept unless the new check finds more.
+
+**The author is told a reset that works.** The prompt named the local fork
+point, and resetting there leaves the name in. It now names where the branch
+left origin's base. With no `origin/<base>` it says to fetch first. On a stack
+it names the task's own first commit, and says to ask the developer about a
+name below it.
+
+**All push paths.** First pushes, later ones, and forced ones after a rebase go
+through `publishPass`, so they share the check. `callboard ci run` pushes
+nothing: it asks GitHub to test commits it has.
+
+## Results
+
+- `test/cli-private-range.test.ts`: six cases, each failing before the fix.
+- The simulator's scenario runs as a plain test, and I399 is gone from
+  `test/sim/known.ts`. Seed 142 with `--closing` passes.
+- Two changes to the simulator: its origin now has `main`, and its author
+  resets to the commit the prompt names. It used to reset to the local main,
+  and never got the name out.
+SWEEP
+
+## Known limits
+
+- One more check, and one more dismissal, for a stacked task above one whose
+  name the developer dismissed.
+- A name in a commit's author or committer is not looked for, and a git
+  command that fails while the check reads counts as nothing found. Both were
+  so before, and are proposed as ideas.
+
+## Appendix: Skills Invoked
+
+- `superpowers:systematic-debugging`, `superpowers:test-driven-development`:
+  the tests were run and failed before the fix.

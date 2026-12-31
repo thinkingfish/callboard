@@ -1,0 +1,141 @@
+// Which commits the check for private names reads: every one that a push
+// would give origin and that origin's base does not hold, whatever the local
+// base holds, on a stack too, and against what GitHub has when a push goes
+// out. No session: tasks converge seeded, with a fake gh and a bare origin.
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Env } from './helpers.ts';
+import { rows } from './helpers.ts';
+import { exec, promptsOf, stack, type Stack } from './stack.ts';
+
+/** One task, or two of a stack, with Umbrella marked private and main on GitHub, and as last fetched. */
+function named(t: TestContext, n = 1): Stack {
+  const s = stack(t, n);
+  s.e.git('fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', 'Umbrella');
+  return s;
+}
+
+/** A commit of the local main, which is not pushed. */
+function onMain(e: Env, file: string, text: string): string {
+  writeFileSync(join(e.repo, file), text);
+  e.git('add', file);
+  e.git('commit', '-qm', `Add ${file}`);
+  return e.git('rev-parse', 'HEAD');
+}
+
+const ticks = (s: Stack, n = 3) => {
+  for (let i = 0; i < n; i++) s.e.cb('tick');
+};
+const places = (e: Env, task: string) =>
+  rows<{ hits_json: string }>(e, 'SELECT hits_json FROM private_checks WHERE task_id = ? ORDER BY checked_at, rowid', task).map((r) => (JSON.parse(r.hits_json) as { place: string }[]).map((h) => h.place));
+
+test('a commit the local main holds and origin does not is checked before the push that would publish it', (t) => {
+  const s = named(t);
+  const c = onMain(s.e, 'plan.md', 'for Umbrella\n');
+  const a = s.start(1);
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const place = `plan.md:1 in commit ${c.slice(0, 7)}`;
+  assert.deepEqual(places(s.e, 'demo.1'), [[place]]);
+  assert.ok(s.e.cb('attention').includes(place));
+  const [told] = promptsOf(s.e, 'demo.1', 'private');
+  assert.ok(told!.prompt.includes(place));
+  // Resetting to where the branch left the local main would leave the name in.
+  const from = s.e.git('rev-parse', 'origin/main');
+  assert.ok(told!.prompt.includes(`git reset --soft ${from}`), told!.prompt);
+  const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(own.status, 1, own.out);
+  assert.ok(own.out.includes(place) && own.out.includes(`git reset --soft ${from.slice(0, 12)}`), own.out);
+  for (const text of [told!.prompt, own.out, s.e.cb('log', 'demo.1')]) assert.doesNotMatch(text, /Umbrella/i);
+});
+
+test('the commits of the task below are checked for the one above too, and its author is not told to rewrite them', (t) => {
+  const s = named(t, 2);
+  s.e.cb('pref', 'unset', '--workspace', 'acme', 'privacy.names');
+  s.start(1).converge({ files: [{ file: 'one.md', text: 'for Umbrella\n' }] });
+  ticks(s, 1);
+  const cut = s.e.git('rev-parse', 'feat/demo');
+  s.gh.createNumber(8);
+  const b = s.start(2);
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', 'Umbrella');
+  b.converge({ files: [{ file: 'two.md', text: '2\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/two'), null);
+  assert.deepEqual(places(s.e, 'demo.2'), [[`one.md:1 in commit ${cut.slice(0, 7)}`]]);
+  const [told] = promptsOf(s.e, 'demo.2', 'private');
+  assert.ok(told!.prompt.includes(`git reset --soft ${cut}`), told!.prompt);
+  assert.match(told!.prompt, new RegExp(`The commits up to ${cut.slice(0, 12)} are not this task's own.*do not rewrite them`));
+  assert.match(s.e.cbAt(b.worktree, 'private-check', '--task', 'demo.2').out, new RegExp(`The commits up to ${cut.slice(0, 12)} are not this task's own`));
+});
+
+test("a push goes only once GitHub's base holds what the check left out as published", (t) => {
+  const s = named(t);
+  const main = s.e.git('rev-parse', 'main');
+  const c = onMain(s.e, 'plan.md', 'for Umbrella\n');
+  // As after main was rewritten on GitHub to take the name out: this repository's copy still has it.
+  s.e.git('update-ref', 'refs/remotes/origin/main', c);
+  s.fetches(false);
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.deepEqual(places(s.e, 'demo.1'), [[`plan.md:1 in commit ${c.slice(0, 7)}`]]);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.equal(s.there('main'), main);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+});
+
+test('where GitHub has no such base, nothing is taken as published', (t) => {
+  const s = named(t);
+  const c = onMain(s.e, 'plan.md', 'for Umbrella\n');
+  s.e.git('update-ref', 'refs/remotes/origin/main', c);
+  s.e.git('--git-dir', s.gh.remote, 'update-ref', '-d', 'refs/heads/main');
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null);
+  assert.deepEqual(places(s.e, 'demo.1'), [[`plan.md:1 in commit ${c.slice(0, 7)}`]]);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+});
+
+test("while GitHub's base cannot be fetched and holds nothing known here, the push waits, and goes once it can", (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // Main moved on GitHub since, to a commit that is not here.
+  const git = (...a: string[]) => s.e.git('--git-dir', s.gh.remote, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...a);
+  git('update-ref', 'refs/heads/main', git('commit-tree', '-p', 'main', '-m', 'Elsewhere', 'main^{tree}'));
+  s.fetches(false);
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null);
+  assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
+  assert.match(s.e.cb('log', 'demo.1'), /feat\/demo is not published yet: what the check for private names took as published is not known to be on GitHub/);
+  s.fetches(true);
+  ticks(s);
+  assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'));
+});
+
+test('a check made with an older range counts only where it read as much; what the developer dismissed stays dismissed unless more is found', (t) => {
+  const s = named(t);
+  onMain(s.e, 'plan.md', 'for Umbrella\n');
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'off');
+  ticks(s, 1);
+  const before = places(s.e, 'demo.1');
+  assert.equal(before[0]!.length, 1);
+  // As an earlier Callboard recorded it: clean, with no word of where it began.
+  exec(s.e, "UPDATE private_checks SET hits_json = '[]', read_from = NULL");
+  ticks(s, 1);
+  assert.deepEqual(places(s.e, 'demo.1'), before);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+  // Dismissed under the older range, with the same found: it stays so.
+  s.e.cb('private-name', 'dismiss', 'demo.1');
+  exec(s.e, 'UPDATE private_checks SET read_from = NULL');
+  ticks(s, 1);
+  assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
+  // Dismissed with less found.
+  exec(s.e, `UPDATE private_checks SET read_from = NULL, hits_json = '[{"place":"another","name":"Umbrella"}]'`);
+  ticks(s, 1);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+});

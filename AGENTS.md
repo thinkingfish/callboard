@@ -400,8 +400,10 @@ text. Change it here, not in a harness-specific copy.
   on the head say they checked, which `src/core/ci.ts` reads for the
   `Check` line; `.github/workflows/check.yml` is that CI, and
   `.github/setup-runner.sh` what its runner needs. `src/privacy.ts` checks
-  branches for private names; `src/followup.ts` reads the git state the
-  engine's post-convergence prompts depend on, and whether a repository
+  what a push would publish for private names: every commit origin's base
+  does not hold (`checkCommit`), and again by GitHub's base just before the
+  push (`checkedThere`). `forkPoint` there measures a task's own change;
+  `src/followup.ts` reads the git state the engine's post-convergence prompts depend on, and whether a repository
   keeps an engineering journal, which decides whether any prompt names
   one. `test/fake-gh.ts` stands in for `gh` in tests, as a program or a
   function (`test/cli-gh-here.test.ts` holds both to the same answers).

@@ -102,7 +102,7 @@ type Step =
   | { a: 'submit-input' }
   | { a: 'commit'; file: string; text: string; msg: string }
   /** Rewrites the branch since the base as one commit with this text, as Callboard's private-name prompt says to. */
-  | { a: 'rewrite'; file: string; text: string; msg: string }
+  | { a: 'rewrite'; from: string; file: string; text: string; msg: string }
   | { a: 'submit' }
   | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
   | { a: 'checkout'; rev: string }
@@ -386,9 +386,9 @@ export class Actor {
         return;
       }
       case 'rewrite': {
-        this.host.git(this.cwd, ['reset', '--soft', this.base]);
+        this.host.git(this.cwd, ['reset', '--soft', s.from]);
         // As for a commit: already in the base, after a merge by hand, it has nothing to add.
-        const same = this.host.git(this.cwd, ['ls-tree', '--name-only', this.base, '--', s.file]) !== '' && this.host.git(this.cwd, ['show', `${this.base}:${s.file}`]) === s.text.trim();
+        const same = this.host.git(this.cwd, ['ls-tree', '--name-only', s.from, '--', s.file]) !== '' && this.host.git(this.cwd, ['show', `${s.from}:${s.file}`]) === s.text.trim();
         writeFileSync(join(this.cwd, s.file), same ? `${s.text}again, in L${this.launchId}\n` : s.text);
         this.host.git(this.cwd, ['add', s.file]);
         this.host.git(this.cwd, ['commit', '-qm', s.msg]);
@@ -705,7 +705,7 @@ export class Actor {
     }
     // Callboard holds the push of a branch holding a private name: the author rewrites it out of every commit and submits again.
     if (/Do not push it, and do not open a PR: the branch holds a name the developer marked private/.test(text)) {
-      return [{ a: 'rewrite', file: 'draft.md', text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
+      return [{ a: 'rewrite', from: /git reset --soft ([0-9a-f]{40})/.exec(text)![1]!, file: 'draft.md', text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
     }
     const findings = /signed review round (\d+) on \S+ \(commit [0-9a-f]+\) with verdict findings/.exec(text);
     if (findings) {

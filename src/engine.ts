@@ -34,7 +34,7 @@ import { DOC_LIMIT, QUESTION_KINDS, closesWithNoPr, isQuestionKind } from './cor
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
-import { blocks, checkCommit, forkPoint, githubHead, githubSlug, hitsOf } from './privacy.ts';
+import { blocks, checkCommit, githubHead, githubSlug, hitsOf, rewriteFrom } from './privacy.ts';
 import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteInBase, noteStacks, owedRebase, restand, scopedFrom, settleMove, stackRange } from './stackwork.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
@@ -2272,8 +2272,9 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     // A carried commit brings a message and an author of its own: a name there is told even where the round's was before.
     const key = `converged:${round.n}:private${p.carried.length ? `:${commit.slice(0, 10)}` : ''}`;
     current.add(key);
+    const { from, notOwn } = rewriteFrom(c.db, task, commit);
     createFollowUp(c, task, ctx, key, 'private', author, n, commit, (t, id) => P.convergedPrompt(t, {
-      ...base, id, stage: 'private', fork: forkPoint(task.repo, measuredFrom(c.db, task, commit), commit) ?? undefined, places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
+      ...base, id, stage: 'private', fork: from ?? undefined, notOwn: notOwn ?? undefined, places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
       publicity: check!.visibility === 'public' ? 'public' : 'possibly public',
     }));
     return current;
