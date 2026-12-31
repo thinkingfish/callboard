@@ -108,8 +108,9 @@ converged one, a turn of its own, a provider error.
 - **Back to the developer** as any delegated item: no covering delegation,
   no status for `delegate-stale`, or `delegated take`.
 - **A question only the developer can answer** goes up as a question:
-  `callboard ask --as <delegate>`, which exists. The developer then gets the
-  question itself, not a hint that there may be one.
+  `callboard ask --as <delegate>`, which exists, or, for a delegate in a
+  session Callboard launched, `callboard ask --task <its own task>`. The
+  developer then gets the question itself, not a hint that there may be one.
 - **A session told to wait: the existing note is enough.** With the item on
   the delegate's list, `callboard note <task> "waits for #221 to merge"
   --until 2h` records who, why, and until when, shows on the item and in
