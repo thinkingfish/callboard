@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { all, one, q, run, type LaunchRow } from '../src/store.ts';
 import { reconcileLaunches } from '../src/engine.ts';
-import { adviceComes, advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
+import { adviceComes, advise, advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
 import { startWaiting } from '../src/launch.ts';
+import { askStack, type OverviewRow } from '../src/overview.ts';
 import { goOnPass } from '../src/turnerrors.ts';
 import { attention } from '../src/view.ts';
 import { nowMs } from '../src/clock.ts';
@@ -448,4 +449,168 @@ for (const recovered of [false, true]) test(`a session that runs on is given not
   if (recovered) turn(w, 'advisor-acme-3.advisor', 'Stop');
   pass();
   for (const p of [memory, 'advisor-acme-2.advisor', 'advisor-acme-3.advisor']) assert.equal(w.typed.slice(1).filter((x) => x.ref === refs[p]).length, recovered && p === 'advisor-acme-3.advisor' ? 0 : 1, p);
+});
+
+/** Two tasks in a stack that has started, so its overview is due at once, and no briefing. */
+function stacked(t: Cleanup) {
+  const w = world(t, 'demo.1', 'demo.2');
+  run(w.db, "UPDATE briefings SET status = 'skipped', reason = 'x'");
+  run(w.db, "INSERT INTO task_after (task_id, after, at) VALUES ('demo.2', 'demo.1', ?)", iso());
+  run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) SELECT task_id, commit_sha, commit_sha, '[]', 0, created_at FROM briefings WHERE task_id = 'demo.1'");
+  return {
+    ...w,
+    pass: () => { reconcileLaunches(w.c); advise(w.c); },
+    overview: () => one<OverviewRow>(w.db, 'SELECT * FROM overviews')!,
+    brief: (task: string) => run(w.db, "UPDATE briefings SET status = 'queued', reason = NULL WHERE task_id = ?", task),
+  };
+}
+
+test('an overview waits like other advisor work while sessions do not start, and no try of its own is used up', (t) => {
+  const w = stacked(t);
+  w.net.down = true;
+  for (const pause of [0, 5, 30]) {
+    w.advance(pause * MIN);
+    w.pass();
+    w.pass();
+    assert.deepEqual([w.overview().work, w.overview().advisor, w.overview().tries], ['due', null, 0], `after ${pause} minutes`);
+    assert.match(w.overview().reason!, /^the advisor's sessions do not start/);
+  }
+  assert.equal(w.launches().length, 3);
+  // The developer asks for it: a session is tried now.
+  w.net.down = false;
+  askStack(w.db, 'demo.1');
+  w.pass();
+  assert.equal(w.launches().length, 4);
+  assert.equal(w.overview().work, 'given');
+});
+
+test('an overview whose session tmux refuses to make waits for the next try', (t) => {
+  const w = stacked(t);
+  w.net.refuses = true;
+  w.pass();
+  assert.deepEqual([w.overview().work, w.overview().tries], ['due', 0]);
+  w.net.refuses = false;
+  w.advance(5 * MIN);
+  w.pass();
+  assert.equal(w.overview().work, 'given');
+});
+
+test('at a usage limit an overview goes back to wait for the reset, from the session that found it', (t) => {
+  const w = stacked(t);
+  w.pass();
+  assert.equal(w.overview().work, 'given');
+  hitsLimit(w, w.overview().advisor!, `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  w.pass();
+  assert.deepEqual([w.overview().work, w.overview().advisor, w.overview().tries], ['due', null, 0]);
+  assert.match(w.overview().reason!, /^the advisor is at a usage limit/);
+  assert.match(w.items()[0]!.text, /Until then the overview O1 of the stack of demo\.1 waits\./);
+  w.advance(71 * 60 * MIN);
+  w.pass();
+  assert.equal(w.overview().work, 'given', 'after the reset');
+});
+
+/** The session of the briefing on demo.2 runs, and the overview is given to another. */
+function besideBriefing(t: Cleanup, memory: number) {
+  const w = stacked(t);
+  w.brief('demo.2');
+  driveAdvisor(w.c, 'acme');
+  w.memory(memory);
+  w.pass();
+  const [reads, has] = [w.briefing('demo.2').advisor!, w.overview().advisor!];
+  assert.equal(w.overview().work, 'given');
+  assert.notEqual(has, reads);
+  return { ...w, reads, has };
+}
+
+test('at a usage limit an overview whose session waits for memory goes back to wait for the reset', (t) => {
+  const w = besideBriefing(t, 1);
+  assert.equal(all(w.db, 'SELECT 1 FROM launch_waits').length, 1);
+  hitsLimit(w, w.reads, `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  w.pass();
+  assert.deepEqual([w.overview().work, w.overview().advisor, w.overview().tries], ['due', null, 0]);
+  assert.match(w.overview().reason!, /^the advisor is at a usage limit/);
+});
+
+test('an overview its session has not been told of when another finds the limit stays with it, and is named among what waits', (t) => {
+  const w = besideBriefing(t, 64);
+  hitsLimit(w, w.reads, `Quota limit reached. Your quota resets ${resetIn(70).said}`);
+  w.advance(1000);
+  turn(w, w.has, 'Stop');
+  w.pass();
+  assert.match(w.items()[0]!.text, /the overview O1 of the stack of demo\.1/);
+  w.advance(60 * MIN);
+  w.pass();
+  assert.deepEqual([w.overview().work, w.overview().tries], ['given', 0], 'it was told nothing, so it did not stop on it');
+});
+
+test('while sessions do not start, the session at an overview is not ended for a briefing that could not start', (t) => {
+  const w = stacked(t);
+  w.pass();
+  const o = w.overview();
+  assert.equal(o.work, 'given');
+  const l = w.launches()[0]!;
+  run(w.db, "UPDATE launches SET status = 'confirmed' WHERE id = ?", l.id);
+  run(w.db, "UPDATE handoffs SET status = 'delivered' WHERE kind = 'advisor-overview'");
+  w.net.down = true;
+  // Another session fails to start; then a briefing comes for the task whose case the overview's session reads.
+  w.due('demo.3');
+  w.pass();
+  w.pass();
+  assert.match(w.briefing('demo.3').reason!, /do not start/);
+  w.brief(o.case_task!);
+  w.pass();
+  assert.equal(w.overview().work, 'given');
+  assert.equal(w.overview().advisor, o.advisor);
+  assert.equal(w.panes.get(l.adapter_ref)?.alive, true, 'its session goes on');
+  assert.equal(w.briefing(o.case_task!).status, 'queued');
+});
+
+for (const kind of ['question', 'check'] as const) test(`a ${kind} on the task of an overview at work waits out the pause between starts, then goes to a fresh session, the overview not done`, (t) => {
+  const w = stacked(t);
+  w.pass();
+  const o = w.overview();
+  const l = w.launches()[0]!;
+  turn(w, o.advisor!, 'UserPromptSubmit');
+  run(w.db, "UPDATE handoffs SET status = 'delivered' WHERE kind = 'advisor-overview'");
+  w.net.down = true;
+  w.due('demo.3');
+  w.pass();
+  w.pass();
+  const table = kind === 'question' ? 'advisor_consults' : 'advisor_checks';
+  if (kind === 'question') run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', ?, 'waiting')", iso());
+  else {
+    run(w.db, "INSERT INTO questions (id, task_id, text, status, created_at, kind) VALUES (1, 'demo.1', 'Approve?', 'open', ?, 'pr-body')", iso());
+    run(w.db, "INSERT INTO advisor_checks (question_id, task_id, client, version, purpose, requested_at, status) VALUES (1, 'demo.1', 'acme', 1, 'edit', ?, 'waiting')", iso());
+  }
+  const row = () => one<{ status: string; advisor: string | null; reason: string | null }>(w.db, `SELECT status, advisor, reason FROM ${table}`)!;
+  w.pass();
+  assert.equal(w.panes.get(l.adapter_ref)?.alive, true, "the overview's session goes on");
+  assert.equal(w.overview().work, 'given');
+  assert.deepEqual([row().status, row().advisor], ['waiting', null], 'it stays in line, not behind the overview');
+  assert.match(row().reason!, /do not start/);
+
+  w.net.down = false;
+  w.advance(5 * MIN);
+  w.pass();
+  assert.equal(row().status, 'waiting');
+  const now = w.launches().filter((x) => x.participant_id === row().advisor).at(-1);
+  assert.ok(now && now.id !== l.id && w.panes.get(now.adapter_ref)?.alive, 'a session started for it');
+  assert.equal(w.overview().work, 'due', 'and the overview waits for another');
+});
+
+test('a question on the task of an overview at work goes to its session once that is done, though no other can start', (t) => {
+  const w = stacked(t);
+  w.pass();
+  const has = w.overview().advisor!;
+  turn(w, has, 'UserPromptSubmit');
+  run(w.db, "UPDATE handoffs SET status = 'delivered' WHERE kind = 'advisor-overview'");
+  w.net.down = true;
+  w.due('demo.3');
+  w.pass();
+  w.pass();
+  run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.1', 'demo.1', 'Why?', ?, 'waiting')", iso());
+  w.pass();
+  run(w.db, 'UPDATE overviews SET work = NULL, advisor = NULL, launch_id = NULL');
+  w.pass();
+  assert.equal(one<{ advisor: string | null }>(w.db, 'SELECT advisor FROM advisor_consults')!.advisor, has);
 });

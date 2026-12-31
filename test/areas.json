@@ -143,13 +143,15 @@
       "name": "advisor",
       "about": "the advisor",
       "source": [
-        "src/advisor.ts", "src/advisordown.ts", "src/core/advisor.ts", "src/core/points.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/routing.ts", "src/core/sections.ts", "src/points.ts",
-        "src/route.ts", "test/advice.ts", "test/briefing-fixtures.ts"
+        "src/advisor.ts", "src/advisordown.ts", "src/core/advisor.ts", "src/core/overview.ts", "src/core/points.ts", "src/core/prose.ts",
+        "src/core/prtext.ts", "src/core/routing.ts", "src/core/sections.ts", "src/overview.ts", "src/points.ts", "src/route.ts",
+        "test/advice.ts", "test/briefing-fixtures.ts", "test/overviews.ts"
       ],
       "tests": [
-        "test/advisor-depth.test.ts", "test/advisor-down.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
-        "test/cli-advice.test.ts", "test/cli-advisor-lock.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts",
-        "test/points.test.ts", "test/routing.test.ts"
+        "test/advisor-depth.test.ts", "test/advisor-down.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts", "test/cli-advice.test.ts",
+        "test/cli-advisor-lock.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-overview-briefing.test.ts", "test/cli-overview-console.test.ts", "test/cli-overview.test.ts",
+        "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts", "test/e2e-overview.test.ts",
+        "test/overview.test.ts", "test/points.test.ts", "test/routing.test.ts"
       ]
     },
     {
