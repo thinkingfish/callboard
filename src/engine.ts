@@ -19,7 +19,7 @@ import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OU
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { agyStartupError, agyTranscript, agyTurns, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, withoutPeerBlocks, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, carriesMarker, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -245,8 +245,10 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   const o = originOf(c.db, d, undefined);
   const raise = (key: string, kinds: string[]) => {
     const prev = one<{ at: string; dismissed: number }>(c.db, 'SELECT at, dismissed FROM rejected_signals WHERE spool_name = ?', key);
-    // After a dismissal, only refusals since it count again.
-    const since = prev?.dismissed ? prev.at : '';
+    // After a dismissal, only refusals since it count again: kept apart, as the row says it only until the item is raised anew.
+    const boundary = `refusals_dismissed:${key}`;
+    if (prev?.dismissed) setSetting(c.db, boundary, prev.at);
+    const since = getSetting(c.db, boundary, '');
     const recent = all<{ detail: string }>(c.db, `SELECT detail FROM events WHERE kind IN (${kinds.map((k) => `'${k}'`).join(', ')}) AND participant_id = ? AND at > ? ORDER BY id`, pid, since);
     // A participant Callboard does not know is told at once.
     if (p && recent.length < LANE_REFUSALS_TO_ATTEND) return;
@@ -2154,7 +2156,7 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
   }
   const transcript = transcriptFor(target);
   // Another session's message can quote the marker; that is no receipt.
-  if (transcript && withoutPeerBlocks(readFileSync(transcript, 'utf8')).includes(nonce)) return `received: ${nonce} is in ${transcript}`;
+  if (transcript && carriesMarker(readFileSync(transcript, 'utf8'), nonce)) return `received: ${nonce} is in ${transcript}`;
   return null;
 }
 

@@ -1390,8 +1390,12 @@ checks them:
   session's initiative and task, so `--workspace` for that workspace shows it
   too. `callboard signal dismiss` clears the item, and two more refusals
   raise it again. A refusal from a participant Callboard does not know
-  raises the item at once. The spool records only the command and its
-  subcommand, never the text passed with them.
+  raises the item at once. The spool records the command and its
+  subcommand, and never the text passed with them, but for a refused read:
+  then also the values of `--workspace`, `--initiative`, `--for`, and
+  `--task`, and its first argument where the lane table says it names a
+  workspace, a task, a session, or an initiative. The item's row keeps the
+  last such signal, and no view prints these values.
 - **Briefings and prompts.** A briefing or a handoff carries only its own
   workspace's data. `test/e2e-lanes.test.ts` runs an exchange next to
   another workspace's question, preferences, and derived task, and checks

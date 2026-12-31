@@ -749,8 +749,23 @@ export function peerHash(prompt: string): string | null {
   return PEER_BLOCK.test(text) ? createHash('sha256').update(text).digest('hex') : null;
 }
 
-/** A transcript's text without the messages from other sessions it records, one JSON line at a time. */
-export const withoutPeerBlocks = (text: string): string => text.replace(/<cross-session-message[^\n]*<\/cross-session-message>/g, '');
+/**
+ * Whether a transcript holds a Callboard marker that no other session's
+ * message brought: a record of such a message counts for nothing, since it
+ * keeps the message outside its block too (origin.body), and neither does
+ * what stands in a block elsewhere, as in the queue's lines.
+ */
+export function carriesMarker(transcript: string, marker: string): boolean {
+  return transcript.split('\n').some((line) => {
+    if (!line.replace(/<cross-session-message.*<\/cross-session-message>/g, '').includes(marker)) return false;
+    try {
+      const d = JSON.parse(line) as { origin?: { kind?: unknown } | null; attachment?: { origin?: { kind?: unknown } | null } | null } | null;
+      return d?.origin?.kind !== 'peer' && d?.attachment?.origin?.kind !== 'peer';
+    } catch {
+      return !line.startsWith('{'); // A record still being written does not say yet whose it is: the next pass reads it whole.
+    }
+  });
+}
 
 /** Claude Code's record of a prompt that is one cross-session block: the message's ID, or null when a person sent it, and the sender's name. */
 export interface PeerRecord {

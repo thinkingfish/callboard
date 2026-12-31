@@ -994,11 +994,11 @@ function claudeWorld(t: Cleanup) {
   const append = (r: object) => appendFileSync(transcript, `${JSON.stringify(r)}\n`);
   const block = (text: string) => `<cross-session-message from="uds:/run/user/1000/cc-socks/1.sock" from-name="other task" from-mode="prompting">\n${text}\n</cross-session-message>`;
   let n = 0;
-  const origin = () => ({ kind: 'peer', from: 'uds:/run/user/1000/cc-socks/1.sock', msg_id: `msg-${++n}`, name: 'other task', fromMode: 'prompting', verifiedLocal: true });
+  const origin = (body: string) => ({ kind: 'peer', from: 'uds:/run/user/1000/cc-socks/1.sock', msg_id: `msg-${++n}`, name: 'other task', fromMode: 'prompting', body, verifiedLocal: true });
   return {
     ...w, block,
     /** Claude Code's record of a peer's message: as an idle session writes it, or one taken in mid-turn. */
-    record: (text: string, midTurn = false) => (midTurn ? queued(append, block(text), origin(), nowMs(), nowMs()) : append({ type: 'user', timestamp: at(), isMeta: true, promptSource: 'system', origin: origin(), message: { role: 'user', content: `Another Claude session sent a message:\n${block(text)}\n\nThis came from another Claude session, not typed by your user.` } })),
+    record: (text: string, midTurn = false) => (midTurn ? queued(append, block(text), origin(text), nowMs(), nowMs()) : append({ type: 'user', timestamp: at(), isMeta: true, promptSource: 'system', origin: origin(text), message: { role: 'user', content: `Another Claude session sent a message:\n${block(text)}\n\nThis came from another Claude session, not typed by your user.` } })),
     recordTyped: (text: string) => append({ type: 'user', timestamp: at(), promptSource: 'typed', origin: { kind: 'human' }, message: { role: 'user', content: text } }),
     /** The session takes a prompt, and ends its turn a second later. */
     prompt: (text: string) => {
@@ -1069,7 +1069,7 @@ test('a peer\'s message whose record comes late is held first, then let go; what
   const late = (x: typeof w, to: number) => {
     // Its timestamp is when it was queued, before the prompt hook ran.
     const f = one<{ p: string }>(x.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
-    queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), x.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task' }, to - 60_000, to);
+    queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), x.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: text }, to - 60_000, to);
   };
   late(w, sentAt);
   tick(w.c);
@@ -1164,7 +1164,7 @@ test('a record vouches only for the prompt it was written for: an older one left
   minutes(w, 6);
   releaseHold(w.db, author(w.db));
   const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
-  queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task' }, taken - 60_000, taken);
+  queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: text }, taken - 60_000, taken);
   w.prompt(w.block(text));
   tick(w.c);
   assert.ok(w.held());
@@ -1199,7 +1199,7 @@ test("a Callboard marker quoted in another session's message is text: it is neit
     if (late) {
       assert.ok(w.held(), 'no record yet');
       const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
-      queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(quoting), { kind: 'peer', msg_id: 'late-1', name: 'other task' }, taken - 60_000, taken);
+      queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(quoting), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: quoting }, taken - 60_000, taken);
       tick(w.c);
     }
     assert.equal(w.held(), null);
@@ -1209,6 +1209,11 @@ test("a Callboard marker quoted in another session's message is text: it is neit
     run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, launch_id) VALUES (9, 'demo.1', 'x:9', 'signal-rejected', 'demo.1.author', 'feat/demo', 0, '', 'uncertain', '2026-01-01', 1)");
     const h = one<HandoffRow>(w.db, 'SELECT * FROM handoffs WHERE id = 9')!;
     assert.equal(deliveryEvidence(w.c, h, author(w.db), []), null);
+    const file = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit' LIMIT 1")!.p;
+    const whole = readFileSync(file, 'utf8');
+    appendFileSync(file, '{"type":"user","origin":{"body":"[callboard handoff H9]');
+    assert.equal(deliveryEvidence(w.c, h, author(w.db), []), null, 'a record half written');
+    writeFileSync(file, whole);
     w.recordTyped('[callboard handoff H9] Callboard refused it.');
     assert.match(deliveryEvidence(w.c, h, author(w.db), [])!, /^received: /);
   }

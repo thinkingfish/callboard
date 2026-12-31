@@ -17,7 +17,8 @@ import { attention } from '../src/view.ts';
 import { abandonLaunch, launchParticipant, startWaiting } from '../src/launch.ts';
 import { attachOf } from '../src/board.ts';
 import { runInProcess } from './inprocess.ts';
-import { nowMs } from '../src/clock.ts';
+import { nowMs, sleepSync } from '../src/clock.ts';
+import { dismissRejection, dismissTold } from '../src/rejected.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
@@ -490,6 +491,42 @@ test("the writer's refused signal is told to its session, which the next input d
   assert.notEqual(live(w), 'confirmed');
 });
 
+/** A session's refused command, as the CLI records it. */
+const refusedAs = (id: string) => (command: string, lane: string, names: object[] = []) =>
+  writeSpool('refused', { participant: id, task: id.replace(/\.[^.]*$/, ''), launch: '10', lane, command, reason: 'no', names });
+
+test('a dismissal holds for good: what was refused before it never counts again, however many refusals follow (I466)', (t) => {
+  const w = world(t);
+  const refused = refusedAs('demo.1.reviewer');
+  const next = (command: string, lane: string, names?: object[]) => {
+    refused(command, lane, names);
+    ingestSpool(w.c);
+    sleepSync(5);
+    return items(w)[0]?.text ?? null;
+  };
+  run(w.db, "INSERT INTO clients (name) VALUES ('other')");
+  const outside = [{ kind: 'workspace', name: 'other' }];
+  const dismiss = () => dismissRejection(w.db, one<{ id: number }>(w.db, "SELECT id FROM rejected_signals WHERE spool_name = 'lane:demo.1.reviewer'")!.id);
+  next('status', 'read', outside);
+  assert.match(next('status', 'read', outside)!, /refused 2 commands .*: callboard status\./);
+  dismiss();
+  assert.equal(next('tick', 'developer'), null);
+  assert.match(next('cap', 'developer')!, /refused 2 commands .*: callboard tick, callboard cap\./);
+  assert.match(next('ack', 'developer')!, /refused 3 commands .*: callboard tick, callboard cap, callboard ack\./);
+  assert.match(next('log', 'read', outside)!, /refused 4 commands .*: callboard tick, callboard cap, callboard ack, callboard log\./);
+  // Both items say the same but for the outside read.
+  const own = () => attention({ ...w.c, session: true }).filter((i) => i.kind === 'signal-rejected').map((i) => i.text);
+  assert.match(own()[0]!, /refused 3 commands .*: callboard tick, callboard cap, callboard ack\./);
+  dismiss();
+  assert.deepEqual(own(), []);
+  assert.equal(next('close', 'developer'), null);
+  assert.match(next('verdict', 'developer')!, /refused 2 commands .*: callboard close, callboard verdict\./);
+  assert.match(next('answer', 'developer')!, /refused 3 commands .*: callboard close, callboard verdict, callboard answer\./);
+  // The session told of all of it: the developer's item goes with it, as the two say the same.
+  dismissTold(w.db, one<{ id: number }>(w.db, "SELECT id FROM rejected_signals WHERE spool_name = 'lane-own:demo.1.reviewer'")!.id);
+  assert.deepEqual(items(w), []);
+});
+
 test("the memory-maker's next batch says once what it was refused, and nothing of its tries at another workspace, which stay the developer's; a refused proposal of its own adds no notice (I466, I387)", (t) => {
   const w = world(t);
   const id = 'advisor-acme-memory.advisor';
@@ -505,8 +542,7 @@ test("the memory-maker's next batch says once what it was refused, and nothing o
   run(w.db, "INSERT INTO advisor_proposals (client, action, kind, topic, text, because, source, proposed_by, status, taken_by, proposed_at) VALUES ('acme', 'add', 'project', 'x', 'y', 'z', 'advisor', 'advisor-acme.advisor', 'waiting', 10, ?)", AT);
   run(w.db, `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, sent_at, launch_id)
              VALUES ('advisor-acme-memory', 'memory:L10', 'memory-proposals', ?, 'y', 0, '', 'received', ?, ?, 10)`, id, AT, AT);
-  const refused = (command: string, lane: string, names: object[] = []) =>
-    writeSpool('refused', { participant: id, task: 'advisor-acme-memory', launch: '10', lane, command, reason: 'no', names });
+  const refused = refusedAs(id);
   refused('status', 'read', [{ kind: 'workspace', name: 'other' }]);
   refused('tick', 'developer');
   refused('cap', 'developer');

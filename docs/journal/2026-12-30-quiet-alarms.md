@@ -251,7 +251,12 @@ is still working on, since it starts its next input as soon as it is idle.
   session took the message now has to match the hook, and a person's record
   beside it keeps the hold.
 - **What another session's message quotes is text.** A Callboard marker in it
-  made the message Callboard's own prompt.
+  made the message Callboard's own prompt. Claude Code's record keeps the
+  message twice, in its block and in `origin.body`, so the whole record is
+  left out when Callboard looks for a receipt in the transcript.
+- **A dismissal's time is kept beside the item** (a `refusals_dismissed:`
+  setting). The item's row lost it once it was raised again, and older
+  refusals counted anew.
 - **The CLI sends what a refused read's arguments name, and the pass decides
   whose they are.** A session in a lane has no database to look them up in. A name
   nobody has counts for nothing, and neither does a bare record number, such
