@@ -60,7 +60,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask } from './rejected.ts';
+import { conflictWith, originOf, REACHABLE, recordRejection, SignalRefused, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -1693,7 +1693,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
     const at = atCommit(c, t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan, round: p.round?.n ?? null,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
@@ -1742,6 +1742,22 @@ function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | 
 }
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
+
+/** The trigger of the prompt that tells an author to submit the commit of their round. */
+const submitKey = (round: number) => `submit:${round}`;
+
+/**
+ * For a first review held for want of a submission: the command its author
+ * is to run, and whether the author sees to it: told, or to be told, and not
+ * idle since. Otherwise the developer has to. Null for any other handoff.
+ */
+export function submissionOwed(db: DB, h: HandoffRow): { command: string; author: ParticipantRow | undefined; seenTo: boolean } | null {
+  if (h.status !== 'pending' || h.hold_reason !== NEEDS_SUBMISSION || h.round === null) return null;
+  const author = one<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? AND role = 'author'", h.task_id);
+  const told = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', h.task_id, submitKey(h.round));
+  const seenTo = !!author && !!told && REACHABLE.includes(author.status) && (told.status === 'sent' ? author.state !== 'idle' : told.status !== 'cancelled');
+  return { command: `callboard submit --task ${h.task_id} --revision ${h.commit_sha}`, author, seenTo };
+}
 
 /**
  * A handoff deliverPending cancelled because the prediction moved away from
@@ -1882,7 +1898,7 @@ function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; ur
  * typed hold, and each trigger key is used once. Superseded when the task
  * moves on (deliverPending cancels a follow-up whose key is not current).
  */
-const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
+const FOLLOW_UPS = new Set(['submit', 'journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
 function createFollowUp(c: Ctx, task: TaskRow, ctx: () => P.TaskCtx, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (t: P.TaskCtx, id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
@@ -1937,6 +1953,14 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   }
   if (pr?.state === 'CLOSED') return current; // The developer decides; [pr-closed] tells them.
   const p = snap.prediction;
+  // The first review waits for a submission of the round's commit, which is the author's to make.
+  if (p.next === 'reviewer' && p.kind === 'first-review' && !p.submission && p.round) {
+    const { n: signed, commit } = p.round;
+    const key = submitKey(signed);
+    current.add(key);
+    createFollowUp(c, task, ctx, key, 'submit', author, n, commit, (t, id) => P.submitPrompt(t, { id, round: signed, commit, submitted: snap.submissions.at(-1)?.commit ?? null }));
+    return current;
+  }
   if (p.next !== 'converged') return current;
   const round = p.round;
   // A convergence seen before Callboard sent these was followed up by hand; its PR's events still are Callboard's.

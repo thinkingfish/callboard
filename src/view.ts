@@ -10,7 +10,7 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, submissionOwed, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
@@ -1059,8 +1059,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // One for a session whose own launch waits goes once that starts: the launch's item says so when that needs someone (src/launchwaits.ts).
         if (heldLaunch(c.db, to.id) && /^waiting: .* is (planned|failed|offline)$/.test(h.hold_reason)) continue;
+        const owed = submissionOwed(c.db, h);
+        if (owed?.seenTo) continue;
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
-        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`,
+          action: owed ? `have ${owed.author ? sessionName(c.db, owed.author) : 'the author'} run, in its worktree: ${owed.command}` : `callboard handoff show H${h.id}` });
       }
     }
     try {

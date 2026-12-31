@@ -4,7 +4,16 @@
 // cases themselves are in test/e2e-restart.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { advance, basicInitiative, rows, setup } from './helpers.ts';
+import { execFileSync } from '../src/spawn.ts';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { advance, basicInitiative, clockNow, rows, seededPair, setup, type Env, type Seeded } from './helpers.ts';
+
+/** Signs an author round in the author's worktree, at its HEAD, with no pass after it. */
+function signAsAuthor(e: Env, s: Seeded, body: string): void {
+  const [p] = rows<{ agent_name: string }>(e, 'SELECT agent_name FROM participants WHERE id = ?', `${s.task}.author`);
+  execFileSync('git', ['review-note', '--as', p!.agent_name, '--role', 'author', '--branch', s.branch, '-m', body], { cwd: s.worktree, stdio: 'pipe' });
+}
 
 test('a task without its own cap stops after review.max-rounds reviewer rounds, 10 by default; callboard cap overrides it', (t) => {
   const e = setup(t);
@@ -118,7 +127,7 @@ test('a submission after an author round reaches the reviewer with the submitted
   e.cb('delivery', 'on', 'demo');
   const head = () => e.git('rev-parse', 'HEAD').toString().trim();
   const handoffs = (t: string) => rows<{ id: number; trigger_key: string; status: string; hold_reason: string | null; commit_sha: string | null; prompt: string }>(
-    e, 'SELECT id, trigger_key, status, hold_reason, commit_sha, prompt FROM handoffs WHERE task_id = ? ORDER BY id', t);
+    e, 'SELECT id, trigger_key, status, hold_reason, commit_sha, prompt FROM handoffs WHERE to_participant = ? ORDER BY id', `${t}.reviewer`);
 
   // Author round at A without a submission: the review is held for one.
   e.git('checkout', '-qb', 'feat/demo');
@@ -153,6 +162,59 @@ test('a submission after an author round reaches the reviewer with the submitted
   assert.doesNotMatch(same[0]!.hold_reason ?? '', /submission/);
   assert.equal(same[0]!.commit_sha, s);
   assert.match(same[0]!.prompt, /Review request for task demo\.2/);
+});
+
+test('an author round on the submitted commit, signed before the reviewer runs, leaves the first review to go: the request carries the submission and names the round', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  const at = s.commit('draft.md', 'draft\n');
+  s.submit({ note: 'Look at the locking.' });
+  e.cb('tick');
+  signAsAuthor(e, s, 'One remark more.');
+  e.cb('tick');
+  const [first, now] = rows<{ status: string; kind: string; hold_reason: string | null; commit_sha: string; prompt: string }>(e, "SELECT status, kind, hold_reason, commit_sha, prompt FROM handoffs WHERE to_participant = 'demo.1.reviewer' ORDER BY id");
+  assert.equal(first!.status, 'cancelled');
+  assert.deepEqual([now!.status, now!.kind, now!.commit_sha], ['pending', 'first-review', at]);
+  assert.match(now!.hold_reason ?? '', /^waiting: .* is planned$/, 'it waits for the reviewer alone');
+  assert.match(now!.prompt, /Look at the locking\./);
+  assert.match(now!.prompt, /Read the author's round 1[^\n]*: git review-feedback --as \S+ --branch feat\/demo/);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE to_participant = 'demo.1.author'").length, 0, 'the author has nothing to do');
+});
+
+test('an author round on a commit nobody submitted: its author is told to submit it, and the developer only when the author cannot be told or did not', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  s.commit('draft.md', 'draft\n');
+  s.submit();
+  e.cb('tick');
+  const b = s.commit('draft.md', 'draft 2\n');
+  signAsAuthor(e, s, 'Ready at the new commit.');
+  e.cb('tick');
+  const told = () => rows<{ status: string; kind: string; commit_sha: string; prompt: string }>(e, "SELECT status, kind, commit_sha, prompt FROM handoffs WHERE to_participant = 'demo.1.author' ORDER BY id");
+  assert.deepEqual(told().map((h) => [h.status, h.kind, h.commit_sha]), [['pending', 'submit', b]]);
+  assert.match(told()[0]!.prompt, new RegExp(`callboard submit --task demo\\.1 --revision ${b}`));
+  const db = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
+  const author = (status: string, state: string) => db.prepare("UPDATE participants SET status = ?, state = ? WHERE id = 'demo.1.author'").run(status, state);
+  const held = /needs an explicit author submission/;
+  // Planned, no prompt reaches it: the developer reads what is missing, and the command.
+  const item = e.cb('attention');
+  assert.match(item, held);
+  assert.match(item, new RegExp(`callboard submit --task demo\\.1 --revision ${b}`));
+  author('running', 'working');
+  assert.doesNotMatch(e.cb('attention'), held);
+  // Told, it ended its turn and submitted nothing.
+  db.prepare("UPDATE handoffs SET status = 'sent', sent_at = ?, received_at = ? WHERE to_participant = 'demo.1.author'").run(new Date(clockNow(e)).toISOString(), new Date(clockNow(e)).toISOString());
+  assert.doesNotMatch(e.cb('attention'), held);
+  author('running', 'idle');
+  assert.match(e.cb('attention'), held);
+  author('planned', 'unknown');
+  db.prepare("UPDATE handoffs SET status = 'pending', sent_at = NULL, received_at = NULL WHERE to_participant = 'demo.1.author'").run();
+  db.close();
+  // Submitted: the request goes, and the author's prompt with it.
+  s.submit();
+  e.cb('tick');
+  assert.deepEqual(told().map((h) => h.status), ['cancelled']);
+  assert.doesNotMatch(e.cb('attention'), held);
 });
 
 test('a turn with no new round for longer than idle-after is listed under idle turns', (t) => {

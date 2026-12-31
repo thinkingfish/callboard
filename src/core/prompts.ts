@@ -423,6 +423,8 @@ export interface FirstReviewArgs {
   plan?: boolean;
   /** The recorded check of the commit; left out, the request says nothing about one. */
   check?: CheckStanding;
+  /** The author's latest round, signed before any review; null for none. */
+  round?: number | null;
 }
 
 /**
@@ -474,8 +476,9 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
-    `2. Review the changes since the merge base with ${t.baseRef ?? t.base}, following the review-exchange skill.\n` +
-    `3. ${reviewerSteps(t, p, a.commit, a.plan)}`
+    (a.round ? `2. Read the author's round ${a.round}, with any before it: git review-feedback --as ${p.agentName} --branch ${t.branch}\n` : '') +
+    `${a.round ? 3 : 2}. Review the changes since the merge base with ${t.baseRef ?? t.base}, following the review-exchange skill.\n` +
+    `${a.round ? 4 : 3}. ${reviewerSteps(t, p, a.commit, a.plan)}`
   );
 }
 
@@ -550,6 +553,18 @@ export function findingsPrompt(
     `\nSteps:\n` +
     steps.map((s, i) => `${i + 1}. ${s}`).join('') +
     `Signing the round returns the work to the same reviewer.\n` +
+    SIGNALS(t)
+  );
+}
+
+/** What the author receives when their round is on a commit nobody submitted, before any review. */
+export function submitPrompt(t: TaskCtx, a: { id: number; round: number; commit: string; submitted: string | null }): string {
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `Your round ${a.round} on ${t.branch} is on commit ${a.commit}, ${a.submitted ? `but what you submitted last is ${a.submitted}` : 'which you have not submitted'}. The first review starts only from a submission of the commit to review, so it waits for yours.\n` +
+    `\nIf ${a.commit.slice(0, 10)} is ready for review: ${authorCheckStep(t)}, then submit it:\n` +
+    `   callboard submit --task ${t.taskId} --revision ${a.commit} --input <path> --note "<what the reviewer should know>"\n` +
+    `If it is not, go on working, and submit the commit that is.\n` +
     SIGNALS(t)
   );
 }
