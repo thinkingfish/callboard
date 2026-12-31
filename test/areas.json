@@ -21,7 +21,7 @@
         "test/fixtures/*.txt"
       ],
       "tests": [
-        "test/cli-agy.test.ts", "test/cli-copies.test.ts", "test/cli-lanes.test.ts", "test/cli-launch.test.ts", "test/cli-namespace.test.ts", "test/cli-restart.test.ts",
+        "test/cli-agy.test.ts", "test/cli-closed-output.test.ts", "test/cli-copies.test.ts", "test/cli-lanes.test.ts", "test/cli-launch.test.ts", "test/cli-namespace.test.ts", "test/cli-restart.test.ts",
         "test/cli-switches.test.ts", "test/e2e-accounts.test.ts", "test/e2e-agy.test.ts", "test/e2e-lanes.test.ts", "test/e2e-launch.test.ts",
         "test/e2e-long-briefs.test.ts", "test/e2e-namespace.test.ts", "test/e2e-restart.test.ts", "test/e2e-tags.test.ts",
         "test/e2e-tmux-stuck.test.ts", "test/faults.test.ts", "test/handoff-revive.test.ts", "test/harness.test.ts", "test/namespace.test.ts",
