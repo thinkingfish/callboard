@@ -153,7 +153,7 @@ test('a question a delegate asks without a task reaches attention, is answered t
   assert.equal(statSync(file.path).mode & 0o222, 0, 'the copy is read-only');
 
   const att = e.cb('attention');
-  assert.match(att, /^Questions for you \(1\)\n1\. \[decision\] Delegate claude-lead of acme · Q1 · [^\n]*\n {3}Q1 from claude-lead, delegate in acme: Add the draft brief as a task\? \(attached: [^\n]*1-brief\.md\)\n {3}→ callboard answer Q1 "<answer>", or reply in claude-lead's conversation, then: callboard answered Q1/m);
+  assert.match(att, /^Questions for you \(1\)\n1\. \[decision\] Delegate claude-lead of acme · Q1 · [^\n]*\n {3}Q1 from claude-lead, delegate in acme: Add the draft brief as a task\? \(attached: [^\n]*1-brief\.md\)\n {3}→ callboard answer Q1 "<answer>"\n {5}or reply in claude-lead's conversation\n {5}then callboard answered Q1/m);
   assert.doesNotMatch(e.cb('attention', '--workspace', 'beta'), /Q1/);
 
   let handoff = e.cb('delegate', 'handoff', ...as());

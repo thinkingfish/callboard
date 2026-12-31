@@ -110,7 +110,7 @@ test('callboard ack clears a [round-changed] item, and a later change to the sam
 
   change('Also: the README example is stale.');
   let att = e.cb('attention');
-  assert.match(att, /\[round-changed\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Round 1 content changed after Callboard first read it: what the next agent reads may differ from what you or Callboard saw\.\n {3}→ read the round: git -C .* review-feedback --as callboard-observer --branch feat\/r --all --peek; then callboard ack demo\.2/);
+  assert.match(att, /\[round-changed\] Initiative demo · demo\.2 [^·\n]+ · .*\n {3}Round 1 content changed after Callboard first read it: what the next agent reads may differ from what you or Callboard saw\.\n {3}→ read the round: git -C .* review-feedback --as callboard-observer --branch feat\/r --all --peek\n {5}then callboard ack demo\.2/);
 
   assert.match(e.cb('ack', id), /demo\.2: you have read the change to round 1; a later change to a round is listed again/);
   assert.match(e.cb('log', id), /ack\s+developer acknowledged that round 1 changed after Callboard first read it/);

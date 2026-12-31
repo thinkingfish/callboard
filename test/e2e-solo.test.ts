@@ -133,7 +133,7 @@ test('a solo task needs no bridge: the worker signals done without --outcome, th
   assert.match(att, /\[finished\] Ops · ops\.1/);
   // The report's first line only.
   assert.match(att, /Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt skills-mcp from origin\/main and installed it\.\n/);
-  assert.match(att, /→ read it in the console, where a on this \[finished\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ops\.1, then callboard ack ops\.1 or callboard close ops\.1/);
+  assert.match(att, /→ read it in the console, where a on this \[finished\] item opens it with Acknowledge and Close the task\n {5}or in a terminal: callboard report show ops\.1\n {5}then callboard ack ops\.1 or callboard close ops\.1/);
   e.cb('tick');
   await waitFor('the [finished] push', () => existsSync(log) && /^finished\t/m.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^finished\t\[finished\] ops\.1 [^:\n]+: Task ops\.1 "Refresh skills" finished: fake-worker signalled done\. Report R1: Rebuilt/m);
@@ -217,7 +217,7 @@ test('a worker that could not do the chore reports a no-go: attention shows [no-
   const att = e.cb('attention');
   assert.match(att, /\[no-go\] Ops · ops\.1[^\n]*\n {3}Task ops\.1 "Refresh skills" is a no-go: fake-worker could not do the chore\. Report R1: Could not build skills-mcp: cargo build fails on origin\/main\.\n/);
   assert.doesNotMatch(att, /\[finished\]/);
-  assert.match(att, /→ read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task; or in a terminal: callboard report show ops\.1, then callboard ack ops\.1 or callboard close ops\.1/);
+  assert.match(att, /→ read it in the console, where a on this \[no-go\] item opens it with Acknowledge and Close the task\n {5}or in a terminal: callboard report show ops\.1\n {5}then callboard ack ops\.1 or callboard close ops\.1/);
   e.cb('tick');
   await waitFor('the [no-go] push', () => existsSync(log) && /^no-go\t/m.test(readFileSync(log, 'utf8')), { env: e });
   assert.match(readFileSync(log, 'utf8'), /^no-go\t\[no-go\] ops\.1 [^:\n]+: Task ops\.1 "Refresh skills" is a no-go: /m);

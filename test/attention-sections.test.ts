@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { ATTENTION_SECTIONS, attentionSection, bySection } from '../src/core/attention.ts';
+import { ATTENTION_SECTIONS, actionSteps, attentionSection, bySection, stepsText } from '../src/core/attention.ts';
 import { ROOT } from './helpers.ts';
 
 test('the sections, in order, named for what they ask of you', () => {
@@ -49,4 +49,33 @@ test('bySection keeps attention\'s own order within each section', () => {
     { key: 'f', section: 'finished' as const },
   ];
   assert.deepEqual(bySection(items).map((i) => i.key), ['e', 'b', 'd', 'a', 'f', 'c']);
+});
+
+test('an action reads as one step a line: what follows says then, an alternative says or, and a command stays whole', () => {
+  const cases: [string, string[]][] = [
+    ['callboard ack demo.1', ['callboard ack demo.1']],
+    ['record your read: callboard docs helped T yes|partly|no [--note TEXT]; then callboard ack T', ['record your read: callboard docs helped T yes|partly|no [--note TEXT]', 'then callboard ack T']],
+    ["inspect: tmux attach -t '=x'; Callboard keeps reconciling. To give up: callboard launch abandon L4, then callboard retry demo.1.author",
+      ["inspect: tmux attach -t '=x'", 'Callboard keeps reconciling', 'To give up: callboard launch abandon L4', 'then callboard retry demo.1.author']],
+    ['read it in the console; or in a terminal: callboard report show T, then callboard ack T or callboard close T', ['read it in the console', 'or in a terminal: callboard report show T', 'then callboard ack T or callboard close T']],
+    ['fix the cause, then: callboard pr retry T, or turn drafts off: callboard pref set --repo /r pr.draft-at-convergence off', ['fix the cause', 'then callboard pr retry T', 'or turn drafts off: callboard pref set --repo /r pr.draft-at-convergence off']],
+    ['callboard answer Q1 "<answer>", or reply in tmux attach -t \'=a\' then: callboard answered Q1', ['callboard answer Q1 "<answer>"', "or reply in tmux attach -t '=a'", 'then callboard answered Q1']],
+    ["callboard ack demo.2, or all 3 at once: callboard ack --all", ['callboard ack demo.2', 'or all 3 at once: callboard ack --all']],
+    ['exit it in tmux; Callboard then finishes the close. Or: callboard close T --force', ['exit it in tmux', 'Callboard then finishes the close', 'or callboard close T --force']],
+    ["see what runs there: ps -g 42; once none of them is Callboard's git, gh, or ghwrite.ts: callboard pr retry T", ['see what runs there: ps -g 42', "once none of them is Callboard's git, gh, or ghwrite.ts: callboard pr retry T"]],
+    // What stands inside a command, quotes, or parentheses never breaks it.
+    ['callboard answer Q1 "close it; or not, then. What"', ['callboard answer Q1 "close it; or not, then. What"']],
+    ["run it by hand: gh pr create --title 'Fix it; then ship, or not' --body-file /x.md, then record it: callboard pr --task T --url <the URL; gh printed it>",
+      ["run it by hand: gh pr create --title 'Fix it; then ship, or not' --body-file /x.md", 'then record it: callboard pr --task T --url <the URL; gh printed it>']],
+    ['callboard config set price m input=… (dollars per million tokens; also cache-read=…); or leave it with no price: callboard price dismiss m', ['callboard config set price m input=… (dollars per million tokens; also cache-read=…)', 'or leave it with no price: callboard price dismiss m']],
+    ["see whether tmux answers you: tmux ls. If that hangs, its server is stuck; if it fails, or does not list your sessions, the author's server may still run",
+      ['see whether tmux answers you: tmux ls', 'If that hangs, its server is stuck', "if it fails, or does not list your sessions, the author's server may still run"]],
+  ];
+  for (const [action, lines] of cases) {
+    assert.deepEqual(actionSteps(action).map((x) => (x.how ? `${x.how} ${x.text}` : x.text)), lines);
+    // Nothing is lost but the marks between the steps.
+    const words = (x: string) => x.replace(/\b(then|or)\b/gi, ' ').replace(/[\s;:,.]+/g, '');
+    assert.equal(words(lines.join(' ')), words(action));
+  }
+  assert.equal(stepsText('fix it, then: callboard pr retry T; or leave it'), '→ fix it\n     then callboard pr retry T\n     or leave it');
 });

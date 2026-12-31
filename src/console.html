@@ -1287,6 +1287,18 @@ function leftPane({ d, why }) {
   };
 }
 
+/** An item's action, a step to a row: k beside the first, and then or or beside one that follows it or stands in for it. */
+const stepsOf = (i) => i.steps || [{ how: '', text: i.action }];
+const stepRows = (k, i) => stepsOf(i).map((x, n) => row(n ? x.how : k, x.text, 'dim'));
+
+/** a on an item the console cannot act on: its action, to run in a terminal, copied. */
+function showSteps(i) {
+  const steps = stepsOf(i);
+  if (steps.length < 2 || i.act.run !== i.action) return show(`run in a terminal: ${i.act.run}`, i.act.run);
+  show('run in a terminal:', i.act.run);
+  S.out = steps.map((x) => (x.how ? `${x.how} ${x.text}` : x.text)).join('\n');
+}
+
 function attentionPane(i) {
   const qn = i.question;
   const doc = qn && qn.kind === 'pr-body' ? qn.doc : null;
@@ -1304,7 +1316,7 @@ function attentionPane(i) {
     qn.advisor ? row('advisor', qn.advisor, 'dim') : advisorHoldRow(t, 'beside the body'),
     keptRow(i),
     row('act', 'a → read it in the dialog, with what the advisor says above it; edit it if you want, then approve it or send a comment', 'fx'),
-    row('cli', i.action, 'dim'),
+    stepRows('cli', i),
     tail(),
   ];
   return {
@@ -1322,12 +1334,13 @@ function attentionPane(i) {
       i.message ? messageRows(i.message) : '',
       qn ? keptRow(i) : '',
       qn ? row('act', 'a → answer it', 'fx') : i.message ? row('act', 'a → deliver it, edited if you like, or decline it', 'fx') : i.report ? row('act', 'a → read the report, then acknowledge it or close the task', 'fx')
-        : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : row('run', i.act.run || i.action, 'dim'),
-      row('cli', i.action, 'dim'),
+        : i.digest ? row('act', 'a → read the digest, and say whether its docs helped if you like', 'fx') : i.act.command ? row('act', `a → :${i.act.command}`, 'fx') : i.act.run && i.act.run !== i.action ? row('run', i.act.run, 'dim') : '',
+      // The action is all there is to run: said once.
+      stepRows(i.act.run === i.action && !qn && !i.message && !i.report && !i.digest && !i.act.command ? 'run' : 'cli', i),
       tail(),
     ],
     enter: t ? () => openTask(i.task, 'streams') : null,
-    act: () => (qn ? openDialog(i) : i.message ? messageDialog(i.message) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : show(`run in a terminal: ${i.act.run}`, i.act.run)),
+    act: () => (qn ? openDialog(i) : i.message ? messageDialog(i.message) : i.report ? openReport(i.report) : i.digest ? openDigest(i.digest) : i.act.command ? startCmd(i.act.command) : showSteps(i)),
   };
 }
 

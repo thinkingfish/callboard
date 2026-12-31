@@ -13,7 +13,7 @@ import { basename, join, resolve } from 'node:path';
 import { type Ctx, describePrediction, receiptOverdue, taskSnapshot, typedHold } from './engine.ts';
 import { type HandoffRow, type InitiativeRow, type ParticipantRow, type QuestionRow, type ReportRow, type TaskRow, all, one, q, submissionRefs } from './store.ts';
 import { docsStatusLines, labelOf } from './docs.ts';
-import { type AttentionSection, attentionSection, itemRef } from './core/attention.ts';
+import { type AttentionSection, attentionSection, itemRef, type ActionStep, actionSteps } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
 import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
@@ -365,6 +365,8 @@ export interface AttentionView extends AttentionItem {
   /** The heading the attention view lists it under (src/core/attention.ts). */
   section: AttentionSection;
   act: ConsoleAct;
+  /** Its action, a step at a time: the console shows one to a line. */
+  steps: ActionStep[];
   /** The item's own number, shown in its heading beside the task's ID (itemRef); null when its command needs none. */
   ref: string | null;
   question: QuestionView | null;
@@ -943,7 +945,7 @@ function attentionViews(c: Ctx, client: string | undefined, procs: () => Procs, 
     const question = questionView(c, i);
     const report = itemReport(c, i);
     return {
-      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i, i.kind === 'advisor' && !!q.task(c.db, i.task)?.closed_at), ref: itemRef(i), question, report,
+      ...i, workspace: workspaceOf(i, digest), ago: i.at ? ago(i.at) : '', idle, section: i.section ?? attentionSection(i.kind), act: consoleAct(i, i.kind === 'advisor' && !!q.task(c.db, i.task)?.closed_at), steps: actionSteps(i.action), ref: itemRef(i), question, report,
       digest,
       attach: itemAttach(c, i, question, report, seen), delegatedLabel: yoursLabel(i),
       notes: isHeld(i) && i.task !== '-'

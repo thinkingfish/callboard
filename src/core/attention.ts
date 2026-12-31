@@ -66,3 +66,57 @@ export function bySection<T extends { section: AttentionSection }>(items: T[]): 
   const at = (s: AttentionSection) => ATTENTION_SECTIONS.findIndex((x) => x.key === s);
   return items.map((i, n) => ({ i, n })).sort((a, b) => at(a.i.section) - at(b.i.section) || a.n - b.n).map((x) => x.i);
 }
+
+/** One step of an item's action: how it follows the one before (then), stands in for it (or), or neither, and what to do. */
+export interface ActionStep { how: '' | 'then' | 'or'; text: string }
+
+/** Where the quote, parenthesis, or <placeholder> opening at i ends, or i when none opens there. */
+function groupEnd(s: string, i: number): number {
+  const c = s[i]!;
+  // An apostrophe inside or after a word opens nothing.
+  if (c === '"' || c === '`' || (c === "'" && !/[\w>]/.test(s[i - 1] ?? ''))) {
+    const end = s.indexOf(c, i + 1);
+    return end < 0 ? i : end;
+  }
+  const close = c === '(' ? ')' : c === '<' ? '>' : null;
+  if (!close) return i;
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[j] === close) return j;
+    j = groupEnd(s, j);
+  }
+  return i;
+}
+
+/**
+ * An action as its steps, one to a line wherever it shows. The text says
+ * where each begins: after a semicolon or the end of a sentence, and at
+ * ", then" and ", or". Nothing inside quotes, parentheses, or a
+ * <placeholder> begins one, so a command stays whole; nor does ", or" inside
+ * a condition ("if it fails, or does not list ...").
+ */
+export function actionSteps(action: string): ActionStep[] {
+  const cuts: number[] = [];
+  let from = 0;
+  for (let i = 0; i < action.length; i++) {
+    const end = groupEnd(action, i);
+    if (end > i) { i = end; continue; }
+    const rest = action.slice(i);
+    const cut = /^(;|\.(?= [A-Z])|,(?= then\b)|(?= then: )|,(?= or\b))/.exec(rest);
+    if (!cut) continue;
+    if (/^, or\b/.test(rest) && /^\W*(or |then )?(if|when|once|until)\b[^:]*$/i.test(action.slice(from, i))) continue;
+    cuts.push(i);
+    from = i + 1;
+  }
+  return [...cuts, action.length].map((end, n) => action.slice(n ? cuts[n - 1]! : 0, end).replace(/^[;.,]?\s*/, '').trim())
+    .filter(Boolean)
+    .map((text, n) => {
+      const m = n ? /^(then|or)\b[:,]?\s*/i.exec(text) : null;
+      return { how: m ? (m[1]!.toLowerCase() as 'then' | 'or') : '', text: (m ? text.slice(m[0].length) : text).replace(/(?<!\.)\.$/, '') };
+    });
+}
+
+/** A step as a line of its own. */
+export const stepLine = (x: ActionStep): string => (x.how ? `${x.how} ${x.text}` : x.text);
+
+/** An action as a terminal shows it under its item: an arrow, then a step to a line. */
+export const stepsText = (action: string): string => `→ ${actionSteps(action).map(stepLine).join('\n     ')}`;

@@ -6220,3 +6220,20 @@ test("a question from the writer, or another session with no pane here, names it
   assert.match(dialog(q).text, /my-codex runs outside Callboard, so also reply in its terminal/);
   assert.doesNotMatch(dialog(q).text, /types your answer into/);
 });
+
+test("an attention item's actions show one to a line in the console, each command whole, with then and or beside them", () => {
+  const p = loadPage();
+  const action = "inspect: tmux attach -t '=x'; then callboard launch abandon L4; or callboard retry demo.1.author";
+  const steps = [{ how: '', text: "inspect: tmux attach -t '=x'" }, { how: 'then', text: 'callboard launch abandon L4' }, { how: 'or', text: 'callboard retry demo.1.author' }];
+  const odd = { ...item('launch-unconfirmed', 'launch-unconfirmed:L4', 'demo.1', null), action, steps, act: { command: null, run: action } };
+  const ack = { ...item('round-changed', 'round-changed:demo.2', 'demo.2', 'ack demo.2'), action: 'callboard ack demo.2; or leave it', steps: [{ how: '', text: 'callboard ack demo.2' }, { how: 'or', text: 'leave it' }] };
+  apply(p, { ...BOARD, attention: [odd, ack] });
+  p.run("runCommand(':attention'); render();");
+  const rows = (i: number) => p.panes()[i]!.all().filter((e) => has(e, 'row')).map((e) => e.children.map((k) => k.text)).filter(([k]) => ['run', 'cli', 'then', 'or', 'act'].includes(k!));
+  assert.deepEqual(rows(0), [['run', "inspect: tmux attach -t '=x'"], ['then', 'callboard launch abandon L4'], ['or', 'callboard retry demo.1.author']], 'once, not under run and cli both');
+  assert.deepEqual(rows(1), [['act', 'a → :ack demo.2'], ['cli', 'callboard ack demo.2'], ['or', 'leave it']]);
+  // a on one the console cannot run shows the steps the same way.
+  p.run("S.focus = 0; key('a');");
+  assert.equal(p.run('S.msg'), 'run in a terminal:');
+  assert.equal(p.run('S.out'), "inspect: tmux attach -t '=x'\nthen callboard launch abandon L4\nor callboard retry demo.1.author");
+});

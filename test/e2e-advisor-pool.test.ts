@@ -240,7 +240,7 @@ test('with every advisor session busy, waiting work is flagged at once; freeing 
   e.cb('advisor', 'consult', 'idea:I1', 'Is this worth doing?');
   await e.tickUntil('C1 waits for a session', () => rows(e, "SELECT 1 FROM advisor_consults WHERE id = 1 AND reason LIKE 'waiting for a free advisor session%'").length > 0);
   // Flagged at once, not after half an hour, with what each session does and how to free one.
-  assert.match(e.cb('attention'), /\[advisor-full\] Advisor for acme · - · .*\n {3}Every advisor session of acme is busy, so your question C1 on idea:I1 waits: all 1 are busy \(fake-advisor: it is writing the briefing on demo\.1\)\. Free one for it, and what it is doing waits for the next free session; or allow more sessions \(now 1\)\.\n {3}→ callboard advisor free advisor-acme\.advisor; or: callboard pref set --workspace acme advisor\.max-sessions 2/);
+  assert.match(e.cb('attention'), /\[advisor-full\] Advisor for acme · - · .*\n {3}Every advisor session of acme is busy, so your question C1 on idea:I1 waits: all 1 are busy \(fake-advisor: it is writing the briefing on demo\.1\)\. Free one for it, and what it is doing waits for the next free session; or allow more sessions \(now 1\)\.\n {3}→ callboard advisor free advisor-acme\.advisor\n {5}or callboard pref set --workspace acme advisor\.max-sessions 2/);
   assert.doesNotMatch(e.cb('attention'), /advisor-waiting/);
 
   // Freed: C1 starts in its slot, in a fresh session; the briefing waits for the next free one.
