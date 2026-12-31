@@ -2277,7 +2277,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     // A carried commit brings a message and an author of its own: a name there is told even where the round's was before.
     const key = `converged:${round.n}:private${p.carried.length ? `:${commit.slice(0, 10)}` : ''}`;
     current.add(key);
-    const { from, notOwn } = rewriteFrom(c.db, task, commit);
+    const { from, notOwn } = rewriteFrom(c.db, task, commit, check!.remote);
     createFollowUp(c, task, ctx, key, 'private', author, n, commit, (t, id) => P.convergedPrompt(t, {
       ...base, id, stage: 'private', fork: from ?? undefined, notOwn: notOwn ?? undefined, places: placesOf(hitsOf(check!)), remote: check!.remote ? redact(check!.remote, hitsOf(check!).map((h) => h.name)) : undefined,
       publicity: check!.visibility === 'public' ? 'public' : 'possibly public',

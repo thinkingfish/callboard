@@ -59,7 +59,9 @@ diff, or log for empty output, and the push went out unread. It now throws
 (`Unscanned`), so that no caller can take it for a result: nothing is
 recorded, the push waits, the log and attention say why, and `private-check`
 exits 2. The lead asked for this here, not as a later idea. The same holds
-where git cannot give origin's address, which had read as "no origin". A merge
+where git cannot give origin's address, which had read as "no origin". The
+check just before a push may read more than the pass's first one, as when git
+fails between them, so what it finds counts first (review round 4). A merge
 base that git cannot give already made the check read every commit.
 
 **All push paths.** First pushes, later ones, and forced ones after a rebase go
@@ -68,8 +70,10 @@ nothing: it asks GitHub to test commits it has.
 
 ## Results
 
-- `test/cli-private-range.test.ts`: twelve cases. All but one failed before the
-  fix they are for; the one where `merge-base` fails holds what was so already.
+- `test/cli-private-range.test.ts`: sixteen cases. All but two failed before
+  the fix they are for. The one where `merge-base` fails holds what was so
+  already, and the one for the last confirmation before a push was tried with
+  that line taken out.
 - The simulator's scenario runs as a plain test, and I399 is gone from
   `test/sim/known.ts`. Seed 142 with `--closing` passes.
 - Three changes to the simulator: its origin now has `main`, and its author

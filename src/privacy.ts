@@ -9,7 +9,7 @@ import { measuredFrom } from './stackwork.ts';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { githubRead, letPending } from './github.ts';
-import { remoteOf } from './derive.ts';
+import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
 import { notOwnText, resetText } from './core/prompts.ts';
 import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
@@ -96,8 +96,8 @@ function read(repo: string, args: string[], what: string): string {
 /** origin's address as remoteOf gives it. Null only where there is none, or none it can name: throws Unscanned when git cannot say. */
 function originOf(repo: string): string | null {
   const remote = remoteOf(repo);
-  if (!remote && read(repo, ['remote'], "the repository's remotes").split('\n').includes('origin')) read(repo, ['remote', 'get-url', 'origin'], "origin's address");
-  return remote;
+  if (remote || !read(repo, ['remote'], "the repository's remotes").split('\n').includes('origin')) return remote;
+  return normalizeRemote(read(repo, ['remote', 'get-url', 'origin'], "origin's address"));
 }
 
 /**
@@ -162,10 +162,11 @@ const thereKey = (t: TaskRow, remote: string | null) => `base_there:${remote}/${
  * GitHub said. So the author's own check, the prompt, and the next pass go by
  * what held the push, and a fetch that moves the copy ends it. held is null
  * when origin has nothing of it; missing: GitHub said it has no such branch.
+ * remote: origin's address, as the caller read it (originOf).
  */
-function heldBase(db: DB, t: TaskRow): { held: string | null; missing: boolean } {
+function heldBase(db: DB, t: TaskRow, remote: string | null): { held: string | null; missing: boolean } {
   const copy = git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() || null;
-  const [at, there] = getSetting(db, thereKey(t, remoteOf(t.repo)), '').split(' ');
+  const [at, there] = getSetting(db, thereKey(t, remote), '').split(' ');
   if (!copy || at !== copy || !there) return { held: copy, missing: false };
   return there === 'none' ? { held: null, missing: true } : { held: there, missing: false };
 }
@@ -262,7 +263,7 @@ function checked(db: DB, t: TaskRow, commit: string, names: string[]): PrivateCh
   // that a push would publish now, so a dismissal stays.
   const same = had && had.names_key === key && had.remote === remote ? had : null;
   if (same && !mayBePublic(vis.visibility)) return same;
-  const from = publishedTo(t.repo, heldBase(db, t).held, commit);
+  const from = publishedTo(t.repo, heldBase(db, t, remote).held, commit);
   if (same && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
   const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, from, commit, t.branch, names) : [];
   // Read again over other commits: what the developer dismissed stays so unless there is more.
@@ -300,7 +301,12 @@ export function hitsOf(row: PrivateCheckRow): Hit[] {
  */
 export function checkedThere(db: DB, t: TaskRow, commit: string, head: () => string | null, fetch: () => void): boolean {
   const row = checkCommit(db, t, commit);
-  if (!row || !mayBePublic(row.visibility as Visibility) || row.read_from === '') return true;
+  if (!row) return true;
+  // This check may have read more than the pass's first: what it found counts, however it came to read it.
+  if (blocks(row)) return false;
+  // A push goes to origin, so there is one: a check that saw none knows nothing.
+  if (row.visibility === 'none') return false;
+  if (!mayBePublic(row.visibility as Visibility) || row.read_from === '') return true;
   const base = head();
   const copy = () => git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() ?? '';
   if (base && copy() !== base) fetch();
@@ -317,10 +323,10 @@ export function checkedThere(db: DB, t: TaskRow, commit: string, head: () => str
  * base, so that a push would publish all that came before the task. from:
  * null while nothing here says what origin has of its base.
  */
-export function rewriteFrom(db: DB, t: TaskRow, commit: string): { from: string | null; notOwn: string | null } {
+export function rewriteFrom(db: DB, t: TaskRow, commit: string, remote: string | null): { from: string | null; notOwn: string | null } {
   const measured = measuredFrom(db, t, commit);
   if (measured !== t.base) return { from: measured, notOwn: measured };
-  const { held, missing } = heldBase(db, t);
+  const { held, missing } = heldBase(db, t, remote);
   const own = missing ? forkPoint(t.repo, t.base, commit) : null;
   return { from: own ?? publishedTo(t.repo, held, commit), notOwn: own };
 }
@@ -361,10 +367,10 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
   }
   const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
   if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
-  const { from, notOwn } = rewriteFrom(db, t, head);
+  const { from, notOwn } = rewriteFrom(db, t, head, remote);
   let hits: Hit[];
   try {
-    hits = scanBranch(t.repo, publishedTo(t.repo, heldBase(db, t).held, head), head, t.branch, names);
+    hits = scanBranch(t.repo, publishedTo(t.repo, heldBase(db, t, remote).held, head), head, t.branch, names);
   } catch (e) {
     return unread(e);
   }

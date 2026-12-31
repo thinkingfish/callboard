@@ -8,6 +8,9 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import type { Env } from './helpers.ts';
 import { rows } from './helpers.ts';
+import { openDb, type DB } from '../src/db.ts';
+import { checkCommit, checkedThere } from '../src/privacy.ts';
+import { q, type TaskRow } from '../src/store.ts';
 import { exec, promptsOf, stack, type Stack } from './stack.ts';
 
 /** One task, or two of a stack, with Umbrella marked private and main on GitHub, and as last fetched. */
@@ -169,15 +172,19 @@ test('a check made with an older range counts only where it read as much; what t
   assert.match(s.e.cb('attention'), /\[private-name\]/);
 });
 
-/** Makes each git command whose arguments hold a text fail, as it does when its output is too long or an object cannot be read; null lets all through. */
-function failing(s: Stack): (args: string | null) => void {
+/** Makes each git command whose arguments hold a text fail, as it does when its output is too long or an object cannot be read; null lets all through. once: only the next one. */
+function failing(s: Stack): (args: string | null, once?: boolean) => void {
   const bin = join(s.e.dir, 'git-bin');
   const real = (s.e.env['PATH'] ?? process.env['PATH'])!;
   const file = join(bin, 'fail');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\nif [ -e '${file}' ]; then case "$*" in *"$(cat '${file}')"*) echo 'fatal: unable to read Umbrella' >&2; exit 128;; esac; fi\nPATH='${real}' exec git "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nif [ -e '${file}' ]; then case "$*" in *"$(cat '${file}')"*) [ ! -e '${file}-once' ] || rm '${file}' '${file}-once'; echo 'fatal: unable to read Umbrella' >&2; exit 128;; esac; fi\nPATH='${real}' exec git "$@"\n`, { mode: 0o755 });
   s.e.env['PATH'] = `${bin}${delimiter}${real}`;
-  return (args) => (args === null ? rmSync(file, { force: true }) : writeFileSync(file, args));
+  return (args, once = false) => {
+    for (const f of [file, `${file}-once`]) rmSync(f, { force: true });
+    if (args !== null) writeFileSync(file, args);
+    if (once) writeFileSync(`${file}-once`, '');
+  };
 }
 
 for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log --format=%H'], ['where origin is', 'remote get-url origin']] as const) {
@@ -236,4 +243,60 @@ test('a merge whose changes cannot be read either way is not taken for clean', (
   assert.equal(s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1').status, 0);
   fail('--unified=0');
   assert.equal(s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1').status, 2);
+});
+
+test('one failure to read where origin is does not pass for a repository with none', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  a.commit('one.md', 'for Umbrella\n');
+  failing(s)('remote get-url origin', true);
+  const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(own.status, 1, own.out);
+});
+
+/** The last check before a push, by itself: a commit on one that only this repository's copy of origin's main holds, with the name in it, checked clean by that copy. main: GitHub's. */
+function lastCheck(t: TestContext, fn: (x: { db: DB; task: TaskRow; commit: string; main: string; fail: ReturnType<typeof failing> }) => void): void {
+  const s = named(t);
+  const main = s.e.git('rev-parse', 'main');
+  const c = onMain(s.e, 'plan.md', 'for Umbrella\n');
+  const a = s.start(1);
+  s.e.git('update-ref', 'refs/remotes/origin/main', c);
+  a.commit('one.md', '1\n');
+  const commit = s.e.git('rev-parse', 'feat/demo');
+  const fail = failing(s);
+  const path = process.env['PATH'];
+  process.env['PATH'] = s.e.env['PATH'];
+  const db = openDb(join(s.e.home, 'callboard.db'));
+  try {
+    const task = q.task(db, 'demo.1')!;
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('visibility:acme/demo', ?)").run(`public ${new Date().toISOString()}`);
+    assert.equal(checkCommit(db, task, commit)!.hits_json, '[]');
+    fn({ db, task, commit, main, fail });
+  } finally {
+    db.close();
+    process.env['PATH'] = path;
+  }
+}
+
+test('a name first found by the last check before a push holds it, when that check read every commit', (t) => {
+  lastCheck(t, ({ db, task, commit, main, fail }) => {
+    fail('merge-base');
+    assert.equal(checkedThere(db, task, commit, () => main, () => {}), false);
+    assert.notEqual(checkCommit(db, task, commit)!.hits_json, '[]');
+  });
+});
+
+test('one failure to read where origin is, in the last check before a push, does not let it go', (t) => {
+  lastCheck(t, ({ db, task, commit, main, fail }) => {
+    fail('remote get-url origin', true);
+    assert.equal(checkedThere(db, task, commit, () => main, () => {}), false);
+  });
+});
+
+test("the last check before a push asks git whether GitHub's base holds what it left out, whatever was kept of that", (t) => {
+  lastCheck(t, ({ db, task, commit, main }) => {
+    db.exec("CREATE TEMP TRIGGER lose AFTER INSERT ON settings WHEN NEW.key LIKE 'base_there:%' BEGIN DELETE FROM settings WHERE key = NEW.key; END");
+    assert.equal(checkedThere(db, task, commit, () => main, () => {}), false);
+    assert.equal(checkCommit(db, task, commit)!.hits_json, '[]', 'the check itself still goes by the copy here');
+  });
 });
