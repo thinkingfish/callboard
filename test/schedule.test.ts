@@ -5,8 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cadenceText, dateStart, dueAfter, dueAtOrBefore, dueDate, dueTimes, fillBrief, parseCadence, policyText, runBranch, runName, runTitle,
-  scheduledSection, scheduleNameProblem, unknownPlaceholders, type ScheduledCtx,
+  cadenceText, changeCadence, dateStart, dueAfter, dueAtOrBefore, dueBy, dueDate, dueTimes, editedCadence, fillBrief, nextDueOf, parseCadence, policyText, runBranch, runName, runTitle,
+  scheduledSection, scheduleNameProblem, unknownPlaceholders, type Cadence, type DueState, type ScheduledCtx,
 } from '../src/core/schedule.ts';
 import { briefing, type TaskCtx } from '../src/core/prompts.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
@@ -75,6 +75,68 @@ test('a zone\'s due times follow its wall clock across a change of offset', () =
   assert.equal(dueDate(d, 'UTC'), '2026-12-07');
   assert.equal(iso(dateStart('2026-12-06', 'America/Los_Angeles')), '2026-12-06T08:00:00.000Z');
   assert.ok(Number.isNaN(dateStart('2026-02-30', 'UTC')));
+});
+
+/** A schedule whose last run was due then, counting from long before. */
+const ran = (cadence: Cadence, last: string | null, o: Partial<DueState> = {}): DueState => ({ cadence, countsFrom: at('2026-12-01T00:00:00Z'), last: last === null ? null : at(last), owed: [], ...o });
+const daily = (after: string, tz = 'UTC') => parseCadence({ every: 'day', after, tz });
+const weekly = (on: string, after = '02:00') => parseCadence({ every: 'week', on, after });
+
+test('after a change of time, the next due time is the first one more than half a period after the last run\'s', () => {
+  const next = (c: Cadence, last = '2026-12-31T02:00:00Z') => iso(nextDueOf(ran(c, last)));
+  assert.equal(next(daily('06:00')), '2027-01-01T06:00:00.000Z', 'not four hours later');
+  assert.equal(next(daily('20:00')), '2026-12-31T20:00:00.000Z');
+  assert.equal(next(daily('01:00')), '2027-01-01T01:00:00.000Z');
+  assert.equal(next(daily('00:30')), '2027-01-01T00:30:00.000Z');
+  assert.equal(next(daily('14:00')), '2027-01-01T14:00:00.000Z', 'half a period exactly is not more than half');
+  assert.equal(next(daily('01:00'), '2026-12-30T23:00:00Z'), '2027-01-01T01:00:00.000Z', 'not two hours later');
+  assert.equal(next(daily('02:00', 'Asia/Tokyo')), '2026-12-31T17:00:00.000Z', 'another zone is another time');
+  // 2026-12-27 is a Sunday.
+  assert.equal(next(weekly('fri'), '2026-12-27T02:00:00Z'), '2027-01-01T02:00:00.000Z');
+  assert.equal(next(weekly('mon'), '2026-12-27T02:00:00Z'), '2027-01-04T02:00:00.000Z', 'not the day after');
+  assert.equal(next(weekly('mon')), '2027-01-04T02:00:00.000Z', 'daily made weekly');
+  assert.equal(next(weekly('fri')), '2027-01-08T02:00:00.000Z');
+});
+
+test('a cadence that did not change keeps every due time, across changes of offset and from any starting point', () => {
+  for (const c of [daily('02:30', 'Europe/Berlin'), daily('01:30', 'America/Los_Angeles'), daily('00:00'), parseCadence({ every: 'week', on: 'sun', after: '02:30', tz: 'Europe/Berlin' })]) {
+    let t = dueAfter(c, at('2027-01-01T00:00:00Z'));
+    while (t < at('2027-12-31T00:00:00Z')) {
+      const n = nextDueOf(ran(c, iso(t)));
+      assert.equal(iso(n), iso(dueAfter(c, t)), cadenceText(c));
+      t = n;
+    }
+  }
+  const resumed = ran(daily('06:00'), '2026-12-10T06:00:00Z', { countsFrom: at('2026-12-20T07:00:00Z') });
+  assert.equal(iso(nextDueOf(resumed)), '2026-12-21T06:00:00.000Z');
+  assert.equal(iso(nextDueOf(ran(daily('06:00'), null))), '2026-12-01T06:00:00.000Z', 'none yet: the first after it was added');
+  assert.deepEqual(dueBy(ran(daily('06:00'), '2026-12-10T06:00:00Z'), at('2026-12-12T07:00:00Z')).map(iso), ['2026-12-11T06:00:00.000Z', '2026-12-12T06:00:00.000Z']);
+});
+
+test('an edit keeps what the old times owe; a weekly schedule made daily counts from the edit', () => {
+  const sunday = ran(weekly('sun'), '2026-12-20T02:00:00Z');
+  const edit = at('2026-12-30T10:00:00Z');
+  const change = (s: DueState, c: Cadence, now: number, paused = false): DueState => ({ ...s, cadence: c, ...changeCadence(s, c, now, paused) });
+  const made = change(sunday, daily('02:00'), edit);
+  assert.deepEqual(made.owed.map(iso), ['2026-12-27T02:00:00.000Z']);
+  assert.deepEqual(dueBy(made, at('2026-12-31T03:00:00Z')).map(iso), ['2026-12-27T02:00:00.000Z', '2026-12-31T02:00:00.000Z']);
+  assert.equal(iso(nextDueOf(made)), '2026-12-27T02:00:00.000Z');
+  assert.equal(iso(nextDueOf({ ...made, last: at('2026-12-27T02:00:00Z') })), '2026-12-31T02:00:00.000Z', 'once run, it is owed no more');
+  assert.deepEqual(change(sunday, daily('02:00'), edit, true).owed, [], 'a paused schedule owes nothing');
+  // Daily, overdue, to weekly and back.
+  const back = change(change(ran(daily('02:00'), '2026-12-28T02:00:00Z'), weekly('sun'), at('2026-12-29T10:00:00Z')), daily('02:00'), at('2026-12-29T10:00:00Z'));
+  assert.deepEqual(dueBy(back, at('2026-12-30T03:00:00Z')).map(iso), ['2026-12-29T02:00:00.000Z', '2026-12-30T02:00:00.000Z']);
+});
+
+test('the options an edit gives change a cadence, and the rest of it stays', () => {
+  const was = parseCadence({ every: 'week', on: 'fri', after: '06:30', tz: 'Europe/Berlin' });
+  assert.deepEqual(editedCadence(was, {}), was);
+  assert.deepEqual(editedCadence(was, { after: '7:00' }), { ...was, at: 420 });
+  assert.deepEqual(editedCadence(was, { every: 'weekly', on: 'mon' }), { ...was, on: 1 });
+  assert.deepEqual(editedCadence(was, { every: 'day', tz: 'UTC' }), { every: 'day', on: null, at: 390, tz: 'UTC' });
+  assert.deepEqual(editedCadence(editedCadence(was, { every: 'day' }), { every: 'week' }), { ...was, on: 0 }, 'Sunday, as schedule add has it');
+  assert.throws(() => editedCadence(daily('02:00'), { on: 'mon' }), /--on names the day of a weekly schedule/);
+  assert.throws(() => editedCadence(was, { every: 'month' }), /--every is day or week/);
 });
 
 test('a run\'s brief has its window filled in; a placeholder no run fills is named; a run\'s names carry its due date', () => {

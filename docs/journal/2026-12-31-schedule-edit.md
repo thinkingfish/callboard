@@ -8,7 +8,8 @@ prs: []
 # Change a schedule in place, and give a run its whole last report
 
 Callboard task `callboard.266`, idea I449. Single-PR lifecycle: the branch
-`schedule-edit` merges it. This revision is the plan; no code is written yet.
+`schedule-edit` merges it. The plan was reviewed before any code (review
+rounds 1 to 5).
 
 ## Goal
 
@@ -196,26 +197,27 @@ which lengthens every prompt (the section on the schedule repeats
 
 ## Tests
 
-Each is written first and shown failing, unless marked as a guard.
+Each was written first and shown failing, unless marked as a guard.
 
 - `test/schedule.test.ts`: the due-time rule over the table above, weekly
   cases, zone changes, and clock changes; that an unchanged cadence keeps its
   due times (guard); the merge of given and kept cadence options.
-- `test/cli-schedule.test.ts`: an edit keeps history, window, and
+- `test/cli-schedule-edit.test.ts`: an edit keeps history, window, and
   `{{previous}}`; an open run keeps its brief; `show` gives the time of the
   change; no second run after a change, and none lost, with `--catch-up all`
   too; weekly to daily with nothing owed and with a week overdue, under `all`
   and `latest`; daily to weekly and back with a day overdue; 02:00 to
   00:30 to 03:00 at 01:00, where 00:30 stays owed; pause, edit, resume;
   refusals change nothing; a session is refused (guard).
-- The last run reopened, and reported anew, between the queueing of a run and
+- `test/cli-schedule-report.test.ts`: the last run reopened, and reported anew, between the queueing of a run and
   its launch: brief, section, and file still agree. The run closed and
   reopened: the file is back with the same text.
-- The cut line and its path; the file written at launch, whole, and removed
-  at close; Claude Code's rule in `test/harness.test.ts`; the lane's bind,
-  with a session that reads the file inside a real lane, in the end-to-end
-  lane file.
-- `test/migration.test.ts` with the new fixture.
+- The same file: the cut line and its path; the file written at launch,
+  whole, and removed at close. `test/harness.test.ts`: Claude Code's rule.
+  `test/e2e-schedule.test.ts`: a session in a real lane reads the file and
+  reports what it read.
+- `test/migration.test.ts` with the new fixture, `100-22ca552.sql`. It made
+  `99-5711aca.sql` unnecessary, which is deleted.
 
 The change touches the schema, so its scope is the full check, which CI runs.
 
@@ -227,7 +229,21 @@ where it describes schedules.
 
 ## Outcome
 
-Open: the plan is under review.
+The branch `schedule-edit` has both changes, as designed above.
+
+- Before the change, the CLI tests of `edit` failed with the usage text, and
+  the report test on `[… cut at 4096 characters]`. The unit tests of the rule
+  failed against main's rule, which gave the 31st at 06:00, four hours after
+  a run, where they expect the 1st. All pass now.
+- The half-period rule gives every due time of an unchanged cadence through
+  2027, in Berlin and Los Angeles, across the changes of clocks.
+- Not measured: whether a real nightly run now reads the file and skips what
+  its last report settled. No real harness was started. The end-to-end test
+  uses the fake one in a real lane.
+
+One thing to know when changing `--tz`: the history shows each run's due date
+in the schedule's present zone, so a past run near midnight can show a date a
+day from the one in its task's name. The due times themselves do not move.
 
 ## Appendix: Skills Invoked
 

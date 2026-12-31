@@ -193,6 +193,62 @@ export function dueTimes(c: Cadence, from: number, to: number, max = 1000): numb
   return out;
 }
 
+/** What decides a schedule's due times. */
+export interface DueState {
+  cadence: Cadence;
+  /** Only due times after this count: when it was added or resumed, or when a weekly schedule became daily. */
+  countsFrom: number;
+  /** The due time of the last run, queued or not; null when there is none. */
+  last: number | null;
+  /** Due times of an earlier cadence that had come when it changed and that no pass had acted on, oldest first. */
+  owed: number[];
+}
+
+/** The least time between two runs' due times: half the cadence's period. */
+const HALF_PERIOD: Record<Every, number> = { day: DAY_MS / 2, week: 3.5 * DAY_MS };
+
+/** The owed due times no run has had yet, and the time after which the cadence's own count. */
+function pending(s: DueState): { owed: number[]; from: number } {
+  const owed = s.owed.filter((t) => t > (s.last ?? -Infinity));
+  const last = owed.at(-1) ?? s.last;
+  return { owed, from: Math.max(s.countsFrom, last === null ? -Infinity : last + HALF_PERIOD[s.cadence.every]) };
+}
+
+/**
+ * The due times come by t that no run has had, oldest first, at most max of
+ * them (the latest max): the owed ones, then the cadence's more than half a
+ * period after the run before them. For a cadence that never changed those
+ * are all of its due times; after a change of time, none comes hard on a run
+ * of the old one, and none is left out.
+ */
+export function dueBy(s: DueState, t: number, max = 1000): number[] {
+  const p = pending(s);
+  return [...p.owed, ...dueTimes(s.cadence, p.from, t, max)].slice(-max);
+}
+
+/** The first due time no run has had, come or not. */
+export function nextDueOf(s: DueState): number {
+  const p = pending(s);
+  return p.owed[0] ?? dueAfter(s.cadence, p.from);
+}
+
+/**
+ * What a change of cadence leaves of the old one: the due times it owes by
+ * now (none while paused, since resuming drops them), and from when due times
+ * count. A weekly schedule made daily counts from now: the days before were
+ * never due.
+ */
+export function changeCadence(s: DueState, to: Cadence, now: number, paused: boolean): { owed: number[]; countsFrom: number } {
+  return { owed: paused ? [] : dueBy(s, now), countsFrom: s.cadence.every === 'week' && to.every === 'day' ? Math.max(s.countsFrom, now) : s.countsFrom };
+}
+
+/** The cadence with schedule edit's options in place of what they name; the rest stays. Throws as parseCadence does. */
+export function editedCadence(c: Cadence, o: { every?: string; on?: string; after?: string; tz?: string }): Cadence {
+  const every = parseCadence({ every: o.every ?? c.every }).every;
+  const on = o.on ?? (every === 'week' && c.on !== null ? WEEKDAYS[c.on] : undefined);
+  return parseCadence({ every, on, after: o.after ?? hhmm(c.at), tz: o.tz ?? c.tz });
+}
+
 /** The due time's date where the schedule keeps time: YYYY-MM-DD. */
 export function dueDate(ms: number, tz: string): string {
   const w = wallOf(ms, tz);

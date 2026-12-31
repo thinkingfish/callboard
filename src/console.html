@@ -1842,7 +1842,7 @@ function schedulePanes(list) {
       s.skippedInARow >= 2 ? row('skipped', `${s.skippedInARow} due times in a row: its last run is still open`, 'bad') : '',
       s.runs.length > 1 ? s.runs.slice(1).map((r) => h('div', { class: runTone(r.state) }, r.line)) : '',
     ]),
-    act: () => say(`callboard schedule show <name> --workspace ${ws} shows a schedule's runs and brief; pause, resume, and rm change it`, 'fx'),
+    act: () => say(`callboard schedule show <name> --workspace ${ws} shows a schedule's runs and brief; edit, pause, resume, and rm change it`, 'fx'),
   }));
 }
 
