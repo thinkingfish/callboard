@@ -452,13 +452,19 @@ test('a batch that may not have reached the idle memory-maker is said to be that
 
   // Callboard stopped while typing it. Nothing more goes to the session until the developer settles that, a new proposal neither.
   batch(db, 'uncertain', null);
+  const uncertain = /: whether H5, the last proposal batch for fake-advisor-acme-memory, was typed is not known, and no other batch goes there until you settle that\.$/;
   const [item] = proposalsHeld(c, 'acme');
-  assert.match(item!.text, /: whether H5, which gives it to fake-advisor-acme-memory, was typed is not known, and no other proposal goes there until you settle that\.$/);
+  assert.match(item!.text, uncertain);
   assert.equal(item!.action, resolve);
   assert.match(statusLines(c, 'acme').join('\n'), /1 proposal waits: whether H5, .* is not known/);
   propose(c, A1, { text: 'Asks about retries.' });
   driveAdvisor(c, 'acme');
   assert.equal(batches(db), 1);
+  // The new one waits too, and H5 is not said to hold it.
+  const [both] = proposalsHeld(c, 'acme');
+  assert.match(both!.text, /^2 proposals /);
+  assert.match(both!.text, uncertain);
+  assert.equal(both!.action, resolve);
   // Whatever covers the input box as well: clearing it alone would not help.
   pane.screen = SURVEY;
   assert.equal(proposalsHeld(c)[0]!.action, resolve);
@@ -466,11 +472,11 @@ test('a batch that may not have reached the idle memory-maker is said to be that
 
   // Typed, with no sign that it arrived.
   batch(db, 'sent', null);
-  assert.match(proposalsHeld(c)[0]!.text, /: H5, which gives them to fake-advisor-acme-memory, was typed, with no sign that it arrived\.$/);
+  assert.match(proposalsHeld(c)[0]!.text, /: H5, the last proposal batch for fake-advisor-acme-memory, was typed, with no sign that it arrived\.$/);
   assert.equal(proposalsHeld(c)[0]!.action, resolve);
 
   // Not typed yet.
   batch(db, 'pending', null);
-  assert.match(proposalsHeld(c)[0]!.text, /: H5, which gives them to fake-advisor-acme-memory, is not typed yet\.$/);
+  assert.match(proposalsHeld(c)[0]!.text, /: H5, the last proposal batch for fake-advisor-acme-memory, is not typed yet\.$/);
   assert.equal(proposalsHeld(c)[0]!.action, 'callboard handoff show H5');
 });

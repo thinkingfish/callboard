@@ -2420,13 +2420,14 @@ function lastBatch(db: DB, p: ParticipantRow, launch: LaunchRow): HandoffRow | u
 /**
  * What stands between a batch and the memory-maker's turn on it, and what
  * settles that: null once it was received. While whether it was typed is
- * uncertain, driveMemory makes no other.
+ * uncertain, driveMemory makes no other. Proposals may have come since it was
+ * made, so what waits now does not say what it holds.
  */
-function undelivered(h: HandoffRow | undefined, p: ParticipantRow, n: number): { why: string; action: string } | null {
+function undelivered(h: HandoffRow | undefined, p: ParticipantRow): { why: string; action: string } | null {
   if (!h || (h.status === 'sent' && h.received_at) || h.status === 'cancelled') return null;
-  const batch = `H${h.id}, which gives ${n === 1 ? 'it' : 'them'} to ${p.agent_name},`;
+  const batch = `H${h.id}, the last proposal batch for ${p.agent_name},`;
   const resolve = `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend`;
-  if (h.status === 'uncertain') return { why: `whether ${batch} was typed is not known, and no other proposal goes there until you settle that`, action: resolve };
+  if (h.status === 'uncertain') return { why: `whether ${batch} was typed is not known, and no other batch goes there until you settle that`, action: resolve };
   if (h.status === 'sent') return { why: `${batch} was typed, with no sign that it arrived`, action: resolve };
   return { why: `${batch} is not typed yet`, action: `callboard handoff show H${h.id}` };
 }
@@ -2458,7 +2459,7 @@ export function proposalsHeld(c: Ctx, client?: string): { client: string; partic
       const info = hooks.ok ? unlessStuck(() => c.adapter.inspect(launch.adapter_ref), null) : null;
       const screen = info ? c.adapter.screenLooksIdle(info) : null;
       const last = lastBatch(db, p, launch);
-      const undone = undelivered(last, p, w.n);
+      const undone = undelivered(last, p);
       if (undone && last!.status === 'uncertain') {
         ({ why, action } = undone); // First: a session that can be typed into again would still get nothing.
       } else if (typedHold(db, p)) {
@@ -2499,7 +2500,7 @@ function memoryMakerLines(c: Ctx, client: string): string[] {
   if (p && launch && LIVE.includes(launch.status)) {
     const can = waiting.length ? deliverable(c, p) : null;
     const last = lastBatch(db, p, launch);
-    const undone = waiting.length ? undelivered(last, p, waiting.length) : null;
+    const undone = waiting.length ? undelivered(last, p) : null;
     const held = can?.ok && !undone && !nextBatch(db, client, p, launch, waiting).due
       ? `; it ended its turn without settling ${waiting.length === 1 ? 'it' : 'them'}, so ${waiting.length === 1 ? 'it goes' : 'they go'} to it again with the next proposal, or to a fresh one: callboard advisor restart --workspace ${client}`
       : '';
