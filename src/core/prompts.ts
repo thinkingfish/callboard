@@ -451,25 +451,28 @@ const submittedPart = (covers: Submitted[] | undefined): string =>
       noteLine(s.note))
     .join('');
 
-/** What a first review says before the earlier submissions it covers. */
-const EARLIER = 'No review has covered these earlier submissions';
-
 /** Whether a review request already carries a submission's note and every input. */
 export function carriesSubmission(prompt: string, s: Submitted): boolean {
   return carriesNote(prompt, s) && s.inputs.every((i) => prompt.includes(inputLine(i)));
 }
 
+/** The line a request opens a submission's part with, and its commit: submittedPart's, or the first line of a first review. */
+const SUBMISSION_HEADING = /^(?:The author submitted commit|Review request for task .*\bcommit) (\w+)/gm;
+
 /**
  * Whether a review request gives a submission's note as one on its commit:
- * in the part on a submission of that commit (submittedPart), or, in a first
- * review of it, before any such part. The same words on another commit, such
- * as "npm test passed", say nothing of this one.
+ * the last heading above the note's line names it. The same words on another
+ * commit, such as "npm test passed", say nothing of this one. What stands
+ * between the two is not read: an input's path may hold a line break.
  */
 function carriesNote(prompt: string, s: Submitted): boolean {
   if (!s.note) return true;
-  const part = `The author submitted commit ${s.commit}(?: as a plan)?\\.\\n(?:Inputs the author named with it:\\n(?:- [^\\n]*\\n)*)?`;
-  const first = `Review request for task [^\\n]*\\bcommit ${s.commit}\\)?, base [^\\n]*\\n(?:(?!Author's note: |${EARLIER})[^\\n]*\\n)*`;
-  return [...prompt.matchAll(new RegExp(`${part}|${first}`, 'g'))].some((m) => prompt.startsWith(noteLine(s.note), m.index + m[0].length));
+  const headings = [...prompt.matchAll(SUBMISSION_HEADING)];
+  const line = `\n${noteLine(s.note)}`;
+  for (let at = prompt.indexOf(line); at >= 0; at = prompt.indexOf(line, at + 1)) {
+    if (headings.findLast((h) => h.index < at)?.[1] === s.commit) return true;
+  }
+  return false;
 }
 
 /** What a request says when the reviewer's last round was on a plan and this revision implements it. */
@@ -548,7 +551,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
       ? `The author supplied these inputs for review${a.earlier?.length ? '' : '. They are the only context from the author'}:\n${a.inputs.map(inputLine).join('')}`
       : `The author supplied no inputs beyond the diff.\n`) +
     noteLine(a.note) +
-    (a.earlier?.length ? `${EARLIER}, so this request covers them too:\n${submittedPart(a.earlier)}` : '') +
+    (a.earlier?.length ? `No review has covered these earlier submissions, so this request covers them too:\n${submittedPart(a.earlier)}` : '') +
     rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +

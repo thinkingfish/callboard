@@ -2,6 +2,7 @@
 // session: the note and the inputs of every submission no review has covered.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { clockNow, rows, seededPair, setup, type Env, type Seeded } from './helpers.ts';
@@ -380,6 +381,47 @@ for (const [how, covered] of [["an earlier commit's request", false], ['the requ
     const asked = requests(e).length;
     answeredOnlyByItsOwnVerdict(e, s, fixed);
     assert.equal(requests(e).length, asked, 'asked once');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+for (const kind of ['first-review', 're-review', 'catch-up'] as const) {
+  test(`a note sent in a ${kind} with an input whose path has a line break is seen as sent: the request is not rewritten, and nothing is asked twice (I509)`, (t) => {
+    const e = setup(t);
+    const file = join(e.dir, 'evidence\nof the run.txt');
+    writeFileSync(file, 'passed\n');
+    const o = { note: 'verified', inputs: [file] };
+    let s: Seeded;
+    let commit: string;
+    if (kind === 're-review') {
+      ({ s, fixed: commit } = secondRevision(e));
+      s.submit(o);
+      s.reply('1. fixed');
+    } else {
+      s = seededPair(e);
+      const first = s.commit('draft.md', 'draft v1\n');
+      commit = first;
+      s.submit(kind === 'first-review' ? o : {});
+      e.cb('tick');
+      if (kind === 'catch-up') {
+        deliver(e);
+        commit = s.commit('draft.md', 'draft v2\n');
+        s.submit(o);
+        sign(e, s, first, 'converged');
+        e.cb('tick');
+      }
+    }
+    const r = requests(e).at(-1)!;
+    assert.deepEqual([r.kind, r.status, r.prompt.includes(file), r.prompt.includes("Author's note: verified\n")], [kind, 'pending', true, true]);
+    const updated = () => rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-updated'").length;
+    const before = updated();
+    e.cb('tick');
+    assert.equal(updated(), before, 'nothing to add to the request');
+    deliver(e);
+    const asked = requests(e).length;
+    sign(e, s, commit, 'converged');
+    e.cb('tick');
+    assert.equal(requests(e).length, asked, 'no second verdict is asked for');
     assert.equal(authorKinds(e).at(-1), 'pr-body');
   });
 }
