@@ -2,11 +2,12 @@
 //
 // An agent asks Callboard to deliver a message to another task's session in
 // its own workspace (message send, a signal through the spool). The
-// developer is the gate: attention lists each one, and they deliver it,
-// edited or not, or decline it. Delivery is a handoff of kind message to the
+// developer is the gate, or a delegate they gave the messages kind
+// (src/delegate.ts): attention lists each one, and they deliver it, edited or
+// not, or decline it, and both sessions are told who did. Delivery is a handoff of kind message to the
 // target, sent through the engine's own path (sendHandoff), so it waits for
 // a busy, held, or parked session as Callboard's other prompts do, and goes
-// with delivery on or off: delivering is the developer's explicit step. The
+// with delivery on or off: delivering is an explicit step. The
 // sender is told the outcome by a handoff of kind message-outcome. Neither
 // kind is a turn of the review, and neither asks for a signal.
 import { type DB, logEvent, now, tx } from './db.ts';
@@ -14,6 +15,7 @@ import { all, one, q, run, type HandoffRow, type ParticipantRow, type TaskRow } 
 import { deliverable, sendHandoff, setHold, type Ctx } from './engine.ts';
 import { MESSAGE_KINDS, messageOutcomePrompt, messagePrompt } from './core/prompts.ts';
 import { DEFERRED, deferring } from './park.ts';
+import { isHeld, markDelegated, messageRefusal } from './delegate.ts';
 import { markerRefusal } from './speakers.ts';
 import type { AttentionItem } from './view.ts';
 
@@ -161,6 +163,18 @@ function answerFirst(db: DB, to: string, delivery: boolean): string | null {
   return qn ? `waiting: the answer to Q${qn.id} goes first` : null;
 }
 
+/** The delegate that decided a message, or null for the developer: decided_by names either, and no delegate is called developer (delegate add). */
+const delegateOf = (by: string | null) => (by === 'developer' ? null : by);
+
+/** A decision goes on the log of both tasks, the sender's and the target's. */
+function logDecision(db: DB, m: MessageRow, kind: string, detail: string): void {
+  logEvent(db, kind, detail, { task: m.task_id, participant: m.from_participant });
+  const to = q.participant(db, m.to_participant);
+  if (to) logEvent(db, kind, detail, { task: to.task_id, participant: to.id });
+}
+
+const byText = (by: string) => (delegateOf(by) ? `by ${by} under delegation (messages)` : 'by the developer');
+
 /** Sends one pending message handoff, or records why it waits: behind a parked task's resume, or its session's answer. */
 function trySend(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
   if (deferring(task)) {
@@ -176,15 +190,18 @@ function trySend(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
 }
 
 /**
- * The developer delivers a message: a handoff to the target, typed at once
+ * The developer, or a delegate, delivers a message: a handoff to the target, typed at once
  * when the session is idle, otherwise sent by the pass that finds it so. The
- * caller holds the tick lock. edited: the developer's text in place of the
- * sender's, or null.
+ * caller holds the tick lock, and a delegate is judged again under it: the
+ * delegation may have gone since the command was allowed. by: 'developer', or
+ * the delegate's name. edited: their text in place of the sender's, or null.
  */
 export function deliverMessage(c: Ctx, id: number, by: string, edited: string | null): { refuse: string } | { handoff: number; waits: string | null } {
   const m = messageOf(c.db, id);
   if (!m) return { refuse: `no message X${id}` };
   if (m.status !== 'open') return { refuse: `X${id} is ${m.status}` };
+  const no = delegateOf(by) && messageRefusal(c.db, m, by);
+  if (no) return { refuse: no };
   const target = q.participant(c.db, m.to_participant);
   if (!target) return { refuse: `${m.to_participant} is no longer planned: decline X${id} with callboard message decline X${id}` };
   const task = q.task(c.db, target.task_id)!;
@@ -197,11 +214,11 @@ export function deliverMessage(c: Ctx, id: number, by: string, edited: string | 
   const from = q.participant(c.db, m.from_participant)!;
   const h = tx(c.db, () => {
     const h = addHandoff(c.db, task, `message:X${id}`, 'message', target.id, (hid) => messagePrompt({
-      id: hid, message: id, text: changed ?? m.text, edited: changed !== null, toTask: task.id,
+      id: hid, message: id, text: changed ?? m.text, edited: changed !== null, toTask: task.id, by: delegateOf(by),
       from: { agent: from.agent_name, role: from.role, task: m.task_id, participant: from.id },
     }));
     run(c.db, "UPDATE messages SET status = 'delivering', sent_text = ?, decided_by = ?, decided_at = ?, handoff_id = ? WHERE id = ?", changed, by, now(), h, id);
-    logEvent(c.db, 'message-delivering', `X${id} to ${target.id} approved by ${by}${changed !== null ? ', edited' : ''}: H${h}`, { task: m.task_id, participant: from.id });
+    logDecision(c.db, m, 'message-delivering', `X${id} to ${target.id} approved ${byText(by)}${changed !== null ? ', edited' : ''}: H${h}`);
     return h;
   });
   const row = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE id = ?', h)!;
@@ -210,17 +227,32 @@ export function deliverMessage(c: Ctx, id: number, by: string, edited: string | 
   return { handoff: h, waits: waitsWhy(c, task, one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE id = ?', h)!) };
 }
 
-/** The developer declines a message: open, or approved but not typed yet. The sender is told, with the reason if any. */
+/**
+ * The developer, or a delegate (by), declines a message: open, or approved but
+ * not typed yet. A delegate withdraws only what it approved itself. The sender
+ * is told, with the reason if any.
+ */
 export function declineMessage(c: Ctx, id: number, by: string, reason: string | null): { refuse: string } | { told: ParticipantRow | null } {
   const m = messageOf(c.db, id);
   if (!m) return { refuse: `no message X${id}` };
   if (m.status !== 'open' && m.status !== 'delivering') return { refuse: `X${id} is ${m.status}` };
+  if (delegateOf(by)) {
+    const no = messageRefusal(c.db, m, by);
+    if (no) return { refuse: no };
+    if (m.status === 'delivering' && m.decided_by !== by) {
+      const theirs = delegateOf(m.decided_by);
+      return { refuse: `X${id} was approved by ${theirs ?? 'the developer'}, so only ${theirs ? `${theirs} or ` : ''}the developer can withdraw it` };
+    }
+  }
   const why = reason?.trim() || null;
+  // The reason goes into the sender's session, whose hook would read a marker it quotes as Callboard's.
+  const bad = why && markerRefusal(why, 'Callboard quotes it to the sender');
+  if (bad) return { refuse: `your reason: ${bad}` };
   const ok = tx(c.db, () => {
     // Only a handoff not typed yet is called off: one sending or sent may have reached the session.
     if (m.handoff_id !== null && !run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ? AND status = 'pending'", `declined by ${by}`, m.handoff_id).changes) return null;
     run(c.db, "UPDATE messages SET status = 'declined', reason = ?, decided_by = ?, decided_at = COALESCE(decided_at, ?), settled_at = ? WHERE id = ?", why, by, now(), now(), id);
-    logEvent(c.db, 'message-declined', `X${id} to ${m.to_participant} declined by ${by}${why ? `: ${why}` : ''}`, { task: m.task_id, participant: m.from_participant });
+    logDecision(c.db, m, 'message-declined', `X${id} to ${m.to_participant} declined ${byText(by)}${why ? `: ${why}` : ''}`);
     // In the same transaction: a decline is never recorded without the sender's outcome.
     return { told: tellSender(c.db, id) };
   });
@@ -244,7 +276,7 @@ function tellSender(db: DB, id: number): ParticipantRow | null {
   const agent = q.participant(db, m.to_participant)?.agent_name ?? m.to_agent;
   const outcome = m.status === 'delivered' ? 'delivered' : m.status === 'declined' ? 'declined' : 'undelivered';
   const h = addHandoff(db, task, `message-outcome:X${id}`, 'message-outcome', from.id, (hid) => messageOutcomePrompt({
-    id: hid, message: id, to: m.to_participant, agent, outcome, reason: m.reason, edited: m.sent_text,
+    id: hid, message: id, to: m.to_participant, agent, outcome, reason: m.reason, edited: m.sent_text, by: delegateOf(m.decided_by),
   }));
   run(db, 'UPDATE messages SET outcome_handoff = ? WHERE id = ?', h, id);
   return from;
@@ -304,7 +336,7 @@ export function settleMessages(c: Ctx): void {
 
 /**
  * A task's pending message handoffs, sent with delivery on or off: each is
- * the developer's explicit step, as a park is. deliverPending leaves them to
+ * an explicit step of the developer's or their delegate's, as a park is. deliverPending leaves them to
  * this.
  */
 export function sendMessageHandoffs(c: Ctx, task: TaskRow): void {
@@ -318,6 +350,15 @@ export function sendMessageHandoffs(c: Ctx, task: TaskRow): void {
   }
 }
 
+/** The delegate that holds an open message now, as attention lists it, or null while it is the developer's. */
+function heldBy(db: DB, m: MessageRow): string | null {
+  // The task its item stands on (messageItems): the sender's, or the target's once the sender's closed.
+  const task = q.task(db, m.task_id)?.closed_at ? q.participant(db, m.to_participant)?.task_id : m.task_id;
+  const item: AttentionItem = { key: `message:X${m.id}`, kind: 'message', initiative: '', task: task ?? m.task_id, at: m.created_at, text: '', action: '' };
+  markDelegated(db, [item]);
+  return isHeld(item) ? item.delegated!.agent : null;
+}
+
 /** The messages a workspace's tasks sent, open first, for callboard message list; settled ones only with all. */
 export function messagesText(db: DB, client: string | undefined, withSettled: boolean): string {
   const rows = all<MessageRow>(db,
@@ -329,8 +370,11 @@ export function messagesText(db: DB, client: string | undefined, withSettled: bo
   for (const m of rows) {
     const from = q.participant(db, m.from_participant);
     const to = q.participant(db, m.to_participant);
-    const state = m.status === 'open' ? 'waits for you' : m.status + (m.reason ? `: ${m.reason}` : '');
+    const state = m.status === 'open' ? `waits for ${heldBy(db, m) ?? 'you'}` : m.status + (m.reason ? `: ${m.reason}` : '');
     out.push(`X${m.id}  ${m.created_at.slice(0, 16).replace('T', ' ')}  from ${from?.agent_name ?? m.from_participant} (${m.from_participant}) to ${m.to_participant} (${to?.agent_name ?? m.to_agent})  ${state}`);
+    // Who edited it is the event's to say: decided_by names whoever withdrew an edit, once someone did.
+    // The sender's log, since messages from before both tasks were logged have the event only there.
+    if (m.sent_text !== null) out.push(`  (edited: not ${from?.agent_name ?? m.from_participant}'s own words; the message-delivering line for X${m.id} in callboard log ${m.task_id} -n 500 says who edited it; if it is not there, raise -n)`);
     out.push(...(m.sent_text ?? m.text).split('\n').map((l) => `  ${l}`));
     if (m.status === 'open') out.push(`  → callboard message deliver X${m.id} [--file <your edited copy>]; or callboard message decline X${m.id} [--reason "<why>"]`);
   }

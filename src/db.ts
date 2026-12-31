@@ -750,7 +750,7 @@ CREATE TABLE IF NOT EXISTS docs_reads (
 CREATE TABLE IF NOT EXISTS delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
-  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests | messages
   layer  TEXT NOT NULL,              -- client (a workspace) | initiative | repo
   scope  TEXT NOT NULL,              -- the workspace, initiative id, or repository root
   client TEXT NOT NULL,              -- the workspace whose work it covers
@@ -902,10 +902,10 @@ CREATE TABLE IF NOT EXISTS says (
 
 -- A message an agent asked Callboard to deliver to another task's session in
 -- its workspace (callboard message send, src/message.ts), X<id>. The
--- developer delivers it, edited or not, or declines it; the handoff
+-- developer, or a delegate, delivers it, edited or not, or declines it; the handoff
 -- (kind message) carries it to the target, and another (kind
--- message-outcome) tells the sender. decided_by is 'developer' now, and
--- leaves room for a delegate's name later. The sessions are named, not
+-- message-outcome) tells the sender. decided_by is 'developer', or the
+-- delegate's name, which is never that. The sessions are named, not
 -- referenced: a planned target may be replanned away or its task
 -- discarded, and the message stays, settled, with the target as it was.
 -- spool_name is the signal's entry, so a replay records it once.
@@ -917,7 +917,7 @@ CREATE TABLE IF NOT EXISTS messages (
   to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
   spool_name       TEXT UNIQUE,
   text             TEXT NOT NULL,     -- as the sender wrote it
-  sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
+  sent_text        TEXT,              -- the edit of whoever delivered it; NULL for the sender's text
   status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered
   reason           TEXT,              -- a decline's reason, or why it was not delivered
   decided_by       TEXT,

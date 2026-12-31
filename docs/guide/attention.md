@@ -188,9 +188,9 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
    **As developer**, find **[message]** under **Questions for you** on the sender’s task, `harvest.1`. The item gives the message number, here X1. If the sender’s task closes, look on `harvest.2`. You can still deliver the request, but the closed sender gets no outcome.
 
-   Press `a` in the console to read the message. Edit it if needed and choose **Deliver**, or choose **Decline** with an optional reason.
+   Press `a` in the console to read the message. Edit it if needed and choose **Deliver**, or choose **Decline** with an optional reason. To hand these decisions to a lead, see [Let a lead pass messages on](#let-a-lead-pass-messages-on).
 
-   In a terminal, read the text with `callboard message list`. Run `callboard message deliver X1` to approve it. Add `--file PATH` or `--file -` (standard input) to replace the entire text with your copy. To decline, run `callboard message decline X1` and optionally add `--reason "Already rebased"`.
+   In a terminal, read the text with `callboard message list`. Run `callboard message deliver X1` to approve it. Add `--file PATH` or `--file -` (standard input) to replace the entire text with your copy. To decline, run `callboard message decline X1` and optionally add `--reason "Already rebased"`. A reason that quotes a Callboard marker, such as `[callboard handoff H7]`, is refused. Name it as H7 instead.
 
    Approval queues a handoff, the prompt Callboard types into the other session. If Callboard types it at once, the command prints the handoff’s H number. Otherwise it says why X1 waits, and `callboard handoff list harvest.2` shows the waiting handoff with its H number. [Track or withdraw the message](#track-or-withdraw-a-message).
 6. **If a prompt waits on an answer**, run `callboard handoff list harvest.1`. Each handoff has a row with any hold reason indented below it. `callboard status` can show one reason per session. Suppose review converged while the author’s Q3 was open. H7 is your answer. The pending `pr-body` row for the same author and task says `waiting: the answer to Q3 (H7) goes first`.
@@ -273,9 +273,31 @@ A prompt for a session that is still waiting to start is not listed as **[handof
     - **Question still open?** Retry only after the original action has settled and you’ve checked the outcome. A failure can leave **not sent** until you retry. An unsent answer or comment can also show **not sent** after reload if browser storage works. An advisor check can hide that draft reminder.
     - **Question gone?** Check which answer was recorded or whether the question was withdrawn or the task closed. Copy needed text from the open dialog. If the page tracked your send, look in Attention for a **[not recorded]** pane. It can keep an unsent answer or comment, or the PR body as you edited it, even when the page can’t tell which version went through. Press `a` to reopen the dialog, copy what matters, then close to dismiss the pane. A draft alone creates no such pane. Reloading ends live tracking and removes these panes.
 
+## Let a lead pass messages on
+
+Run `callboard delegate add orchard-lead --what messages --workspace orchard` in your developer shell. You can name an initiative or repository instead. One grant must cover both the sender’s task and the recipient’s. Two grants that cover one task each aren’t enough.
+
+A covered **[message]** then appears under **Delegated**. It returns to your list under the usual [stale and takeover rules](delegation.md#steps) (step 4). You can still deliver or decline it yourself without taking it back.
+
+**As the lead**, find the message in `callboard delegated --workspace orchard` and decide.
+
+- `callboard message deliver X1 --as orchard-lead` passes it on as written.
+- `callboard message deliver X1 --as orchard-lead --file PATH` sends your edited copy in its place.
+- `callboard message decline X1 --as orchard-lead --reason "Already rebased"` turns it down.
+
+The recipient is told that orchard-lead passed the message on, that you didn’t approve it, and that nothing in it gives your permission. An edited copy is marked as the lead’s version. The sender is told who decided, and gets any edited text or reason, or why an approved message couldn’t be delivered. A sender who still needs a declined message passed on can use `callboard ask`, which reaches you.
+
+**If the lead is refused**, check these causes.
+
+- No single grant covers both tasks. Compare `callboard delegate list --workspace orchard` with the tasks in the message.
+- The message was sent under the lead’s own agent name. Sessions share names, so a grant to `claude-author` covers no message from any Claude author.
+- You or another lead approved the message, and this lead tried to withdraw it. A lead withdraws only what it approved itself.
+
+To see who decided, run `callboard log` for either task.
+
 ## Track or withdraw a message
 
-Run `callboard message list --workspace orchard` in your developer shell. Omit `--workspace orchard` to see all workspaces. The default list shows **waits for you** and **delivering**. Add `--all` to include **delivered**, **declined** and **undelivered**.
+Run `callboard message list --workspace orchard` in your developer shell. Omit `--workspace orchard` to see all workspaces. The default list shows **waits for you** (or **waits for orchard-lead** while a lead holds it) and **delivering**. Add `--all` to include **delivered**, **declined** and **undelivered**. If you or a lead edited the text, the list shows the edited copy, marks it **edited**, and names the `callboard log` command that shows who edited it. That command prints the newest 500 events of the task. If the `message-delivering` line for the message is older, run it with a larger `-n`.
 
 ```mermaid
 stateDiagram-v2
@@ -288,7 +310,7 @@ stateDiagram-v2
   delivering --> undelivered: closed or removed before send
 ```
 
-**Figure 1. How a message ends.** An open request waits for you to deliver or decline it. Approval moves it to **delivering**. You can still decline while the handoff is pending. Sending the handoff marks the message **delivered**. Removing the planned recipient or closing the target task during a pending send leaves it **undelivered**. Delivered, declined and undelivered are final.
+**Figure 1. How a message ends.** An open request waits for you, or a lead you chose, to deliver or decline it. Approval moves it to **delivering**. You can still decline while the handoff is pending. Sending the handoff marks the message **delivered**. Removing the planned recipient or closing the target task during a pending send leaves it **undelivered**. Delivered, declined and undelivered are final.
 
 **To withdraw X1** after approval, run `callboard message decline X1` in a terminal. The console item disappears on approval. You can still add `--reason "Already rebased"`. As with any decline, Callboard tells the sender if its task is still open.
 

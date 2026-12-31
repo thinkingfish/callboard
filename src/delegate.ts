@@ -13,9 +13,10 @@ import { resourceItems } from './gate.ts';
 import { waitingRunTask } from './testqueue.ts';
 import { CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type AttentionItem, blockedByQuestion } from './view.ts';
+import { messageOf, parseMessageRef, type MessageRow } from './message.ts';
 
 /** What a delegation can cover. The list is fixed. */
-export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup', 'park', 'tests'] as const;
+export const DELEGATION_KINDS = ['converged', 'ready', 'own-holds', 'cleanup', 'park', 'tests', 'messages'] as const;
 export type DelegationKind = (typeof DELEGATION_KINDS)[number];
 
 export function isDelegationKind(s: string): s is DelegationKind {
@@ -30,6 +31,7 @@ export const KIND_HELP: Record<DelegationKind, string> = {
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
   park: "parking a task while its work waits (callboard park: each session writes a handoff note, then ends), and resuming it (callboard resume, never --force), subject to the memory gate. Covers [parked]",
   tests: "moving a task's test run, waiting or next, to the head of its lane of the test queue, and putting it back (callboard tests first <task>|<pid> [--undo]). A run that belongs to no task stays yours to move",
+  messages: "delivering a message one task's session asks to have passed to another's, edited or not, or declining it (callboard message deliver, decline), when this delegation covers both tasks and the delegate did not send it. Both sessions are told who decided. A message you approved stays yours to withdraw. Covers [message]",
 };
 
 /**
@@ -212,6 +214,29 @@ export function coveringTask(db: DB, kind: DelegationKind, taskId: string, agent
   if (!t) return [];
   return all<DelegationRow>(db, 'SELECT * FROM delegations WHERE kind = ? ORDER BY set_at, id', kind)
     .filter((d) => covers(d, t) && (agent === undefined || d.agent === agent));
+}
+
+/** The task a message goes to, or null once its planned target is gone. */
+const targetTask = (db: DB, m: MessageRow): string | null => q.participant(db, m.to_participant)?.task_id ?? null;
+
+/**
+ * The delegations a message may be decided under, oldest first: each covers
+ * both its tasks by itself, since two that cover one task each do not say the
+ * two may talk; and none is its sender's, by the agent name delegations go by.
+ */
+function coveringMessage(db: DB, m: MessageRow): DelegationRow[] {
+  const to = targetTask(db, m);
+  if (to === null) return [];
+  const from = q.participant(db, m.from_participant)?.agent_name;
+  const there = new Set(coveringTask(db, 'messages', to).map((d) => d.id));
+  return coveringTask(db, 'messages', m.task_id).filter((d) => there.has(d.id) && d.agent !== from);
+}
+
+/** Why a delegate may not deliver or decline a message, or null. */
+export function messageRefusal(db: DB, m: MessageRow, agent: string): string | null {
+  if (coveringMessage(db, m).some((d) => d.agent === agent)) return null;
+  if (q.participant(db, m.from_participant)?.agent_name === agent) return `${agent} sent X${m.id}, and nobody delivers or declines a message of its own`;
+  return `no one delegation of ${agent}'s covers both ${m.task_id} and ${targetTask(db, m) ?? m.to_participant}, X${m.id}'s two tasks`;
 }
 
 /** Every agent with any delegation covering a task, and its kinds. */
@@ -428,6 +453,13 @@ export function delegateCommand(db: DB, i: AttentionItem, agent: string): string
       return i.key.startsWith('parking:') ? i.action : `callboard resume ${i.task} ${as}`;
     case 'session-ended':
       return `callboard resume ${i.task} ${as}`;
+    case 'message': {
+      const m = messageOfItem(db, i);
+      if (!m) return i.action;
+      const to = targetTask(db, m);
+      const decline = `callboard message decline X${m.id} ${as} [--reason "<why>"]`;
+      return to && !q.task(db, to)!.closed_at ? `callboard message deliver X${m.id} ${as} [--file <your edited copy>]; or ${decline}` : decline;
+    }
     case 'cleanup': {
       if (i.key.startsWith('cleanup:idle:')) return `callboard close ${i.task} ${as}`;
       const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
@@ -469,6 +501,10 @@ function coverOf(db: DB, i: AttentionItem): DelegationRow | null {
     return by ? coveringTask(db, 'own-holds', i.task, by)[0] ?? null : null;
   }
   if (i.kind === 'stopped') return stoppedCover(db, i);
+  if (i.kind === 'message') {
+    const m = messageOfItem(db, i);
+    return m ? coveringMessage(db, m)[0] ?? null : null;
+  }
   if (i.kind === 'cleanup') {
     if (i.key.startsWith('cleanup:idle:')) return coveringTask(db, 'cleanup', i.task)[0] ?? null;
     const f = cleanupFinding(db, i.key.slice('cleanup:'.length));
@@ -503,6 +539,12 @@ export function waitDelegate(db: DB, task: string): string | null {
     'SELECT w.requested_by, w.requested_agent FROM launch_waits w JOIN participants p ON p.id = w.participant_id WHERE p.task_id = ?', task).map(requesterOf);
   const agent = by[0]?.by === 'delegate' ? by[0].agent : null;
   return agent && by.every((b) => b?.by === 'delegate' && b.agent === agent) && coveringTask(db, 'ready', task, agent).length ? agent : null;
+}
+
+/** The message a [message] item (message:X<id>) is about. */
+function messageOfItem(db: DB, i: AttentionItem): MessageRow | null {
+  const id = parseMessageRef(i.key.split(':')[1]);
+  return id === null ? null : messageOf(db, id) ?? null;
 }
 
 /** The launch a launch-problem item (launch-failed:L<id>, ...) is about. */
@@ -649,7 +691,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close, ci run), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), and tests (tests first); every delegate may post status with note, and name a task it covers with task name';
+const COVERED = 'the kinds are converged (ack, close, ci run), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), tests (tests first), and messages (message deliver, message decline); every delegate may post status with note, and name a task it covers with task name';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -794,6 +836,16 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       const d = one(db, "SELECT 1 FROM delegations WHERE agent = ? AND kind = 'cleanup' AND layer = 'client' AND client = ?", agent, found.client);
       if (!d) return none(`${agent} holds no cleanup delegation for workspace ${found.client}`);
       return { agent, kind: 'cleanup', tasks: [] };
+    }
+    case 'message': {
+      const id = parseMessageRef(rest[1]);
+      if ((rest[0] !== 'deliver' && rest[0] !== 'decline') || id === null) return { refuse: `usage: message deliver|decline X<n> --as ${agent}` };
+      const m = messageOf(db, id);
+      // To a launched session, another workspace's message reads as none at all.
+      if (!m || !inLane(m.task_id)) return { refuse: `${words}: no message X${id}` };
+      const refuse = messageRefusal(db, m, agent);
+      if (refuse) return none(refuse);
+      return { agent, kind: 'messages', tasks: [m.task_id, targetTask(db, m)!], participant: m.to_participant };
     }
     case 'gc':
       return { refuse: `gc: deleting session logs stays the developer's; a delegate only lists the logs: callboard gc --dry-run --as ${agent}` };
