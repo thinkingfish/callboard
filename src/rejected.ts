@@ -6,7 +6,12 @@
 // ended; its task is closed; delivery is off; or it was told once and sent
 // the same again. Each row names its workspace and its task, so the item is
 // listed under them.
-import { type DB, getSetting, logEvent, now, tx } from './db.ts';
+//
+// A signal whose handling needs an answer GitHub or origin has not given yet
+// is not refused: it waits in the spool, and later passes handle it
+// (signalWaited), up to a limit.
+import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { all, one, q, run, type ParticipantRow } from './store.ts';
 import { SIGNAL_REJECTED, SIGNAL_WORDS, signalRejectedPrompt } from './core/prompts.ts';
 import { addHandoff } from './message.ts';
@@ -64,7 +69,7 @@ export interface Origin { client: string | null; task: string | null; participan
  */
 export function originOf(db: DB, d: Record<string, unknown>, lane: string | null | undefined): Origin {
   if (lane === null) return { client: null, task: null, participant: null };
-  const str = (k: string): string => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '');
+  const str = (k: string): string => wordOf(d, k);
   const ours = (task: string) => {
     const w = workspaceOfTask(db, task);
     return w !== undefined && (lane === undefined || w === lane);
@@ -78,6 +83,41 @@ export function originOf(db: DB, d: Record<string, unknown>, lane: string | null
   const task = participant?.task_id ?? (str('task') && ours(str('task')) ? str('task') : null);
   const named = str('workspace') && one(db, 'SELECT 1 FROM clients WHERE name = ?', str('workspace')) ? str('workspace') : null;
   return { client: lane ?? (task ? workspaceOfTask(db, task)! : named), task, participant };
+}
+
+/** A signal's field as text; '' when it is missing, or neither text nor a number. A session may write anything, and an object cannot always be made a string. */
+export const wordOf = (d: Record<string, unknown>, k: string): string => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '');
+
+/** How long a signal waits for GitHub or origin before it is refused. */
+const SIGNAL_WAIT_MS = 10 * 60_000;
+const WAITS = 'signal-waits:';
+
+/**
+ * Notes that a signal waits for GitHub or origin; what each pass that could
+ * not handle it calls. Null while it may go on waiting; past the limit, the
+ * error to refuse it with.
+ */
+export function signalWaits(db: DB, spool: string, d: Record<string, unknown>, o: Origin, why: string): Error | null {
+  const kind = wordOf(d, 'kind');
+  const since = getSetting(db, `${WAITS}${spool}`, '').split(' ')[0];
+  if (!since) {
+    setSetting(db, `${WAITS}${spool}`, `${now()} ${o.participant?.id ?? ''}`);
+    logEvent(db, 'signal-waits', `a ${kind} signal waits for an answer; each pass tries it again: ${why}`, { task: o.task, participant: o.participant?.id });
+    return null;
+  }
+  if (nowMs() - Date.parse(since) < SIGNAL_WAIT_MS) return null;
+  const words = SIGNAL_WORDS[kind];
+  return new Error(`GitHub or origin has not answered for ${SIGNAL_WAIT_MS / 60_000} minutes (${why}), so this ${kind} signal is given up and nothing was done. Once it answers, send it again: ${words ? `${words.command}, with the same arguments` : 'with the command that sent it'}`);
+}
+
+/** Forgets that a signal waited: it was handled, or refused. */
+export function signalDone(db: DB, spool: string): void {
+  run(db, 'DELETE FROM settings WHERE key = ?', `${WAITS}${spool}`);
+}
+
+/** Whether a signal a participant sent waits for GitHub or origin. */
+export function signalWaiting(db: DB, participant: string): boolean {
+  return all<{ value: string }>(db, 'SELECT value FROM settings WHERE substr(key, 1, ?) = ?', WAITS.length, WAITS).some((r) => r.value.split(' ')[1] === participant);
 }
 
 /** What a workspace reads of a refusal over work it may not see. */
@@ -107,7 +147,7 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
   tx(db, () => {
     const id = run(db, 'INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id, told) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       now(), spool, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null, told).lastId;
-    const words = SIGNAL_WORDS[String(d['kind'] ?? '')];
+    const words = SIGNAL_WORDS[wordOf(d, 'kind')];
     const p = o.participant;
     if (!words || !p || !TOLD_ROLES.has(p.role) || p.id === `advisor-${o.client}-memory.advisor` || !REACHABLE.includes(p.status)) return;
     const task = q.task(db, p.task_id)!;

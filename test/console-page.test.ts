@@ -406,6 +406,24 @@ test('a workstream draws a stack as one list, top first, each row led by its sta
   assert.match(pane.text, /○ 4ready/);
 });
 
+test("a stack's note is laid out as its tasks are, so it starts where their text starts", () => {
+  const p = loadPage();
+  p.run(`B = ${JSON.stringify(STACK_BOARD)};`);
+  p.run("runCommand(':streams'); render();");
+  const stack = p.panes()[0]!.querySelector('.stack')!;
+  const foot = stack.children.at(-1)!;
+  const classes = (e: El): string[] => e.className.split(' ').filter(Boolean);
+  assert.ok(classes(foot).includes('row'), 'a row, as each task is');
+  assert.deepEqual(foot.children.map((c) => [classes(c)[0], c.text]), [['k', ''], ['v', 'merges from the bottom up']]);
+  assert.deepEqual([foot.attrs['role'], foot.children[0]!.attrs['role']], [undefined, undefined], 'not a list item');
+
+  const css = /<style>([\s\S]*?)<\/style>/.exec(pageSource())![1]!;
+  assert.doesNotMatch(css, /\.stack-foot(?: \.k)? \{[^}]*font-size/, "the empty column keeps the tasks' font, which its ch width is measured in");
+  assert.match(css, /\.stack-foot \.v \{[^}]*font-size: 11px;/);
+  assert.match(css, /\.stack \.row:not\(\.last, \.stack-foot\)::before/, 'the line ends at the last task');
+  assert.match(css, /\.stack \.row\.last \{ padding-bottom: 0; \}/, 'closer to the last task than to what follows the stack');
+});
+
 test('a state only color set apart has a word of its own', () => {
   const p = loadPage();
   p.run(`B = ${JSON.stringify({ ...STACK_BOARD, tasks: STACK_BOARD.tasks.map((t) => (t.id === 'demo.1' ? { ...t, state: 'you' } : t)) })};`);

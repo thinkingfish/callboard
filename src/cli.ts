@@ -59,7 +59,7 @@ import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
 import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
-import { githubBudget, sayGone } from './github.ts';
+import { GithubUnanswered, githubBudget, sayGone } from './github.ts';
 import { askRun, CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
 import { diskUsage } from './resources.ts';
@@ -2765,12 +2765,20 @@ function writerSignal(argv: string[]): void {
         }
       }), readers: v.reader ?? [], initiative: v.initiative ?? null, title: v.title ?? null, name: v.name ?? null, branch: v.branch ?? null,
     };
+    // An origin that cannot be reached is no fault of the request: ingest waits for its answer.
+    let unanswered = false;
     writerOnly((rdb) => {
-      checkTaskAsk(rdb, q.participant(rdb, participant!), ask, launchOf(base));
+      try {
+        checkTaskAsk(rdb, q.participant(rdb, participant!), ask, launchOf(base));
+      } catch (e) {
+        if (!(e instanceof GithubUnanswered)) throw e;
+        unanswered = true;
+      }
       return null;
     });
     writeSpool('writer-task', { ...base, ...ask });
     process.stdout.write(`${input}: Callboard adds the docs task on its next pass, plans it from the docs template, and starts it when it is ready; writer status shows it. ` +
+      (unanswered ? `origin has not said whether it has the branch ${ask.branch}, so the request waits for its answer, 10 minutes at most. ` : '') +
       'Now update your notes with what this input taught you about the docs, then end your turn.\n');
     return;
   }

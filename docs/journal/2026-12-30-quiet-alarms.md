@@ -248,6 +248,11 @@ ended, only because the session did. So the advisor needed one more reason
 to be busy, a notice that waits. The writer also needed one for a notice it
 is still working on, since it starts its next input as soon as it is idle.
 
+**Merged with #228.** There a writer's request for a docs task waits up to
+ten minutes for origin, and is then refused. With this change the refusal is
+told to the writer, whose input stays in progress until it has answered.
+`test/writer.test.ts` covers the two together.
+
 ## Decisions
 
 - **A session's own views never count its tries at another workspace.** The

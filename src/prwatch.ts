@@ -15,6 +15,8 @@ import { nowMs } from './clock.ts';
 import { GithubPending, githubStep, letPending } from './github.ts';
 import { progress } from './ticklock.ts';
 import { gh, githubHead } from './privacy.ts';
+import { publishesForward, readsForward } from './outage.ts';
+import { unreachable } from './core/ghwrites.ts';
 import { all, one, run, type PrRow } from './store.ts';
 import { type ActionsJob, type CiJob, type CiPass, type EndedRun, errorsOf, fullPass, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
 
@@ -422,7 +424,11 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
     : polled.mergeable === 'UNKNOWN' ? later(Math.min(UNKNOWN_RETRY_S, interval))
     : later(interval);
   const recovered = () => {
-    if (row.error) logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
+    readsForward(c.db);
+    if (!row.error) return;
+    logEvent(c.db, 'pr-watch-recovered', `PR #${row.number}: gh answers again`, { task: row.task_id });
+    // Only then: where reads never failed, a write that cannot get through keeps its own growing pauses.
+    if (unreachable(row.error)) publishesForward(c.db);
   };
   // Nothing new: only the schedule moves, unless a finished CI job's annotations are still unread (gh refused them), or its run's end and jobs are, which are read again.
   const known = ciJobs(row);

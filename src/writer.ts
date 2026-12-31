@@ -37,9 +37,10 @@ import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
 import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { conflictWith, dropStaleNotices, noticeWaits } from './rejected.ts';
+import { GithubUnanswered, githubStep } from './github.ts';
+import { conflictWith, dropStaleNotices, noticeWaits, signalWaiting } from './rejected.ts';
 import { SIGNAL_REJECTED } from './core/prompts.ts';
-import { branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
+import { type BranchUse, branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -653,6 +654,8 @@ function checkWorking(c: Ctx, i: InputRow): void {
   const db = c.db;
   const p = writerOf(db, i.client);
   if (!p) return setInput(db, i, 'failed', 'the writer is gone');
+  // It decided: its docs task waits for origin to answer (ingestSpool), whatever became of its session since.
+  if (signalWaiting(db, p.id)) return;
   const launch = launchFor(db, i);
   if (!launch) {
     if (waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
@@ -937,7 +940,7 @@ interface Checked {
   branch: string | null;
 }
 
-/** The writer's docs task as asked, checked against its workspace's lane: an error says what to fix. Run by the CLI first, and again at ingest. */
+/** The writer's docs task as asked, checked against its workspace's lane: an error says what to fix. Run by the CLI first, and again at ingest. GithubUnanswered, thrown last, says that only origin is left to ask. */
 export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, launch: number | null = null): Checked {
   const { i, client } = servedInput(db, p, a.input, 'writer task', launch);
   const stop = ideaStop(db, i);
@@ -990,7 +993,8 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
   if (a.branch !== null) {
     branch = a.branch.trim();
     if (!branch || gitOr(repo, ['check-ref-format', '--branch', branch]) === null) throw new Error(`writer task: --branch ${a.branch} is not a branch name`);
-    const taken = branchTaken(db, repo, branch, branchUse(repo, branch));
+    const use = branchUse(repo, branch);
+    const taken = branchTaken(db, repo, branch, use);
     if (taken) {
       const why = `writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`;
       const task = branchTask(db, repo, branch);
@@ -1001,6 +1005,7 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
       const why = `writer task: --branch ${branch} would share a checkout: ${checkout.why}. Leave out --branch, and Callboard picks a free one`;
       throw checkout.task ? conflictWith(db, client, checkout.task, why) : new Error(why);
     }
+    waitForOrigin(use, branch);
   }
   return { i, client, repo, tracks, readers, initiative, title, name, brief, branch };
 }
@@ -1026,10 +1031,14 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
   const closeStopped = (i: InputRow): boolean => cancelIfStopped(c, i, 'asked for a docs task');
   const served = servedInput(db, p, ask.input, 'writer task', launch);
   if (closeStopped(served.i)) return;
-  const k = checkTaskAsk(db, p, ask, launch);
+  // Before anything is written: while origin has not said which branches it has, this throws GithubPending, and a later
+  // pass takes the signal up again. One step, so that the names already asked about are not asked about again.
+  const { k, id, branch } = githubStep(`writer-task:${inputId(served.i.id)}`, { what: `asking origin for a branch name for ${inputId(served.i.id)}'s docs task` }, () => {
+    const k = checkTaskAsk(db, p, ask, launch);
+    const id = nextTaskId(db, k.initiative);
+    return { k, id, branch: k.branch ?? freeDocsBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id)) };
+  });
   const by = p!.agent_name;
-  const id = nextTaskId(db, k.initiative);
-  const branch = k.branch ?? freeDocsBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
   const base = defaultBranch(k.repo);
   const what = k.i.kind === 'drift' ? `drift in ${k.i.repo}` : k.i.kind === 'request' ? 'your request' : 'its idea';
   const idea = tx(db, () => {
@@ -1088,11 +1097,19 @@ function checkoutTaken(db: DB, repo: string, branch: string): { task: string | n
   return null;
 }
 
+/** Throws GithubUnanswered for a branch nothing here has taken when origin gave no answer: only it knows of one never fetched here. */
+function waitForOrigin(use: BranchUse, branch: string): void {
+  if (use.unanswered) throw new GithubUnanswered(`whether origin has a branch ${branch} (${use.unanswered})`);
+}
+
 /** name, or name-2, name-3, ...: the first that no task, checkout, or origin has, and whose worktrees are free. */
 function freeDocsBranch(db: DB, repo: string, name: string): string {
   for (let n = 1; n < 100; n++) {
     const b = n === 1 ? name : `${name}-${n}`;
-    if (!branchTaken(db, repo, b, branchUse(repo, b)) && !checkoutTaken(db, repo, b)) return b;
+    const use = branchUse(repo, b);
+    if (branchTaken(db, repo, b, use) || checkoutTaken(db, repo, b)) continue;
+    waitForOrigin(use, b);
+    return b;
   }
   throw new Error(`writer task: ${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name a branch with --branch`);
 }

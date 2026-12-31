@@ -700,7 +700,9 @@ function stackRows(ids) {
     if (id === ids[ids.length - 1]) r.className += ' last';
     el.append(r);
   }
-  el.append(h('div', { class: 'dim stack-foot' }, 'merges from the bottom up'));
+  const foot = row('', 'merges from the bottom up', 'dim');
+  foot.className += ' stack-foot';
+  el.append(foot);
   return el;
 }
 
@@ -6331,8 +6333,9 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 /* A stack in a workstream's pane: a line down the column of the state marks, from under each task's mark to the next one's. */
 .stack { margin: 6px 0; }
 .stack .row { position: relative; padding-bottom: 6px; }
-.stack .row:not(.last)::before { content: ''; position: absolute; left: 0.5ch; top: 1.5em; bottom: -2px; border-left: 1px solid var(--dim); }
-.stack-foot { font-size: 11px; }
+.stack .row.last { padding-bottom: 0; }
+.stack .row:not(.last, .stack-foot)::before { content: ''; position: absolute; left: 0.5ch; top: 1.5em; bottom: -2px; border-left: 1px solid var(--dim); }
+.stack-foot .v { font-size: 11px; }
 .v { min-width: 0; overflow-wrap: anywhere; }
 .go { color: var(--go); }
 .hold { color: var(--hold); }

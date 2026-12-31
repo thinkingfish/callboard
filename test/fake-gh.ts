@@ -23,6 +23,7 @@
 //   hold             if present, every call whose arguments start with its text waits,
 //                    once logged, until the file is gone
 //   fail             if present, its text goes to stderr and gh exits 1
+//   fail-view        if present, gh pr view fails with its text
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
 //   fail-annotations if present, gh api's read of a check run's annotations fails with its text
@@ -273,6 +274,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     const out = args.includes('--paginate') ? pages.map(answer) : [answer(pages[0]!, 0)];
     print(args.includes('--slurp') ? `${JSON.stringify(out)}\n` : out.map((x) => `${JSON.stringify(x)}\n`).join(''));
   } else if (a === 'pr' && b === 'view') {
+    failIf('fail-view');
     const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
     const file = join(dir, `pr-${n}.json`);
     if (!n || !existsSync(file)) {
@@ -440,8 +442,6 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
   }
 
   function prList(): void {
-    const from = opt('--head');
-    if (from !== undefined) return prsFrom(from);
     const failList = join(dir, 'fail-list');
     if (existsSync(failList)) {
       const [match, message] = readFileSync(failList, 'utf8').split('\n');
@@ -450,6 +450,8 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
         exit(1);
       }
     }
+    const from = opt('--head');
+    if (from !== undefined) return prsFrom(from);
     const me = (login: string) => (login === '@me' ? 'dev' : login);
     type Pr = Record<string, unknown> & { _author: string; _requested?: string[]; _reviewedBy?: string[] };
     const file = join(dir, 'pr-list.json');

@@ -60,7 +60,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { conflictWith, originOf, recordRejection, SignalRefused, workspaceOfTask, dismissedUpTo, laneKey, sessionLaneKey } from './rejected.ts';
+import { wordOf, conflictWith, dismissedUpTo, laneKey, originOf, REACHABLE, recordRejection, sessionLaneKey, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -96,41 +96,73 @@ export function receiptTimeout(db: DB): number {
 
 export function ingestSpool(c: Ctx): void {
   const lanes = new Map(all<{ name: string }>(c.db, 'SELECT name FROM clients').map((r) => [laneDirName(r.name), r.name]));
+  // The sessions one of whose signals waits for GitHub: their later ones wait behind it.
+  const behind = new Set<string>();
   for (const { name, data, lane } of readSpool()) {
     const from = lane === undefined ? undefined : lanes.get(lane) ?? null;
-    const kind = String(data['kind'] ?? '');
+    const kind = wordOf(data, 'kind');
+    const session = sessionOf(kind, data);
     try {
       if (lane !== undefined) ownWorkspaceOnly(c, lanes.get(lane), lane, kind, data);
       if (OWN_TASK_SIGNALS.includes(kind)) ownTaskOnly(c, kind, data);
-      if (kind === 'refused') ingestRefused(c, data);
-      else if (kind === 'hook') ingestHook(c, name, data);
-      else if (kind === 'submit') ingestSubmit(c, name, data);
-      else if (kind === 'ask') ingestAsk(c, name, data);
-      else if (kind === 'message') ingestMessageSignal(c, name, data);
-      else if (kind === 'derive') ingestDerive(c, data, lane === undefined ? undefined : lanes.get(lane));
-      else if (kind === 'done') ingestDone(c, data);
-      else if (kind === 'handoff-note') ingestNote(c, data);
-      else if (kind === 'pr') ingestPr(c, data);
-      else if (kind === 'idea') ingestIdea(c, data);
-      else if (kind === 'notify-failed' && lane === undefined) ingestNotifyFailed(c, data);
-      else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
-      else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
-      else if (kind === 'briefing') ingestBriefing(c, data);
-      else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
-      else if (kind === 'advisor-memory') ingestMemory(c, data, name);
-      else if (kind === 'advisor-propose') ingestPropose(c, data, name);
-      else if (kind === 'advisor-decline') ingestDecline(c, data, name);
-      else if (kind === 'advisor-reply') ingestReply(c, data);
-      else if (kind === 'advisor-checked') ingestChecked(c, data);
-      else if (kind === 'writer-task') ingestWriterTask(c, data);
-      else if (kind === 'writer-close') ingestWriterClose(c, data);
-      else if (kind === 'writer-memory') ingestWriterMemory(c, data);
-      else reject(c, name, new Error(`unknown signal kind "${kind}"`), data, from);
+      if (session && behind.has(session)) continue;
+      ingestSignal(c, name, kind, data, lane === undefined ? undefined : lanes.get(lane), lane !== undefined);
     } catch (e) {
-      reject(c, name, e as Error, data, from);
+      const late = e instanceof GithubPending ? signalWaits(c.db, name, data, originOf(c.db, data, from), e.message) : null;
+      if (e instanceof GithubPending && !late) {
+        if (session) behind.add(session);
+        continue;
+      }
+      reject(c, name, late ?? (e as Error), data, from);
     }
+    signalDone(c.db, name);
     removeSpool(name);
   }
+}
+
+/**
+ * Who a signal is from, for the order of one session's: null for what asks
+ * for nothing. A hook reports the session's own state, which every view and
+ * delivery needs as it is, so it is taken in at once.
+ */
+function sessionOf(kind: string, d: Record<string, unknown>): string | null {
+  if (kind === 'hook' || kind === 'notify-failed') return null;
+  const [participant, launch, as] = ['participant', 'launch', 'as'].map((k) => wordOf(d, k));
+  return participant || (launch ? `L${launch}` : as ? `${as} on ${wordOf(d, 'task')}` : null);
+}
+
+/**
+ * Does what one signal says. It may throw GithubPending, and then runs again
+ * in a later pass: a kind that reads from GitHub or origin does so before it
+ * writes anything, in one step (ingestWriterTask), or catches that itself
+ * (ingestSubmit; a launch waits for its fetch by itself, launchParticipant).
+ * client: the workspace whose lane sent it, if one did (laned).
+ */
+function ingestSignal(c: Ctx, name: string, kind: string, data: Record<string, unknown>, client: string | undefined, laned: boolean): void {
+  if (kind === 'refused') ingestRefused(c, data);
+  else if (kind === 'hook') ingestHook(c, name, data);
+  else if (kind === 'submit') ingestSubmit(c, name, data);
+  else if (kind === 'ask') ingestAsk(c, name, data);
+  else if (kind === 'message') ingestMessageSignal(c, name, data);
+  else if (kind === 'derive') ingestDerive(c, data, client);
+  else if (kind === 'done') ingestDone(c, data);
+  else if (kind === 'handoff-note') ingestNote(c, data);
+  else if (kind === 'pr') ingestPr(c, data);
+  else if (kind === 'idea') ingestIdea(c, data);
+  else if (kind === 'notify-failed' && !laned) ingestNotifyFailed(c, data);
+  else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
+  else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
+  else if (kind === 'briefing') ingestBriefing(c, data);
+  else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
+  else if (kind === 'advisor-memory') ingestMemory(c, data, name);
+  else if (kind === 'advisor-propose') ingestPropose(c, data, name);
+  else if (kind === 'advisor-decline') ingestDecline(c, data, name);
+  else if (kind === 'advisor-reply') ingestReply(c, data);
+  else if (kind === 'advisor-checked') ingestChecked(c, data);
+  else if (kind === 'writer-task') ingestWriterTask(c, data);
+  else if (kind === 'writer-close') ingestWriterClose(c, data);
+  else if (kind === 'writer-memory') ingestWriterMemory(c, data);
+  else throw new Error(`unknown signal kind "${kind}"`);
 }
 
 /** A push that failed, from its background runner, which could not record it itself (src/notify.ts). */
@@ -1785,7 +1817,7 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
     const at = atCommit(c, t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan, round: p.round?.n ?? null,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
@@ -1834,6 +1866,22 @@ function rebaseOf(c: Ctx, task: TaskRow, s: SubmissionRef | null): P.RebaseOf | 
 }
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
+
+/** The trigger of the prompt that tells an author to submit the commit of their round. */
+const submitKey = (round: number) => `submit:${round}`;
+
+/**
+ * For a first review held for want of a submission: the command its author
+ * is to run, and whether the author sees to it: told, or to be told, and not
+ * idle since. Otherwise the developer has to. Null for any other handoff.
+ */
+export function submissionOwed(db: DB, h: HandoffRow): { command: string; author: ParticipantRow | undefined; seenTo: boolean } | null {
+  if (h.status !== 'pending' || h.hold_reason !== NEEDS_SUBMISSION || h.round === null) return null;
+  const author = one<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? AND role = 'author'", h.task_id);
+  const told = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', h.task_id, submitKey(h.round));
+  const seenTo = !!author && !!told && REACHABLE.includes(author.status) && (told.status === 'sent' ? author.state !== 'idle' : told.status !== 'cancelled');
+  return { command: `callboard submit --task ${h.task_id} --revision ${h.commit_sha}`, author, seenTo };
+}
 
 /**
  * A handoff deliverPending cancelled because the prediction moved away from
@@ -1974,7 +2022,7 @@ function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; ur
  * typed hold, and each trigger key is used once. Superseded when the task
  * moves on (deliverPending cancels a follow-up whose key is not current).
  */
-const FOLLOW_UPS = new Set(['journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
+const FOLLOW_UPS = new Set(['submit', 'journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
 function createFollowUp(c: Ctx, task: TaskRow, ctx: () => P.TaskCtx, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (t: P.TaskCtx, id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
@@ -2029,6 +2077,14 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   }
   if (pr?.state === 'CLOSED') return current; // The developer decides; [pr-closed] tells them.
   const p = snap.prediction;
+  // The first review waits for a submission of the round's commit, which is the author's to make.
+  if (p.next === 'reviewer' && p.kind === 'first-review' && !p.submission && p.round) {
+    const { n: signed, commit } = p.round;
+    const key = submitKey(signed);
+    current.add(key);
+    createFollowUp(c, task, ctx, key, 'submit', author, n, commit, (t, id) => P.submitPrompt(t, { id, round: signed, commit, submitted: snap.submissions.at(-1)?.commit ?? null }));
+    return current;
+  }
   if (p.next !== 'converged') return current;
   const round = p.round;
   // A convergence seen before Callboard sent these was followed up by hand; its PR's events still are Callboard's.
