@@ -8,7 +8,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { type DB, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import type { Ctx } from './engine.ts';
-import { ID_KINDS, type IdKind, movedPath, NEW_NAME, NEW_NAME_MAX, RENAME_COLUMNS, renameKey, type RenamedIds, renamePrompt, renameTitle, standingId, standingIds } from './core/rename.ts';
+import { AmbiguousKey, ID_KINDS, type IdKind, type KeyNames, movedPath, NEW_NAME, NEW_NAME_MAX, RENAME_COLUMNS, renameKey, type RenamedIds, renamePrompt, renameTitle, standingId, standingIds } from './core/rename.ts';
 import { laneDirName } from './core/lanes.ts';
 import { callboardHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
@@ -217,13 +217,33 @@ function renameRows(db: DB, from: string, to: string, moves: readonly Move[]): v
   const own = ownStandingIds(db, from);
   const ids = { initiative: standingIds(own.initiative, from, to), task: standingIds(own.task, from, to), participant: standingIds(own.participant, from, to) };
   const map: RenamedIds = { initiative: new Map(ids.initiative), task: new Map(ids.task), participant: new Map(ids.participant) };
-  const inPrompts = new Map([...map.task, ...map.participant]);
   // The rows a function decides are read first and written one by one: few have a path, a key, or a title.
   const rewrite = (table: string, column: string, where: string, f: (v: string) => string, ...values: string[]) => {
     for (const r of all<{ id: number; v: string }>(db, `SELECT rowid AS id, ${column} AS v FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`, ...values)) {
       const v = f(r.v);
       if (v !== r.v) run(db, `UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, v, r.id);
     }
+  };
+  const column = (sql: string) => all<{ v: string }>(db, sql).map((r) => r.v);
+  const names: KeyNames = {
+    from, to, ids: map, names: column('SELECT name AS v FROM clients'),
+    known: { initiative: new Set(column('SELECT id AS v FROM initiatives')), task: new Set(column('SELECT id AS v FROM tasks')), participant: new Set(column('SELECT id AS v FROM participants')) },
+  };
+  const rewriteKeys = (table: string, column: string, hasTask: boolean) => {
+    const changed: { id: number; v: string }[] = [];
+    for (const r of all<{ id: number; v: string; task: string | null }>(db, `SELECT rowid AS id, ${column} AS v, ${hasTask ? 'task_id' : 'NULL'} AS task FROM ${table} WHERE ${column} IS NOT NULL`)) {
+      let v: string;
+      try {
+        v = renameKey(r.v, names, r.task);
+      } catch (e) {
+        if (e instanceof AmbiguousKey) throw new RenameRefused(`${e.message}. Callboard cannot tell whose it is, so it renames nothing`);
+        throw e;
+      }
+      if (v !== r.v) changed.push({ id: r.id, v });
+    }
+    // Two steps, since one row's new key may be another's old one.
+    for (const r of changed) run(db, `UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, `workspace-rename:${r.id}`, r.id);
+    for (const r of changed) run(db, `UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, r.v, r.id);
   };
   for (const [table, columns] of Object.entries(RENAME_COLUMNS)) {
     for (const [column, form] of Object.entries(columns)) {
@@ -232,13 +252,13 @@ function renameRows(db: DB, from: string, to: string, moves: readonly Move[]): v
         run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND layer = 'client'`, to, from);
         for (const [a, b] of ids.initiative) run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND layer = 'initiative'`, b, a);
       }
-      else if (form === 'key') rewrite(table, column, '1', (v) => renameKey(v, from, to, map));
+      else if (form === 'key') rewriteKeys(table, column, 'task_id' in columns);
       else if (form === 'path') rewrite(table, column, '1', (v) => movedPath(v, moves));
       else if (form === 'unsent') {
         // Another workspace's prompt that has such an ID means something else by it.
         const ours = "status = 'pending' AND task_id IN (SELECT t.id FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client IN (?, ?))";
         for (const h of all<{ id: number; kind: string; v: string }>(db, `SELECT id, kind, ${column} AS v FROM ${table} WHERE ${ours}`, from, to)) {
-          const v = renamePrompt(h.kind, h.v, inPrompts);
+          const v = renamePrompt(h.kind, h.v, map);
           if (v !== h.v) run(db, `UPDATE ${table} SET ${column} = ? WHERE id = ?`, v, h.id);
         }
       }

@@ -341,12 +341,27 @@ Each step starts with its failing test.
 `callboard workspace rename <old> <new>` and `callboard workspace forget
 <old>` do what the plan says.
 
-The command-line tests, the schedule's, and those of the review's fixes were
-written before the code and failed on it. The rest were written after the
-code they cover, which departs from the plan. Nothing made a failing test
-first impractical there: the code for several steps was written in one go.
-To show that each test can fail, the part it covers was then taken out or
-broken, one at a time, in a copy (the table below).
+Which tests were seen to fail before the code they cover:
+
+- The first command-line tests, the schedule's, and those of the review's
+  fixes, except the four below.
+- Not the rest of the first implementation's. They were written after their
+  code, which departs from the plan. Nothing made a failing test first
+  impractical there: the code for several steps was written in one go.
+- Not the two the review asked for of code already there: the writer while a
+  folder has still to move, and a busy advisor. The table has both.
+- Not these of the review's fixes. The test of an undelivered message's words
+  first failed on its own setup, and was corrected together with the fix.
+  The one of an advisor that took a question before it started was written
+  after its code, and no broken copy was tried against it. The scan of the
+  source for keys passed on the code before it, which changed every part of
+  a key. The one of commands that cross a rename failed only because the
+  check was missing; a copy without the check showed the wrong row.
+
+For some of the parts whose tests came late, and some of the others, the part
+was then taken out or broken, one at a time, in a copy, to show that a test
+fails for it. The table below lists every one tried. A test it does not
+account for has no such evidence.
 
 What the tests found:
 
@@ -378,8 +393,8 @@ What the tests found:
 | The layer in a preference's scope | Another's repository preference changes |
 | Which part of a key is an ID | A neighbour's key changes |
 
-What the implementation's review found, each fixed with a test that failed
-first:
+What the implementation's review found, each fixed with a test (which of them
+failed first is said above):
 
 - **A start between its record and its session.** The rename's first look at
   the sessions found the launch recorded and no session, took it for one that
@@ -412,6 +427,15 @@ first:
   its tracked repositories, and a delegate's handoff had the same gap. Each now
   looks for its workspace again in the transaction that writes
   (`inWorkspace`), and refuses with the new name.
+- **Old names with a colon or a space.** `acme`'s rename changed the keys of
+  a workspace `acme:west`, and `acme:west`'s own left some of its keys behind.
+  Where a name or an ID ends in a key is now read from those that exist, with
+  the task the row names. A key that may still be either workspace's refuses
+  the rename. In a prompt, an ID with a space was not found; it is now
+  matched whole.
+- **Keys trading places.** Found while fixing those: `acme` renamed to
+  `acme-memory` gives its advisor's key the text its memory-maker's had, and
+  the rename failed. Keys now change in two steps.
 
 Changes from the plan, all small:
 

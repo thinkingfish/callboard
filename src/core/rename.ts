@@ -136,17 +136,14 @@ export function standingIds(ids: readonly string[], from: string, to: string): [
 /** The new ID of each of the workspace's standing rows, by table. */
 export type RenamedIds = Record<IdKind, ReadonlyMap<string, string>>;
 
-/** The keys that hold a workspace's name, by what stands before it; what follows is the end or a colon. */
-const NAMED_KEYS = ['advisor-full:', 'writer-repo:', 'memory_maker_problem:', 'policy:repo:', 'policy:client::'];
-
 const TASK_FIRST = ['behavior-change', 'ci', 'cleanup:idle', 'converged', 'docs-scope', 'finished', 'merged', 'no-go', 'parked', 'parked-ending', 'parking', 'pr-body-edited', 'pr-closed', 'pr-review', 'pr-watch',
   'private-check-owed', 'private-name', 'publish', 'ready', 'relay', 'schedule-merge', 'session-ended', 'skills', 'waiting-limit', 'waiting-you'];
 const PARTICIPANT_FIRST = ['close-left', 'lane', 'lane-own', 'permission', 'profile', 'refusals_dismissed:lane', 'refusals_dismissed:lane-own', 'stopped', 'typed'];
 
 /**
  * The keys that hold an ID, by what stands before it: whose ID each part
- * after that is. The parts past those listed (a reason, a time, a
- * repository) are never an ID, whatever they read like, and nor is any part
+ * after that is. What follows those listed (a reason, a time, a
+ * repository) is never an ID, whatever it reads like, and nor is any part
  * of a key whose kind is not here. test/workspace-rename.test.ts fails for an
  * attention item's key that is missing.
  */
@@ -155,23 +152,79 @@ const KEY_FIELDS: ReadonlyMap<string, readonly IdKind[]> = new Map<string, reado
   ...PARTICIPANT_FIRST.map((k) => [k, ['participant']] as const),
   ['idle', ['task', 'participant']],
   ['waiting', ['task', 'participant']],
-  ['policy:initiative:', ['initiative']],
 ]);
 
-/** A key under the workspace's new name: the name, and any of its standing IDs, where that kind of key holds one. */
-export function renameKey(key: string, from: string, to: string, ids: RenamedIds): string {
-  for (const before of NAMED_KEYS) {
-    const old = before + from;
-    if (key === old || key.startsWith(`${old}:`)) return before + to + key.slice(old.length);
+/** Those that end with the ID: nothing may follow it. */
+const WHOLE = new Set(['lane', 'lane-own', 'private-check-owed', 'ready', 'refusals_dismissed:lane', 'refusals_dismissed:lane-own']);
+
+/** What a key is read against. A workspace's old name, and so an ID made from it, may hold colons, so where one ends is known only from those there are. */
+export interface KeyNames {
+  from: string;
+  to: string;
+  ids: RenamedIds;
+  /** Every workspace's name. */
+  names: readonly string[];
+  /** Every ID of each table, of all workspaces. */
+  known: Record<IdKind, ReadonlySet<string>>;
+}
+
+/** Thrown for a key that reads as the workspace's and as another's too. */
+export class AmbiguousKey extends Error {}
+
+/** How a repository starts in a key: a path, or an address (addressOf in repository.ts). */
+const REPOSITORY = /^(?:\/|(?:[^@/:\s]+@)?[a-z0-9][\w.-]*(?::\d+)?\/)/i;
+
+/** A policy item's key: its layer, what it is set on, then the preference and since when. */
+const POLICY = /^policy:(client|initiative|repo):(.*)(:[a-z][\w.-]*:\d{4}.*)$/;
+
+/** Each way `rest` starts with one of `ids` and ends there or goes on after a colon. */
+function starts(rest: string, ids: ReadonlySet<string>): string[] {
+  const out = ids.has(rest) ? [rest] : [];
+  for (let i = rest.indexOf(':'); i >= 0; i = rest.indexOf(':', i + 1)) if (ids.has(rest.slice(0, i))) out.push(rest.slice(0, i));
+  return out;
+}
+
+/**
+ * A key under the workspace's new name: the name, and any of its standing
+ * IDs, where that kind of key holds one. `task` is the task the key's row
+ * names, which settles which of two tasks the key does. Throws AmbiguousKey
+ * when the key may be the workspace's or another's.
+ */
+export function renameKey(key: string, n: KeyNames, task: string | null = null): string {
+  for (const before of ['advisor-full:', 'memory_maker_problem:']) if (key === before + n.from) return before + n.to;
+
+  // A name, then a repository: the names after which one follows.
+  const named = (before: string, rest: string, after: string): string => {
+    const may = n.names.filter((w) => rest.startsWith(`${w}:`) && REPOSITORY.test(rest.slice(w.length + 1)));
+    if (!may.includes(n.from)) return key;
+    if (may.length > 1) throw new AmbiguousKey(`${key} may be of workspace ${may.join(' or ')}`);
+    return before + n.to + rest.slice(n.from.length) + after;
+  };
+  if (key.startsWith('writer-repo:')) return named('writer-repo:', key.slice('writer-repo:'.length), '');
+  const policy = POLICY.exec(key);
+  if (policy) {
+    const [, layer, on, after] = policy as unknown as [string, string, string, string];
+    if (layer === 'repo') return named('policy:repo:', on, after);
+    const next = layer === 'client' ? (on === `:${n.from}` ? n.to : undefined) : n.ids.initiative.get(on.slice(1));
+    return next === undefined ? key : `policy:${layer}::${next}${after}`;
   }
-  const parts = key.split(':');
-  for (const n of [3, 2, 1]) {
-    const kind = parts.slice(0, n).join(':');
-    const fields = KEY_FIELDS.get(kind) ?? (n === 1 && kind.startsWith('hold-') ? (['task'] as const) : undefined);
-    if (!fields) continue;
-    return [...parts.slice(0, n), ...parts.slice(n).map((part, i) => (fields[i] && ids[fields[i]].get(part)) ?? part)].join(':');
-  }
-  return key;
+
+  const kind = [...KEY_FIELDS.keys()].filter((k) => key.startsWith(`${k}:`)).sort((a, b) => b.length - a.length)[0] ?? /^hold-[^:]+(?=:)/.exec(key)?.[0];
+  if (!kind) return key;
+  const read = (rest: string, fields: readonly IdKind[]): string[] => {
+    const field = fields[0];
+    if (!field) return [rest];
+    let may = WHOLE.has(kind) ? (n.known[field].has(rest) ? [rest] : []) : starts(rest, n.known[field]);
+    if (field === 'task' && task !== null && may.includes(task)) may = [task];
+    if (!may.length) return [rest];
+    return may.flatMap((id) => {
+      const now = n.ids[field].get(id) ?? id;
+      return id === rest ? [now] : read(rest.slice(id.length + 1), fields.slice(1)).map((r) => `${now}:${r}`);
+    });
+  };
+  const ways = [...new Set(read(key.slice(kind.length + 1), KEY_FIELDS.get(kind) ?? ['task']))];
+  if (ways.length > 1) throw new AmbiguousKey(`${key} may be of more than one task or session`);
+  return `${kind}:${ways[0]}`;
 }
 
 /** A path under a folder that moves, at its new place; any other as it is. */
@@ -183,14 +236,16 @@ export function movedPath(path: string, moves: readonly { from: string; to: stri
 /**
  * The lines of a prompt not sent yet that Callboard wrote and that hold an ID
  * which may be a standing one, by the handoff's kind: which line (counted from
- * the end when negative), and what stands before and after the ID.
+ * the end when negative), whose ID, and the words before and after it. The ID
+ * is found whole between them, as one may hold spaces; `end` when they end
+ * the line, so that a longer ID is not taken for it.
  */
-const PROMPT_LINES: Record<string, readonly { line: number; at: RegExp }[]> = {
+const PROMPT_LINES: Record<string, readonly { line: number; id: IdKind; before: string; after: string; end?: true }[]> = {
   message: [
-    { line: 1, at: /^(A message from .*, the \S+ on task )(\S+)(, relayed by the developer \(X\d+\).*:)$/ },
-    { line: -1, at: /^( {2}callboard message send --task \S+ --to )(\S+)( "<text>")$/ },
+    { line: 1, id: 'task', before: ' on task ', after: ', relayed by the developer (X' },
+    { line: -1, id: 'participant', before: ' --to ', after: ' "<text>"', end: true },
   ],
-  answer: [{ line: 1, at: /^(The developer answered your question Q\d+ on task )(\S+)(\.)$/ }],
+  answer: [{ line: 1, id: 'task', before: ' on task ', after: '.', end: true }],
 };
 
 /**
@@ -200,11 +255,18 @@ const PROMPT_LINES: Record<string, readonly { line: number; at: RegExp }[]> = {
  * folder that moves are not changed but written anew (requeueUnsent in
  * src/advisor.ts).
  */
-export function renamePrompt(kind: string, text: string, ids: ReadonlyMap<string, string>): string {
+export function renamePrompt(kind: string, text: string, ids: RenamedIds): string {
   const lines = text.split('\n');
-  for (const { line, at } of PROMPT_LINES[kind] ?? []) {
+  for (const { line, id, before, after, end } of PROMPT_LINES[kind] ?? []) {
     const n = line < 0 ? lines.length + line : line;
-    if (lines[n] !== undefined) lines[n] = lines[n].replace(at, (_, before: string, id: string, after: string) => before + (ids.get(id) ?? id) + after);
+    const was = lines[n];
+    if (was === undefined) continue;
+    for (const [a, b] of ids[id]) {
+      const at = was.lastIndexOf(before + a + after);
+      if (at < 0 || (end && at + before.length + a.length + after.length !== was.length)) continue;
+      lines[n] = was.slice(0, at) + before + b + was.slice(at + before.length + a.length);
+      break;
+    }
   }
   return lines.join('\n');
 }

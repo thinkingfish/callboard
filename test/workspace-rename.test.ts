@@ -6,7 +6,7 @@ import { type TestContext, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { movedPath, RENAME_COLUMNS, renameKey, renamePrompt, renameTitle, standingId, standingIds } from '../src/core/rename.ts';
+import { movedPath, RENAME_COLUMNS, type RenamedIds, renameKey, renamePrompt, renameTitle, standingId, standingIds } from '../src/core/rename.ts';
 import { ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
 import { addDelegation, delegations, scopeOf } from '../src/delegate.ts';
 import { rowsFor, setPref } from '../src/prefs.ts';
@@ -126,6 +126,12 @@ test('every text column of the schema is sorted: it holds a workspace\'s name in
   db.close();
 });
 
+/** renameKey for acme renamed to globex, among the seats given and what else there is. */
+const keyOf = (ids: RenamedIds, o: { names?: string[]; tasks?: string[]; participants?: string[] } = {}) => (key: string, task: string | null = null) => renameKey(key, {
+  from: 'acme', to: 'globex', ids, names: ['acme', ...(o.names ?? [])],
+  known: { initiative: new Set(ids.initiative.keys()), task: new Set([...ids.task.keys(), ...(o.tasks ?? [])]), participant: new Set([...ids.participant.keys(), ...(o.participants ?? [])]) },
+}, task);
+
 test('a standing ID, a key, a path, a title, and a prompt under the new name', () => {
   for (const [id, want] of [['advisor-acme', 'advisor-globex'], ['advisor-acme-2.advisor', 'advisor-globex-2.advisor'], ['advisor-acme-memory', 'advisor-globex-memory'], ['writer-acme.writer', 'writer-globex.writer'],
     ['advisor-acmes', 'advisor-acmes'], ['acme.1', 'acme.1'], ['acme', 'acme']] as const) assert.equal(standingId(id, 'acme', 'globex'), want);
@@ -133,10 +139,9 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   assert.deepEqual(standingIds(['advisor-acme', 'advisor-acme-memory'], 'acme', 'acme-memory'), [['advisor-acme-memory', 'advisor-acme-memory-memory'], ['advisor-acme', 'advisor-acme-memory']]);
   assert.deepEqual(standingIds(['advisor-x-memory', 'advisor-x-memory-memory'], 'x-memory', 'x'), [['advisor-x-memory', 'advisor-x'], ['advisor-x-memory-memory', 'advisor-x-memory']]);
 
-  const ids = new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme.advisor', 'advisor-globex.advisor']]);
   const seats = { initiative: new Map([['advisor-acme', 'advisor-globex']]), task: new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme-2', 'advisor-globex-2']]), participant: new Map([['advisor-acme.advisor', 'advisor-globex.advisor']]) };
-  const key = (k: string) => renameKey(k, 'acme', 'globex', seats);
-  assert.equal(key('ready:advisor-acme-2:x'), 'ready:advisor-globex-2:x');
+  const key = keyOf(seats, { names: ['acme-memory', 'advisor-acme'], tasks: ['demo.1'], participants: ['demo.1.author'] });
+  assert.equal(key('ready:advisor-acme-2'), 'ready:advisor-globex-2');
   assert.equal(key('policy:initiative::advisor-acme:check.full:2026'), 'policy:initiative::advisor-globex:check.full:2026');
   assert.equal(key('policy:initiative::advisor-acme-2:check.full:2026'), 'policy:initiative::advisor-acme-2:check.full:2026');
   assert.equal(key('advisor-full:acme'), 'advisor-full:globex');
@@ -159,19 +164,21 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   assert.equal(renameTitle('Writer for acme', 'acme', 'globex'), 'Writer for globex');
   assert.equal(renameTitle('Talk to acme', 'acme', 'globex'), 'Talk to acme');
 
-  const prompt = (kind: string, text: string) => renamePrompt(kind, text, ids);
+  const prompt = (kind: string, text: string) => renamePrompt(kind, text, seats);
   const said = 'Keep the branch advisor-acme unchanged, and /h/advisors/acme/x.md.\nA message from a, the b on task advisor-acme, relayed by the developer (X1):\n  callboard message send --task demo.1 --to advisor-acme.advisor "<text>"';
   const message = (task: string, to: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task, participant: to }, text: said, edited: false, toTask: 'demo.1' });
   assert.equal(prompt('message', message('advisor-acme', 'advisor-acme.advisor')), message('advisor-globex', 'advisor-globex.advisor'));
   assert.equal(prompt('message', message('demo.2', 'demo.2.author')), message('demo.2', 'demo.2.author'));
   const answer = (task: string) => answerPrompt({ taskId: task } as Parameters<typeof answerPrompt>[0], { id: 1, qid: 3, question: 'Is advisor-acme right?', answer: 'Yes, advisor-acme.' });
   assert.equal(prompt('answer', answer('advisor-acme')), answer('advisor-globex'));
+  assert.equal(prompt('answer', answer('advisor-acme.1')), answer('advisor-acme.1'), 'an ordinary task of initiative advisor-acme');
   assert.equal(prompt('advisor-question', answer('advisor-acme')), answer('advisor-acme'));
 });
 
 test('every attention key made from a task\'s or a participant\'s ID is one a rename knows', () => {
   const src = join(import.meta.dirname, '..', 'src');
   const seats = { initiative: new Map<string, string>(), task: new Map([['advisor-acme', 'advisor-globex']]), participant: new Map([['advisor-acme.advisor', 'advisor-globex.advisor']]) };
+  const key = keyOf(seats);
   const kinds = new Map<string, string>();
   for (const f of readdirSync(src).filter((n) => n.endsWith('.ts'))) {
     for (const m of readFileSync(join(src, f), 'utf8').matchAll(/\bkey: `([^`$]*(?:\$\{p\.why\})?):\$\{(?:\w+\.)*?(t|task|part|p)\.id\}/g)) kinds.set(m[1]!.replace('${p.why}', 'round-cap'), m[2]!);
@@ -179,11 +186,11 @@ test('every attention key made from a task\'s or a participant\'s ID is one a re
   assert.ok(kinds.size > 25, `${kinds.size} kinds of key found`);
   const missed = [...kinds].filter(([kind, of]) => {
     const [a, b] = of.startsWith('t') ? ['advisor-acme', 'advisor-globex'] : ['advisor-acme.advisor', 'advisor-globex.advisor'];
-    return renameKey(`${kind}:${a}:x`, 'acme', 'globex', seats) !== `${kind}:${b}:x`;
+    return !['', ':x'].some((after) => key(`${kind}:${a}${after}`) === `${kind}:${b}${after}`);
   });
   assert.deepEqual(missed.map(([k]) => k), [], 'add each to KEY_FIELDS (src/core/rename.ts)');
   // Those whose kind is in a variable.
-  for (const kind of ['finished', 'no-go']) assert.equal(renameKey(`${kind}:advisor-acme:R1`, 'acme', 'globex', seats), `${kind}:advisor-globex:R1`);
+  for (const kind of ['finished', 'no-go']) assert.equal(key(`${kind}:advisor-acme:R1`), `${kind}:advisor-globex:R1`);
 });
 
 /** A context whose tmux runs the sessions named: enough for what a rename asks of it. */
@@ -460,4 +467,77 @@ test('a folder that cannot be looked at is not taken for one that is gone: plann
   assert.ok(pendingRename(db), 'the workspace is still held');
   assert.equal(finishRename(db), null);
   assert.equal(readFileSync(join(parent, 'globex', 'kept.md'), 'utf8'), 'kept\n');
+});
+
+/** One of each kind of key that names the workspace or one of its seats, with its table and the task its row names. */
+function keysOf(client: string): { table: string; key: string; task: string | null }[] {
+  const task = `advisor-${client}`;
+  const seat = `${task}.advisor`;
+  const at = '2026-12-01T09:00:00.000Z';
+  return [
+    ...[`advisor-full:${client}`, `writer-repo:${client}:/src/r`, `policy:client::${client}:check.full:${at}`, `policy:repo:${client}:/src/r:check.full:${at}`, `policy:repo:${client}:git.example.com:8022/a/b:check.full:${at}`,
+      `policy:initiative::${task}:check.full:${at}`].map((key) => ({ table: 'notified', key, task: null })),
+    ...[`ready:${task}`, `stopped:${seat}:42`, `idle:${task}:${seat}:working`, `waiting:${task}:${seat}`, `waiting:${task}:${at}`, `cleanup:idle:${task}:${at}`].map((key) => ({ table: 'notified', key, task })),
+    ...[`memory_maker_problem:${client}`, `refusals_dismissed:lane:${seat}`, `private-check-owed:${task}`].map((key) => ({ table: 'settings', key, task: null })),
+  ];
+}
+
+const keysIn = (db: DB) => [...all<{ key: string }>(db, 'SELECT key FROM notified'), ...all<{ key: string }>(db, "SELECT key FROM settings WHERE key LIKE 'memory_maker_%' OR key LIKE 'refusals_%' OR key LIKE 'private-check%'")].map((r) => r.key).sort();
+
+function addKeys(db: DB, client: string): void {
+  for (const k of keysOf(client)) {
+    if (k.table === 'settings') setSetting(db, k.key, 'x');
+    else run(db, "INSERT INTO notified (key, kind, task_id, at, how) VALUES (?, 'x', ?, '2026', 'pushed')", k.key, k.task);
+  }
+}
+
+test('of two workspaces whose names differ by a colon and what follows it, each keeps its keys when the other is renamed', (t) => {
+  const { db } = home(t, 'acme', 'acme:west');
+  const keys = (...names: string[]) => names.flatMap((n) => keysOf(n).map((k) => k.key)).sort();
+  for (const n of ['acme', 'acme:west']) {
+    ensureAdvisor(db, n, 1);
+    addKeys(db, n);
+  }
+  renameWorkspace(context(db), 'acme', 'globex');
+  finishRename(db);
+  assert.deepEqual(keysIn(db), keys('globex', 'acme:west'));
+  renameWorkspace(context(db), 'globex', 'acme');
+  finishRename(db);
+  renameWorkspace(context(db), 'acme:west', 'north');
+  finishRename(db);
+  assert.deepEqual(keysIn(db), keys('acme', 'north'));
+});
+
+test('a key takes its new name though another seat\'s key has it still, both ways', (t) => {
+  const { db } = home(t, 'acme');
+  ensureAdvisor(db, 'acme', 1);
+  ensureMemoryMaker(db, 'acme');
+  const seatKeys = (...ids: string[]) => ids.flatMap((id) => [`ready:${id}`, `stopped:${id}.advisor:1`]).sort();
+  for (const id of ['advisor-acme', 'advisor-acme-memory']) for (const k of seatKeys(id)) run(db, "INSERT INTO notified (key, kind, task_id, at, how) VALUES (?, 'x', ?, '2026', 'pushed')", k, id);
+  for (const [from, to] of [['acme', 'acme-memory'], ['acme-memory', 'acme']] as const) {
+    renameWorkspace(context(db), from, to);
+    finishRename(db);
+    assert.deepEqual(keysIn(db), seatKeys(`advisor-${to}`, `advisor-${to}-memory`));
+  }
+});
+
+test('a key that may be either of two workspaces\' refuses the rename, and nothing changes', (t) => {
+  const { db } = home(t, 'acme', 'acme:/x');
+  run(db, "INSERT INTO notified (key, kind, at, how) VALUES ('writer-repo:acme:/x:/r', 'x', '2026', 'pushed')");
+  const before = JSON.stringify([...everything(db)]);
+  assert.throws(() => renameWorkspace(context(db), 'acme', 'globex'), /writer-repo:acme:\/x:\/r.*acme:\/x.*cannot tell/s);
+  assert.equal(JSON.stringify([...everything(db)]), before);
+});
+
+test('the lines Callboard wrote in an unsent prompt follow a workspace whose name has spaces', (t) => {
+  const { db } = home(t, 'odd name');
+  ensureAdvisor(db, 'odd name', 1);
+  const text = 'Keep advisor-odd name as it is.';
+  const message = (id: string) => messagePrompt({ id: 1, message: 2, from: { agent: 'fake-advisor', role: 'advisor', task: id, participant: `${id}.advisor` }, text, edited: true, toTask: 'demo.1' });
+  const answer = (id: string) => answerPrompt({ taskId: id } as Parameters<typeof answerPrompt>[0], { id: 1, qid: 3, question: text, answer: text });
+  for (const [kind, prompt] of [['message', message('advisor-odd name')], ['answer', answer('advisor-odd name')]] as const) {
+    run(db, "INSERT INTO handoffs (task_id, to_participant, trigger_key, kind, branch, base_round, prompt, status, created_at) VALUES ('advisor-odd name', 'advisor-odd name.advisor', ?, ?, 'b', 0, ?, 'pending', '2026')", kind, kind, prompt);
+  }
+  renameWorkspace(context(db), 'odd name', 'globex');
+  assert.deepEqual(all<{ prompt: string }>(db, 'SELECT prompt FROM handoffs ORDER BY id').map((r) => r.prompt), [message('advisor-globex'), answer('advisor-globex')]);
 });
