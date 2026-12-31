@@ -379,7 +379,7 @@ test('the workstreams view shows queued and planned tasks dimmed, with what they
   };
   p.run(`B = ${JSON.stringify(board)};`);
   const text = (e: El): string => e.textContent + e.children.map(text).join('');
-  const rows = (p.run('streamPane(B.streams[0]).body().flat(Infinity)') as El[]).filter((e) => e && e.className === 'row');
+  const rows = (p.run('streamPane(B.streams[0]).body().flat(Infinity)') as El[]).filter((e) => e && has(e, 'row'));
   const shown = rows.map((r) => ({ key: text(r.children[0]!), keyTone: r.children[0]!.className, value: text(r.children[1]!), tone: r.children[1]!.className }));
   assert.deepEqual(JSON.parse(JSON.stringify(shown.slice(-3))), [
     { key: '● 1', keyTone: 'k go', value: 'running', tone: 'v ' },
@@ -6097,3 +6097,69 @@ test('a page older than the console reloads by itself, once, and only while noth
   none.run(`applyHello({ version: ${JSON.stringify(V2)} }); TOUCHED = 0; reloadWhenIdle();`);
   assert.equal(none.reloads(), 0);
 });
+
+// ---------------------------------------------------------------- opening a task from where it is shown
+
+/** A click on a pane, as the browser reports it to the panes' listener. */
+const clickPane = (p: Page, key: string, o: Record<string, unknown> = {}): void => {
+  const pane = p.panes().find((e) => e.dataset['key'] === key)!;
+  p.byId('panes').fire('click', { button: 0, detail: 1, target: { closest: (q: string) => (q === '.pane' ? pane : null) }, ...o });
+};
+const at = (p: Page) => [p.run('S.mode'), p.run('S.level'), focused(p)];
+const taskRowOf = (p: Page, id: string) => p.byId('panes').all().find((e) => e.dataset['task'] === id)!;
+
+test('in workstreams a click goes in as Enter does: a workstream to its tasks, a task to its sessions; a task\'s row opens the task at once', () => {
+  const p = loadPage();
+  apply(p, BOARD);
+  clickPane(p, 'stream:demo');
+  assert.deepEqual(at(p), ['streams', 1, 'task:demo.1']);
+  clickPane(p, 'task:demo.2');
+  assert.deepEqual(at(p), ['streams', 2, 'session:demo.2.author']);
+  // Inside the task a click only moves the focus, and Esc goes back out.
+  clickPane(p, 'thread:demo.2');
+  assert.deepEqual(at(p), ['streams', 2, 'thread:demo.2']);
+  p.run("key('Escape'); key('Escape');");
+  assert.equal(p.run('S.level'), 0);
+  const row = taskRowOf(p, 'demo.2');
+  assert.match(row.className, /clickable/);
+  assert.match(row.attrs['title']!, /opens demo\.2/);
+  let stopped = 0;
+  row.fire('click', { stopPropagation: () => { stopped++; }, detail: 1, target: { closest: () => null } });
+  assert.equal(stopped, 1, "not the workstream's click too");
+  assert.deepEqual([...at(p), p.run('S.task')], ['streams', 2, 'session:demo.2.author', 'demo.2']);
+});
+
+test('a click that opens nothing: the end of a text selection, a link in a row, and the second click of a double click', () => {
+  const p = loadPage();
+  apply(p, BOARD);
+  const row = taskRowOf(p, 'demo.2');
+  p.selection.isCollapsed = false;
+  row.fire('click', { stopPropagation: () => {}, detail: 1, target: { closest: () => null } });
+  clickPane(p, 'stream:demo');
+  assert.equal(p.run('S.level'), 0, 'selecting text');
+  p.selection.isCollapsed = true;
+  row.fire('click', { stopPropagation: () => {}, detail: 1, target: { closest: (q: string) => (q.includes('a') ? row : null) } });
+  assert.equal(p.run('S.level'), 0, 'a link');
+  clickPane(p, 'stream:demo');
+  clickPane(p, 'task:demo.1', { detail: 2 });
+  p.byId('panes').fire('dblclick', { target: { closest: () => p.panes()[0] } });
+  assert.equal(p.run('S.level'), 1, 'one level for a double click');
+});
+
+test('in repositories a click on a repository goes to its tasks, and on a task to its sessions, there', () => {
+  const p = loadPage();
+  const board = { ...NEW_BOARD, tasks: [{ ...taskView('demo.1'), repo: '/w/app', repoKey: 'app' }],
+    repos: NEW_BOARD.repos.map((r) => (r.key === 'app' ? { ...r, quiet: false, tasks: [{ id: 'demo.1', initiative: 'demo', title: 't', name: 'n', branch: 'b', state: 'live', next: '', template: 'pair' }] } : r)) };
+  apply(p, board);
+  p.run("runCommand(':repos'); render();");
+  clickPane(p, 'repo:app');
+  assert.deepEqual(at(p), ['repos', 1, 'task:demo.1']);
+  p.run("key('Escape');");
+  taskRowOf(p, 'demo.1').fire('click', { stopPropagation: () => {}, detail: 1, target: { closest: () => null } });
+  assert.deepEqual(at(p), ['repos', 2, 'session:demo.1.author']);
+  // Attention keeps its click: it moves the focus.
+  p.run("runCommand(':attention'); render();");
+  clickPane(p, 'att:close-left:demo.0.author:L4');
+  assert.deepEqual(at(p), ['attention', 2, 'att:close-left:demo.0.author:L4']);
+});
+

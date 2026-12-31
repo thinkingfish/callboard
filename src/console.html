@@ -948,16 +948,33 @@ const COUNTS_HELP = 'Open tasks, by what each does. running: started, whoever ha
 /** A task's state as a word, for its row: the word its workstream counts it under, or what sets it apart from the other running ones. */
 const stateWord = (t) => (t.state === 'you' ? 'needs you' : t.state === 'idle' || t.state === 'waiting' ? t.state : t.word);
 
+/** Makes a task's row in a workstream or repository a way to the task: a click opens it there, as Enter on its pane does. */
+function clickOpens(el, id, from) {
+  el.className += ' clickable';
+  el.dataset.task = id;
+  el.setAttribute('title', `A click opens ${id}: its sessions and thread`);
+  el.addEventListener('click', (e) => {
+    // A link or button in the row does its own; a drag that marked text ends in a click; a double click's second lands on what the first opened.
+    if ((e.target.closest && e.target.closest('a, button')) || e.detail > 1) return;
+    e.stopPropagation();
+    if (selecting()) return;
+    openTask(id, from);
+    say('');
+    render();
+  });
+  return el;
+}
+
 /** A task's row in its workstream's pane. */
 function streamTaskRow(id) {
   const t = task(id);
   if (!t) return '';
   const word = h('span', { class: `state ${STATE_TONE[t.state] || ''}` }, stateWord(t));
   const at = t.queue || {};
-  return row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
+  return clickOpens(row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
     h('div', null, word, prOf(id) || t.name ? ' ·' : '', prOf(id) ? [' ', prLink(prOf(id))] : '', t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : ''),
     waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next),
-    at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]);
+    at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]), id, 'streams');
 }
 
 /** A workstream's stack: its rows, top first, joined by a line; a task alone is only its row. */
@@ -1373,7 +1390,7 @@ function repoPane(r) {
       r.primary.warning ? h('div', { class: 'warn' }, `⚠ ${r.primary.warning}`, h('pre', { class: 'dim' }, r.primary.paths.join('\n') + (r.primary.dirty > r.primary.paths.length ? `\n… ${r.primary.dirty - r.primary.paths.length} more` : ''))) : '',
       r.primary.error ? row('primary', r.primary.error, 'bad') : row('primary', `${r.primary.branch || 'detached'}${r.primary.dirty ? '' : ', clean'}`, 'dim'),
       heading(`tasks (${r.tasks.length})`),
-      r.tasks.length ? r.tasks.map((t) => row(`${GLYPH[t.state] || '·'} ${t.id}`, [prOf(t.id) ? [prLink(prOf(t.id)), ' '] : '', nameOf(t.id) || t.branch, h('span', { class: 'dim' }, ` · ${t.branch} · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state])) : h('div', { class: 'dim' }, 'no open tasks'),
+      r.tasks.length ? r.tasks.map((t) => clickOpens(row(`${GLYPH[t.state] || '·'} ${t.id}`, [prOf(t.id) ? [prLink(prOf(t.id)), ' '] : '', nameOf(t.id) || t.branch, h('span', { class: 'dim' }, ` · ${t.branch} · ${t.template} · ${t.initiative}`), h('div', { class: STATE_TONE[t.state] }, t.next)], '', STATE_TONE[t.state]), t.id, 'repos')) : h('div', { class: 'dim' }, 'no open tasks'),
       heading(`worktrees under .callboard-worktrees (${r.worktrees.length})`),
       r.worktrees.length ? r.worktrees.map((w) => row(w.kind === 'in-use' ? 'in use' : w.kind === 'left-over' ? 'left' : 'other', [w.name, h('span', { class: 'dim' }, ` · ${w.head}${w.created ? ` · ${w.created === 'callboard' ? 'made by Callboard' : w.created === 'before' ? 'existed before launch' : 'maker not recorded'}` : ''}`), h('div', { class: w.tone }, w.why)], '', w.tone)) : h('div', { class: 'dim' }, 'none'),
       heading(`sessions (${r.sessions.length})`),
@@ -3209,7 +3226,7 @@ function drawPanes() {
       headEls.set(c.row, el);
     }
     const body = h('div', { class: 'pane-body' }, p.body());
-    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': [p.title, p.says, p.sub].filter(Boolean).join(' ') },
+    const el = h('section', { class: `pane${i === S.focus ? ' focus' : ''}${p.enter && clickGoesIn() ? ' goes-in' : ''}`, data: { i: String(i), key: p.key }, 'aria-label': [p.title, p.says, p.sub].filter(Boolean).join(' ') },
       h('div', { class: 'pane-title' }, h('span', { class: 'dim' }, String(i + 1)), h('span', { class: `name${p.sub !== undefined ? ' id' : ''} ${p.tone || ''}` }, p.head ? p.head() : p.ws ? [p.title.slice(0, -p.ws.length), wsTag(p.ws)] : p.title), p.more ? p.more() : '',
         p.sub ? h('span', { class: 'sub', title: p.sub }, p.sub) : '', h('span', { class: 'tag' }, p.tag || '')),
       body);
@@ -6086,6 +6103,9 @@ document.addEventListener('keydown', (e) => {
   if (S.cmd !== null) e.preventDefault();
 });
 
+/** Whether a click on a pane goes into it, rather than only move the focus to it: in the lists of workstreams, repositories, and their tasks. */
+const clickGoesIn = () => (S.mode === 'streams' || (S.mode === 'repos' && !S.search)) && S.level < 2;
+
 function wireBoard() {
 $('panes').addEventListener('click', (e) => {
   if (e.target.closest('input, button, a, form')) return;
@@ -6094,11 +6114,21 @@ $('panes').addEventListener('click', (e) => {
   const p = e.target.closest('.pane');
   // By its key: a board that came while a redraw waited may have moved its place.
   const at = p ? panesNow().findIndex((x) => x.key === p.dataset.key) : -1;
-  if (at < 0 || at === S.focus) return;
+  if (at < 0) return;
+  // In workstreams and repositories a click goes in, as Enter does: to a list's tasks, or a task's sessions.
+  if (clickGoesIn()) {
+    if (e.detail > 1) return;
+    const f = panesNow()[at];
+    S.focus = at;
+    if (f.enter) { f.enter(); S.only = false; say(''); }
+    render();
+    return;
+  }
+  if (at === S.focus) return;
   S.focus = at;
   render();
 });
-$('panes').addEventListener('dblclick', (e) => { if (e.target.closest('.pane-title')) key('Enter'); });
+$('panes').addEventListener('dblclick', (e) => { if (S.mode !== 'streams' && (S.mode !== 'repos' || S.search) && e.target.closest('.pane-title')) key('Enter'); });
 for (const b of document.querySelectorAll('.keys button')) b.addEventListener('click', () => key(b.dataset.key));
 $('notice-short').addEventListener('click', () => toggleNotice());
 $('notice-reload').addEventListener('click', () => location.reload());
@@ -6695,7 +6725,9 @@ pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
 .sep { border: 0; border-top: 1px dashed var(--line); margin: 8px 0; }
 .h { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 2px; }
 .warn { border: 1px solid var(--hold); color: var(--hold); padding: 4px 6px; margin: 6px 0; }
-.clickable { cursor: pointer; }
+.clickable, .pane.goes-in { cursor: pointer; }
+.pane.goes-in:hover { border-color: var(--dim); }
+.pane.goes-in.focus:hover { border-color: var(--focus); }
 .clickable:hover .v { text-decoration: underline dotted; }
 .body { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; margin: 4px 0 6px; max-height: 24em; overflow: auto; }
 .say { display: flex; gap: 6px; margin-top: 8px; }
@@ -6904,7 +6936,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>h l ← →</td><td>Move to the previous or next pane; 1–9 jumps to a pane.</td></tr>
       <tr><td>j k ↓ ↑</td><td>Move to the pane below or above, when the panes are in more than one row.</td></tr>
       <tr><td>} {</td><td>In attention, go to the first item of the next or previous section. Attention lists what needs you under headings for what it asks of you: PR bodies to approve, questions for you, finished work to read, something that looks wrong, and housekeeping, each with its count. Last and dimmed, under waiting on work they started, one pane holds the sessions idle on their turn whose work still makes progress, such as a test run in the queue (a delegated task's count in the delegated banner instead): they need nothing from you yet, and move to something looks wrong, as idle turns, once that work ends or stops making progress, or they have waited longer than waiting-after (callboard config set waiting-after &lt;minutes&gt;).</td></tr>
-      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions.</td></tr>
+      <tr><td>Enter</td><td>Zoom in: workstream → its tasks → a task's sessions and thread. In repositories: repository → its tasks → sessions. A click on a pane there does the same, and a click on a task's row opens the task at once.</td></tr>
       <tr><td>- Backspace Esc</td><td>Zoom out one level. In attention, which has one level: show every pane again after o, or close the conversation a pane shows after you answer a question and go back to the list. It also closes by itself once the question is answered and you have released the session (or never typed into it), unless you are typing in it. Esc first closes what is open on top, one per press: a text box, then a dialog, then search, the command line, or this help.</td></tr>
       <tr><td>o</td><td>Show only the focused pane, like :only. Again to restore.</td></tr>
       <tr><td>=</td><td>Make every pane the same size: session mirrors and PR bodies stop taking extra width. Again to give it back.</td></tr>
