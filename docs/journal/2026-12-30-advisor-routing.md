@@ -394,6 +394,13 @@ are about the first 20 tasks after the merge, so none has a verdict yet.
 - **A skipped change with no look leaves its batch open.** My first version
   closed it, so a change that grew was read, but its question did not wait.
 
+- **What comes after the 15 minutes never goes to the author,** by when the
+  advisor sent it, not by when a pass takes it in.
+- **The author's answers stand once the check of the fixes begins.** Callboard
+  refuses a later `advisor settle`; a later commit goes through review.
+- **A close also deletes the copies** of the points: the comment kept with the
+  question, and the prompts that quote them.
+
 ### What shows that it holds
 
 | Behavior | Shown by |
@@ -423,7 +430,7 @@ lost hook, before the advisor had any part; it does so without this option too.
 
 The tests of the rules and the points, `test/cli-advice.test.ts`, and
 `test/cli-routing.test.ts` failed before the code they test was written, on their
-assertions. The output goes with the first submission. The simulator, its seeds,
+assertions. So did seven tests of the faults that review round 6 found. The output goes with the first submission. The simulator, its seeds,
 the digest test, and the console's test came after the code. The three faults
 above stand in for a failing run of the simulator's.
 
@@ -433,5 +440,6 @@ above stand in for a failing run of the simulator's.
   replaced its approval gates.
 - `engineering-journal`: opened this entry.
 - `technical-prose`: word pass over the plan.
-- `superpowers:receiving-code-review`, `review-exchange`: review rounds 1 and 3.
+- `superpowers:receiving-code-review`, `review-exchange`: review rounds 1, 3, and
+  6.
 - `superpowers:test-driven-development`: the implementation's tests.

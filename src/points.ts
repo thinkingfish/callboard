@@ -9,6 +9,7 @@
 // question carries it: its commit has the commit the author named, or its text
 // is another than the one the point was made on. src/core/points.ts holds the
 // pure rules.
+import { crashPoint } from './faults.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { all, one, q, type QuestionRow, run, type TaskRow } from './store.ts';
@@ -16,7 +17,7 @@ import { answerWords, type Carried, countsFixed, listItems, parseSettle, without
 import { firstClaim, pointsPrompt, sectionText } from './core/advisor.ts';
 import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
-import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, createHandoff, dropLook, heldUnstarted, latestBriefing } from './advisor.ts';
+import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, heldUnstarted, latestBriefing } from './advisor.ts';
 import { commentText, saysNothing } from './briefingpost.ts';
 import { isAncestor } from './followup.ts';
 import { changedBetween, commitAt } from './scope.ts';
@@ -56,11 +57,21 @@ export const heldByAdvice = (qn: Pick<QuestionRow, 'status' | 'advice'>): boolea
 /** The points a task's author was sent, in order. */
 export const pointsOf = (db: DB, taskId: string): PointRow[] => all<PointRow>(db, 'SELECT * FROM advisor_points WHERE task_id = ? ORDER BY id', taskId);
 
-/** Deletes what the points of closed tasks said, with the briefing they quote; those of a briefing kept for the developer to read stay until it goes. */
+/** Deletes what the points of closed tasks said, with the briefing they quote, and each copy: the comment offered with a question, and the prompts that gave the points to the author and their fixes to the advisor. Those of a briefing kept for the developer to read stay until it goes. */
 export function dropPointTexts(db: DB): void {
   run(db, `UPDATE advisor_points SET text = NULL, answer = NULL WHERE text IS NOT NULL AND task_id IN (SELECT id FROM tasks WHERE closed_at IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM briefings b WHERE b.task_id = advisor_points.task_id AND b.text IS NOT NULL AND advisor_points.name LIKE 'B' || b.id || '.%')`);
+  run(db, `UPDATE questions SET offer_text = NULL WHERE offer_text IS NOT NULL AND task_id IN (SELECT id FROM tasks WHERE closed_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM briefings b WHERE b.id = questions.offer_briefing AND b.text IS NOT NULL)`);
+  // One prompt quotes the points of a briefing and of a look: it goes with the last of them.
+  const gone = `IN (SELECT id FROM tasks WHERE closed_at IS NOT NULL AND id NOT IN (SELECT task_id FROM advisor_points WHERE text IS NOT NULL))`;
+  run(db, `UPDATE handoffs SET prompt = ?1 WHERE kind = 'advisor-points' AND prompt != ?1 AND status != 'pending' AND task_id ${gone}`, DELETED_PROMPT);
+  for (const k of all<{ id: number }>(db, `SELECT id FROM advisor_checks WHERE second = 1 AND task_id ${gone}`)) {
+    run(db, "UPDATE handoffs SET prompt = ?1 WHERE kind = 'advisor-check' AND prompt != ?1 AND status != 'pending' AND (trigger_key = ?2 OR trigger_key LIKE ?2 || '#%')", DELETED_PROMPT, `check:K${k.id}`);
+  }
 }
+
+const DELETED_PROMPT = '(deleted once the task closed, with the advisor\'s points it quoted)';
 
 /** What a written briefing holds against the change, item by item; one from before a list was asked for is one item. */
 export function briefingItems(b: Pick<BriefingRow, 'text' | 'disagrees'>): string[] {
@@ -197,29 +208,37 @@ function firstRead(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
     if (qn.advice !== 'advisor' || !qn.advice_from) set(db, qn, { advice: 'advisor', advice_from: from });
     return false;
   }
+  // What came after the limit goes to the developer beside the question, whenever a pass takes it in: it asks nothing of the author.
+  const inTime = (at: string | null) => !!at && Date.parse(at) - Date.parse(from) < READ_WAIT_MS;
+  const briefed = b?.status === 'written';
+  const looked = look?.status === 'clean' || look?.status === 'findings';
+  const late = !ended || (briefed && !inTime(b.written_at)) || (looked && !inTime(look!.done_at));
   const points = [
-    ...(b?.status === 'written' ? briefingItems(b).map((text, i) => ({ name: `B${b.id}.${i + 1}`, text, commit: b.commit_sha })) : []),
-    ...(look?.status === 'findings' && look.findings ? itemsOf(look.findings).map((text, i) => ({ name: `K${look!.id}.${i + 1}`, text, commit: qn.commit_sha ?? b!.commit_sha })) : []),
+    ...(briefed && inTime(b.written_at) ? briefingItems(b).map((text, i) => ({ name: `B${b.id}.${i + 1}`, text, commit: b.commit_sha })) : []),
+    ...(look?.status === 'findings' && look.findings && inTime(look.done_at) ? itemsOf(look.findings).map((text, i) => ({ name: `K${look!.id}.${i + 1}`, text, commit: qn.commit_sha ?? b!.commit_sha })) : []),
   ];
   // Skipped, with no look: there was no read, so a later convergence is judged anew.
   if (alone && !look) return end(db, qn, 'none');
-  set(db, qn, { advice_closed: now() });
-  if (!points.length) return end(db, qn, !ended ? 'late' : b?.status === 'written' || look?.status === 'clean' ? 'read' : 'none');
-  const why = unreachable(db, task);
-  if (why) {
-    logEvent(db, 'advice-open', `Q${qn.id}: ${plural(points.length, 'point')} of the advisor's not sent to the author: ${why}`, { task: task.id });
-    return end(db, qn, 'gone');
-  }
+  const why = points.length ? unreachable(db, task) : null;
   const author = authorOf(db, task.id)!;
-  const at = now();
-  tx(db, () => {
+  // At once: a batch that is closed with its points or its prompt not there would never be answered.
+  return tx(db, () => {
+    set(db, qn, { advice_closed: now() });
+    crashPoint('advice-closed');
+    if (!points.length) return end(db, qn, late ? 'late' : briefed || looked ? 'read' : 'none');
+    if (why) {
+      logEvent(db, 'advice-open', `Q${qn.id}: ${plural(points.length, 'point')} of the advisor's not sent to the author: ${why}`, { task: task.id });
+      return end(db, qn, 'gone');
+    }
+    const at = now();
     for (const p of points) run(db, 'INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at) VALUES (?, ?, ?, ?, ?, ?)', p.name, task.id, qn.id, p.commit, p.text, at);
     set(db, qn, { advice: 'author', advice_from: null });
     logEvent(db, 'advice-points', `${points.map((p) => p.name).join(', ')} go to ${author.agent_name}; Q${qn.id} waits for the answers`, { task: task.id });
+    crashPoint('advice-saved');
+    const last = one<{ n: number | null }>(db, 'SELECT MAX(n) AS n FROM rounds WHERE task_id = ?', task.id)?.n ?? 0;
+    addHandoff(db, task, pointsKey(qn.id), 'advisor-points', author, last, (id) => pointsPrompt({ id, taskId: task.id, question: qn.id, points }));
+    return true;
   });
-  const last = one<{ n: number | null }>(db, 'SELECT MAX(n) AS n FROM rounds WHERE task_id = ?', task.id)?.n ?? 0;
-  createHandoff(db, task, pointsKey(qn.id), 'advisor-points', author, last, (id) => pointsPrompt({ id, taskId: task.id, question: qn.id, points }));
-  return true;
 }
 
 /** Whether the author answered every point, the question carries each fix they named, and the second read of the fixes is over. */
@@ -286,6 +305,8 @@ export function settleRead(db: DB, taskId: string, text: string): { problems: st
   const points = pointsOf(db, taskId);
   if (!points.length) return none(`the advisor has sent the author of ${taskId} no points`);
   if (isOver(db, taskId)) return none(`the question went to the developer already, with the points as they were`);
+  // The second read is of these fixes: another claim now would go unread. A later commit goes through review as any does.
+  if (points.some((p) => p.fixed_at)) return none('Callboard has your answers, and the advisor is checking the fixes you named: they stand as they are');
   const { answers, problems } = parseSettle(text, points.map((p) => p.name));
   if (problems.length) return { problems, answers: [] };
   const out = answers.map((a) => {
@@ -298,7 +319,7 @@ export function settleRead(db: DB, taskId: string, text: string): { problems: st
   return { problems, answers: problems.length ? [] : out };
 }
 
-/** callboard advisor settle: the author's answer to every point, which may be given again until the question is before the developer. */
+/** callboard advisor settle: the author's answer to every point, which may be given again until the question carries every fix they named. */
 export function ingestSettle(c: Ctx, d: Record<string, unknown>): void {
   const taskId = String(d['task'] ?? '');
   const p = d['participant'] ? q.participant(c.db, String(d['participant'])) : undefined;
@@ -308,7 +329,7 @@ export function ingestSettle(c: Ctx, d: Record<string, unknown>): void {
   const at = String(d['at'] ?? now());
   tx(c.db, () => {
     for (const a of answers) {
-      run(c.db, 'UPDATE advisor_points SET kept = ?, fix_commit = ?, fix_text = ?, answer = ?, answered_by = ?, answered_at = ?, fixed_at = CASE WHEN ?1 = 0 THEN fixed_at END WHERE id = ?',
+      run(c.db, 'UPDATE advisor_points SET kept = ?, fix_commit = ?, fix_text = ?, answer = ?, answered_by = ?, answered_at = ? WHERE id = ?',
         a.kept, a.commit, a.text, a.why, p.id, at, a.id);
     }
     const kept = answers.filter((a) => a.kept).length;
@@ -322,10 +343,12 @@ export function ingestSettle(c: Ctx, d: Record<string, unknown>): void {
 export function skipWait(db: DB, taskId: string): string | null {
   const qn = one<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting' ORDER BY id DESC LIMIT 1", taskId);
   if (!qn || !heldByAdvice(qn)) return null;
-  set(db, qn, { advice_closed: qn.advice_closed ?? now(), status: 'open' });
-  end(db, qn, 'skipped');
-  offer(db, qn);
-  logEvent(db, 'question-raised', `Q${qn.id} raised: the developer called off its wait for the advisor`, { task: taskId });
+  tx(db, () => {
+    set(db, qn, { advice_closed: qn.advice_closed ?? now(), status: 'open' });
+    end(db, qn, 'skipped');
+    offer(db, qn);
+    logEvent(db, 'question-raised', `Q${qn.id} raised: the developer called off its wait for the advisor`, { task: taskId });
+  });
   return `Q${qn.id} is before you`;
 }
 

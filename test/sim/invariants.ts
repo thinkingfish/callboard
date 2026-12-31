@@ -336,11 +336,13 @@ function adviceRules(w: World): Violation[] {
   }
   const text = (id: number) => one<{ text: string }>(w.db, "SELECT text FROM documents WHERE question_id = ? AND by = 'agent' ORDER BY version DESC LIMIT 1", id)?.text;
   for (const p of all<{ id: number; name: string; question_id: number; fix_commit: string | null; fix_text: number; kept: number | null }>(w.db, 'SELECT * FROM advisor_points WHERE task_id = ? AND fixed_at IS NOT NULL', w.taskId)) {
-    if (w.fixesJudged.has(p.id)) continue;
+    // By what is claimed, not by the point alone: a claim that changes is judged again.
+    const claim = `${p.id} ${p.kept} ${p.fix_commit} ${p.fix_text}`;
+    if (w.fixesJudged.has(claim)) continue;
     const carried = all<{ id: number; commit_sha: string | null }>(w.db, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", w.taskId).some((x) =>
       (!p.fix_commit || (!!x.commit_sha && contains(w, p.fix_commit, x.commit_sha))) && (!p.fix_text || (x.id > p.question_id && text(x.id) !== text(p.question_id))));
     if (p.kept !== 0 || !carried) out.push({ inv: 'advice', text: `${p.name} counts as fixed (${p.fix_commit?.slice(0, 10) ?? 'no commit'}${p.fix_text ? ', text' : ''}), and no question carried that` });
-    else w.fixesJudged.add(p.id);
+    else w.fixesJudged.add(claim);
   }
   return out;
 }

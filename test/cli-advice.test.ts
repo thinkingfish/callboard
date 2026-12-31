@@ -6,9 +6,9 @@
 // all is in test/cli-routing.test.ts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { adviceWorld, type AdviceWorld } from './advice.ts';
+import { adviceWorld, SEAT, type AdviceWorld } from './advice.ts';
 import { shortBriefing } from './briefing-fixtures.ts';
-import { advance, rows, savedHome } from './helpers.ts';
+import { advance, clockNow, rows, savedHome } from './helpers.ts';
 
 const MIN = 60_000;
 const TWO = shortBriefing({ disagree: '- Three tries is too few. `draft.md:1`\n- The name misleads. `draft.md:1`' });
@@ -192,6 +192,46 @@ it("the briefing's point goes to the author at 15 minutes though the look has no
   assert.match(w.e.cb('briefing', 'show', w.task), /fully tested/);
 });
 
+for (const point of ['advice-closed', 'advice-saved']) {
+  it(`a watcher that exits at ${point}, as it takes the points in, sends the author one prompt after it starts again`, (w) => {
+    w.brief(TWO);
+    w.sql("UPDATE advisor_checks SET status = 'failed', reason = 'it ended' WHERE purpose = 'look'");
+    assert.equal(w.e.cbRaw({ CALLBOARD_CRASH_AT: point }, 'tick').status, 70);
+    w.e.cb('tick');
+    w.e.cb('tick');
+    assert.deepEqual([w.toAuthor().length, w.points().length], [1, 2]);
+    assert.deepEqual([w.question().status, w.question().advice], ['waiting', 'author']);
+  });
+}
+
+it('a read that comes after the 15 minutes, before a pass notices, holds nothing: the question opens with it', (w) => {
+  advance(w.e, 16 * MIN);
+  w.brief(ONE);
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.toAuthor().length, 0);
+  assert.match(w.offer(w.qn)!, /Three tries is too few/);
+});
+
+it('a look that comes after the 15 minutes is not among the points of a briefing that came in time', (w) => {
+  const b = w.brief(ONE);
+  advance(w.e, 16 * MIN);
+  w.look(FINDING);
+  assert.equal(w.toAuthor().length, 1);
+  assert.doesNotMatch(w.toAuthor()[0]!.prompt, /fully tested/);
+  w.settle(`B${b}.1 kept: it is enough`);
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('briefing', 'show', w.task), /fully tested/);
+});
+
+it('a look that came in time counts, though a pass takes it in later', (w) => {
+  w.brief(ONE);
+  advance(w.e, 14 * MIN);
+  w.sql("UPDATE advisor_checks SET status = 'findings', findings = ?, count = 1, done_at = ? WHERE purpose = 'look'", FINDING, new Date(clockNow(w.e)).toISOString());
+  advance(w.e, 2 * MIN);
+  w.e.cb('tick');
+  assert.match(w.toAuthor()[0]!.prompt, /fully tested/);
+});
+
 it('with nothing received in 15 minutes the question opens, and what comes later goes along', (w) => {
   advance(w.e, 16 * MIN);
   w.e.cb('tick');
@@ -235,6 +275,20 @@ it('a commit that was rebased away is answered again while the question waits', 
   const two = w.s.commit('draft.md', 'v3\n', 'Fix again');
   w.settle(`B${b}.1 fixed in ${two}: b`);
   assert.equal(w.points()[0]!.fix_commit, two);
+});
+
+it('the answers stand once the check of the fixes began: one that names another fix is refused', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  w.settle(`B${b}.1 fixed in text: it says five now`);
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).advice, 'check');
+  const later = w.s.commit('draft.md', 'v2\n', 'Fix');
+  assert.match(w.settle(`B${b}.1 fixed in ${later}: five`), /the advisor is checking the fixes you named/);
+  assert.equal(w.points()[0]!.fix_commit, null);
+  w.look(null);
+  assert.equal(w.question(q2).status, 'open');
+  assert.match(w.e.cb('briefing', 'show', w.task), /it says five now/);
 });
 
 it('no look is taken while a review holds the question, and its 15 minutes start again after it', (w) => {
@@ -295,14 +349,39 @@ it('a close deletes the points with the briefing they quote, and keeps those of 
   const b = w.brief(TWO);
   w.look('- [overstated] "fully tested": one test covers it.');
   w.settle(`B${b}.1 kept: no`, `B${b}.2 kept: no`, 'K1.1 kept: no');
+  // The second read's prompt, which a session would have been given, quotes them too.
+  w.sql("INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at, purpose, second) VALUES ('acme', ?, ?, 1, 'clean', '2026-12-01T09:00:00.000Z', 'look', 1)", w.qn, w.task);
+  w.sql("INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES ('advisor-acme', ?, 'advisor-check', ?, '', 0, 'Three tries is too few', 'acted', '2026-12-01T09:00:00.000Z')", `check:K${w.looks().at(-1)!.id}#2`, SEAT);
+  const copies = () => rows<{ n: number }>(w.e, `SELECT (SELECT COUNT(*) FROM questions WHERE offer_text LIKE '%Three tries%') + (SELECT COUNT(*) FROM handoffs WHERE prompt LIKE '%Three tries%') AS n`)[0]!.n;
+  assert.equal(copies(), 3, 'the offered comment, the prompt to the author, and the one to the advisor');
   const texts = () => rows<{ name: string; text: string | null; answer: string | null }>(w.e, 'SELECT name, text, answer FROM advisor_points ORDER BY id').map((p) => [p.name, !!p.text, !!p.answer]);
   w.e.cb('briefing', 'read', w.task, 'K1');
   w.e.cb('close', w.task, '--force');
   assert.deepEqual(texts(), [[`B${b}.1`, true, true], [`B${b}.2`, true, true], ['K1.1', false, false]], 'the briefing is unread');
+  assert.equal(copies(), 3);
   w.e.cb('briefing', 'read', w.task, `B${b}`);
   advance(w.e, 25 * 60 * 60_000);
   w.e.cb('tick');
   assert.deepEqual(texts(), [[`B${b}.1`, false, false], [`B${b}.2`, false, false], ['K1.1', false, false]]);
+  assert.equal(copies(), 0);
+});
+
+it('with every point fixed, a close leaves the digest nothing for your judgment', (w) => {
+  w.e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const b = w.brief(shortBriefing({ disagree: '- Three tries is too few. `draft.md:1`' }));
+  w.look(null);
+  w.settle(`B${b}.1 fixed in text: five`);
+  const q2 = w.ask(NEW_TEXT);
+  w.look(null);
+  w.e.cb('answer', `Q${q2}`, '--approve');
+  w.e.cb('close', w.task, '--force');
+  for (let i = 0; i < 3; i++) {
+    advance(w.e, 12 * 60 * MIN);
+    w.e.cb('tick');
+  }
+  const shown = w.e.cb('digest', 'show', 'D1');
+  assert.match(shown, /demo\.1/);
+  assert.doesNotMatch(shown, /Three tries is too few/);
 });
 
 it('advisor briefings counts what was fixed and what was kept', (w) => {

@@ -800,7 +800,7 @@ export function pointsPrompt(a: { id: number; taskId: string; question: number; 
     SETTLE_FORM.map((f) => `   ${f}\n`).join('') +
     `   <point> is a name above, and <commit> a commit of your branch made since. Say why briefly, for the developer alone: it is not posted on the PR.\n` +
     `4. Then bring what you said is fixed. For code: commit it, and submit it for review as usual; Callboard asks you for the PR's text again once the review converges. For the text alone: ask again with the new text, as you did for Q${a.question}, which it replaces.\n` +
-    `With every point kept, there is nothing more to do: the question goes to the developer. If you rebase before it does, settle again with the new commits.`
+    `With every point kept, there is nothing more to do: the question goes to the developer. If you rebase before Callboard has what you said is fixed, settle again with the new commits.`
   );
 }
 

@@ -1668,14 +1668,17 @@ export function awaitedQuestions(db: DB, taskId: string): number[] {
 }
 
 export function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
+  tx(db, () => addHandoff(db, task, key, kind, to, lastRound, compose));
+}
+
+/** createHandoff, inside its caller's transaction. */
+export function addHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
   if (one(db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
-  tx(db, () => {
-    const r = run(db,
-      `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, now());
-    run(db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
-    logEvent(db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
-  });
+  const r = run(db,
+    `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, now());
+  run(db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
+  logEvent(db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
 }
 
 // ---------------------------------------------------------------- signals
@@ -3031,7 +3034,9 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   lines.push(...proposeForDocs(db, task));
   // What the day's digest keeps of each briefing, taken now for one written before Callboard took it when written.
   for (const b of rows.filter((x) => x.text && (x.brief === null || x.flagged === null))) {
-    run(db, 'UPDATE briefings SET brief = COALESCE(brief, ?), flagged = COALESCE(flagged, ?) WHERE id = ?', b.disagrees === null ? briefOf(b.text!, briefingKind(db, task)) : null, saysNothing(b) ? null : flagOf(b.text!), b.id);
+    // Without what the author fixed: that is not left for the developer.
+    const left = saysNothing(b) ? null : textLeft(db, b);
+    run(db, 'UPDATE briefings SET brief = COALESCE(brief, ?), flagged = COALESCE(flagged, ?) WHERE id = ?', b.disagrees === null ? briefOf(b.text!, briefingKind(db, task)) : null, left && flagOf(left), b.id);
   }
   // The note goes with the briefing: what it said is the idea's brief now, or was dropped for the reason kept.
   // A disagreement the developer has not read is the exception: attention still tells them of it. An abandoned change needs no opinion.

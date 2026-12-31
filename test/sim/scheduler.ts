@@ -337,7 +337,7 @@ export class World implements RuntimeHost, ActorHost {
   passes = 0;
   /** When the last pass started; and the advisor's points already seen to be fixed, for the advice invariant. */
   passedAt = 0;
-  readonly fixesJudged = new Set<number>();
+  readonly fixesJudged = new Set<string>();
   /** The pass counts at which the developer's close was refused while every session looked idle. */
   closeRefused: number[] = [];
   predictionChecked = '';
