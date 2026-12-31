@@ -418,6 +418,11 @@ text. Change it here, not in a harness-specific copy.
   checks, and writes in one process (`src/guardedwrite.ts`, which a test can
   also run in its own). `src/core/ghwrites.ts` holds the rules
   for a write whose answer was lost.
+- `src/outage.ts` holds what waits because GitHub could not be reached: a
+  failed publish tried again by itself, and the watcher's reads that an
+  answered call brings forward (attention's one `[github]` item, `outageItem`
+  in `src/view.ts`). `unreachable` in `src/core/ghwrites.ts` tells such an
+  error from GitHub's refusal, which waits for the developer.
 - `src/journal.ts` lists the engineering journal for `callboard journal`.
 - `src/check.ts` is `callboard check`: it runs the repository's check
   command, or its quick command with `--quick`, and records each run by
@@ -479,7 +484,11 @@ text. Change it here, not in a harness-specific copy.
 - `src/rejected.ts` holds the signals ingest refused: whose each is, the
   `signal-rejected` handoff that tells the session that sent it, what its
   workspace may read of the reason, and which ones the developer sees
-  (attention's `[signal-rejected]` item).
+  (attention's `[signal-rejected]` item). It also says how long a signal
+  whose handling needs an answer from GitHub may wait in the spool
+  (`signalWaits`), with its session's later ones behind it. A kind that reads
+  from GitHub reads all it needs in one `githubStep` before it writes
+  anything, as `writer-task` does, since it is handled again from its top.
 - `src/speakers.ts` holds who talks to a session: who gave its last
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's

@@ -606,14 +606,18 @@ export function predict(input: PredictInput): Prediction {
       reason: `author submitted ${submitted(submission)} for review after round ${last.n}`,
     };
   }
+  const context = requestContext(rounds, submissions);
+  // The first review needs a submission. One no review has covered still counts after the author signs a round on its
+  // commit, as to pass a remark on; a round on another commit is of work nobody submitted.
+  const standing = first ? context.covers?.at(-1) : undefined;
   return {
     next: 'reviewer',
     trigger: `round:${last.n}`,
     kind: first ? 'first-review' : 're-review',
     target: reviewer,
     round: last,
-    submission: submissionIsLatest ? submission : null,
-    ...requestContext(rounds, submissions),
+    submission: submissionIsLatest ? submission : standing?.commit === last.commit ? standing : null,
+    ...context,
     reason: `author round ${last.n} answers the review`,
   };
 }

@@ -934,7 +934,8 @@ tried; this is what holds.
 - **A move** (`stack_moves`) says which commit to stand on: the latest one that
   converged below, or, after the merge, the base with the merge in it. It is
   settled only when GitHub shows the task's converged commit, on the right
-  base. Until then the PR is neither marked ready nor to be merged. A task
+  base. Until then the PR is neither marked ready nor to be merged. A new base
+  that could not reach GitHub is set again by itself, as any publish is. A task
   with no move is not stacked, and nothing about it changed.
 - **The cut** is where the task's own commits start: of the commits known of the
   tasks it ever stood on, and the fork from the base, the last one the commit

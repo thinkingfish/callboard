@@ -8,6 +8,7 @@ import { openDb } from '../src/db.ts';
 import { stackRange } from '../src/stackwork.ts';
 import { q } from '../src/store.ts';
 import { merge, onTwo, rebase, runOnTwo, type Stack } from './stack.ts';
+import { advance } from './helpers.ts';
 
 const ticks = (s: Stack, n = 3) => { for (let i = 0; i < n; i++) s.e.cb('tick'); };
 const rebases = (s: Stack) => s.gh.calls().filter((c) => /^pr edit .*--base /.test(c)).length;
@@ -62,6 +63,53 @@ onTwo('a forced push whose answer was lost is taken as done, and is not repeated
   ticks(s, 2);
   assert.equal(s.there('feat/two'), s.e.git('rev-parse', 'feat/two'));
   assert.doesNotMatch(s.e.cb('attention'), /\[publish\]/);
+});
+
+const TIMEOUT = 'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout';
+
+onTwo('a new base that GitHub could not be reached for is set once it can be, with no retry', (s) => {
+  s.gh.failEdit(TIMEOUT);
+  merge(s, 7, 'feat/demo');
+  ticks(s);
+  assert.equal(rebases(s), 1, 'not on every pass');
+  const told = s.e.cb('attention');
+  assert.doesNotMatch(told, /\[publish\]/);
+  assert.match(told, /cannot reach GitHub.*i\/o timeout.*Waiting: demo\.2, PR #8: set the branch PR #8 merges into/);
+  s.gh.failEdit(null);
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.equal(s.gh.view(8)['baseRefName'], 'main');
+  assert.doesNotMatch(s.e.cb('attention'), /\[github\]/);
+});
+
+onTwo('a new base that GitHub refuses waits for the developer, who is told what failed', (s) => {
+  s.gh.failEdit('GraphQL: Something is not allowed (updatePullRequest)');
+  merge(s, 7, 'feat/demo');
+  ticks(s);
+  assert.match(s.e.cb('attention'), /Callboard could not set the branch PR #8 merges into: .*not allowed/);
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.equal(rebases(s), 1);
+});
+
+onTwo('a forced push that could not reach GitHub is made again by itself, over the same commit only', (s) => {
+  const squash = merge(s, 7, 'feat/demo');
+  ticks(s, 2);
+  const old = s.there('feat/two');
+  const down = join(s.e.dir, 'ssh-down');
+  writeFileSync(down, '#!/bin/sh\necho "ssh: connect to host github.com port 22: Connection timed out" >&2\nexit 255\n', { mode: 0o755 });
+  const ssh = s.e.git('config', 'core.sshCommand');
+  s.e.git('config', 'core.sshCommand', down);
+  rebase(s, s.b, squash, s.cut);
+  ticks(s);
+  assert.equal(s.there('feat/two'), old);
+  const told = s.e.cb('attention');
+  assert.doesNotMatch(told, /\[publish\]/);
+  assert.match(told, /cannot reach GitHub.*Connection timed out/);
+  s.e.git('config', 'core.sshCommand', ssh);
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.equal(s.there('feat/two'), s.e.git('rev-parse', 'feat/two'));
 });
 
 onTwo('a commit that someone else pushed first is not replaced after a rebase, unless the developer says so', (s) => {

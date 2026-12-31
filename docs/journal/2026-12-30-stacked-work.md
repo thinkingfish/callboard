@@ -627,6 +627,9 @@ the approved text. The cut now looks at all moves. That makes no branch
 ambiguous that was not: a move settles only once all the branch still contains
 from below is in the base or in the branch it builds on.
 
+Main then took in retries by themselves for publishes that cannot reach GitHub
+(#228). A new base for a PR follows that rule too, as the other steps do.
+
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
 main in or merges.

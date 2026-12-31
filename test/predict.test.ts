@@ -123,6 +123,18 @@ test('a submission of a new commit after an author round gets its own trigger; t
   assert.ok(same.next === 'reviewer' && same.trigger === 'round:1' && same.submission?.id === 4);
 });
 
+test("the first review's submission still counts after an author round on its commit, and not after one on another", () => {
+  const sub = { id: 4, revision: 'A', commit: 'A', roundsBefore: 0 };
+  const same = predict({ ...base, rounds: [round(1, 'author', { commit: 'A' })], submission: sub });
+  assert.ok(same.next === 'reviewer' && same.kind === 'first-review' && same.trigger === 'round:1' && same.round?.n === 1, JSON.stringify(same));
+  assert.equal(same.next === 'reviewer' && same.submission?.id, 4);
+  const other = predict({ ...base, rounds: [round(1, 'author', { commit: 'B' })], submission: sub });
+  assert.ok(other.next === 'reviewer' && other.trigger === 'round:1' && other.submission === null, JSON.stringify(other));
+  // The latest submission says what is to be reviewed: the round is on the one it replaced.
+  const replaced = predict({ ...base, rounds: [round(1, 'author', { commit: 'A' })], submission: null, submissions: [sub, { id: 5, revision: 'B', commit: 'B', roundsBefore: 0 }] });
+  assert.ok(replaced.next === 'reviewer' && replaced.submission === null, JSON.stringify(replaced));
+});
+
 test('a converged round signed after the branch moved asks the reviewer to catch up', () => {
   const sub = { id: 1, revision: 'A', commit: 'A', roundsBefore: 0 };
   const moved = predict({ ...base, rounds: [round(1, 'reviewer', { verdict: 'converged', commit: 'B' })], submission: sub });

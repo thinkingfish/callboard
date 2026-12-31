@@ -29,7 +29,9 @@ import { insideTestRoot, nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
 import { execFileSync } from './spawn.ts';
+import { unreachable } from './core/ghwrites.ts';
 import { progress } from './ticklock.ts';
+import { readsForward } from './outage.ts';
 import { all, one, run } from './store.ts';
 
 /** How long one hold of the tick lock waits for GitHub, for all its calls together. */
@@ -44,6 +46,8 @@ const START_MS = 10_000;
 /** An answer nothing took in this long belongs to a step that will not run again. */
 const UNREAD_MS = 60 * 60_000;
 
+const GONE = 'ended before it answered';
+
 /** A read GitHub has not answered yet: whatever needs it goes on in a later pass. */
 export class GithubPending extends Error {
   constructor(what: string) {
@@ -51,6 +55,12 @@ export class GithubPending extends Error {
     this.name = 'GithubPending';
   }
 }
+
+/** A read that ended with no answer (its time ran out, or GitHub could not be reached), which a step asks again in a later pass: githubStep keeps its other answers, not that one. */
+export class GithubUnanswered extends GithubPending {}
+
+/** Whether a read that threw this got no answer, rather than an error of GitHub's or git's own. */
+export const gotNoAnswer = (e: unknown): boolean => e instanceof Error && (unreachable(e.message) !== null || e.message.endsWith(GONE));
 
 /** For a catch that falls back to a default when a read fails: an unanswered one is not a failure. */
 export function letPending(e: unknown): void {
@@ -119,8 +129,8 @@ export function githubStep<T>(key: string, o: { what: string; task?: string }, f
   if (!b) return fn();
   const before = b.step;
   b.step = { key, what: o.what, task: o.task ?? null };
-  const clear = () => {
-    for (const r of all<CallRow>(b.db, 'SELECT * FROM github_calls WHERE step IS NULL AND substr(key, 1, ?) = ?', key.length + 1, `${key}|`)) dropCall(b.db, r);
+  const clear = (which: (r: CallRow) => boolean = () => true) => {
+    for (const r of all<CallRow>(b.db, 'SELECT * FROM github_calls WHERE step IS NULL AND substr(key, 1, ?) = ?', key.length + 1, `${key}|`)) if (which(r)) dropCall(b.db, r);
   };
   try {
     const v = fn();
@@ -128,6 +138,12 @@ export function githubStep<T>(key: string, o: { what: string; task?: string }, f
     return v;
   } catch (e) {
     if (!(e instanceof GithubPending)) clear();
+    else if (e instanceof GithubUnanswered) {
+      clear((r) => {
+        const end = endOf(r);
+        return !!end && end.code !== 0;
+      });
+    }
     throw e;
   } finally {
     b.step = before;
@@ -416,7 +432,7 @@ export function githubRead(c: Command & { limitMs?: number }): string {
   if (end.code === 0) return end.out;
   if (end.code === 127) throw new Error(`${c.file} is not installed or not on PATH`);
   if (end.how === 'limit') throw new Error(limitText(c.file, READ_LIMIT_MS));
-  if (end.how === 'gone') throw new Error(`${c.file} ended before it answered`);
+  if (end.how === 'gone') throw new Error(`${c.file} ${GONE}`);
   throw new Error(firstLine(end.err) ?? `${c.file} exited with status ${end.code}`);
 }
 
@@ -424,11 +440,14 @@ function readNow(c: Command & { limitMs?: number }): string {
   const given = answering?.(c);
   if (given?.status === 0) return given.out;
   if (given) throw new Error(firstLine(given.err) ?? `Command failed: ${[c.file, ...c.args].join(' ')}`);
+  const limitMs = c.limitMs ?? 20_000;
   try {
-    return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: c.limitMs ?? 20_000 });
+    return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limitMs });
   } catch (e) {
     const err = e as { code?: string; stderr?: string; message: string };
     if (err.code === 'ENOENT') throw new Error(`${c.file} is not installed or not on PATH`);
+    // Whatever it printed until then is no answer (gotNoAnswer).
+    if (err.code === 'ETIMEDOUT') throw new Error(limitText(c.file, limitMs));
     throw new Error(firstLine(err.stderr ?? '') ?? err.message.split('\n')[0] ?? `${c.file} failed`);
   }
 }
@@ -471,6 +490,8 @@ export function settleWrites(db: DB, steps: readonly WriteStep[], taskId: string
     const finish = (fn: () => void) => {
       tx(db, () => {
         fn();
+        // A push may have gone to a path on this machine: its own settling knows (publish.ts).
+        if (end.code === 0 && r.step !== 'push') readsForward(db, r.task_id);
         run(db, 'DELETE FROM github_calls WHERE id = ?', r.id);
       });
       rmSync(dirOf(r.id), { recursive: true, force: true });

@@ -486,7 +486,7 @@ CREATE TABLE IF NOT EXISTS draft_prs (
 -- commit, the PR it opened, each body it set, and each PR it marked ready,
 -- one row per attempt. A failed attempt is not tried again until the
 -- developer asks (callboard pr retry), and attention shows it with the
--- command to run by hand.
+-- command to run by hand; one that could not reach GitHub is, at retry_at.
 CREATE TABLE IF NOT EXISTS publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id     TEXT NOT NULL REFERENCES tasks(id),
@@ -497,7 +497,7 @@ CREATE TABLE IF NOT EXISTS publishes (
   error       TEXT,
   command     TEXT,                -- failed: what the developer can run by hand
   at          TEXT NOT NULL,
-  retry_at    TEXT,                -- failed: the developer asked Callboard to try again
+  retry_at    TEXT,                -- failed: when the developer asked Callboard to try again, or when it does by itself
   repo        TEXT,                -- push: owner/name on GitHub, and the branch there
   ref         TEXT,
   confirmed   INTEGER NOT NULL DEFAULT 0, -- push: git said that this push moved the branch; 0 when the commit was only found there

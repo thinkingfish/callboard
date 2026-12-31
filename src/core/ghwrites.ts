@@ -116,9 +116,26 @@ export interface WriteRead {
   base?: string;
   /** On a failed open's record only: the PR it opened, while another was recorded for the task. */
   opened?: string;
+  /** On a failed attempt's record only: GitHub could not be reached, on how many tries in a row, and since when. */
+  unreachable?: { tries: number; since: string };
   /** The step that kept it from writing, and gh's or git's error there. */
   stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed' | 'closed' | 'ready' | 'not a draft'; error: string };
 }
+
+/** What gh, git, ssh, and Callboard's own time limits say when GitHub was not reached, or gave no answer: never what GitHub itself answered. */
+const UNREACHABLE = [
+  /\berror connecting to /i, /\bdial (tcp|udp)\b/i, /\bi\/o timeout\b/i, /\bTLS handshake timeout\b/i, /\bcould not resolve (host|proxy)/i, /\bno such host\b/i,
+  /\btemporary failure in name resolution\b/i, /\b(connection|operation) timed out\b/i, /\bconnection (refused|reset)\b/i, /\bnetwork is (unreachable|down)\b/i,
+  /\bno route to host\b/i, /\bfailed to connect to\b/i, /\bcouldn't connect to server\b/i, /\bClient\.Timeout exceeded\b/, /\bdid not answer in \d+ seconds\b/,
+];
+
+/** The line of a command's error that says GitHub could not be reached, or null: a refusal by GitHub is not one. */
+export function unreachable(error: string): string | null {
+  return error.split('\n').map((l) => l.trim()).find((l) => UNREACHABLE.some((x) => x.test(l))) ?? null;
+}
+
+/** How long a publish waits after this many tries in a row that could not reach GitHub: a minute, twice as long each time, at most half an hour. */
+export const retryPauseMs = (tries: number): number => Math.min(60_000 * 2 ** (tries - 1), 30 * 60_000);
 
 /** The child's exit status when it wrote nothing (read.json says why). */
 export const STOPPED = 90;

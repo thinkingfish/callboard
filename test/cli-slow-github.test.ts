@@ -482,7 +482,7 @@ from('open', 'a gh the write starts while Callboard ends it is ended in the same
   e.cb('tick');
   assert.ok(stopped.includes(late[0]!), 'it would go on to write');
   gh.hold(null);
-  await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
+  await e.tickUntil('the failure', () => /\[github\]/.test(items(e)));
   assert.equal(gh.view(7).body, old);
 });
 
@@ -565,9 +565,13 @@ from('open', 'a write past its limit is ended, whole, before it is settled', asy
   e.cb('tick');
   await waitFor('the write to be ended', () => !editing(e).length, { env: e });
   gh.hold(null);
-  await e.tickUntil('the failure', () => /\[publish\]/.test(items(e)));
+  await e.tickUntil('the failure', () => /\[github\]/.test(items(e)));
   assert.match(items(e), /gh pr edit did not answer in 120 seconds/);
   assert.equal(gh.view(7).body, old);
+  // GitHub gave no answer, so it is tried again by itself.
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+  advance(e, 61_000);
+  await e.tickUntil('the new body', () => gh.view(7).body === '## TL;DR\n\nThe new body.\n');
 });
 
 for (const lost of [false, true]) {

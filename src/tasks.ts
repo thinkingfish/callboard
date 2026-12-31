@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process';
 import { execFileSync } from './spawn.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
-import { githubRead, letPending } from './github.ts';
+import { githubRead, gotNoAnswer, letPending } from './github.ts';
 import { all, one, q, run } from './store.ts';
 import { isTaskHeld, toStart } from './queue.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -80,6 +80,8 @@ export interface BranchUse {
   remote: boolean;
   /** False when origin could not be asked: remote then says only whether a fetched copy of origin has it. */
   remoteChecked: boolean;
+  /** Origin gave no answer, for this reason, so whether it has the branch is not known; unset when it answered, if only with an error. */
+  unanswered?: string;
 }
 
 function hasRef(repo: string, ref: string): boolean {
@@ -99,15 +101,17 @@ export function branchUse(repo: string, name: string): BranchUse {
   const local = hasRef(repo, `refs/heads/${name}`);
   let remote = hasRef(repo, `refs/remotes/origin/${name}`);
   let remoteChecked = true;
+  let unanswered: string | undefined;
   if (hasOrigin(repo)) {
     try {
       remote = remote || githubRead({ file: 'git', args: ['ls-remote', '--heads', 'origin', `refs/heads/${name}`], cwd: repo, env: gitEnv(), limitMs: 15_000 }).trim().length > 0;
     } catch (e) {
       letPending(e);
       remoteChecked = false;
+      if (gotNoAnswer(e)) unanswered = (e as Error).message;
     }
   }
-  return { local, remote, remoteChecked };
+  return { local, remote, remoteChecked, unanswered };
 }
 
 function hasOrigin(repo: string): boolean {

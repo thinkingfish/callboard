@@ -932,6 +932,8 @@ export interface FakeGh {
   /** Make gh pr create (or gh pr edit) fail with this message, or work again with null. */
   failCreate: (msg: string | null) => void;
   failEdit: (msg: string | null) => void;
+  /** Make gh pr view fail with this message, whoever asks, or work again with null. */
+  failView: (msg: string | null) => void;
   /** Make gh pr merge fail with this message, or work again with null. */
   failMerge: (msg: string | null) => void;
   /** Make gh pr comment fail with this message, or work again with null; after: it comments first, then fails, as when gh lost GitHub's answer. */
@@ -1176,6 +1178,7 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
     },
     comments: (n) => ((read(n)['comments'] ?? []) as { body?: string; url?: string }[]).filter((x) => x.url).map((x) => ({ body: x.body ?? '', url: x.url! })),
     failEdit: (msg) => toggle('fail-edit', msg),
+    failView: (msg) => toggle('fail-view', msg),
     failRef: (msg) => toggle('fail-ref', msg),
     defaultBranch: (name) => writeFileSync(join(dir, 'default-branch'), JSON.stringify(name)),
     failGraphql: (msg) => toggle('fail-graphql', msg),
