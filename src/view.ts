@@ -1077,7 +1077,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
       // A text written for an earlier commit says so.
-      const written = doc ? [ageLine(c.db, t, qn), heldApproval(c.db, qn.id)].filter(Boolean).join(' ') : '';
+      const held = doc ? heldApproval(c.db, qn.id) : null;
+      const written = doc ? [ageLine(c.db, t, qn), held?.text].filter(Boolean).join(' ') : '';
       // Where the advisor stands on it, and what of it the approval may put on the PR.
       const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
       const b = doc ? offeredBriefing(c.db, t.id) : null;
@@ -1089,7 +1090,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
         text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${written ? ` ${written}` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
-          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          ? `${held ? `approve your edited text: ${held.command}; or ` : ''}read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
             ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
             : `callboard answer Q${qn.id} "<answer>"${where}`,

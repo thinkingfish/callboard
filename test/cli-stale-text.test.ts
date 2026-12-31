@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
+import { execFileSync } from '../src/spawn.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { basicInitiative, fakeGh, rows, savedHome, seededPair, setup, type Env, type Seeded } from './helpers.ts';
@@ -136,13 +137,24 @@ onAsked('an approval whose check found nothing while a newer revision was under 
   assert.deepEqual([checkOf(e, id), statusOf(e, id)], ['clean null', 'open']);
   assert.equal(rows(e, 'SELECT 1 FROM questions WHERE approved_doc IS NOT NULL').length, 0);
   assert.equal(prompts(e).length, 1, 'nor is its author asked');
-  const [mine] = rows<{ path: string }>(e, 'SELECT path FROM documents WHERE question_id = ? AND version = 2', id);
+  // A home whose path has a space, as the developer's may.
+  const mine = join(e.dir, 'my home', 'v2-developer.md');
+  mkdirSync(join(e.dir, 'my home'));
+  writeFileSync(mine, MINE);
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.prepare('UPDATE documents SET path = ? WHERE question_id = ? AND version = 2').run(mine, id);
+  db.close();
   for (const text of [item(e), written(e, id)]) {
     assert.match(text, new RegExp(`Its text was written for commit ${short(first)}\\.`));
-    assert.ok(text.includes(`The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then. To approve that text now: callboard answer Q${id} --approve --draft --body ${mine!.path} --anyway`), text);
+    assert.match(text, /The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then\./);
   }
-  e.cb('answer', `Q${id}`, '--approve', '--body', mine!.path, '--anyway');
-  assert.equal(rows<{ text: string }>(e, 'SELECT d.text FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.id = ?', id)[0]!.text, MINE);
+  // Each command as shown, to the end of its line or the next choice, read by a shell.
+  const shown = [/^ *→ approve your edited text: (callboard answer .*?); or read the body/m.exec(item(e)), /To approve that text now: (callboard answer .*)$/.exec(written(e, id))];
+  const args = shown.map((m) => execFileSync('sh', ['-c', `callboard() { printf '%s\\n' "$@"; }\n${m?.[1] ?? 'false'}`], { encoding: 'utf8' }).trimEnd().split('\n'));
+  assert.deepEqual(args, [0, 1].map(() => ['answer', `Q${id}`, '--approve', '--draft', '--body', mine, '--anyway']));
+  e.cb(...args[0]!);
+  const [qn] = rows<{ text: string; pr_ready: number }>(e, 'SELECT d.text, x.pr_ready FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.id = ?', id);
+  assert.deepEqual({ ...qn }, { text: MINE, pr_ready: 0 });
 });
 
 onAsked('a newer text answered with a comment ends the older one for good: after the next convergence the author is asked for a text, and the older question never returns (I402)', ({ e, s, id }) => {

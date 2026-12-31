@@ -876,10 +876,11 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
     };
   }
+  const held = doc ? heldApproval(c.db, qn.id) : null;
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? [ageLine(c.db, q.task(c.db, qn.task_id)!, qn), heldApproval(c.db, qn.id)].filter(Boolean).join(' ') || null : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? [ageLine(c.db, q.task(c.db, qn.task_id)!, qn), held && `${held.text} To approve that text now: ${held.command}`].filter(Boolean).join(' ') || null : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }
