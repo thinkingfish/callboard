@@ -642,6 +642,16 @@ it('the developer who sends a text back has its open findings go to the author w
   assert.ok(h!.prompt.includes(`K${k}.1: [not fixed]`) && h!.prompt.includes('callboard advisor settle'), h!.prompt);
 });
 
+it('with the change not read, a look at the text alone says the same: what is open first, and nothing open once it is answered', (w) => {
+  w.sql("UPDATE briefings SET status = 'skipped', reason = 'docs alone'");
+  const q2 = w.ask('## TL;DR\nRetries take 40% less time.\n');
+  const k = w.look(FINDING);
+  assert.equal(w.question(q2).status, 'waiting');
+  w.settle(`K${k}.1 kept: one is enough`);
+  assert.equal(w.question(q2).status, 'open');
+  assert.match(showsPage(w), /Nothing the advisor said is still open: 1 settled\./);
+});
+
 it('once the text is approved, its findings are answered no more', (w) => {
   const { q2, k } = checkFound(w);
   w.e.cb('answer', `Q${q2}`, '--approve');

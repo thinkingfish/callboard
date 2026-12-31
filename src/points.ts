@@ -433,9 +433,8 @@ export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
     .filter((k) => openFindings(db, k).length);
 }
 
-/** Where a look's findings stand, for one at a text that another replaced: the text and commit it was made on, and what came after. Null for a look at the text the points stand beside. */
-export function passedText(db: DB, k: CheckRow): { on: string; by: number; since: string } | null {
-  const qn = questionBeside(db, k.task_id);
+/** Where a look's findings stand, for one at a text that another replaced: the text and commit it was made on, and what came after, as of a question: the one the points stand beside, unless given. Null for a look at that question's own text. */
+export function passedText(db: DB, k: CheckRow, qn: QuestionRow | undefined = questionBeside(db, k.task_id)): { on: string; by: number; since: string } | null {
   if (!qn || qn.id <= k.question_id) return null;
   const made = madeOn(db, k);
   const n = made && qn.commit_sha ? since(commitsSince, q.task(db, k.task_id)!.repo, made, qn.commit_sha) : null;

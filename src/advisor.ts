@@ -2498,7 +2498,7 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
         : k.status === 'findings' ? !openCount(db, k) ? '' : ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
           : ` It could not check the PR's text: ${k.reason}.`;
   const passed = (qn ? passedLooks(db, qn) : []).map((x) => {
-    const p = passedText(db, x)!;
+    const p = passedText(db, x, qn)!;
     return ` On ${p.on}, which this one replaced, it also found ${plural(x.count ?? 0, 'thing')}; ${p.since}${where === 'console' ? '' : `: ${show} K${x.id}`}.`;
   }).join('');
   return first + look + stands + passed;
@@ -2666,7 +2666,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
     // A finding on a text that another replaced shows here as a point.
     if (!opts.ref) for (const id of pointLooks(db, taskId)) if (id !== found?.id) recordRead(db, undefined, one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id));
   }
-  if (b.deleted_at || b.status !== 'written' || !b.text) return [b.deleted_at ? `${taskId}: its briefing was deleted when the task closed` : `${taskId}: ${briefingLine(db, b)}`, ...look].join('\n');
+  if (b.deleted_at || b.status !== 'written' || !b.text) return [b.deleted_at ? `${taskId}: its briefing was deleted when the task closed` : `${taskId}: ${briefingLine(db, b)}`, ...(stand ? ['', stand.top] : []), ...look].join('\n');
   const qs = questionsOf(db, b.id);
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
   const bySection = bySectionOf(qs.map((x) => x.section));
