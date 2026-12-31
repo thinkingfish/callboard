@@ -109,13 +109,25 @@ test('a longer command reads a skill\'s file when its words say so and its outpu
     ['cat /s/pr-guide/SKILL.md /s/review-exchange/SKILL.md\ndate', ['pr-guide', 'review-exchange']],
     ['cd /s/pr-guide && cat SKILL.md 2>/dev/null; date', ['pr-guide']],
     ['cat /s/pr-guide/SKILL.md 2>&1; date', ['pr-guide']],
-    ['head -c 900 "/s/pr-guide/SKILL.md" | tr a b', ['pr-guide']],
+    ['head -c 900 "/s/pr-guide/SKILL.md" | cat -n', ['pr-guide']],
+    ["cat /s/pr-guide/SKILL.md | sed -n '1,80p' | head -50", ['pr-guide']],
+    ["sed -n -e '1,200p;200q' /s/pr-guide/SKILL.md; date", ['pr-guide']],
+    ['sed 40q /s/pr-guide/SKILL.md; date', ['pr-guide']],
+    ['date # not this: cat /s/review-exchange/SKILL.md\ncat /s/pr-guide/SKILL.md # nor /s/review-exchange/SKILL.md', ['pr-guide']],
+    ['cat /s/a#b/pr-guide/SKILL.md; date', ['pr-guide']],
     ['cat /s/pr-guide/SKILL.md || true', ['pr-guide']],
     // Named, and not read, whatever the output shows.
     ["find / -ipath '*/review-exchange/SKILL.md' 2>/dev/null; date", []],
     ['ls -la /s/pr-guide/SKILL.md; wc -l /s/pr-guide/SKILL.md', []],
     ['grep -n name /s/pr-guide/SKILL.md; date', []],
     ['cat /s/pr-guide/SKILL.md | grep name:', []],
+    ['cat /s/pr-guide/SKILL.md | tr a b | grep name:', []],
+    ["cat /s/pr-guide/SKILL.md | sed -n '/^name:/p'", []],
+    ["cat /s/pr-guide/SKILL.md | awk '/^name:/'", []],
+    ["sed -n '/^name:/p' /s/pr-guide/SKILL.md", []],
+    ["sed -n '/^name:/,/^desc/p' /s/pr-guide/SKILL.md; date", []],
+    ["sed -n -e '/^name:/p' /s/pr-guide/SKILL.md", []],
+    ['cat /dev/null # cat /s/pr-guide/SKILL.md', []],
     ['echo "then cat /s/pr-guide/SKILL.md"; date', []],
     ['cat notes.md > /s/pr-guide/SKILL.md; date', []],
     ['cat /s/pr-guide/SKILL.md > /tmp/copy; date', []],
@@ -125,6 +137,7 @@ test('a longer command reads a skill\'s file when its words say so and its outpu
   const shown = { aggregated_output: heads('pr-guide', 'review-exchange') };
   for (const [cmd, want] of read) assert.deepEqual(names(unparsed(cmd, shown)), want, cmd);
   assert.deepEqual(names(ran('cat ~/s/pr-guide/SKILL.md; date', [], shown)), ['pr-guide'], 'a command Codex says nothing of');
+  assert.deepEqual(names(unparsed('nl -ba /s/pr-guide/SKILL.md; date', { aggregated_output: '     1\t---\n     2\tname: pr-guide\n' })), ['pr-guide'], 'with its lines numbered');
   // A later part of the line failed.
   assert.deepEqual(names(unparsed('cat /s/pr-guide/SKILL.md; find /none', { status: 'failed', exit_code: 1, ...shown })), ['pr-guide']);
 });
@@ -132,6 +145,8 @@ test('a longer command reads a skill\'s file when its words say so and its outpu
 test('an exit status of 0 shows a read only where it is the reader\'s own', () => {
   // The output is not looked at: Codex may keep it cut short.
   for (const cmd of ['cat /s/pr-guide/SKILL.md', 'git status && cat /s/pr-guide/SKILL.md', 'cat /s/pr-guide/SKILL.md && date;']) assert.deepEqual(names(unparsed(cmd)), ['pr-guide'], cmd);
+  // Nothing was shown: a range past the end of the file.
+  assert.deepEqual(names(unparsed("sed -n '900,950p' /s/pr-guide/SKILL.md", { aggregated_output: '' })), []);
   const missing = 'cat: /missing/pr-guide/SKILL.md: No such file or directory\n';
   for (const [cmd, output] of [
     ['cat /missing/pr-guide/SKILL.md 2>/dev/null || true', ''],

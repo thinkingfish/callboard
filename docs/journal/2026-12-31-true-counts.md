@@ -55,6 +55,10 @@ command: `read`, `list_files`, or `search`. It gives a longer one, such as
   the commands, so `cat SKILL.md || true` or `cat SKILL.md; date` counts only
   when the output holds the skill's `name:` line. Round 1 of the review found that
   such a line counted for a missing file too.
+- Only commands known to show text count, with every command they are piped to:
+  `cat`, `head`, and the like, and `sed` that prints lines by number. Round 3 found
+  that `sed -n '/^name:/p'`, a search, counted, and so did a path in a comment.
+  A form not on the list is left uncounted.
 - The coverage total says how many hits are only reads, the `--turns` export has
   a `skills_read` column, and `docs show` says "read from its SKILL.md".
 - The usage reader's version goes up, so each log still kept is read once more

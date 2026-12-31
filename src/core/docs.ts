@@ -187,10 +187,16 @@ export interface SkillUse {
   at: string | null;
 }
 
-/** The commands that show a file's text; sed only when it does not edit the file. */
-const READERS = new Set(['cat', 'bat', 'head', 'tail', 'less', 'more', 'nl', 'sed']);
-/** What a reader's output is piped to when the file is searched or counted rather than read. */
-const SIFTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'wc']);
+/** The commands that show the text they are given, whole or by lines. */
+const READERS = new Set(['cat', 'bat', 'head', 'tail', 'less', 'more', 'nl']);
+
+/** Whether a command shows the text it is given: a reader, or sed that prints lines by their numbers (1,200p; 40q). A sed that searches, edits, or rewrites does not count. */
+function shows([name, ...args]: string[]): boolean {
+  if (name !== 'sed') return READERS.has(name ?? '');
+  const flags = args.filter((a) => a.startsWith('-'));
+  const script = args.find((a) => !a.startsWith('-')) ?? '';
+  return flags.every((f) => /^-[nEer]+$/.test(f)) && /^(?:\s*\d+(?:,\s*(?:\d+|\$))?\s*[pq]\s*;?)+$/.test(script);
+}
 
 /** One command of a shell command line. */
 interface SimpleCommand {
@@ -232,6 +238,8 @@ function simpleCommands(line: string): SimpleCommand[] {
     } else if (c === '\\') {
       i++;
       if (line[i] !== '\n') word = (word ?? '') + (line[i] ?? '');
+    } else if (c === '#' && word === null) {
+      while (i + 1 < line.length && line[i + 1] !== '\n') i++; // a comment
     } else if (c === '<' && line[i + 1] === '<') {
       break;
     } else if (c === '>') {
@@ -264,11 +272,13 @@ function filesRead(line: string, cwd: string): { files: string[]; sure: boolean 
   const files: string[] = [];
   let dir = cwd;
   const commands = simpleCommands(line);
-  commands.forEach(({ words, saved, next }, i) => {
+  commands.forEach(({ words }, i) => {
     const [name, ...args] = words;
     if (name === 'cd' && args[0]) dir = posix.resolve(dir, args[0]);
-    if (!name || !READERS.has(name) || saved || (name === 'sed' && args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a)))) return;
-    if (next === '|' && SIFTERS.has(commands[i + 1]?.words[0] ?? '')) return;
+    // It, and each command its output goes on to, has to show what it is given: a search or a count among them shows something else.
+    let last = i;
+    while (commands[last]!.next === '|' && last + 1 < commands.length) last++;
+    if (!commands.slice(i, last + 1).every((x) => shows(x.words) && !x.saved)) return;
     files.push(...args.filter((a) => !a.startsWith('-')).map((a) => posix.resolve(dir, a)));
   });
   return { files, sure: commands.every(({ next }, i) => next === '&&' || (i === commands.length - 1 && ['', ';', '\n'].includes(next))) };
@@ -287,7 +297,7 @@ function skillOfPath(path: string): string | null {
  * (parsed_cmd) is not used: it gives a longer line as unknown, and does not
  * say how its parts were joined. Where the exit status does not show that the
  * file was read (filesRead), the skill's name at the head of the file has to
- * be in the output.
+ * be in the output. Where the output is empty, nothing was read.
  */
 function codexSkillReads(line: string): SkillUse[] {
   if (!line.includes('"CommandExecution"') || !line.includes('SKILL.md')) return [];
@@ -297,8 +307,8 @@ function codexSkillReads(line: string): SkillUse[] {
     if (it?.type !== 'CommandExecution') return [];
     // ["/usr/bin/zsh", "-lc", "<the command line>"]
     const { files, sure } = filesRead(it.command?.at(-1) ?? '', (it.cwd ?? '/').replace(/^file:\/\//, ''));
-    const output = (it.aggregated_output ?? '').split('\n');
-    const shown = (skill: string) => (sure && it.exit_code === 0) || output.includes(`name: ${skill}`);
+    const output = (it.aggregated_output ?? '').split('\n').map((l) => l.replace(/^\s*\d+\s+/, '')); // nl and cat -n number the lines
+    const shown = (skill: string) => (sure && it.exit_code === 0 && output.some((l) => l.trim())) || output.includes(`name: ${skill}`);
     const skills = new Set(files.map(skillOfPath).filter((s) => s !== null).filter(shown));
     return [...skills].map((skill) => ({ skill, how: 'read', source: `rollout:${it.id ?? o.timestamp}`, at: o.timestamp ?? null }));
   } catch {
