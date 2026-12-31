@@ -174,7 +174,7 @@ line, the error about `bogus`, and
 A quiet Attention is expected. The reviewer failed before taking a prompt,
 so Callboard has scheduled another try.
 
-Check that the author is running and note its launch number. During the
+Check that the author is running and note its launch number, such as `L4`. During the
 pause, clear the bad setting and retry only the reviewer.
 
 ```sh

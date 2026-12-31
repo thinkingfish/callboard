@@ -670,11 +670,13 @@ for the first idle event after that prompt.
 ## Restarts and uncertainty
 
 - **Launch.** Callboard writes the intent first, then asks tmux to launch,
-  then records the result. After a crash between those steps, it matches
-  the planned tmux session name and its `@callboard_launch` stamp. Any
-  other evidence marks the launch ambiguous and holds the role. Callboard
-  never relaunches on its own; `callboard retry` refuses while a launch is
-  live or unresolved.
+  then records the result. After a crash, Callboard looks for the planned
+  tmux session. If the session exists but its `@callboard_launch` stamp is
+  missing or doesn’t match, Callboard marks the launch ambiguous. It holds
+  the role without relaunching it. If the session is absent, the launch
+  fails. For a task session that took no prompt, Callboard waits 5 minutes,
+  30 minutes and 2 hours before successive retries (`src/startagain.ts`).
+  `callboard retry` refuses while a launch is live or unresolved.
 - **Delivery.** Callboard marks a handoff `sending` before it pastes. A
   `sending` handoff found by a later pass means delivery was interrupted.
   Callboard checks the evidence (below). If none settles it, the handoff

@@ -14,7 +14,8 @@ task launch, even when Attention is quiet.
 ## Scope
 
 This single-PR update covers Demo 4, blocked messages and interrupted
-task launches. It changes only documentation.
+task launches in the guides and both design pages (`design-m1.md` and
+`design.html`). It changes only documentation.
 
 ## Evidence
 
@@ -39,7 +40,8 @@ Demo 4 replans only the failed reviewer and retries by participant ID
 (callboard@7abde91:src/launch.ts:369 and callboard@7abde91:src/launch.ts:991).
 The guides share one schedule in Attention step 6. Waiting keeps the
 session identity check separate because a mismatched session may still
-be doing work.
+be doing work. Both design pages now distinguish a missing session
+from a mismatched launch stamp (callboard@7abde91:src/engine.ts:1397).
 
 ## Outcome
 
@@ -52,3 +54,5 @@ source and test cases. The live Codex example was not run.
 
 - `technical-prose` — recovery instructions for developers and operators.
 - `engineering-journal` — evidence and scope of the guide changes.
+- `review-exchange` — checked the editor’s finding against the launch code.
+- `sharable-artifact` — checked the HTML recovery paragraph against the Markdown version.
