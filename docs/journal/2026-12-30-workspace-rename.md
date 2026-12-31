@@ -1,0 +1,246 @@
+---
+status: open
+opened: 2026-12-30
+updated: 2026-12-30
+prs: []
+---
+
+# Rename a workspace with one command
+
+Callboard task `callboard.228`. Single-PR lifecycle: the branch
+`workspace-rename` merges it.
+
+## Goal
+
+`callboard workspace rename <old> <new>` gives a workspace another name and
+keeps everything it has: tasks, history, preferences, ideas, memory, usage.
+Today no command does it, and `workspace set <new>` makes a second, empty
+workspace.
+
+## Decision Criteria
+
+From the brief:
+
+1. Only the developer can run it.
+2. It refuses a name in use. It refuses while the workspace has a live or
+   launching session, and names each one with how to end it.
+3. A crash at any point leaves either the old workspace whole or the new
+   one, never a mix that stays.
+4. All history is kept, and the output says what to restart.
+5. The old name's fate is decided, so scripts do not break at once.
+
+## Evidence
+
+Read from the code at `7b4a2db`. The name is stored in five forms.
+
+| Form | Where |
+|---|---|
+| The name itself | `clients.name`; every column called `client`; `prefs.scope` and `delegations.scope` where `layer = 'client'` |
+| Standing IDs made from it | initiatives `advisor-<name>` and `writer-<name>`; tasks `advisor-<name>`, `-<k>`, `-memory`, `writer-<name>`; participants `<task>.advisor` and `<task>.writer`; every column that refers to one, about half of them with no foreign key (`events.task_id`, `briefings.advisor`, `advisor_proposals.proposed_by`, `questions.raised_by`) |
+| Inside a key | `notified.key` and `take_backs.item_key` (`advisor-full:<name>`, `writer-repo:<name>:<repo>`, `policy:<layer>:<name>:...`, and any key with a standing ID); settings `memory_maker_problem:<name>` and `refusals_dismissed:lane:<participant>`; `rejected_signals.spool_name` for lane refusals |
+| Inside a path | `participants.worktree` and `tasks.repo` of standing seats; `case_dir` in `briefings` and `advisor_sessions` |
+| Files in the home | `advisors/`, `writers/`, `spool/`, `status/`, and `lanes/`, each with a folder for the workspace; `console.json`, which keeps each console's port by workspace |
+
+Three findings shape the design:
+
+- An advisor's checkout is under the repository's `.callboard-worktrees/`
+  and named for the branch. No Git worktree has to move.
+- `callboard start` does not take the tick lock. A check for live sessions
+  is safe only inside the transaction that renames, since a launch writes
+  its row before it starts anything.
+- The watcher refills the advisor's standby within seconds. A developer who
+  only ends those sessions would find new ones, so the refusal has to say
+  how to turn the advisor and the writer off first.
+
+## Decisions
+
+### The database commits first, then the folders follow
+
+SQLite and the filesystem cannot commit together. One transaction changes
+every row and also writes the folder moves still to do, as the setting
+`workspace-rename`. That commit is the rename. The moves come after it, and
+the setting goes once they are done.
+
+- A crash before the commit changes nothing.
+- A crash after it leaves a list of moves. The next pass finishes them
+  before anything else, and so does the next command that opens the
+  database to write, before it runs. Each move can be repeated: a source
+  that is gone counts as done.
+- The command holds the tick lock from its first check to its last move, so
+  no pass sees the state between. A command that finds moves to do takes
+  the lock first, and so waits for a rename still running.
+- A move that fails (permissions, or a folder someone made meanwhile) stays
+  on the list. The command and the watcher's log name it and the reason.
+  Nothing is overwritten or deleted.
+
+Moving the folders first was rejected: a crash would leave the database
+naming folders that are gone, with no record of why.
+
+### Standing IDs change too
+
+Keeping `advisor-<old>` would need a second name on each workspace, read
+everywhere an ID is built, and the old name would keep showing in views. So
+the IDs are rewritten, with `PRAGMA defer_foreign_keys = ON` for the
+transaction. SQLite checks every reference at the commit.
+
+### What stays as it was
+
+- Prose: event details, prompts already sent, rounds, reports, and digest
+  bodies, which are snapshots.
+- `launches.adapter_ref`. It names the tmux session that ran, and the
+  scratch sweep finds leftovers by it. New sessions get the new name.
+- `launches.temp_dir`. No session is live, and every pass removes ended
+  sessions' lane scratch wherever it lies.
+- A raw hook payload or a rejected signal's payload.
+
+A handoff not sent yet is not history: standing IDs and the moved folders
+are rewritten in its prompt, or the session that gets it would be told to
+use an ID that is gone.
+
+### The old name stays as an alias
+
+A new table, `former_workspaces (name PRIMARY KEY, client, renamed_at)`,
+maps each old name to the workspace.
+
+- `--workspace <old>` works in every command and goes on as `<new>`, with
+  one line on standard error, so a script that reads standard output is not
+  disturbed. It is resolved once, before the agents' gate, not at the 55
+  places that read the flag. `lanes show <old>` resolves too.
+- A signal in the old name's spool folder is taken as the new workspace's.
+- `workspace set <old>` is refused: it would silently make an empty
+  workspace that a stale script then fills. `callboard workspace forget
+  <old>` drops the alias, and the name is free.
+- Renaming twice points both old names at the newest. Renaming back is
+  allowed, and is the way to undo.
+- Old standing IDs (`advisor-<old>`) get no alias. Only the flag is what
+  scripts pass.
+
+An alias that expires was rejected: a monitor would break on a later day,
+with nothing to connect it to the rename.
+
+### What it refuses
+
+In this order, each with its reason and what to run:
+
+1. An agent or a delegate. `workspace` is already the developer's lane.
+2. An `<old>` that does not exist, or the same name twice.
+3. A `<new>` that does not match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: it becomes
+   a folder, a task ID, and part of a tmux session name.
+4. A `<new>` that is a workspace, or another workspace's former name.
+5. A `<new>` whose standing IDs exist. Workspace `acme`'s memory-maker and
+   workspace `acme-memory`'s first advisor share an ID.
+6. A `<new>` whose folders exist and are not empty.
+7. A live or launching session, a park still collecting notes, or a close
+   still ending sessions. Each is listed with its command:
+
+   | Session | Command |
+   |---|---|
+   | A task's | `callboard park <task>` |
+   | A closed task's, left running | `callboard close <task>` |
+   | An advisor's | `callboard pref set --workspace <old> advisor off`, and `callboard advisor free <session>` for one that serves work |
+   | The writer's | `callboard pref set --workspace <old> writer off`, then `callboard writer restart --workspace <old>` |
+
+   It also gives the commands that put those two preferences back
+   afterwards, under the new name, with the value or the lack of one that
+   the workspace has now.
+8. A signal from the workspace that still waits after a fresh read of the
+   spool, as one that needs GitHub can. It says to try again shortly.
+
+A launch that waits for memory has no session. It is renamed with the rest
+and starts later under the new name.
+
+Ending the standing sessions itself was considered, as Callboard restarts
+them anyway. The brief asks for a refusal, and an advisor may be part way
+through a briefing.
+
+### What it prints
+
+The counts of tasks and ideas kept, the folders moved, that the old name
+still works, and what to restart: each console or `watch --console` started
+with `--workspace <old>`, whose view is fixed at its start. It keeps its
+port and token. The watcher itself needs no restart. Parked tasks are
+listed with `callboard resume <task>`.
+
+## Plan
+
+Each step starts with its failing test.
+
+**1. Which columns hold what** (`src/core/rename.ts`, pure;
+`test/workspace-rename.test.ts`)
+
+- `standingId(id, old, new)` maps a standing ID and returns anything else
+  unchanged. `renameKey(key, old, new)` maps a `:`-separated key: a segment
+  that is a standing ID, and the name only in the kinds listed above.
+- `RENAME_COLUMNS` declares each column by form: name, standing ID, key, or
+  path.
+- Test: `advisor-acme-memory` belongs to `acme` or to `acme-memory` by its
+  initiative, so the caller passes the workspace's own IDs. A repository or
+  topic that equals the workspace's name is unchanged.
+- Test: every TEXT column of the current schema is in `RENAME_COLUMNS` or
+  in the test's list of columns that hold no name. A column added later
+  fails the test until someone sorts it.
+
+**2. The alias table** (`src/db.ts`, `test/fixtures/schemas/`)
+
+- Add `former_workspaces`, generate its schema fixture, and delete any
+  fixture `test/migration.test.ts` calls unnecessary.
+
+**3. The transaction** (`src/rename.ts`)
+
+- `renameProblems(c, old, new): string[]` gives the refusals.
+  `renameWorkspace(c, old, new): string[]` checks again inside
+  `BEGIN IMMEDIATE`, updates, records the moves, and returns the output.
+- Test: a home with two workspaces, `acme` and `acme-memory`, with every
+  table that can name one filled. After the rename, a search of every
+  column finds the old name only in those listed under "What stays as it
+  was", `former_workspaces`, and the rename's own event. Every row of
+  `acme-memory` is byte for byte the same, and so is every table's count.
+
+**4. The folders and the crash** (`src/rename.ts`, `src/engine.ts`,
+`src/cli.ts`, `src/faults.ts`)
+
+- `finishRename(db)` does the moves and rewrites the port's key in
+  `console.json`. `tick` calls it first, and `dispatch` after it opens the
+  database.
+- Crash points `rename-before-commit`, `rename-after-commit`, and
+  `rename-between-moves`.
+- Test, for each point: crash, then run `tick` in one case and an ordinary
+  command in another. The home equals that of a rename that did not crash,
+  or, before the commit, the home from before it.
+- Test: a move that cannot be done stays listed, is reported, and stops
+  neither the pass nor the command.
+
+**5. The commands and the alias** (`src/cli.ts`, `src/engine.ts`, new
+`test/cli-workspace-rename.test.ts`)
+
+- `workspace rename` and `workspace forget`, their help, the alias in
+  `dispatch` before `laneGate`, the refusal in `workspace set`, and the old
+  spool folder in `ingestSpool`.
+- Tests: each refusal and its text; an agent and a delegate refused; the
+  alias in both flag spellings, with standard output unchanged; `--` and a
+  message's text that contains `--workspace` left alone; rename twice, and
+  back.
+
+**6. With sessions** (new `test/e2e-workspace-rename.test.ts`)
+
+- A pair task, an advisor on standby, and the writer run. The rename is
+  refused and names all of them. The test runs the commands it printed and
+  no others, renames, and resumes the task. New sessions carry the new name
+  in their tmux names, with the advisor's memory intact.
+
+**7. Docs**
+
+- `docs/guide/workspace.md` (how to rename), `AGENTS.md` (Layout), and this
+  entry's results.
+
+## Risks
+
+- **A column missed.** The completeness test in step 1 and the search in
+  step 3 cover it from two sides.
+- **An older Callboard still running** knows neither the alias nor the
+  moves. Its watcher reads names from the database on each pass, so it goes
+  on, but it would not finish a rename that crashed. The output says to
+  restart a watcher started before the upgrade.
+- **A console left on the old name** shows an empty board until restarted.
+  The output names it.
+- **Changes to schema and engine** need the full check, which CI runs here.
