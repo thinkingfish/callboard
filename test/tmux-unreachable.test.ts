@@ -11,9 +11,9 @@ import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { TmuxAdapter, TmuxTimeout, TmuxUnreachable } from '../src/adapters/tmux.ts';
 import { openDb, type DB } from '../src/db.ts';
-import { q, run } from '../src/store.ts';
+import { all, q, run } from '../src/store.ts';
 import { reconcileLaunches, refreshParticipants, type Ctx } from '../src/engine.ts';
-import { waitOf } from '../src/gate.ts';
+import { recordTmux, waitOf } from '../src/gate.ts';
 import { launchParticipant, startWaiting } from '../src/launch.ts';
 import { resumeTask } from '../src/park.ts';
 import { tempDir, waitFor } from './helpers.ts';
@@ -179,6 +179,17 @@ test('a pass leaves a running participant and a starting launch as they are whil
   await s.die();
   refreshParticipants(running.c);
   assert.equal(q.participant(running.db, 'demo.1.author')!.status, 'offline');
+});
+
+test("the event for a tmux that does not answer keeps tmux's own words", (t) => {
+  if (noSockets(t)) return;
+  const s = server(t);
+  const { db, c } = author(t, s, 'confirmed', 'running');
+  s.lose();
+  step(() => refreshParticipants(c));
+  recordTmux(c, false);
+  const [e] = all<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'tmux-stuck'");
+  assert.match(e!.detail, /; nothing is typed, started, or ended until it does: tmux could not be reached, .*error connecting to \S+\/cb-lost \(No such file or directory\)/);
 });
 
 test('nothing starts while tmux cannot be reached, and what was asked for does not start beside a session that ran on', (t) => {

@@ -603,13 +603,13 @@ export function tmuxStuckSince(db: DB): string | null {
   return getSetting(db, TMUX_STUCK, '') || null;
 }
 
-/** Records what a pass found: tmux answered all through it, or it did not. The first pass without an answer sets the time. */
+/** Records what a pass found: tmux answered all through it, or it did not. The first pass without an answer sets the time, and its event keeps what tmux said. */
 export function recordTmux(c: Ctx, answered: boolean): void {
   const since = tmuxStuckSince(c.db);
   if (answered === !since) return;
   setSetting(c.db, TMUX_STUCK, answered ? '' : now());
   if (answered) logEvent(c.db, 'tmux-answered', `tmux answers again; it had not since ${since}`);
-  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer, or could not be reached; nothing is typed, started, or ended until it does');
+  else logEvent(c.db, 'tmux-stuck', 'tmux did not answer, or could not be reached; nothing is typed, started, or ended until it does' + (c.adapter.lastSilence ? `: ${c.adapter.lastSilence}` : ''));
   c.out(answered ? 'tmux answers again' : 'tmux does not answer; shown in attention');
 }
 

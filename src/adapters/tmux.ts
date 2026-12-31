@@ -439,6 +439,8 @@ export class TmuxAdapter implements RuntimeAdapter {
   private pausedUntil = 0;
   /** How many calls had no answer to go by (TmuxTimeout, TmuxUnreachable), so a pass can tell whether one did since it began. */
   timeouts = 0;
+  /** What the last of those said, in tmux's own words where it gave any. */
+  lastSilence = '';
 
   constructor(server = '', timeoutMs = limitMs()) {
     this.server = server;
@@ -463,9 +465,15 @@ export class TmuxAdapter implements RuntimeAdapter {
     const r = spawnSync('tmux', clientArgs(this.server, args), { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
     // The error, not the status: see KILL.
     if ((r.error as NodeJS.ErrnoException | undefined)?.code !== 'ETIMEDOUT') return r;
-    this.timeouts++;
     this.pausedUntil = nowMs() + TMUX_PAUSE_MS;
-    throw this.timedOut();
+    throw this.counted(this.timedOut());
+  }
+
+  /** Counts a call that had no answer to go by, and keeps what it said. */
+  private counted<E extends TmuxTimeout>(e: E): E {
+    this.timeouts++;
+    this.lastSilence = e.message;
+    return e;
   }
 
   /** Runs a look at one session: null when tmux says there is none, and TmuxUnreachable, counted, when a failure does not tell. */
@@ -479,12 +487,11 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   /** What a failed look says: null for no session, or it throws. */
   private noSession(e: unknown): null {
-    if (e instanceof TmuxUnreachable) this.timeouts++;
+    if (e instanceof TmuxUnreachable) throw this.counted(e);
     if (e instanceof TmuxTimeout) throw e;
     const said = (e as Error).message;
     if (saysAbsent(said)) return null;
-    this.timeouts++;
-    throw unreachable(said);
+    throw this.counted(unreachable(said));
   }
 
   private timedOut(ms = this.timeoutMs): TmuxTimeout {
@@ -703,10 +710,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     const out = new Map<string, { pid: number | null; path: string }>();
     const lines = this.look(() => this.tmux(['list-panes', '-a', '-F', `${SERVER_FORMAT}\t#{session_name}\t#{pane_pid}\t#{session_path}`]).split('\n')) ?? [];
     const [at, server] = (lines[0] ?? '').split('\t');
-    if (anotherServer(at, server)) {
-      this.timeouts++;
-      throw new TmuxUnreachable(ANOTHER_SERVER);
-    }
+    if (anotherServer(at, server)) throw this.counted(new TmuxUnreachable(ANOTHER_SERVER));
     for (const line of lines) {
       const [, , name, pid, path] = line.split('\t');
       if (name && !out.has(name)) out.set(name, { pid: pid ? Number(pid) : null, path: path ?? '' });
