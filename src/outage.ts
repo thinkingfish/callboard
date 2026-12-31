@@ -2,7 +2,7 @@
 // approved (src/publish.ts) and the watcher's reads of a PR (src/prwatch.ts).
 // Each is tried again by itself, less often each time, and a call that GitHub
 // answers brings what waits forward. Attention shows them all as one item.
-import { type DB, now } from './db.ts';
+import { type DB, getSetting, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { retryPauseMs, unreachable, type WriteRead } from './core/ghwrites.ts';
 import { all, run, type PrRow, type PublishRow } from './store.ts';
@@ -36,4 +36,25 @@ export function readsForward(db: DB, taskId: string | null = null): void {
 /** GitHub can be reached again: the publishes that wait for it are due now. */
 export function publishesForward(db: DB): void {
   run(db, "UPDATE publishes SET retry_at = ? WHERE status = 'failed' AND retry_at > ? AND json_extract(before_json, '$.unreachable') IS NOT NULL", now(), now());
+}
+
+/**
+ * A read that a pass asks by itself, for no publish and no poll: undefined
+ * when it fails, and until its pause is over, which grows with each failure
+ * in a row as a publish's does. What it is not to catch, letThrough throws.
+ */
+export function pausedRead<T>(db: DB, key: string, read: () => T, letThrough: (e: unknown) => void): T | undefined {
+  const failed = JSON.parse(getSetting(db, key, 'null')) as { tries: number; at: string } | null;
+  if (failed && failed.at > now()) return undefined;
+  let got: T;
+  try {
+    got = read();
+  } catch (e) {
+    letThrough(e);
+    const tries = (failed?.tries ?? 0) + 1;
+    setSetting(db, key, JSON.stringify({ tries, at: new Date(nowMs() + retryPauseMs(tries)).toISOString() }));
+    return undefined;
+  }
+  if (failed) setSetting(db, key, 'null');
+  return got;
 }

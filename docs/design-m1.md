@@ -968,7 +968,9 @@ tried; this is what holds.
   So no push publishes another task's work. A task that stands on its base
   again is asked the same. If GitHub cannot be read, the push or open
   counts as a failed one that sent nothing (`recordUnread`): tried again by
-  itself in an outage, and the developer's in a refusal. The rest of the task
+  itself in an outage, and the developer's in a refusal. Whether GitHub shows
+  a move is not asked meanwhile, and with nothing to publish it is asked with
+  the same growing pauses (`pausedRead`). The rest of the task
   goes on.
 - **An upper PR is a draft.** It opens as one even if it was approved as ready,
   and that request waits until `stackHold` says nothing. A PR that someone

@@ -633,7 +633,8 @@ The advisor's next reading found two more. What GitHub has is read before a
 stacked push or open, and a read that failed was only logged: no attention item
 said so, and every pass asked again. It now counts as a failed attempt at the
 step it held up, with the same pauses and the same items, though nothing was
-sent. And a task added with a solo template was offered at the draft below
+sent. The review then found a second read, of whether GitHub shows a move,
+that still ran on every pass; it now keeps to the same pauses. And a task added with a solo template was offered at the draft below
 until it was planned. It now counts as solo by the template it would be planned
 with.
 

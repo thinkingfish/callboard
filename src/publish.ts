@@ -35,7 +35,7 @@ import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { nextPublish, NOT_THERE, type Act, type Ask, type Attempt } from './core/publish.ts';
 import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { nextTry, publishesForward, readsForward, unreached } from './outage.ts';
+import { nextTry, publishesForward, readsForward, unreached, unsent } from './outage.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { baseOf, belowBranch, goingInto, groundOf, measuredFrom, moveOf, movePending, rebaseOwed, stackHold } from './stackwork.ts';
@@ -984,6 +984,12 @@ function recordUnread(c: Out, task: TaskRow, x: PublishInput, pushedNow: boolean
     step, commit_sha: toPush ? commit : null, question_id: step === 'open' ? approved!.qn.id : null, command: null, before: { unread: true },
     error: lost ?? `GitHub does not say what it has there, which Callboard reads first: ${error}`,
   }, lost, `did not ${what}: GitHub could not be read first: ${error}`, `did not ${what}: GitHub could not be read first: ${error}`);
+}
+
+/** Whether what the task publishes next waits, as GitHub could not be read first: until its next try, or for the developer. */
+export function unreadHeld(db: DB, task: TaskRow): boolean {
+  const r = publishProblem(db, task);
+  return unsent(r) && waiting(r);
 }
 
 /** Nothing is left to try of what only a failed read held up: GitHub was read since, and the task waits for something else. */

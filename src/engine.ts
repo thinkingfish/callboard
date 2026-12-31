@@ -43,7 +43,8 @@ import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDi
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { everPushed, logOnce, mayDraft, publishPass, settlePublishes } from './publish.ts';
+import { everPushed, logOnce, mayDraft, publishPass, settlePublishes, unreadHeld } from './publish.ts';
+import { pausedRead } from './outage.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
 import { readVisibilities } from './policy.ts';
@@ -2411,13 +2412,9 @@ function restack(c: Ctx, task: TaskRow, converged: string | null): void {
   if (converged) settleMove(c.db, task, converged, () => {
     // Nothing there is older where nothing went: work that stays here waits for no answer from GitHub.
     if (!slug || !everPushed(c.db, task)) return null;
-    if (writeOf(c.db, task.id)) return undefined;
-    try {
-      return githubHead(slug, task.branch, task.repo);
-    } catch (e) {
-      letPending(e);
-      return undefined;
-    }
+    // One read that failed is enough: the publish that waits on it says when GitHub is asked again.
+    if (writeOf(c.db, task.id) || unreadHeld(c.db, task)) return undefined;
+    return pausedRead(c.db, `head_read:${task.id}`, () => githubHead(slug, task.branch, task.repo), letPending);
   });
 }
 

@@ -1,7 +1,7 @@
 // What a stacked task's push or open waits for when GitHub does not say what
 // it has, which is read before anything goes there (test/stack.ts sets the
 // stack up).
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { onTwo, promptsOf, runOnTwo, stack, type Stack, type Two } from './stack.ts';
 import { advance } from './helpers.ts';
@@ -75,18 +75,28 @@ onTwo('once GitHub answers, a push that then waits for something else no longer 
   assert.equal(items(s, 'github'), '');
 });
 
-test('a draft that waits because GitHub cannot be reached is named so, and opens by itself', (t) => {
-  const s = stack(t, 2);
+/** demo.2 converges while GitHub fails so, with its commit on GitHub already: nothing is left to push, and no PR says where the branch is. */
+function pushedAlready(t: TestContext, failing: string, o: { drafts?: 'off' } = {}): Stack {
+  const s = stack(t, 2, o);
   s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
   const b = s.start(2);
   const commit = b.commit('two.md', '2\n');
-  // Its commit is on GitHub already, so only the open is left.
   s.e.git('push', '-q', s.gh.remote, `${commit}:refs/heads/feat/two`);
   s.e.git('fetch', '-q', 'origin');
-  s.gh.fail(DOWN);
+  s.gh.fail(failing);
   b.submit();
   b.review('converged');
+  ticks(s, 1);
+  return s;
+}
+const readsOfTwo = (s: Stack) => s.gh.calls().filter((c) => /^api .*heads\/feat\/two/.test(c)).length;
+
+test('a draft that waits because GitHub cannot be reached is named so, and opens by itself, with no reads meanwhile', (t) => {
+  const s = pushedAlready(t, DOWN);
+  const [all, own] = [reads(s), readsOfTwo(s)];
+  assert.ok(own > 0);
   ticks(s);
+  assert.deepEqual([reads(s), readsOfTwo(s)], [all, own], 'not on every pass');
   assert.match(items(s, 'github'), /demo\.2: open a draft PR for feat\/two/);
   assert.equal(promptsOf(s.e, 'demo.2', 'pr-body').length, 1);
   s.gh.fail(null);
@@ -94,6 +104,39 @@ test('a draft that waits because GitHub cannot be reached is named so, and opens
   advance(s.e, 65_000);
   ticks(s);
   assert.equal(s.gh.view(8)['isDraft'], true);
+  assert.match(s.e.cb('log', 'demo.2'), /stands on demo\.1's branch/);
+});
+
+test('while a draft waits for the developer, as GitHub refused the read before it, nothing of the task is read', (t) => {
+  const s = pushedAlready(t, LOGGED_OUT);
+  const own = readsOfTwo(s);
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.equal(readsOfTwo(s), own);
+  s.gh.fail(null);
+  s.gh.createNumber(8);
+  s.e.cb('pr', 'retry', 'demo.2');
+  ticks(s);
+  assert.equal(s.gh.view(8)['isDraft'], true);
+  assert.match(s.e.cb('log', 'demo.2'), /stands on demo\.1's branch/);
+});
+
+test('where nothing is to be published, whether GitHub shows a move is still asked with pauses', (t) => {
+  const s = pushedAlready(t, DOWN, { drafts: 'off' });
+  const own = readsOfTwo(s);
+  assert.ok(own > 0);
+  ticks(s);
+  assert.equal(readsOfTwo(s), own);
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.equal(readsOfTwo(s), own + 1);
+  s.gh.fail(null);
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.equal(readsOfTwo(s), own + 1, 'twice as long after the second');
+  advance(s.e, 65_000);
+  ticks(s, 1);
+  assert.match(s.e.cb('log', 'demo.2'), /stands on demo\.1's branch/);
 });
 
 runOnTwo();
