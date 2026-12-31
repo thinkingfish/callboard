@@ -17,7 +17,7 @@ type Asked = { e: Env; s: Seeded; id: number; first: string };
 const statusOf = (e: Env, id: number) => rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', id)[0]!.status;
 const prompts = (e: Env) => rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'pr-body' ORDER BY id").map((h) => h.prompt);
 /** Attention's item for the question, with its action, or ''. */
-const item = (e: Env) => /^.*\[decision\][\s\S]*?(?=\n\s*\n|(?![\s\S]))/m.exec(e.cb('attention'))?.[0] ?? '';
+const item = (e: Env) => /^.*\[decision\][\s\S]*?\n {3}→[\s\S]*?(?=\n\s*\n|(?![\s\S]))/m.exec(e.cb('attention'))?.[0] ?? '';
 const short = (c: string) => c.slice(0, 10);
 const again = (s: Seeded) => { s.submit(); s.review('converged'); };
 const pushes = (e: Env, id: number) => rows(e, 'SELECT 1 FROM events WHERE kind = \'notify\' AND detail LIKE ?', `pushed decision:Q${id}:%`).length;
@@ -149,7 +149,7 @@ onAsked('an approval whose check found nothing while a newer revision was under 
     assert.match(text, /The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then\./);
   }
   // Each command as shown, to the end of its line or the next choice, read by a shell.
-  const shown = [/^ *→ approve your edited text: (callboard answer .*?); or read the body/m.exec(item(e)), /To approve that text now: (callboard answer .*)$/.exec(written(e, id))];
+  const shown = [/^ *→ approve your edited text: (callboard answer .*)\n {5}or read the body in callboard console and press a\n {5}or callboard answer Q\d+ --approve/m.exec(item(e)), /To approve that text now: (callboard answer .*)$/.exec(written(e, id))];
   const args = shown.map((m) => execFileSync('sh', ['-c', `callboard() { printf '%s\\n' "$@"; }\n${m?.[1] ?? 'false'}`], { encoding: 'utf8' }).trimEnd().split('\n'));
   assert.deepEqual(args, [0, 1].map(() => ['answer', `Q${id}`, '--approve', '--draft', '--body', mine, '--anyway']));
   e.cb(...args[0]!);

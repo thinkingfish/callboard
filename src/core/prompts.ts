@@ -167,10 +167,14 @@ export function speakersSection(t: TaskCtx, p: PartCtx): string {
   );
 }
 
+/** What goes in a question and what beside it, so the developer finds what to answer. */
+export const CONTEXT_LINE = `Quote only the question. What you found or tried, and what follows from each answer, goes in --context (or --context-file <path>), which shows below it; leave it out when there is none.`;
+
 const SIGNALS = (t: TaskCtx) =>
   `If you need the developer's judgment (not the other agent's), run:\n` +
-  `  callboard ask --task ${t.taskId} "<your question>"\n` +
-  `then stop and wait. Callboard pauses this exchange until the developer answers. If events settle it first, take it back: callboard ask --task ${t.taskId} --withdraw --note "<why>"`;
+  `  callboard ask --task ${t.taskId} "<your question>" --context "<what it rests on>"\n` +
+  `then stop and wait. Callboard pauses this exchange until the developer answers. ${CONTEXT_LINE} ` +
+  `If events settle it first, take it back: callboard ask --task ${t.taskId} --withdraw --note "<why>"`;
 
 /** A message to another task's session, through the developer (callboard message send): when to use it rather than callboard ask. */
 export const MESSAGE_LINE = (t: TaskCtx) =>
@@ -310,8 +314,8 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `Leave out friction you cannot state that concretely. The pr-guide skill is beta and asks for exactly this feedback.\n` +
     `The report must not be empty, and it is limited to ${REPORT_LIMIT / 1024} KiB. After signalling done, stop: the developer reads the report and closes the task.\n` +
     `If you need the developer's judgment or permission, run:\n` +
-    `  callboard ask --task ${t.taskId} "<your question>"\n` +
-    `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
+    `  callboard ask --task ${t.taskId} "<your question>" --context "<what it rests on>"\n` +
+    `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here. ${CONTEXT_LINE}\n` +
     IDEA_LINE(t, 'worker') +
     MESSAGE_LINE(t) +
     `\n${speakersSection(t, p)}` +
@@ -655,9 +659,9 @@ export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question:
   if (a.kind === 'no-pr') return noPrAnswerPrompt(t, a);
   return (
     `${handoffNonce(a.id)}\n` +
-    `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
-    `Question: ${a.question}\n` +
-    `Answer: ${a.answer}\n` +
+    `The developer answered your question Q${a.qid} on task ${t.taskId}.\n\n` +
+    `Question: ${a.question}\n\n` +
+    `Answer: ${a.answer}\n\n` +
     `Continue the work that was waiting on this answer.`
   );
 }
@@ -1006,9 +1010,9 @@ export function prBodyAnswerPrompt(
   const body = a.body ?? '<the file the answer names>';
   const head =
     `${handoffNonce(a.id)}\n` +
-    `The developer answered your PR-body question Q${a.qid} on task ${t.taskId}.\n` +
-    `Question: ${a.question}\n` +
-    `Answer: ${a.answer}\n`;
+    `The developer answered your PR-body question Q${a.qid} on task ${t.taskId}.\n\n` +
+    `Question: ${a.question}\n\n` +
+    `Answer: ${a.answer}\n\n`;
   if (a.approved) {
     const what = a.pr?.opened
       ? `Callboard pushed ${t.branch} and opened PR #${a.pr.number} (${a.pr.url}) with the approved title and body exactly`

@@ -73,7 +73,7 @@ test('a handoff to an in-scope repo starts a new task; outside the scope it wait
   derive(tool, 'feat/tool');
   e.cb('tick');
   assert.match(dv()[2]!.reason!, /github\.com\/elsewhere\/tool is outside the scope of demo/);
-  assert.match(e.cb('attention'), /derive accept D3; to also let the next one start by itself, add --add-scope owner \(github\.com\/elsewhere\)/);
+  assert.match(e.cb('attention'), /derive accept D3\n {5}to also let the next one start by itself, add --add-scope owner \(github\.com\/elsewhere\)/);
   assert.match(e.cb('derive', 'accept', 'D3', '--add-scope', 'owner'), /D3 started as demo\.3/);
   assert.match(e.cb('initiative', 'scope', 'demo'), /github\.com\/elsewhere/);
   assert.equal(e.sessions().filter((s) => s.includes('demo-3')).length, 2);

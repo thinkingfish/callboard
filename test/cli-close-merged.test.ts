@@ -104,7 +104,7 @@ test('until the developer acknowledges it, a merged task stays open, and its [me
   const item = mergedItem(e);
   assert.match(item, /Callboard closes demo\.1 once nothing waits on its close: it waits on your acknowledgment of round 1 \(callboard ack demo\.1\)\./);
   assert.doesNotMatch(item, /docs|read|session/, 'no gate that is met');
-  assert.match(item, /→ callboard ack demo\.1; Callboard then closes it, or close it now: callboard close demo\.1/);
+  assert.match(item, /→ callboard ack demo\.1 Callboard then closes it or close it now: callboard close demo\.1/);
   e.cb('ack', w.task);
   e.cb('tick');
   assert.notEqual(closedAt(e, w.task), null, 'closed on the next pass');
@@ -183,5 +183,5 @@ test('with the close left to the developer, the [merged] item names an open ques
   e.cb('tick');
   const [qn] = rows<{ id: number }>(e, "SELECT id FROM questions WHERE status = 'open'");
   assert.match(e.cbRaw({}, 'close', w.task).out, new RegExp(`Q${qn!.id}`), 'the close is refused');
-  assert.match(mergedItem(e), new RegExp(`It is refused until your answer to Q${qn!.id}.*→ callboard answer Q${qn!.id} .*; then: callboard close demo\\.1`));
+  assert.match(mergedItem(e), new RegExp(`It is refused until your answer to Q${qn!.id}.*→ callboard answer Q${qn!.id} .* then callboard close demo\\.1`));
 });

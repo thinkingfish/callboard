@@ -72,7 +72,7 @@ test('a prompt hook late past every timeout still confirms the handoff, and clea
   let att = e.cb('attention');
   assert.match(att, /\[handoff-unconfirmed\] Initiative demo · demo\.1/);
   assert.match(att, /Callboard typed H1 \(first-review\) into fake-reviewer's session .*, and after 60s nothing shows it arrived/);
-  assert.match(att, /callboard handoff resolve H1 --delivered; if it was lost, callboard handoff resolve H1 --resend/);
+  assert.match(att, /callboard handoff resolve H1 --delivered\n {5}if it was lost, callboard handoff resolve H1 --resend/);
   assert.match(e.cb('status'), /H1 \(first-review\) was typed in .* ago, with no sign yet that it arrived; see callboard attention/);
   assert.equal(h1(e).status, 'sent');
 

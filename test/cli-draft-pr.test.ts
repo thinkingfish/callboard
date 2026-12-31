@@ -293,7 +293,7 @@ test('a draft whose answer was lost is found by its text and not opened again; o
   s.converge();
   await e.tickUntil('the refusal', () => /\[publish\]/.test(e.cb('attention')));
   assert.match(e.cb('attention'), /Callboard could not open a draft PR for feat\/demo: GraphQL: Draft pull requests are not supported in this repository\.\. It tries again only when you ask/);
-  assert.match(e.cb('attention'), /→ [^\n]*callboard pr retry demo\.1, or turn drafts off: callboard pref set --repo [^\n]* pr\.draft-at-convergence off/);
+  assert.match(e.cb('attention'), /→ fix the cause\n {5}then callboard pr retry demo\.1\n {5}or turn drafts off: callboard pref set --repo [^\n]* pr\.draft-at-convergence off/);
   assert.doesNotMatch(e.cb('attention'), /gh pr create/, 'a PR opened by hand would not wait for the approval');
   const next = s.commit('draft.md', 'v2\n');
   s.submit();
@@ -390,7 +390,7 @@ onDraft('open', 'close leaves the draft open and says how to close it; a PR that
   e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
   await e2.tickUntil('the failure', () => /\[publish\]/.test(e2.cb('attention')));
   assert.match(e2.cb('attention'), /PR #7 was opened from feat\/demo since, and Callboard cannot tell that it is its own/);
-  assert.match(e2.cb('attention'), /→ if it is the task's PR, record it: callboard pr --task demo\.1 --url https:\/\/github\.com\/acme\/demo\/pull\/7;/);
+  assert.match(e2.cb('attention'), /→ if it is the task's PR, record it: callboard pr --task demo\.1 --url https:\/\/github\.com\/acme\/demo\/pull\/7\n/);
   assert.doesNotMatch(e2.cb('close', two.task), /PR #7|gh pr close/);
   // Recorded, it counts as unapproved, whoever opened it.
   e2.cb('reopen', two.task);
@@ -677,7 +677,7 @@ for (const how of ['ready', 'ready-before', 'refused'] as const) {
     ticks(e);
     assert.equal(readies(gh).length, 1, how);
     assert.match(e.cb('attention'), /Callboard could not mark PR #7 ready for review: /);
-    assert.match(e.cb('attention'), /run it by hand: gh pr ready https:\/\/github\.com\/acme\/demo\/pull\/7; or fix the cause, then: callboard pr retry demo\.1/);
+    assert.match(e.cb('attention'), /run it by hand: gh pr ready https:\/\/github\.com\/acme\/demo\/pull\/7\n {5}or fix the cause\n {5}then callboard pr retry demo\.1/);
     gh.failReady(null);
     e.cb('pr', 'retry', task);
     await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);

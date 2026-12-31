@@ -57,7 +57,7 @@ import { MAX_ADVISOR_SESSIONS, resolvePrefs } from './core/prefs.ts';
 import { placeOf } from './repository.ts';
 import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { numbersText, taskName, titleBeyond } from './core/names.ts';
-import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection } from './core/attention.ts';
+import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection, stepsText, type Asked, askedItem, itemTextLines } from './core/attention.ts';
 import { ageLine } from './documents.ts';
 
 export function ago(iso: string | null): string {
@@ -385,6 +385,8 @@ export interface AttentionItem {
   initiative: string;
   task: string;
   text: string;
+  /** A question's text in its parts, which show as paragraphs, the question apart from the rest. */
+  asks?: Asked;
   /** The text for a push, when text carries more than a one-line summary should (a question's own words). */
   brief?: string;
   action: string;
@@ -1088,7 +1090,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${written ? ` ${written}` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
+        ...askedItem(from, qn, [doc ? `The body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''}.` : '', written, `${draft}${posts}`.trim()]), brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `${held ? `approve your edited text: ${held.command}; or ` : ''}read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
@@ -1284,7 +1286,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const from = `Q${qn.id} from ${agent}, delegate in ${qn.client}`;
     items.push({
       key: `decision:Q${qn.id}`, kind: 'decision', initiative: `Delegate ${agent} of ${qn.client}`, task: '-', at: qn.created_at, participant: null,
-      text: `${from}: ${qn.text}${files.length ? ` (attached: ${files.join(', ')})` : ''}`, brief: `${from}; the question is in callboard attention`,
+      ...askedItem(from, qn, files.length ? [`Attached: ${files.join(', ')}.`] : []), brief: `${from}; the question is in callboard attention`,
       action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id}`,
     });
   }
@@ -1515,7 +1517,7 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     const d = i.delegated;
     const tag = yoursLabel(i);
     const status = d ? `\n   ${statusOf(d)}` : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${itemHead(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    return `${label} [${i.kind}] ${i.initiative} · ${itemHead(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n${itemTextLines(i)}${i.secret ? `\n   ${i.secret}` : ''}\n   ${stepsText(i.action)}`;
   };
   // Under a heading per section, numbered across sections; idle turns go under what looks wrong, after its items.
   const shown = bySection([...items, ...idle].map((i) => ({ ...i, section: i.section ?? attentionSection(i.kind) })));
@@ -1577,7 +1579,7 @@ export function delegatedText(c: Ctx, listed: AttentionItem[], waiting: WaitingT
       out.push(`   ${statusOf(d)}`);
       out.push(d.waits ? `   waits on ${d.waits}, so it stays with ${agent} without a status`
         : `   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
-      out.push(`   ${i.text}`);
+      out.push(itemTextLines(i));
       out.push(`   ${agent} would run: ${d.command}`);
       out.push(`   → to take it back: callboard delegated take ${takeRef(i, held)}`);
     }

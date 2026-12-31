@@ -123,7 +123,7 @@ on('open', 'an outage only reads wait on offers no pr retry, which would do noth
   gh.fail(DOWN);
   ticks(e);
   assert.match(item(e, 'github'), /demo\.1, PR #7: read it/);
-  const action = /\[github\][^\n]*\n[^\n]*\n {3}→ ([^\n]*)/.exec(e.cb('attention'))![1]!;
+  const action = /\[github\][^\n]*\n[^\n]*\n {3}→ ([^\n]*(?:\n {5}[^\n]*)*)/.exec(e.cb('attention'))![1]!;
   assert.match(action, /gh api user/);
   assert.doesNotMatch(action, /pr retry/);
 });

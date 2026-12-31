@@ -190,7 +190,7 @@ test('a session a close left running that exits later is cleaned up by the next 
   assert.match(d.w.printed, /worktree [^\n]*: kept; demo\.1\.author's session was not ended/);
   d.dev({ act: 'exit', who: 'author' });
   d.finishTurn('author');
-  assert.match(d.text(), /demo\.1 is closed; claude-author has since exited\. Callboard finishes the close on its next pass: it removes the tmux session, and the worktree when that loses nothing\. → nothing; or finish the close now: callboard close demo\.1/);
+  assert.match(d.text(), /demo\.1 is closed; claude-author has since exited\. Callboard finishes the close on its next pass: it removes the tmux session, and the worktree when that loses nothing\. → nothing or finish the close now: callboard close demo\.1/);
   d.tick();
   assert.equal(d.status('author').status, 'ended');
   assert.deepEqual(d.sessions(), [], 'the dead tmux session is killed');

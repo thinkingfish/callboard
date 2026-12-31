@@ -1064,4 +1064,13 @@ test("the day's digest reaches the page on its [digest] item; the console record
   assert.deepEqual(rows<{ reads: number }>(e, "SELECT reads FROM digests WHERE client = 'acme'").map((x) => x.reads), [1]);
   const after = JSON.parse((await http(c, 'GET', '/api/board')).body) as typeof board;
   assert.deepEqual(after.attention.filter((i) => i.kind === 'digest'), [], 'read, it leaves attention');
+  // Read, the page still has it by its number, as after a reload; another workspace's is refused as one that does not exist.
+  const again = await getJson<{ digest: { id: number; read: boolean; markdown: string; docs: { read: string | null }[] } }>(c, '/api/digest?id=1');
+  assert.deepEqual([again.status, again.digest.id, again.digest.read, again.digest.docs.map((x) => x.read)], [200, 1, true, ['partly']]);
+  assert.match(again.digest.markdown, /demo\.1 "Lanes docs" closed/);
+  assert.deepEqual(rows<{ reads: number }>(e, "SELECT reads FROM digests WHERE client = 'acme'").map((x) => x.reads), [1], 'fetching it is no read');
+  const theirs = await getJson<{ error: string }>(c, '/api/digest?id=2');
+  assert.deepEqual([theirs.status, theirs.error], [404, 'no digest D2 for workspace acme']);
+  assert.equal((await getJson(c, '/api/digest?id=9')).status, 404);
+  assert.equal((await getJson(c, '/api/digest?id=1x')).status, 400);
 });

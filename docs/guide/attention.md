@@ -115,9 +115,15 @@ A prompt for a session that is still waiting to start is not listed as **[handof
    If the open notice shows **Reload**, press Tab to reach it and Enter to reload the page. Shift+Tab returns to the label. Without **Reload**, Tab switches the board to the next view and leaves the notice open. Press Escape or `!` to close the notice and use the board keys again.
 
    - **connection lost** dims the display. Wait for reconnection. If the token changed or reconnection fails, open the URL printed by `callboard console`.
-   - **page outdated** means you need to reload.
+   - **page outdated** means the console was restarted with another version. The page reloads by itself, once, after ten seconds in which you touch nothing, with no dialog, question, search or command line open, no text marked, no message typed to a session on screen and no action on its way. It also waits while browser storage doesn’t hold what you typed, for example after another tab changed the same draft. Otherwise, choose **Reload**. An open dialog covers the notice, so it shows **Reload** itself.
    - **board 45s old**, or another age, first appears when the displayed board is more than 30 seconds old, counted from when Callboard began building it. A slow build alone doesn’t trigger the notice. Once it appears, it can stay while builds are slow, even on a younger board such as `board 22s old`. The page updates automatically. If the age keeps growing, open **Health**.
    - **no new board** means a build of the board failed. **worker stopped** means the console’s own board builder stopped. Either warning can appear on a young board. Callboard retries the build or restarts the builder automatically.
+
+   **A refresh keeps your place.** When the board updates, the page reloads or the console restarts, the same item stays selected. If it’s gone, the nearest one is selected. After a reload, the same view and dialog open again with what you typed. A dialog whose action was still on its way stays closed. Each browser tab keeps its own place, and a new tab starts at **Workstreams**. Closing a dialog keeps your edits too. Choose **undo my edits** to drop them. The page doesn’t keep text on the command line. If browser storage is blocked, a reload keeps nothing.
+
+   **Click to open a task.** In **Workstreams** and **Repositories**, click a pane to open its tasks, or click a task’s row to go straight to its sessions and thread. Escape goes back.
+
+   **Read an item’s steps from the arrow down.** Each line is one step or command. **then** follows the line above, and **or** gives another choice.
 
    With a board age or build warning, you can still send actions. Check the command result before repeating one.
 
@@ -240,7 +246,7 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
 9. **If you see [advisor]**, the advisor disagrees, or found something in the PR’s text, and you approved before you read it. Press `a`, then Enter, to open the briefing pane, or run the command it gives, such as `callboard briefing show harvest.1 B12`. Reading it clears the item. To act on it, tell the author, or ask the advisor beside it. See [Advisor](advisor.md).
 
-   Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. All three open only items still in Attention. Opening as developer records a read and clears the item. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
+   Look for **[digest]** under **Finished work to read**. In the console, press `a` on it, type `:digest` for the first digest waiting there, or type `:digest D1` for a specific one. `:digest D1` also opens a digest you already read, if it belongs to this console’s workspace. Opening as developer records a read and clears the item. If you close it before you choose **Record**, the page keeps the answers you picked for when you open it again. To dismiss it unread, use `:digest skip D1` or `callboard digest skip D1`. Nothing waits on it.
 
    **Recover a skipped digest.** Run `callboard digest list --workspace orchard`. Match the day to the digest ID in the history, newest first, with each entry marked `read`, `skipped` or `unread`. A day with no digest has no entry. When you run `callboard digest show D1` as developer, Callboard records your read and the list marks D1 `read`. Bare `callboard digest` shows the newest. The `--workspace` filter is optional for both `digest list` and `digest`. See [Writer](writer.md) step 6 to answer for several docs tasks together.
 
@@ -269,7 +275,7 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 10. For a slow console action, distinguish the command result from the board refresh. A successful rename followed by a 503 fetching the board calls for a refresh.
 11. **While an answer or approval is sending**, the text boxes and **undo my edits** lock. Esc leaves a focused text box first. Outside it, Esc closes the dialog while the page follows the send. Look for **sending** on the question and press `a` to reopen it. **Cancel** requests cancellation, which can arrive after execution.
 
-    - **Still waiting?** Open Console health and compare the click, receipt, earlier queued actions and any lock holder. Check the question number and task log. A redraw error can leave the request running. Copy needed text before reloading.
+    - **Still waiting?** Open Console health and compare the click, receipt, earlier queued actions and any lock holder. Check the question number and task log. A redraw error can leave the request running. Your text stays in the draft if browser storage works, but reloading ends live tracking.
     - **Timeout or missing reply?** The answer may still go through. The console compares what you sent with the answer recorded in the task timeline. For an ordinary answer, an exact match means it was recorded. Later edits, even from another tab, can remain in the draft. To check for yourself, find the question number in `callboard log harvest.1` and compare the answer with what you sent.
     - **Approved an edited PR body?** The recorded answer names a saved file. Its path alone can’t tell you which edits went through. Open the file named in the dialog or task log and compare it with the body in the dialog before closing.
     - **Question still open?** Retry only after the original action has settled and you’ve checked the outcome. A failure can leave **not sent** until you retry. An unsent answer or comment can also show **not sent** after reload if browser storage works. An advisor check can hide that draft reminder.

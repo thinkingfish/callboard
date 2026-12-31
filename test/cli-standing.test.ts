@@ -153,7 +153,7 @@ test('a question a delegate asks without a task reaches attention, is answered t
   assert.equal(statSync(file.path).mode & 0o222, 0, 'the copy is read-only');
 
   const att = e.cb('attention');
-  assert.match(att, /^Questions for you \(1\)\n1\. \[decision\] Delegate claude-lead of acme · Q1 · [^\n]*\n {3}Q1 from claude-lead, delegate in acme: Add the draft brief as a task\? \(attached: [^\n]*1-brief\.md\)\n {3}→ callboard answer Q1 "<answer>", or reply in claude-lead's conversation, then: callboard answered Q1/m);
+  assert.match(att, /^Questions for you \(1\)\n1\. \[decision\] Delegate claude-lead of acme · Q1 · [^\n]*\n {3}Q1 from claude-lead, delegate in acme:\n\n {3}Add the draft brief as a task\?\n\n {3}Attached: [^\n]*1-brief\.md\.\n\n {3}→ callboard answer Q1 "<answer>"\n {5}or reply in claude-lead's conversation\n {5}then callboard answered Q1/m);
   assert.doesNotMatch(e.cb('attention', '--workspace', 'beta'), /Q1/);
 
   let handoff = e.cb('delegate', 'handoff', ...as());
@@ -412,4 +412,28 @@ test('the handoff says it comes from Callboard\'s records, not its database alon
   const h = e.cb('delegate', 'handoff', ...as());
   assert.doesNotMatch(h, /from Callboard's database/);
   assert.match(h, /Everything below is from Callboard's records \(its database, and each task's review thread for its stage\)/);
+});
+
+test('a question shows as a paragraph of its own, apart from who asked and from the context given with --context or --context-file', (t) => {
+  const e = world(t);
+  e.cb('ask', '--task', 'demo.1', 'Should a retry be per request?', '--context', 'Two callers retry today.\n\nPer request keeps both.');
+  e.cb('tick');
+  const file = join(e.dir, 'context.md');
+  writeFileSync(file, 'The guide has two readers.\n');
+  e.cb('ask', 'Which reader comes first?', '--context-file', file, ...as());
+  e.cb('tick');
+  e.cb('ask', '--task', 'demo.1', 'One lock?\nOr two?');
+  e.cb('tick');
+  assert.deepEqual(rows<{ text: string; context: string | null }>(e, 'SELECT text, context FROM questions ORDER BY id').map((x) => ({ ...x })), [
+    { text: 'Should a retry be per request?', context: 'Two callers retry today.\n\nPer request keeps both.' },
+    { text: 'Which reader comes first?', context: 'The guide has two readers.' },
+    { text: 'One lock?\nOr two?', context: null },
+  ]);
+  const att = e.cb('attention');
+  assert.match(att, /\n {3}Q1 from unknown \(external\), blocking task demo\.1 "Task of demo":\n\n {3}Should a retry be per request\?\n\n {3}Two callers retry today\.\n\n {3}Per request keeps both\.\n\n {3}→ callboard answer Q1/);
+  assert.match(att, /delegate in acme:\n\n {3}Which reader comes first\?\n\n {3}The guide has two readers\.\n\n {3}→ /);
+  // Asked without context, it stands apart all the same, each line as written.
+  assert.match(att, /"Task of demo":\n\n {3}One lock\?\n {3}Or two\?\n\n {3}→ /);
+  assert.match(e.cbRaw({}, 'ask', '--task', 'demo.1', 'Which?', '--context', 'a', '--context-file', file).out, /--context and --context-file say the same thing: give one/);
+  assert.match(e.cbRaw({}, 'ask', '--task', 'demo.1', 'Which?', '--context', ' ').out, /the context is empty/);
 });

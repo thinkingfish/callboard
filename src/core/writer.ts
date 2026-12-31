@@ -5,6 +5,7 @@
 // change, or closes it with the reason. This is the text it receives, its
 // memory's kinds, and the rules for reading drift. Pure: no I/O.
 import { NOTE_LIMIT, TOPIC_LIMIT } from './advisor.ts';
+import { CONTEXT_LINE } from './prompts.ts';
 
 export { NOTE_LIMIT, TOPIC_LIMIT };
 
@@ -303,7 +304,8 @@ export function writerBriefing(a: WriterCtx): string {
     `2. If nothing needs to change, close the input with the reason, which the developer reads:\n` +
     `  callboard writer close ${id} --because "<why nothing needs to change>"\n` +
     `3. When the decision is the developer's (whether a doc should exist, which readers come first, how the docs are organized, anything your notes do not settle), ask them, then end your turn; the answer arrives here:\n` +
-    `  callboard ask --task ${a.ownTask} "<question>"\n` +
+    `  callboard ask --task ${a.ownTask} "<question>" --context "<what it rests on>"\n` +
+    `${CONTEXT_LINE}\n` +
     `\nAfter deciding, update your notes with what this input taught you about the docs:\n` +
     memoryCommands() +
     `Then end your turn. Ending it after your decision tells Callboard your notes are up to date, and the session ends.\n` +

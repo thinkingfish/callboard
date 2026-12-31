@@ -286,7 +286,9 @@ Signals (run by agents)
   private-check --task T [--file PATH]...
                                         look for names the developer marked private in your branch's diff,
                                         commit messages, and name, and in each file; prints places, never names
-  ask --task T "<question>" [--as NAME]
+  ask --task T "<question>" [--context TEXT | --context-file F] [--as NAME]
+                                        ask the developer what needs their judgment. The question alone goes in quotes;
+                                        what you found or tried, and what follows from each answer, is the context, shown below it
   ask --task T --withdraw [Q<n>] --note "<why>" [--as NAME]
                                         take back your own open question, once events settled it; Q<n> when you have several
   ask --task T --kind pr-body --title TITLE --file F "<question>" [--as NAME]
@@ -2122,6 +2124,16 @@ function readAsked(file: string): { path: string; text: string } {
   return { path, text: body };
 }
 
+/** What a question rests on, given apart from it so the question stands out: the text, or the file's as it is now; null for none. */
+function askedWith(text: string | undefined, file: string | undefined): string | null {
+  if (text !== undefined && file !== undefined) die('--context and --context-file say the same thing: give one');
+  if (file !== undefined) return readAsked(file).text.trim();
+  if (text === undefined) return null;
+  if (!text.trim()) die('the context is empty: leave --context out, or say what the question rests on');
+  if (Buffer.byteLength(text) > DOC_LIMIT) die(`the context is ${Buffer.byteLength(text)} bytes; the limit is ${DOC_LIMIT}`);
+  return text.trim();
+}
+
 /**
  * callboard ask --as A without --task: a delegate's question to the
  * developer that names no task, such as a draft brief to add or a choice
@@ -2129,12 +2141,12 @@ function readAsked(file: string): { path: string; text: string } {
  * launched asks on its own task. Checked here, read now, and recorded by
  * the next pass, like every question.
  */
-function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, text: string): void {
+function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, text: string, context: () => string | null): void {
   if (!v.as) die('ask needs --task, or --as <agent> for a delegate\'s question that names no task');
   if (resolveCaller().kind === 'agent') die('ask needs --task: a session Callboard launched asks on its own task');
   if (v.kind !== undefined) die(`--kind ${v.kind} needs --task: a PR body is a task's`);
   if (v.title !== undefined) die('--title goes with --kind pr-body, which needs --task');
-  if (!text) die(`usage: ask --as ${v.as} [--workspace W] [--file <path>]... "<question>"`);
+  if (!text) die(`usage: ask --as ${v.as} [--workspace W] [--file <path>]... "<question>" [--context "<what it rests on>" | --context-file <path>]`);
   const db = openOwn();
   const r = delegateWorkspace(db, v.as, v.workspace);
   db.close();
@@ -2142,7 +2154,7 @@ function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; titl
   const files = v.file ?? [];
   if (files.length > QUESTION_FILES) die(`a question carries at most ${QUESTION_FILES} files`);
   const docs = files.map(readAsked);
-  writeSpool('ask', { task: null, workspace: r.client, text, as: v.as, files: docs });
+  writeSpool('ask', { task: null, workspace: r.client, text, context: context(), as: v.as, files: docs });
   process.stdout.write(`question queued for the developer in workspace ${r.client}. ${docs.length ? `Callboard keeps a copy of ${docs.map((d) => d.path).join(', ')} as ${docs.length === 1 ? 'it is' : 'they are'} now. ` : ''}` +
     `Attention lists it for the developer, who answers it there or in this conversation. Read the answer in: ${handoffCommand(v.as, r.client)}\n`);
 }
@@ -3065,11 +3077,13 @@ function dispatch(argv: string[], given: CliIo): void {
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' }, withdraw: { type: 'boolean' }, note: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' }, withdraw: { type: 'boolean' }, note: { type: 'string' }, context: { type: 'string' }, 'context-file': { type: 'string' } });
     const text = a.positionals.join(' ').trim();
     if (a.values.note !== undefined && !a.values.withdraw) die('--note goes with --withdraw: why the question no longer needs an answer');
+    if (a.values.withdraw && (a.values.context ?? a.values['context-file']) !== undefined) die('--context goes with a question: why you take one back goes in --note');
     if (a.values.withdraw) return withdrawAsked(a.values, text);
-    if (!a.values.task) return askAsDelegateCli(a.values, text);
+    const context = () => askedWith(a.values.context, a.values['context-file']);
+    if (!a.values.task) return askAsDelegateCli(a.values, text, context);
     if (a.values.workspace !== undefined) die('--workspace goes with a delegate\'s question that names no task: a task names its own workspace');
     if (!text) die('ask needs --task and the question text');
     if ((a.values.file ?? []).length > 1) die('--file names one file: the PR body');
@@ -3088,7 +3102,7 @@ function dispatch(argv: string[], given: CliIo): void {
     // The developer reads the text's opening first, and may read no more: the author fixes it now, not they.
     const problems = kind === 'pr-body' && doc ? prTextProblems(doc.text) : [];
     if (problems.length) die(`${problems.join(' ')} Then ask again.`);
-    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
+    writeSpool('ask', { task: a.values.task, text, context: context(), participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }
