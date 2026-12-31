@@ -165,11 +165,19 @@ const START_MS = 10 * 60_000;
 /** The least time CI's run may take before attention says so; beyond it, three times what it usually takes. */
 const RUN_MS = 30 * 60_000;
 
-/** When the commit reached GitHub in the PR, as Callboard recorded it; for one it did not push, when it saw the round. */
+/**
+ * Since when CI may be expected on the converged commit: its push, as
+ * Callboard recorded it, and never before the review converged on it. A PR
+ * opened for an earlier commit says nothing of one that is not pushed yet.
+ */
 function onGithubSince(db: DB, task: TaskRow, on: Convergence): string {
   const at = one<{ at: string | null }>(db,
     "SELECT MAX(at) AS at FROM publishes WHERE task_id = ? AND status = 'done' AND (step IN ('draft', 'open') OR (step = 'push' AND commit_sha = ?))", task.id, on.commit)?.at;
-  return at ?? one<{ seen_at: string }>(db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, on.round.n)?.seen_at ?? on.round.written;
+  // A commit Callboard checked itself stands since it was submitted, not since the round.
+  const over = on.carried.at(-1);
+  const stands = (over ? one<{ at: string }>(db, 'SELECT created_at AS at FROM submissions WHERE id = ?', over.id)?.at
+    : one<{ at: string }>(db, 'SELECT seen_at AS at FROM rounds WHERE task_id = ? AND n = ?', task.id, on.round.n)?.at) ?? on.round.written;
+  return at && Date.parse(at) > Date.parse(stands) ? at : stands;
 }
 
 /** Whether a run under way since then has gone on for long enough to say so, and its usual time, where known. */
