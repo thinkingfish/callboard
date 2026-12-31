@@ -308,6 +308,44 @@ test("a docs task waits for an origin that is slow to say which branches it has:
   assert.equal(rows(w.db, "SELECT 1 FROM settings WHERE key LIKE 'signal-waits:%'").length, 0);
 });
 
+for (const named of [true, false]) {
+  test(`a read of origin that ran out of time says nothing of the branch: the docs task waits, asks again, and gets none origin has (${named ? 'the branch named' : 'the branch picked'})`, async (t) => {
+    const w = world(t);
+    const { from, take, refused, left } = askedWriter(w);
+    const origin = slowOrigin(t, w, ['explain-the-setup']);
+    // Taken on origin alone: nothing here says so.
+    execFileSync('git', ['update-ref', '-d', 'refs/remotes/origin/explain-the-setup'], { cwd: w.app });
+    const clock = { ahead: 0, nowMs: () => Date.now() + clock.ahead, sleep: () => {} };
+    useClockSource(clock);
+    t.after(() => useClockSource(null));
+    writeSpool('writer-task', { ...from, ...ask(w, named ? { branch: 'explain-the-setup' } : {}) });
+    take();
+    assert.equal(rows(w.db, 'SELECT 1 FROM github_calls').length, 1, 'origin is asked');
+    clock.ahead = 61_000;
+    await waitFor('the read ended', () => (take(), rows(w.db, "SELECT 1 FROM github_calls WHERE started_at > ?", new Date(Date.now() + 50_000).toISOString()).length === 1 || left().length === 0));
+    assert.deepEqual([refused(), left()], [[], ['writer-task']]);
+    origin.open();
+    await waitFor('the answer', () => (take(), left().length === 0));
+    const tasks = rows(w.db, "SELECT branch FROM tasks WHERE initiative_id = 'demo' AND id != 'demo.1'").map((r) => r['branch']);
+    if (named) {
+      assert.deepEqual(tasks, []);
+      assert.match(refused()[0]!, /--branch explain-the-setup exists already/);
+    } else assert.deepEqual([tasks, refused()], [['explain-the-setup-2'], []]);
+  });
+}
+
+test('a signal whose sender or kind is no text is refused, and the ones after it are taken in', (t) => {
+  const w = world(t);
+  const { from, take, refused, left } = askedWriter(w);
+  const bad = { toString: 1 };
+  for (const [kind, d] of [['done', { participant: bad }], ['ask', { launch: bad }], ['pr', { as: bad, task: bad }], ['done', { kind: bad }]] as const) writeSpool(kind, d);
+  writeSpool('writer-close', { ...from, input: 'W1', because: 'the guide says it' });
+  take();
+  assert.deepEqual(left(), []);
+  assert.equal(refused().length, 4);
+  assert.equal(statusOf(w.db, 1).status, 'closed');
+});
+
 test('a signal origin leaves unanswered past the limit is refused, with the command to send it again, and what waited behind it goes on', (t) => {
   const w = world(t);
   const { from, take, refused, left } = askedWriter(w);

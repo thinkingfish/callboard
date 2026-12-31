@@ -28,6 +28,7 @@ import { type DB, now, tx } from './db.ts';
 import { insideTestRoot, nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { execFileSync } from './spawn.ts';
+import { unreachable } from './core/ghwrites.ts';
 import { progress } from './ticklock.ts';
 import { readsForward } from './outage.ts';
 import { all, one, run } from './store.ts';
@@ -44,6 +45,8 @@ const START_MS = 10_000;
 /** An answer nothing took in this long belongs to a step that will not run again. */
 const UNREAD_MS = 60 * 60_000;
 
+const GONE = 'ended before it answered';
+
 /** A read GitHub has not answered yet: whatever needs it goes on in a later pass. */
 export class GithubPending extends Error {
   constructor(what: string) {
@@ -51,6 +54,12 @@ export class GithubPending extends Error {
     this.name = 'GithubPending';
   }
 }
+
+/** A read that ended with no answer (its time ran out, or GitHub could not be reached), which a step asks again in a later pass: githubStep keeps its other answers, not that one. */
+export class GithubUnanswered extends GithubPending {}
+
+/** Whether a read that threw this got no answer, rather than an error of GitHub's or git's own. */
+export const gotNoAnswer = (e: unknown): boolean => e instanceof Error && (unreachable(e.message) !== null || e.message.endsWith(GONE));
 
 /** For a catch that falls back to a default when a read fails: an unanswered one is not a failure. */
 export function letPending(e: unknown): void {
@@ -119,8 +128,8 @@ export function githubStep<T>(key: string, o: { what: string; task?: string }, f
   if (!b) return fn();
   const before = b.step;
   b.step = { key, what: o.what, task: o.task ?? null };
-  const clear = () => {
-    for (const r of all<CallRow>(b.db, 'SELECT * FROM github_calls WHERE step IS NULL AND substr(key, 1, ?) = ?', key.length + 1, `${key}|`)) dropCall(b.db, r);
+  const clear = (which: (r: CallRow) => boolean = () => true) => {
+    for (const r of all<CallRow>(b.db, 'SELECT * FROM github_calls WHERE step IS NULL AND substr(key, 1, ?) = ?', key.length + 1, `${key}|`)) if (which(r)) dropCall(b.db, r);
   };
   try {
     const v = fn();
@@ -128,6 +137,12 @@ export function githubStep<T>(key: string, o: { what: string; task?: string }, f
     return v;
   } catch (e) {
     if (!(e instanceof GithubPending)) clear();
+    else if (e instanceof GithubUnanswered) {
+      clear((r) => {
+        const end = endOf(r);
+        return !!end && end.code !== 0;
+      });
+    }
     throw e;
   } finally {
     b.step = before;
@@ -416,7 +431,7 @@ export function githubRead(c: Command & { limitMs?: number }): string {
   if (end.code === 0) return end.out;
   if (end.code === 127) throw new Error(`${c.file} is not installed or not on PATH`);
   if (end.how === 'limit') throw new Error(limitText(c.file, READ_LIMIT_MS));
-  if (end.how === 'gone') throw new Error(`${c.file} ended before it answered`);
+  if (end.how === 'gone') throw new Error(`${c.file} ${GONE}`);
   throw new Error(firstLine(end.err) ?? `${c.file} exited with status ${end.code}`);
 }
 

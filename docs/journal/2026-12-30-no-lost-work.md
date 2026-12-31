@@ -46,8 +46,13 @@ test on main at `2751a14`; none was fixed already.
   the developer: the idea asked for outages, and a refusal must not be retried.
 - **An edit that read nothing** keeps the PR's text as the watcher last read it.
   The later try writes over that text alone, so an edit someone made during the
-  outage stops it, and `[pr-body-edited]` asks. A PR that Callboard never read has
-  no such text, and its try is like a first one.
+  outage stops it, and `[pr-body-edited]` asks. Before the first read, that is the
+  text Callboard opened the PR with. A PR recorded by hand and never read has
+  none, so its edit is not tried again by itself: `[publish]` asks.
+- **Origin gave no answer** (its read ran out of time, or could not connect) is
+  not "origin does not have the branch". The docs task waits, that one answer is
+  dropped, and a later pass asks afresh. An error origin or git gave of its own
+  still falls back on the branches last fetched, as everywhere else.
 - **No schema change.** `publishes.retry_at` holds the time of the next try, and
   `before_json` how many tries in a row failed and since when. A signal's wait is
   a row in `settings`.
@@ -70,7 +75,8 @@ Before the fixes, each on the code before its commit:
   the review waited with "the first review needs an explicit author submission",
   and the author got no prompt.
 - I431: `test/writer.test.ts`, refused with "GitHub has not answered yet: git
-  ls-remote --heads".
+  ls-remote --heads". On `035e626`, the test of the 10-minute limit was refused
+  at once, with the same words.
 - I415: `test/cli-outage.test.ts`, a `[publish]` item where none should be, and
   no next try.
 - I440: the same file, two `gh pr create` where one is allowed (`2 !== 1`).
@@ -80,6 +86,12 @@ Before the fixes, each on the code before its commit:
 states, and no second PR. With the number kept by approval, as before, it
 finds the sequence that opens one. `test/ghwrites.test.ts` holds the errors
 that count as an outage beside those that do not.
+
+Review round 1 found four faults, each now with a test that failed first: an
+edit tried again over someone's text on a PR never read; a branch origin has
+given to the writer when origin's read ran out of time; `pr retry` offered for
+reads, where it does nothing; and a signal with an object for its sender, which
+stopped the spool.
 
 ## Outcome
 

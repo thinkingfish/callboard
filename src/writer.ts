@@ -37,7 +37,7 @@ import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
 import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { githubStep } from './github.ts';
+import { GithubUnanswered, githubStep } from './github.ts';
 import { conflictWith, signalWaiting } from './rejected.ts';
 import { branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
@@ -982,7 +982,7 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
   if (a.branch !== null) {
     branch = a.branch.trim();
     if (!branch || gitOr(repo, ['check-ref-format', '--branch', branch]) === null) throw new Error(`writer task: --branch ${a.branch} is not a branch name`);
-    const taken = branchTaken(db, repo, branch, branchUse(repo, branch));
+    const taken = takenOrWait(db, repo, branch);
     if (taken) {
       const why = `writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`;
       const task = branchTask(db, repo, branch);
@@ -1084,11 +1084,19 @@ function checkoutTaken(db: DB, repo: string, branch: string): { task: string | n
   return null;
 }
 
+/** branchTaken, which waits, as GithubUnanswered, for an origin that gave no answer: only it knows of a branch never fetched here. */
+function takenOrWait(db: DB, repo: string, branch: string): string | null {
+  const use = branchUse(repo, branch);
+  const taken = branchTaken(db, repo, branch, use);
+  if (!taken && use.unanswered) throw new GithubUnanswered(`whether origin has a branch ${branch} (${use.unanswered})`);
+  return taken;
+}
+
 /** name, or name-2, name-3, ...: the first that no task, checkout, or origin has, and whose worktrees are free. */
 function freeDocsBranch(db: DB, repo: string, name: string): string {
   for (let n = 1; n < 100; n++) {
     const b = n === 1 ? name : `${name}-${n}`;
-    if (!branchTaken(db, repo, b, branchUse(repo, b)) && !checkoutTaken(db, repo, b)) return b;
+    if (!takenOrWait(db, repo, b) && !checkoutTaken(db, repo, b)) return b;
   }
   throw new Error(`writer task: ${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name a branch with --branch`);
 }

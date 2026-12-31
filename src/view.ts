@@ -769,14 +769,17 @@ function publishWhat(db: DB, t: TaskRow, failed: PublishRow): string {
  * itself (src/outage.ts). Null when nothing does.
  */
 function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
+  const publishing: string[] = [];
   const waits: { what: string; since: string; next: string | null; error: string }[] = [];
   for (const t of tasks) {
     const pr = q.pr(c.db, t.id);
     const on = pr ? `${t.id}, PR #${pr.number}` : t.id;
     const failed = publishProblem(c.db, t);
     const lost = unreached(failed);
-    if (failed && lost) waits.push({ what: `${on}: ${publishWhat(c.db, t, failed)}`, since: lost.since, next: failed.retry_at, error: failed.error! });
-    else if (pr?.error && unreachable(pr.error)) waits.push({ what: `${on}: read it`, since: pr.error_at!, next: pr.due_at, error: pr.error });
+    if (failed && lost) {
+      publishing.push(t.id);
+      waits.push({ what: `${on}: ${publishWhat(c.db, t, failed)}`, since: lost.since, next: failed.retry_at, error: failed.error! });
+    } else if (pr?.error && unreachable(pr.error)) waits.push({ what: `${on}: read it`, since: pr.error_at!, next: pr.due_at, error: pr.error });
   }
   if (!waits.length) return null;
   const since = waits.map((w) => w.since).sort()[0]!;
@@ -786,7 +789,8 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
     key: `github:${since}`, kind: 'github', initiative: '-', task: '-', at: since,
     text: `Callboard cannot reach GitHub since ${clock(since)}: ${waits[0]!.error}. It keeps trying by itself, less often each time (${next > now() ? `next after ${clock(next)}` : 'next on its next pass'}); what you approved stands. ` +
       `Waiting: ${waits.map((w) => w.what).join('; ')}.`,
-    action: 'nothing, once the network is back; to see whether gh reaches GitHub: gh api user; to have one tried on the next pass: callboard pr retry <task>',
+    // Reads are tried by the watcher alone: pr retry is for a publish.
+    action: `nothing, once the network is back; to see whether gh reaches GitHub: gh api user${publishing.length ? `; to publish on the next pass: ${publishing.map((id) => `callboard pr retry ${id}`).join('; ')}` : ''}`,
   };
 }
 

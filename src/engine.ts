@@ -60,7 +60,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { conflictWith, originOf, REACHABLE, recordRejection, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
+import { wordOf, conflictWith, originOf, REACHABLE, recordRejection, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -98,7 +98,7 @@ export function ingestSpool(c: Ctx): void {
   const behind = new Set<string>();
   for (const { name, data, lane } of readSpool()) {
     const from = lane === undefined ? undefined : lanes.get(lane) ?? null;
-    const kind = String(data['kind'] ?? '');
+    const kind = wordOf(data, 'kind');
     const session = sessionOf(kind, data);
     try {
       if (lane !== undefined) ownWorkspaceOnly(c, lanes.get(lane), lane, kind, data);
@@ -125,8 +125,8 @@ export function ingestSpool(c: Ctx): void {
  */
 function sessionOf(kind: string, d: Record<string, unknown>): string | null {
   if (kind === 'hook' || kind === 'notify-failed') return null;
-  const [participant, launch, as] = ['participant', 'launch', 'as'].map((k) => (d[k] == null ? '' : String(d[k])));
-  return participant || (launch ? `L${launch}` : as ? `${as} on ${String(d['task'] ?? '')}` : null);
+  const [participant, launch, as] = ['participant', 'launch', 'as'].map((k) => wordOf(d, k));
+  return participant || (launch ? `L${launch}` : as ? `${as} on ${wordOf(d, 'task')}` : null);
 }
 
 /**

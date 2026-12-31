@@ -23,6 +23,7 @@
 //   hold             if present, every call whose arguments start with its text waits,
 //                    once logged, until the file is gone
 //   fail             if present, its text goes to stderr and gh exits 1
+//   fail-view        if present, gh pr view fails with its text
 //   fail-create      if present, gh pr create fails with its text, and
 //                    fail-edit gh pr edit
 //   fail-annotations if present, gh api's read of a check run's annotations fails with its text
@@ -273,6 +274,7 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     const out = args.includes('--paginate') ? pages.map(answer) : [answer(pages[0]!, 0)];
     print(args.includes('--slurp') ? `${JSON.stringify(out)}\n` : out.map((x) => `${JSON.stringify(x)}\n`).join(''));
   } else if (a === 'pr' && b === 'view') {
+    failIf('fail-view');
     const n = /\/pull\/(\d+)/.exec(target ?? '')?.[1];
     const file = join(dir, `pr-${n}.json`);
     if (!n || !existsSync(file)) {

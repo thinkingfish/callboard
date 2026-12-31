@@ -44,7 +44,7 @@ export interface Origin { client: string | null; task: string | null; participan
  */
 export function originOf(db: DB, d: Record<string, unknown>, lane: string | null | undefined): Origin {
   if (lane === null) return { client: null, task: null, participant: null };
-  const str = (k: string): string => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '');
+  const str = (k: string): string => wordOf(d, k);
   const ours = (task: string) => {
     const w = workspaceOfTask(db, task);
     return w !== undefined && (lane === undefined || w === lane);
@@ -60,6 +60,9 @@ export function originOf(db: DB, d: Record<string, unknown>, lane: string | null
   return { client: lane ?? (task ? workspaceOfTask(db, task)! : named), task, participant };
 }
 
+/** A signal's field as text; '' when it is missing, or neither text nor a number. A session may write anything, and an object cannot always be made a string. */
+export const wordOf = (d: Record<string, unknown>, k: string): string => (typeof d[k] === 'string' || typeof d[k] === 'number' ? String(d[k]) : '');
+
 /** How long a signal waits for GitHub or origin before it is refused. */
 const SIGNAL_WAIT_MS = 10 * 60_000;
 const WAITS = 'signal-waits:';
@@ -73,7 +76,7 @@ const SENT_BY: Readonly<Record<string, string>> = { 'writer-task': 'callboard wr
  * error to refuse it with.
  */
 export function signalWaits(db: DB, spool: string, d: Record<string, unknown>, o: Origin, why: string): Error | null {
-  const kind = String(d['kind'] ?? '');
+  const kind = wordOf(d, 'kind');
   const since = getSetting(db, `${WAITS}${spool}`, '').split(' ')[0];
   if (!since) {
     setSetting(db, `${WAITS}${spool}`, `${now()} ${o.participant?.id ?? ''}`);
@@ -122,7 +125,7 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
   tx(db, () => {
     const id = run(db, 'INSERT INTO rejected_signals (at, spool_name, reason, payload, client, task_id, participant_id, told) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       now(), spool, reason, JSON.stringify(d), o.client, o.task, o.participant?.id ?? null, told).lastId;
-    const words = SIGNAL_WORDS[String(d['kind'] ?? '')];
+    const words = SIGNAL_WORDS[wordOf(d, 'kind')];
     const p = o.participant;
     if (!words || !p || !TOLD_ROLES.has(p.role) || !REACHABLE.includes(p.status)) return;
     const task = q.task(db, p.task_id)!;

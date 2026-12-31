@@ -34,6 +34,7 @@ on('open', 'an approved text GitHub could not be reached for is set once it can 
   approve(e, q.id);
   ticks(e, 3);
   assert.equal(count(e, 'publish'), 0, 'nothing asks for a retry');
+  assert.match(e.cb('attention'), /callboard pr retry demo\.1/);
   assert.match(item(e, 'github'), new RegExp(`cannot reach GitHub.*error connecting to api\\.github\\.com.*keeps trying.*demo\\.1, PR #7: set the body you approved in Q${q.id}`));
   gh.fail(null);
   advance(e, 65_000);
@@ -74,6 +75,54 @@ on('open', 'a text someone changed during the outage stays, and is asked about',
   ticks(e);
   assert.equal(gh.view(7).body, 'Someone else wrote this.\n');
   assert.equal(calls(gh, 'pr edit'), 0);
+});
+
+on('asked', 'a PR GitHub was never read for keeps an edit someone made during the outage: the text it was opened with is what the edit may go over', async ({ e, gh, s }) => {
+  // The PR opens, and nothing reads it: only gh pr view fails from here on.
+  gh.failView(DOWN);
+  approve(e, 1);
+  await e.tickUntil('the PR', () => opened(e));
+  approve(e, s.askPrBody(B).id);
+  ticks(e, 3);
+  assert.deepEqual(rows<{ body: string | null }>(e, 'SELECT body FROM prs').map((r) => r.body), [null], 'never read');
+  gh.editBody(7, 'Someone else wrote this.\n');
+  gh.failView(null);
+  advance(e, 65_000);
+  ticks(e, 3);
+  assert.equal(gh.view(7).body, 'Someone else wrote this.\n');
+  await e.tickUntil('the question which text stands', () => count(e, 'pr-body-edited') === 1);
+  ticks(e);
+  assert.equal(gh.view(7).body, 'Someone else wrote this.\n');
+  assert.equal(calls(gh, 'pr edit'), 0);
+});
+
+on('asked', 'a PR recorded by hand and never read is not edited by itself after an outage: the developer decides', async ({ e, gh, s }) => {
+  gh.pr(9, { head: '@feat/demo', headRef: 'feat/demo', headRepo: 'acme/demo', body: 'Written by hand.\n' });
+  gh.failView(DOWN);
+  e.cb('pr', '--task', s.task, '--url', 'https://github.com/acme/demo/pull/9');
+  // Taken in before the approval: one recorded after it counts as opened with the approved text.
+  e.cb('tick');
+  approve(e, 1);
+  // With a review under way there is nothing to push, which would wait for a read of the PR.
+  s.commit('draft.md', 'draft v2\n');
+  s.submit();
+  ticks(e, 3);
+  assert.match(item(e, 'publish'), /has never read.*It tries again only when you ask/);
+  gh.failView(null);
+  advance(e, 3_600_000);
+  ticks(e, 3);
+  assert.equal(gh.view(9).body, 'Written by hand.\n');
+  e.cb('pr', 'retry', s.task);
+  await e.tickUntil('the approved text', () => gh.view(9).body === A);
+});
+
+on('open', 'an outage only reads wait on offers no pr retry, which would do nothing', ({ e, gh }) => {
+  gh.fail(DOWN);
+  ticks(e);
+  assert.match(item(e, 'github'), /demo\.1, PR #7: read it/);
+  const action = /\[github\][^\n]*\n[^\n]*\n {3}→ ([^\n]*)/.exec(e.cb('attention'))![1]!;
+  assert.match(action, /gh api user/);
+  assert.doesNotMatch(action, /pr retry/);
 });
 
 on('asked', 'an open lost to an outage after GitHub took it is found, and no second PR is opened', async ({ e, gh }) => {

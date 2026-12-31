@@ -550,7 +550,9 @@ function setBody(c: Out, task: TaskRow, pr: PrRow, a: Approval): void {
   const approved: PrText = { title: prTitle(task, a.qn), body: a.doc.text };
   const earlier = beforeOf(lastAttempt(c.db, task.id, 'body', { question: a.qn.id }))?.text ?? null;
   const expected = !earlier && unapproved(c.db, pr) ? [draftText(task.branch), ...approvedBefore(c.db, task, a.qn)] : null;
-  const known = !expected && pr.title !== null && pr.body !== null ? { title: pr.title, body: pr.body } : null;
+  // Never read yet, it has the text it was opened with, as far as Callboard knows.
+  const on = bodyOnPr(c.db, pr);
+  const known = expected ? null : pr.title !== null && pr.body !== null ? { title: pr.title, body: pr.body } : on ? { title: prTitle(task, on.qn), body: on.doc.text } : null;
   const edit = ['pr', 'edit', pr.url, '--title', approved.title, '--body-file', a.doc.path];
   startWrite(c.db, {
     task: task.id, step: 'body', what: `setting the title and body of PR #${pr.number} of ${task.id}`,
@@ -606,8 +608,9 @@ function setBodyQuestion(db: DB, task: TaskRow, at: { repo: string; number: numb
  * What an edit was for: the approved title and body, the text an earlier
  * attempt found (null for a first attempt), the placeholder a first edit of a
  * draft expects to find (null for any other PR), and the text of any other PR
- * as the watcher last read it: when the edit cannot reach GitHub, a try made
- * by itself later writes over that one alone.
+ * as the watcher last read it, or before that as Callboard opened it (null
+ * when neither is known): when the edit cannot reach GitHub, a try made by
+ * itself later writes over that one alone.
  */
 interface BodyCtx extends PrText {
   question: number;
@@ -628,7 +631,10 @@ function settleBody(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   const cut = stop ? unreachable(stop.error) : lostWrite('gh pr edit', end);
   const fail = (error: string) => finish(() => {
     const text = before ?? (cut ? x.known : null);
-    recordFailure(c, task, { step: 'body', commit_sha: null, question_id: x.question, error, command: x.byHand, before: text ? { text } : null }, cut,
+    // With nothing to tell someone's edit by, a try by itself could write over one: the developer decides.
+    const blind = !!cut && !text && !x.expected;
+    if (blind) error += `. Callboard has never read PR #${x.number}, so it cannot tell whether someone edits it meanwhile, and a retry puts the approved text over whatever is there`;
+    recordFailure(c, task, { step: 'body', commit_sha: null, question_id: x.question, error, command: x.byHand, before: text ? { text } : null }, blind ? null : cut,
       `could not set the body you approved in Q${x.question} on PR #${x.number}: ${error}`, `PR #${x.number} body not set: ${error}`);
   });
   /** The PR now carries this question's approval, with this body; a poll under way may have read the one before. */
