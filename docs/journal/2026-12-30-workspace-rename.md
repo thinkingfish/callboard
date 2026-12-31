@@ -41,13 +41,19 @@ Read from the code at `7b4a2db`. The name is stored in five forms.
 | Inside a path | `participants.worktree` and `tasks.repo` of standing seats; `case_dir` in `briefings` and `advisor_sessions` |
 | Files in the home | `advisors/`, `writers/`, `spool/`, `status/`, and `lanes/`, each with a folder for the workspace; `console.json`, which keeps each console's port by workspace |
 
-Three findings shape the design:
+These findings shape the design:
 
 - An advisor's checkout is under the repository's `.callboard-worktrees/`
   and named for the branch. No Git worktree has to move.
-- `callboard start` does not take the tick lock. A check for live sessions
-  is safe only inside the transaction that renames, since a launch writes
-  its row before it starts anything.
+- `callboard start` does not take the tick lock, so a launch and a rename
+  can interleave both ways. If the launch's row comes first, a check for
+  live sessions inside the rename's transaction sees it. If the rename
+  commits first, the launch has already read the old workspace and its lane
+  (`launchParticipant`), and its insert still succeeds, as an ordinary
+  task's ID does not change. The launch has to check again too.
+- `workspace set` accepts any name that is not empty. `advisors/` and
+  `writers/` join the raw name, so `acme` and `./acme` share a folder and
+  `..` leaves it. `laneDirName` encodes such names for the other three.
 - The watcher refills the advisor's standby within seconds. A developer who
   only ends those sessions would find new ones, so the refusal has to say
   how to keep them from starting first.
@@ -73,9 +79,35 @@ the setting goes once they are done.
 - The command holds the tick lock from its first check to its last move, so
   no pass sees the state between. A command that finds moves to do takes
   the lock first, and so waits for a rename still running.
-- A move that fails (permissions, or a folder someone made meanwhile) stays
-  on the list. The command and the watcher's log name it and the reason.
-  Nothing is overwritten or deleted.
+- A move replaces an empty folder at its target and nothing else. One that
+  fails (permissions, or a folder with files in the way) stays on the list
+  with its reason. Nothing is overwritten or deleted.
+
+### Unfinished moves stop the workspace, not the others
+
+If the workspace went on, a standby advisor would make and fill the new
+folder, and the old one could then never move. So while moves are left:
+
+- No session of that workspace starts. `launchParticipant` refuses at its
+  top, before it drops a waiting launch, and again in the transaction that
+  records the launch.
+- A pass skips that workspace's advisor and writer, and does the rest.
+- A command that changes anything is refused with the reason, for every
+  workspace: the developer is there to clear it. Commands that only read
+  work.
+- Any rename is refused, so the list is never replaced.
+- Attention shows a `[rename]` item with the folder, the reason, and what
+  to do. The next pass or command after that finishes the moves, and the
+  workspace goes on by itself.
+
+### A launch checks its workspace again
+
+The transaction that records a launch reads the participant and its
+workspace anew. If the participant is gone or the workspace has another
+name than the launch was prepared for, nothing is recorded or started. The
+refusal says the workspace was renamed meanwhile and gives the command to
+run again. The worktree it made is reused. A pass needs no retry of its
+own, since it holds the tick lock and no rename can interleave with it.
 
 Moving the folders first was rejected: a crash would leave the database
 naming folders that are gone, with no record of why.
@@ -134,7 +166,12 @@ In this order, each with its reason and what to run:
 5. A `<new>` whose standing IDs exist. Workspace `acme`'s memory-maker and
    workspace `acme-memory`'s first advisor share an ID.
 6. A `<new>` whose folders exist and are not empty.
-7. A live or launching session, of any role, a park still collecting notes, or a close
+7. An `<old>` whose existing advisor or writer folder is not strictly
+   inside `advisors/` or `writers/`, or is, holds, or lies in another
+   workspace's, compared as real paths. It names both workspaces and the
+   folder. An odd name with a folder of its own can be renamed. The path
+   columns are rewritten only under a folder that moves.
+8. A live or launching session, of any role, a park still collecting notes, or a close
    still ending sessions. Each is listed with its command:
 
    | Session | Command |
@@ -145,12 +182,17 @@ In this order, each with its reason and what to run:
    | An advisor's, writing a briefing or an answer | None: wait until it is in, since freeing it now would start the work again |
    | An advisor's, done with its work | The same preference, then `callboard advisor free <session>` |
    | The memory-maker's | None: it ends by itself once the waiting proposals are settled |
-   | The writer's | `callboard pref set --workspace <old> writer off`, then `callboard writer restart --workspace <old>` |
+   | The writer's | `callboard pref set --workspace <old> writer off`; it finishes its input and ends by itself |
+
+   For a developer who will not wait for the writer, it adds `callboard
+   writer restart --workspace <old>`, and says what that costs: the input in
+   progress starts over later, and notes the writer has not sent yet on one
+   it decided are lost.
 
    It also gives the commands that put those two preferences back
    afterwards, under the new name, with the value or the lack of one that
    the workspace has now.
-8. A signal from the workspace that still waits after a fresh read of the
+9. A signal from the workspace that still waits after a fresh read of the
    spool, as one that needs GitHub can. It says to try again shortly.
 
 A launch that waits for memory has no session. It is renamed with the rest
@@ -197,14 +239,19 @@ Each step starts with its failing test.
 - `renameProblems(c, old, new): string[]` gives the refusals.
   `renameWorkspace(c, old, new): string[]` checks again inside
   `BEGIN IMMEDIATE`, updates, records the moves, and returns the output.
+- Test: workspaces `acme` and `./acme`, each with an advisor's files. The
+  rename of either is refused, and both homes and all rows are unchanged.
+  The same for `acme` and `acme/x`, and for `..`. `odd name`, which shares
+  with nobody, is renamed, its lane folders found by `laneDirName`.
 - Test: a home with two workspaces, `acme` and `acme-memory`, with every
   table that can name one filled. After the rename, a search of every
   column finds the old name only in those listed under "What stays as it
   was", `former_workspaces`, and the rename's own event. Every row of
   `acme-memory` is byte for byte the same, and so is every table's count.
 
-**4. The folders and the crash** (`src/rename.ts`, `src/engine.ts`,
-`src/cli.ts`, `src/faults.ts`)
+**4. The folders, the crash, and the race** (`src/rename.ts`,
+`src/engine.ts`, `src/launch.ts`, `src/view.ts`, `src/cli.ts`,
+`src/faults.ts`)
 
 - `finishRename(db)` does the moves and rewrites the port's key in
   `console.json`. `tick` calls it first, and `dispatch` after it opens the
@@ -214,8 +261,19 @@ Each step starts with its failing test.
 - Test, for each point: crash, then run `tick` in one case and an ordinary
   command in another. The home equals that of a rename that did not crash,
   or, before the commit, the home from before it.
-- Test: a move that cannot be done stays listed, is reported, and stops
-  neither the pass nor the command.
+- Test, in order, with a file in the way of the advisor's folder after a
+  crash at `rename-after-commit`: a pass with standby due starts nothing
+  for the workspace, makes no folder, and still serves another workspace; a
+  waiting launch keeps waiting; a changing command and a second rename are
+  refused, and the list is unchanged; attention shows `[rename]`. Once the
+  file is removed, the next pass finishes the moves with every file intact,
+  and standby starts.
+- `launchIn` (`src/launch.ts`) checks its workspace again. Test: a new
+  pause point, `launch-prepared`, just before the launch's transaction,
+  where the test renames the workspace of an ordinary task in a lane. The
+  start is refused, with no launch row, no session, and no folder under the
+  old name. The same command then starts it in the new name's lane. The
+  other order, with the launch recorded first, refuses the rename.
 
 **5. The commands and the alias** (`src/cli.ts`, `src/engine.ts`, new
 `test/cli-workspace-rename.test.ts`)
