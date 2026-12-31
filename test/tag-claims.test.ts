@@ -35,6 +35,14 @@ function sameTag(base: string, n: number): string[] {
   return dirs;
 }
 
+/** A directory path under base, not made yet, whose home (<dir>/home) does not hash to this tag: two paths can share one by chance. */
+function differentTag(base: string, tag: string): string {
+  for (let i = 0; ; i++) {
+    const d = join(base, `cb-e2e-b${i || ''}`);
+    if (tagOf(join(d, 'home')) !== tag) return d;
+  }
+}
+
 test('a tag is held by one directory at a time, and only its holder, or the run holding it, lets go of it', (t) => {
   ownClaims(t);
   const base = tempDir(t);
@@ -235,8 +243,9 @@ test('a home does not take a tag whose tmux server runs on with its socket file 
   t.after(() => void (pid && process.kill(pid, 'SIGKILL')));
   ownClaims(t);
   const base = tempDir(t);
-  const [taken, free] = [join(base, 'cb-e2e-a'), join(base, 'cb-e2e-b')];
+  const taken = join(base, 'cb-e2e-a');
   const tag = tagOf(join(taken, 'home'));
+  const free = differentTag(base, tag);
   const r = spawnSync('tmux', ['-L', testServer(tag), 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { encoding: 'utf8' });
   pid = Number(r.stdout);
   assert.ok(pid > 0, r.stderr);
