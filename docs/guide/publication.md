@@ -14,6 +14,8 @@ for: ["operator"]
 
    **Choose when GitHub should show ready for review.** Approval supplies the title and body. It can take time for them to reach GitHub. A draft can already carry approved text, and an existing placeholder doesn’t tell you whether [early publication](workspace.md#steps) is still on. In the dialog check the selected option, or use `callboard answer Q2 --approve` with an optional `--ready` or `--draft`.
 
+   **To approve your own edit**, run `callboard answer Q2 --approve --body FILE` with your edited copy. With `--approve`, adding `--comment "TEXT"` sends a note to the author. Without `--approve`, `callboard answer Q2 --comment "TEXT"` asks the author for a rewrite and approves nothing.
+
    | Current PR | Usual default | Other choice |
    | --- | --- | --- |
    | None, even with early publication off | Open it ready for review | Open it as a draft with approved text |
