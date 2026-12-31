@@ -1,9 +1,10 @@
 // The developer's preferences in SQLite: set and unset on one layer, and the
 // values in effect for a task or a scope. Only the developer's CLI writes
 // them; no agent signal reads or changes this table.
-import { logEvent, now, tx, type DB } from './db.ts';
+import { logEvent, now, type DB } from './db.ts';
 import { DEFAULT_MAX_ROUNDS, draftsAtConvergence, layerLabel, layerName, maskedValue, NEEDS_REASON, ONLY_ON, prefKey, reasonText, resolvePrefs, winningRow, WITHHELD, type Effective, type Layer, type PrefNote, type PrefRow } from './core/prefs.ts';
 import { confirmFolder, placeOf, recordFolders } from './repository.ts';
+import { inWorkspace } from './renamemoves.ts';
 import { basisOf } from './policy.ts';
 import { localDay, revisitDate } from './core/policy.ts';
 import { nowMs } from './clock.ts';
@@ -17,6 +18,12 @@ export interface Scope {
   /** repo: the workspace whose preference it is. */
   client?: string;
 }
+
+/** What a scope's values belong to, which must still have its name when they are written. */
+const placed = (s: Scope) => ({
+  client: s.layer === 'client' ? s.scope : s.layer === 'repo' ? s.client : undefined,
+  initiative: s.layer === 'initiative' ? s.scope : undefined,
+});
 
 /** Where a scope's values are stored: a repository's under its address, for its workspace. */
 export function storedAt(db: DB, s: Scope): { layer: Layer; client: string; scope: string } {
@@ -64,7 +71,7 @@ export function setPref(db: DB, s: Scope, key: string, raw: string, o: { because
   if (s.layer === 'repo') confirmFolder(db, storedAt(db, s).client, s.scope);
   const at = storedAt(db, s);
   const basis = policy ? JSON.stringify(basisOf(db, at)) : null;
-  tx(db, () => {
+  inWorkspace(db, placed(s), () => {
     // The reason was for the value: another value drops it, and the same one keeps it.
     run(db, `INSERT INTO prefs (layer, client, scope, key, value, set_at, because, revisit_at, basis_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(layer, client, scope, key) DO UPDATE SET because = COALESCE(excluded.because, CASE WHEN value = excluded.value THEN because END),
@@ -94,7 +101,7 @@ export function keepPref(db: DB, s: Scope, key: string, o: { because?: string; r
   const because = o.because === undefined ? null : reasonText(o.because);
   const revisit = revisitDate(o.revisit, nowMs());
   const basis = JSON.stringify(basisOf(db, at));
-  return tx(db, () => {
+  return inWorkspace(db, placed(s), () => {
     const r = run(db, 'UPDATE prefs SET kept_at = ?, revisit_at = ?, basis_json = ?, because = COALESCE(?, because) WHERE layer = ? AND client = ? AND scope = ? AND key = ?',
       now(), revisit, basis, because, at.layer, at.client, at.scope, key);
     if (!r.changes) throw new Error(`${key} is not set on ${whereText(at)}, so there is nothing to keep`);
@@ -109,7 +116,7 @@ export function unsetPref(db: DB, s: Scope, key: string): boolean {
   // A folder is held while its first address has preferences of its own: see that before the last of them goes.
   if (s.layer === 'repo') recordFolders(db);
   const at = storedAt(db, s);
-  return tx(db, () => {
+  return inWorkspace(db, placed(s), () => {
     const r = run(db, 'DELETE FROM prefs WHERE layer = ? AND client = ? AND scope = ? AND key = ?', at.layer, at.client, at.scope, key);
     if (r.changes) logEvent(db, 'pref-unset', `${key} unset on ${whereText(at)}`);
     return r.changes > 0;

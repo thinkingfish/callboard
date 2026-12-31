@@ -62,7 +62,7 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
 
 4. **Developer.** After the next watcher pass (or `callboard tick`), open the URL from `callboard console --workspace orchard` or use `callboard console` for all workspaces. When you omit `--workspace`, each **Standing instructions** pane names its workspace.
 
-   Type `:2` and press Enter for **Attention**. Under **Questions for you**, look for an item beginning `Q1 from orchard-lead, delegate in orchard: Should we queue the Node setup check?` followed by the attachment path. Use `h` and `l` for the previous and next panes or `j` and `k` to move down and up.
+   Type `:2` and press Enter for **Attention**. Under **Questions for you**, look for an item beginning `Q1 from orchard-lead, delegate in orchard`. The question, `Should we queue the Node setup check?`, stands apart below it, followed by the attachment path. Use `h` and `l` for the previous and next panes or `j` and `k` to move down and up.
 
    With the question selected, press `a` to read the rendered draft in the answer dialog. The cursor starts in the answer box, so type “Keep it as a draft.” and press Tab until **Send answer** has focus. Press Enter to send, or click **Send answer**. If you pressed Esc to leave the box, press `i` or `c` to return to it.
 
@@ -148,7 +148,7 @@ callboard instruction add --as orchard-lead --workspace orchard --kind preferenc
 
 You can omit `--as` and `--workspace`. Callboard accepts only your own name and your task’s workspace. `instruction use` never infers the task. Pass `--task "$CALLBOARD_TASK"` to report a use on your task, checking that any task limit includes it.
 
-Ask on your own task with `callboard ask --task "$CALLBOARD_TASK" "Should I revise the draft?"`. Only a terminal Callboard didn’t launch, such as the lead’s own, can ask without a task.
+Ask on your own task with `callboard ask --task "$CALLBOARD_TASK" "Should I revise the draft?"`. Quote only the question. Put what it rests on in `--context "TEXT"` or `--context-file PATH`, and it shows below the question. Only a terminal Callboard didn’t launch, such as the lead’s own, can ask without a task.
 
 A launched session cannot reach another workspace. Ask the developer on your task for help. If `orchard-lead` also serves `grove`, the developer can preview that handoff with `callboard delegate handoff orchard-lead --workspace grove`. To record it, the developer can start the lead in a separate terminal outside Callboard and have it run `callboard delegate handoff --as orchard-lead --workspace grove`.
 

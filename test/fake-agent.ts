@@ -163,6 +163,8 @@ type Action =
   | { askDoc: { file: string; text: string; question: string; title?: string } }
   | { quote: string }
   | { askAsPrompted: true }
+  /** Answers each of the advisor's points in the prompt: kept. */
+  | { keepPoints: true }
   | { pr: string }
   | { push: true }
   | { rebaseOnto: string }
@@ -501,6 +503,10 @@ async function act(rule: Rule, prompt: string): Promise<void> {
         writeFileSync(file, `## TL;DR\n\nThe change on ${branch}.\n\n## Summary\n\nMore.\n`);
       }
       log.push(`$ callboard ask → ${await sh(bin, ['ask', '--task', taskId, ...(kind && file ? ['--kind', kind, '--title', `Change ${branch}`, '--file', file] : []), q!])}`);
+    } else if ('keepPoints' in x) {
+      const file = join(profile!, `points-${taskId}.md`);
+      writeFileSync(file, [...prompt.matchAll(/^([BK]\d+\.\d+): /gm)].map((m) => `${m[1]} kept: it matches the old workspace\n`).join(''));
+      log.push(`$ callboard advisor settle → ${await sh(bin, ['advisor', 'settle', '--task', taskId, '--file', file])}`);
     } else if ('pr' in x) {
       log.push(`$ callboard pr → ${await sh(bin, ['pr', '--task', taskId, '--url', sub(x.pr, replyRound)])}`);
     } else if ('push' in x) {

@@ -34,7 +34,7 @@ test('a task without its own cap stops after review.max-rounds reviewer rounds, 
   assert.equal(held(), true);
   const att = e.cb('attention');
   assert.match(att, /10 reviewer rounds without convergence \(cap 10\)\. The cap of 10 is the default of review\.max-rounds\./);
-  assert.match(att, /raise this task's cap with callboard cap demo\.1 <reviewer rounds>, or the default for every task with callboard pref set review\.max-rounds <reviewer rounds>/);
+  assert.match(att, /raise this task's cap with callboard cap demo\.1 <reviewer rounds>\n {5}or the default for every task with callboard pref set review\.max-rounds <reviewer rounds>/);
   assert.match(e.cb('status'), /Cap {5}10 of 10 reviewer rounds without convergence; the cap is the default of review\.max-rounds/);
   assert.match(e.cb('cap', task), /cap for demo\.1: 10 reviewer rounds, the default of review\.max-rounds/);
 
@@ -349,7 +349,7 @@ test('in shadow mode, attention lists each due relay until it is relayed or the 
   e.cb('tick');
   const due = e.cb('attention');
   assert.match(due, /1\. \[relay\] Initiative demo · demo\.1[^\n]*\n {3}codex-reviewer's turn: author submitted [0-9a-f]{10} \(HEAD\) for review\. Delivery is off/);
-  assert.match(due, /callboard relay show demo\.1, paste it into codex-reviewer's session, then: callboard relay done demo\.1 submission:1/);
+  assert.match(due, /callboard relay show demo\.1, paste it into codex-reviewer's session\n {5}then callboard relay done demo\.1 submission:1/);
   const shown = e.cb('relay', 'show', task);
   assert.match(shown, /After pasting: callboard relay done demo\.1 submission:1/);
   // The old names still work, and say the new one.

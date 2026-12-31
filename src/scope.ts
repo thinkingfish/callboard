@@ -42,6 +42,14 @@ export function scopeDeclAt(repo: string, rev: string): ScopeDecl | { error: str
   return text === null ? null : parseScopeDecl(text);
 }
 
+/** A commit in full, by any name git takes for one; null when the repository has none such. */
+export const commitAt = (repo: string, ref: string): string | null => git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim() || null;
+
+/** The files that differ between two commits, a renamed one by both its names; null when git cannot say. */
+export function changedBetween(repo: string, from: string, to: string): string[] | null {
+  return git(repo, ['diff', '--name-only', '--no-renames', '-z', from, to, '--'])?.split('\0').filter(Boolean) ?? null;
+}
+
 /** Whether dir is the top of a git repository's checkout: where a scope can be declared for it. */
 export function repoTop(dir: string): boolean {
   const top = git(dir, ['rev-parse', '--show-toplevel'])?.trim();

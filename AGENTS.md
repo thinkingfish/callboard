@@ -252,7 +252,8 @@ text. Change it here, not in a harness-specific copy.
 - `src/engine.ts` is one reconciliation pass (`callboard tick`).
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
-  items under, in the console and the CLI. `src/cli.ts` holds the commands.
+  items under, an action read as its steps, and a question set apart from its
+  context, in the console and the CLI. `src/cli.ts` holds the commands.
 - `src/console.ts` is the web console; `src/consoleworker.ts` its worker
   threads, which build the board and read the usage pane's pivot, so no
   request waits on either; `src/consolelog.ts` its record of itself (each
@@ -309,8 +310,9 @@ text. Change it here, not in a harness-specific copy.
   `--from S` (default 1).
   `--closing` also closes, abandons, parks, and reopens the task at any
   moment and judges what each close did (`test/sim/closing.ts`).
+  `--advice` has the author fix, keep, or ignore the advisor's points,
   `--drafts` turns draft PRs on, and `--journal` an engineering journal the
-  author closes (`withDrafts`, `withJournal` in `test/sim/scheduler.ts`).
+  author closes (`withAdvice`, `withDrafts`, `withJournal` in `test/sim/scheduler.ts`).
 
   To reproduce a failure, use `--seed` with the options that found it.
   For example, `npm run sim -- --closing --seed 42 --no-shrink` prints
@@ -324,7 +326,7 @@ text. Change it here, not in a harness-specific copy.
   `test/sim-seeds-*.test.ts` (the seeds in `test/sim/seeds.ts`),
   `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`,
   `test/sim-publish.test.ts`, `test/sim-draft-seeds.test.ts` (a seed
-  with draft PRs on), and `test/sim-close*.test.ts` (closing, whose
+  with draft PRs on), `test/sim-advice-seeds.test.ts`, and `test/sim-close*.test.ts` (closing, whose
   scenarios drive a run by hand through `test/sim/drive.ts`) run it in
   `npm test`. `npm run sim:core` checks the pure core exhaustively.
 - `src/spawn.ts` holds the synchronous spawns (`execFileSync`,
@@ -369,7 +371,9 @@ text. Change it here, not in a harness-specific copy.
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
   passes, and the watcher lock, which keeps one watcher at a time. Its
   holder reports each step it starts (`progress`), which tells a slow holder
-  from a stuck one.
+  from a stuck one. `callboard start` takes neither lock: its launch records
+  its process (`processMark`), and a pass leaves a requested launch alone
+  while that process runs (`launcherRuns` in `src/launch.ts`).
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`). Each reason a launch waits is a shortage
@@ -527,11 +531,11 @@ text. Change it here, not in a harness-specific copy.
   workspace's advisor initiative (lifecycle `advisor`), `advisor.standby` of
   them kept started and idle with no case, all reading the workspace's one
   memory (none on standby in a lane, which is fixed when its session
-  starts, nor on agy, which always runs in one). It reads each converged pair task's
-  change while the author drafts the PR body, and neither waits for the
-  other. Its briefing (`src/core/advisor.ts`) says only where it disagrees and
+  starts, nor on agy, which always runs in one). It reads the converged changes
+  that `src/route.ts` picks, while the author drafts the PR body. Its briefing (`src/core/advisor.ts`) says only where it disagrees and
   the bigger picture, or that it has nothing to add; then it looks at the
-  PR's text (`advisor_checks`, purpose `look`), which holds nothing. A PR gets
+  PR's text (`advisor_checks`, purpose `look`). What it holds against either
+  goes to the author before the developer is asked (`src/points.ts`). A PR gets
   one briefing by itself; `briefing ask` asks for another. It also answers the
   developer's questions about what they
   read in the console (`advisor consult`, items named `kind:id`), and checks
@@ -553,6 +557,16 @@ text. Change it here, not in a harness-specific copy.
   it, are here too. `src/core/advisor.ts` holds its prompt text (the
   memory-maker's too), the briefing's sections, the items and the check's
   findings, and how memory and proposals read.
+- `src/route.ts` gathers what decides whether the advisor reads a converged
+  change: its files, against the `advisor` part of `check-scope.json` at the
+  merge base, the tasks beside it, and its review. `src/core/routing.ts` holds
+  the rules, one after another, and which skipped changes are read as a sample.
+- `src/points.ts` holds what a PR body's question waits for once neither a
+  review nor CI holds it (`questions.advice`): the advisor's read, the author's
+  answers to its points (`callboard advisor settle`, `advisor_points`), and one
+  check of the fixes; when a point counts as fixed (`isFixed`); and the comment
+  an approval may post, kept with the question. `src/core/points.ts` holds its
+  pure rules. `test/advice.ts` sets such a question up for the tests.
 - `src/writer.ts` is the writer: one standing docs session per workspace
   (lifecycle `writer`, off until the `writer` preference is on), its queue
   of inputs (ideas labeled `docs`, drift in the repositories where its
@@ -608,6 +622,19 @@ text. Change it here, not in a harness-specific copy.
   abandoned, or rethought (`[stack]`). `test/stack.ts` and
   `test/stack-three.ts` set a stack up for the tests
   (`test/cli-stack-*.test.ts`).
+- `src/rename.ts` is `callboard workspace rename`: what refuses it, and the
+  one transaction that changes every row. `src/core/rename.ts` lists the
+  columns that hold a workspace's name, an ID made from it, or a path under
+  its folders. A new text column goes there or in the list of columns that
+  hold none in `test/workspace-rename.test.ts`, which fails until it does.
+  So does an attention item's key made from a task's or participant's ID: its
+  kind goes in `KEY_FIELDS`. A command that writes a row naming a workspace no
+  foreign key checks does it in `inWorkspace` (`src/renamemoves.ts`), since a
+  rename may have come between.
+  `src/renamemoves.ts` moves the folders after the commit (a pass or the next
+  command finishes what a crash left), holds the workspace until they have
+  moved (attention's `[rename]` item), and resolves former names
+  (`former_workspaces`), which `--workspace` still takes.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard), and to an initiative's name and goal;
@@ -832,8 +859,10 @@ convention.
   that session, and you are told when it is delivered or declined; keep
   working meanwhile. Use `ask` for what needs the developer's own judgment,
   not for news to pass on.
-- `callboard ask --task <task> "<question>"`: raise a question that needs
-  the developer's judgment. Callboard never infers one from prose. A
+- `callboard ask --task <task> "<question>" [--context "<text>" | --context-file <path>]`:
+  raise a question that needs the developer's judgment. Quote only the
+  question. What you found or tried, and what follows from each answer, is
+  the context, which shows below it. Callboard never infers a question from prose. A
   reviewer's open questions for the author belong in the review round, not
   here.
 

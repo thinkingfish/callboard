@@ -10,6 +10,7 @@ import { basename, join } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
+import { inWorkspace } from './renamemoves.ts';
 import { type Ctx, isSolo, taskSnapshot } from './engine.ts';
 import { documentDir } from './documents.ts';
 import { attention, stage } from './view.ts';
@@ -277,13 +278,13 @@ export function questionFiles(db: DB, id: number): QuestionFileRow[] {
  * copied read-only, as it is now, beside the question's documents. Refused
  * unless the agent holds a delegation in the workspace.
  */
-export function askAsDelegate(db: DB, client: string, agent: string, text: string, files: { path: string; text: string }[], at: string): number {
+export function askAsDelegate(db: DB, client: string, agent: string, text: string, files: { path: string; text: string }[], at: string, context: string | null = null): number {
   if (!q.client(db, client)) throw new Error(`question names unknown workspace "${client}"`);
   if (!delegateWorkspaces(db, agent).includes(client)) throw new Error(`question from ${agent}, which holds no delegation in workspace ${client}`);
   if (!text.trim()) throw new Error('question text is empty');
   if (files.length > QUESTION_FILES) throw new Error(`a question carries at most ${QUESTION_FILES} files`);
   return tx(db, () => {
-    const r = run(db, "INSERT INTO questions (task_id, client, raised_by, text, status, created_at) VALUES (NULL, ?, ?, ?, 'open', ?)", client, agent, text.trim(), at);
+    const r = run(db, "INSERT INTO questions (task_id, client, raised_by, text, status, created_at, context) VALUES (NULL, ?, ?, ?, 'open', ?, ?)", client, agent, text.trim(), at, context);
     const dir = join(documentDir(r.lastId), 'files');
     if (files.length) mkdirSync(dir, { recursive: true });
     files.forEach((f, i) => {
@@ -320,7 +321,7 @@ export function lastHandoff(db: DB, client: string, agent: string): { at: string
  * handoff did not see, and the next one lists it.
  */
 export function recordHandoff(db: DB, h: HandoffData): void {
-  run(db, 'INSERT INTO delegate_handoffs (client, agent, at, seen) VALUES (?, ?, ?, ?)', h.client, h.agent, h.now, JSON.stringify(h.seen));
+  inWorkspace(db, { client: h.client }, () => run(db, 'INSERT INTO delegate_handoffs (client, agent, at, seen) VALUES (?, ?, ?, ?)', h.client, h.agent, h.now, JSON.stringify(h.seen)));
 }
 
 /** A task's one-line state, as status shows where it stands. */

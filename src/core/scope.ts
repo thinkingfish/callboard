@@ -55,6 +55,20 @@ export interface TestSet {
   covers: string[];
 }
 
+/** Changed paths that say something of a change to the workspace's advisor: a kind of path, by name. */
+export interface AdvisorClass {
+  name: string;
+  paths: string[];
+}
+
+/** Which changes the repository wants the advisor to read, and which not, by path (src/core/routing.ts). */
+export interface AdvisorPaths {
+  /** A change to any of these paths is read. */
+  read: AdvisorClass[];
+  /** A change to nothing but these is not, unless something else asks for a read. */
+  skip: AdvisorClass[];
+}
+
 /** What a repository declares about its quick check: the command, which takes end-to-end files as arguments, and its path classes. */
 export interface ScopeDecl {
   quick: string;
@@ -64,6 +78,8 @@ export interface ScopeDecl {
   /** Where CI runs the full check, the quick command picks its own files, a guess at what bears on what changed since the last pass, and tells callboard check (CALLBOARD_CHECK_PICK). */
   picks?: true;
   classes: PathClass[];
+  /** Which changes the advisor reads. */
+  advisor?: AdvisorPaths;
 }
 
 const CHECKS: ClassCheck[] = ['full', 'quick', 'self', 'map'];
@@ -76,7 +92,7 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
   } catch (e) {
     return { error: `${SCOPE_FILE} is not JSON: ${(e as Error).message}` };
   }
-  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; picks?: unknown; classes?: unknown };
+  const o = j as { quick?: unknown; unit?: unknown; apart?: unknown; picks?: unknown; classes?: unknown; advisor?: unknown };
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((p) => typeof p === 'string');
   if (!o || typeof o !== 'object' || typeof o.quick !== 'string' || !o.quick.trim()) return { error: `${SCOPE_FILE} names no quick command ("quick")` };
   if (!Array.isArray(o.classes)) return { error: `${SCOPE_FILE} has no "classes" list` };
@@ -87,6 +103,8 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
   };
   if (o.apart !== undefined && !(Array.isArray(o.apart) && o.apart.every(isSet))) return { error: `${SCOPE_FILE}: "apart" is a list of sets of tests, each with a "name", its "tests", and the globs of what they read ("covers")` };
   const apart = (o.apart as TestSet[] | undefined)?.map((a) => ({ name: a.name, tests: a.tests, covers: a.covers }));
+  const advisor = advisorPaths(o.advisor);
+  if (advisor === null) return { error: `${SCOPE_FILE}: "advisor" has lists of classes, "read" and "skip", each class with a "name" and a "paths" list of globs` };
   const classes: PathClass[] = [];
   for (const c of o.classes as unknown[]) {
     const k = c as Partial<PathClass>;
@@ -96,7 +114,21 @@ export function parseScopeDecl(text: string): ScopeDecl | { error: string } {
     if (k.tests !== undefined && (!strings(k.tests) || k.check !== 'quick')) return { error: `${SCOPE_FILE}: "tests" is a list of test files, on a class whose check is quick (${k.name})` };
     classes.push({ name: k.name, check: k.check as ClassCheck, paths: k.paths, ...(k.tests ? { tests: k.tests } : {}) });
   }
-  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), ...(o.picks === true ? { picks: true as const } : {}), classes };
+  return { quick: o.quick.trim(), ...(o.unit ? { unit: o.unit } : {}), ...(apart ? { apart } : {}), ...(o.picks === true ? { picks: true as const } : {}), classes, ...(advisor ? { advisor } : {}) };
+}
+
+/** The declaration's "advisor" part: undefined when there is none, null when it cannot be read. */
+function advisorPaths(v: unknown): AdvisorPaths | undefined | null {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const { read = [], skip = [] } = v as { read?: unknown; skip?: unknown };
+  const isClass = (c: unknown): c is AdvisorClass => {
+    const k = c as Partial<AdvisorClass> | null;
+    return !!k && typeof k.name === 'string' && Array.isArray(k.paths) && k.paths.every((p) => typeof p === 'string');
+  };
+  if (!Array.isArray(read) || !Array.isArray(skip) || ![...read, ...skip].every(isClass)) return null;
+  const pick = (cs: AdvisorClass[]) => cs.map((c) => ({ name: c.name, paths: c.paths }));
+  return { read: pick(read as AdvisorClass[]), skip: pick(skip as AdvisorClass[]) };
 }
 
 /** A glob as a regular expression over a repository-relative path. */

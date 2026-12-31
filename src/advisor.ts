@@ -1,9 +1,11 @@
 // The advisor: the developer's coworker, who reads each converged change
 // cold, and says only where it disagrees and the bigger picture, while the
-// author writes the PR's text (docs/journal/2026-12-30-short-briefing.md).
-// Neither waits for the other: once the author asks for the text's approval,
-// the advisor looks at that text too, and the approval waits for nothing. What
-// the developer has not read when they approve reaches them in attention.
+// author writes the PR's text (docs/journal/2026-12-30-short-briefing.md). It
+// reads the changes the rules pick (src/route.ts). Once the author asks for the
+// text's approval, the advisor looks at that text too; what it holds against
+// either goes to the author first, and the question waits a bounded time for it
+// (src/points.ts). What the developer has not read when they approve reaches
+// them in attention.
 // It answers the developer's questions about what they read in the console
 // (docs/journal/2026-12-01-advisor-console.md), and at close its note for the
 // docs, if it left one, becomes the developer's idea.
@@ -35,7 +37,7 @@ import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agySurvey, unlessStuck } fr
 import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, receiptOverdue, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { releaseCommand } from './delegate.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
-import { prefsFor, prefsForTask } from './prefs.ts';
+import { prefsFor, prefsForTask, shellWord } from './prefs.ts';
 import { DEFAULT_ADVISOR_SESSIONS, DEFAULT_ADVISOR_STANDBY, valueOf } from './core/prefs.ts';
 import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
@@ -48,6 +50,7 @@ import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
+import { inWorkspace, renameHolds } from './renamemoves.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
 import { dismissTold, dropStaleNotices, laneKey, noticeWaits } from './rejected.ts';
@@ -55,14 +58,17 @@ import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
   ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, DOCS_LABEL, DOCS_NOTE_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, TOPIC_LIMIT,
-  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingFacts, briefingProblems, checkPrompt, consultPrompt, firstClaim, isMemoryKind, itemKey, itemWords, knowsLines, lookPrompt, memoryMakerStart,
+  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingFacts, briefingProblems, checkPrompt, consultPrompt, firstClaim, isMemoryKind, itemKey, itemWords, knowsLines, lookPrompt, secondLookPrompt, memoryMakerStart,
   NOTHING_TO_ADD, bySectionOf, openTasksLines, parseDocsNote, parseFindings, parseItem, proposalLine, proposalsPrompt, readersLines, renderMemory, sectionText, shownText, takePrompt,
   type AskedFor, type BriefingKind, type OpenTask, type CaseBase, type CaseCtx, type Item, type Knows, type MemoryKind, type Note, type ProposalView, type StoredSectionKey,
 } from './core/advisor.ts';
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
-import { keptHere, offeredBriefing, postState, saysNothing } from './briefingpost.ts';
-import { briefOf, flagOf } from './core/digest.ts';
+import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
+import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
+import { type ChangeAt, decideRoute } from './route.ts';
+import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
+import { briefOf, flagOf, sampleTally, type SampleResult } from './core/digest.ts';
 import { readInDigest } from './digest.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
@@ -74,7 +80,7 @@ export interface BriefingRow {
   round: number;
   commit_sha: string;
   client: string;
-  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off';
+  status: 'queued' | 'briefing' | 'written' | 'failed' | 'off' | 'skipped';
   reason: string | null;
   advisor: string | null;
   launch_id: number | null;
@@ -114,6 +120,9 @@ export interface BriefingRow {
   words: number | null;
   /** developer: they asked for it (callboard briefing ask); null: Callboard started it at the convergence. */
   asked_by: 'developer' | null;
+  /** Why the change is read or was skipped, by the rules (src/route.ts), and whether it is a skipped one picked to be read anyway. */
+  why: string | null;
+  sampled: number;
 }
 
 export interface AdvisorQuestionRow {
@@ -166,12 +175,14 @@ export interface CheckRow {
   done_at: string | null;
   decision: 'sent' | 'anyway' | 'revised' | null;
   decided_at: string | null;
-  /** edit: the developer's edited body, whose approval waits for it; look: the author's text, for which nothing waits. */
+  /** edit: the developer's edited body, whose approval waits for it; look: the author's text, whose question waits for it a bounded time. */
   purpose: 'edit' | 'look';
   /** edit: the briefing the approval named, which goes with it. */
   briefing_id: number | null;
   /** look: when the developer read its findings. */
   read_at: string | null;
+  /** look: 1 when it checks the author's fixes of the advisor's points, and what changed since. */
+  second: number;
 }
 
 /** What one slot's current session serves. */
@@ -466,18 +477,27 @@ function setBriefing(db: DB, b: BriefingRow, status: BriefingRow['status'], reas
 }
 
 /**
- * Records the briefing on this convergence as due, once: the watcher starts
- * it, and nothing waits for it. It takes the place of an earlier round's
- * that has not started, whose code has changed since.
+ * Records, once for each convergence until the first read, whether the
+ * advisor reads the change (src/route.ts), and why; the watcher starts what is
+ * due. It takes the place of an earlier round's that has not started, whose
+ * code has changed since. at: null when the developer asked for it, which no
+ * rule turns down.
  */
-export function briefingDue(c: Ctx, task: TaskRow, round: { n: number; commit: string }, askedBy: BriefingRow['asked_by'] = null): void {
+export function briefingDue(c: Ctx, task: TaskRow, round: { n: number; commit: string }, at: ChangeAt | null): void {
   if (briefingOf(c.db, task.id, round.n)) return;
-  const client = workspaceOfTask(c.db, task.id)!;
-  const [status, reason] = advisorOn(c.db, task) ? ['queued', null] : ['off', 'the advisor is turned off for this work'];
+  // One read of the change starts by itself. A look alone, at the text of a change that was skipped, was that one.
+  if (at && one(c.db, `SELECT 1 FROM briefings WHERE task_id = ?1 AND (status = 'briefing' OR written_at IS NOT NULL)
+    UNION SELECT 1 FROM advisor_checks WHERE task_id = ?1 AND purpose = 'look' AND status IN ('clean', 'findings')`, task.id)) return;
+  const askedBy = at ? null : 'developer';
+  const route = at ? decideRoute(c.db, task, at) : { go: 'read' as const, why: 'you asked for it', sampled: false };
+  const status = { read: 'queued', skip: 'skipped', off: 'off' }[route.go];
+  const reason = route.go === 'read' ? null : route.why;
   for (const b of all<BriefingRow>(c.db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'queued' ORDER BY id", task.id)) setBriefing(c.db, b, 'failed', `round ${round.n}'s briefing replaced it`);
-  run(c.db, 'INSERT OR IGNORE INTO briefings (task_id, round, commit_sha, client, status, reason, created_at, asked_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, round.n, round.commit, client, status, reason, now(), askedBy);
-  logEvent(c.db, `briefing-${status}`, `${status === 'queued' ? `briefing ${askedBy ? 'asked for by the developer' : 'due'}` : 'no briefing'} on round ${round.n} (${round.commit.slice(0, 10)})${reason ? `: ${reason}` : ''}`, { task: task.id });
+  // The workspace is read by the insert itself: a rename may come before a developer's command writes.
+  run(c.db, `INSERT OR IGNORE INTO briefings (task_id, round, commit_sha, client, status, reason, created_at, asked_by, why, sampled)
+    SELECT t.id, ?, ?, i.client, ?, ?, ?, ?, ?, ? FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?`,
+    round.n, round.commit, status, reason, now(), askedBy, route.why, Number(route.sampled), task.id);
+  logEvent(c.db, `briefing-${status}`, `${status === 'queued' ? `briefing ${askedBy ? 'asked for by the developer' : 'due'}` : 'no briefing'} on round ${round.n} (${round.commit.slice(0, 10)}): ${route.why}`, { task: task.id });
 }
 
 /**
@@ -495,30 +515,30 @@ export function askBriefing(c: Ctx, task: TaskRow, round: { n: number; commit: s
   if (b?.status === 'written') throw new Error(`round ${round.n} has its briefing: callboard briefing show ${task.id}. To ask for more: callboard advisor consult briefing:${task.id} "<question>"`);
   if (b?.status === 'queued' || b?.status === 'briefing') return `${task.id}: the briefing on round ${round.n} is on its way`;
   if (b) {
-    run(db, "UPDATE briefings SET status = 'queued', reason = NULL, advisor = NULL, launch_id = NULL, started_at = NULL, asked_by = 'developer', created_at = ? WHERE id = ?", now(), b.id);
+    // Theirs now, and no longer the sample's, which may have given its place to another.
+    run(db, "UPDATE briefings SET status = 'queued', reason = NULL, advisor = NULL, launch_id = NULL, started_at = NULL, asked_by = 'developer', why = 'you asked for it', sampled = 0, created_at = ? WHERE id = ?", now(), b.id);
     logEvent(db, 'briefing-queued', `briefing asked for by the developer on round ${round.n} (${round.commit.slice(0, 10)})`, { task: task.id });
-  } else briefingDue(c, task, round, 'developer');
+  } else briefingDue(c, task, round, null);
   return `${task.id}: the advisor briefs you on round ${round.n} (commit ${round.commit.slice(0, 10)}); it shows in the console and in: callboard briefing show ${task.id}`;
 }
 
 /**
- * Asks for a look at each PR text the developer was asked to approve, on a
- * task that has a briefing or will: the session that read the change checks
- * the text it did not see. Once per question; none where the developer's
- * own edit is being checked.
+ * Asks for a look at a PR text that is before the developer, beside a briefing
+ * they asked for: the session that read the change checks the text it did not
+ * see. Once per question; none where the developer's own edit is being
+ * checked. The look that a question waits for is asked for as it waits
+ * (src/points.ts).
  */
 function requestLooks(db: DB, client: string): void {
   for (const qn of all<QuestionRow>(db, `SELECT x.* FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE i.client = ? AND t.closed_at IS NULL AND x.kind = 'pr-body' AND x.status = 'open' AND NOT EXISTS (SELECT 1 FROM advisor_checks k WHERE k.question_id = x.id) ORDER BY x.id`, client)) {
     const b = latestBriefing(db, qn.task_id!);
-    if (!b || b.status === 'failed' || b.status === 'off') continue;
-    const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at, purpose) VALUES (?, ?, ?, 1, 'waiting', ?, 'look')", client, qn.id, qn.task_id, now());
-    logEvent(db, 'advisor-look', `K${r.lastId}: the advisor looks at the text of Q${qn.id} once its briefing is written`, { task: qn.task_id });
+    if (b?.asked_by === 'developer' && ['queued', 'briefing', 'written'].includes(b.status)) requestLook(db, client, qn, 0);
   }
 }
 
 /** Ends a look nobody needs now: the text it was for was revised, or edited, or no briefing came. */
-function dropLook(db: DB, k: CheckRow, why: string): void {
+export function dropLook(db: DB, k: CheckRow, why: string): void {
   run(db, "UPDATE advisor_checks SET status = 'replaced', reason = ? WHERE id = ?", why, k.id);
   cancelOwn(db, `check:K${k.id}`, why);
   cancelOwn(db, `case:K${k.id}`, why);
@@ -565,6 +585,7 @@ export function advise(c: Ctx): void {
     ORDER BY client`);
   forgetRead(c.db);
   for (const { client } of clients) {
+    if (renameHolds(c.db, client)) continue; // Its folder has still to move: a session now would make another.
     try {
       driveAdvisor(c, client);
     } catch (e) {
@@ -593,7 +614,7 @@ const POOL_FULL = 'waiting for a free advisor session';
 
 /** How a briefing's reason starts once its session did not start twice in a row: it waits for the developer, holding no session (heldUnstarted). */
 const UNSTARTED = "the advisor's session did not start, twice in a row";
-const heldUnstarted = (b: Pick<BriefingRow, 'status' | 'reason'>) => b.status === 'queued' && !!b.reason?.startsWith(UNSTARTED);
+export const heldUnstarted = (b: Pick<BriefingRow, 'status' | 'reason'>) => b.status === 'queued' && !!b.reason?.startsWith(UNSTARTED);
 
 const unitKey = (u: Unit) => (u.kind === 'briefing' ? `B${u.b.id}` : u.kind === 'consult' ? `C${u.x.id}` : `K${u.k.id}`);
 const unitRow = (u: Unit) => (u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.k);
@@ -604,6 +625,12 @@ function unitWords(u: Unit): string {
   return u.k.purpose === 'look' ? `its look K${u.k.id} at the PR's text for Q${u.k.question_id}` : `the check K${u.k.id} of your PR body for Q${u.k.question_id}`;
 }
 
+/** Whether the question a look is for waits for a review or CI, whose next commit may change the text. */
+const takenBack = (db: DB, k: CheckRow): boolean => {
+  const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
+  return qn?.status === 'waiting' && !heldByAdvice(qn);
+};
+
 function waitingUnits(db: DB, client: string): Unit[] {
   const out: Unit[] = [
     ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'queued' ORDER BY id", client)
@@ -611,8 +638,8 @@ function waitingUnits(db: DB, client: string): Unit[] {
     ...all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' AND advisor IS NULL ORDER BY id", client)
       .map((x): Unit => ({ kind: 'consult', x, task: x.task_id, item: x.item, at: x.asked_at })),
     ...all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE client = ? AND status = 'waiting' AND advisor IS NULL ORDER BY id", client)
-      // A look follows the briefing: the session writes that first, for a developer who may be reading already.
-      .filter((k) => k.purpose !== 'look' || latestBriefing(db, k.task_id)?.status === 'written')
+      // A look follows the briefing, which the session writes first, and none is taken of a text that a review or CI holds.
+      .filter((k) => k.purpose !== 'look' || ((k.second || ['written', 'skipped'].includes(latestBriefing(db, k.task_id)?.status ?? '')) && !takenBack(db, k)))
       .map((k): Unit => ({ kind: 'check', k, task: k.task_id, item: `pr-body:Q${k.question_id}`, at: k.requested_at })),
   ];
   return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -644,7 +671,7 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
   for (const k of waitingLooks(db, 'client', client)) {
     const b = latestBriefing(db, k.task_id);
     const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
-    if (!b || b.status === 'failed' || b.status === 'off') dropLook(db, k, `no briefing: ${b?.reason ?? 'it is gone'}`);
+    if (!k.second && (!b || b.status === 'failed' || b.status === 'off')) dropLook(db, k, `no briefing: ${b?.reason ?? 'it is gone'}`);
     else if (qn && qn.status !== 'open' && qn.status !== 'waiting' && qn.approved_doc === null) dropLook(db, k, 'the text it was for goes back to its author');
   }
   settleConversations(c, client);
@@ -824,6 +851,13 @@ function freeSlot(c: Ctx, client: string): { slot: number } | { busy: string[] }
 /** Whether a slot's session is on standby: started with the memory and no case, and given no work yet. */
 function onStandby(st: ReturnType<typeof slotState>): boolean {
   return st.ours && st.live && st.s?.item === 'standby';
+}
+
+/** What a pool session does now, for a rename that needs it ended: it waits on standby, is busy (why), or is done with what it had. */
+export function poolSession(c: Ctx, p: ParticipantRow): { state: 'standby' | 'done' } | { state: 'busy'; why: string } {
+  const why = busyReason(c, p);
+  if (why) return { state: 'busy', why };
+  return { state: onStandby(slotState(c, p)) ? 'standby' : 'done' };
 }
 
 /** The workspace's standby sessions that work can take now (not typed into), those ready at their prompt first, then the oldest. */
@@ -1061,7 +1095,7 @@ function failCheck(db: DB, k: CheckRow, why: string): void {
 }
 
 /** Cancels the handoff that would give a question or check to an advisor, wherever it waits. */
-function cancelOwn(db: DB, key: string, why: string): void {
+export function cancelOwn(db: DB, key: string, why: string): void {
   for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status IN ('pending', 'uncertain')", key)) {
     run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, h.id);
     logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: ${why}`, { task: h.task_id });
@@ -1079,7 +1113,7 @@ function place(c: Ctx, client: string, u: Unit): void {
   }
   const target = serving(c, client, u.task, u.item);
   if (target) {
-    if (u.kind === 'consult') {
+    if (u.kind === 'consult' || (u.kind === 'check' && u.k.second)) {
       const why = staleCase(c, target, task) && (writing(db, target) ?? (waitOf(db, target.id) ? null : busyReason(c, target) ?? (deliverable(c, target).ok ? null : deliverable(c, target).why)));
       if (why) return noteWait(c, u, `waiting for ${target.agent_name}, which reads an earlier commit of ${u.task}, to be free to read the latest: ${why}`);
     }
@@ -1112,7 +1146,8 @@ function caseCommit(c: Ctx, task: TaskRow, u: Unit): { commit: string; round: nu
   if (u.kind === 'briefing') return { commit: u.b.commit_sha, round: u.b.round };
   if (u.kind === 'check') {
     const qn = one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ?', u.k.question_id);
-    if (qn?.commit_sha) return { commit: qn.commit_sha, round: briefingAt(c.db, task.id, qn.commit_sha)?.round ?? 0 };
+    const conv = convergedAt(c.db, task);
+    if (qn?.commit_sha) return { commit: qn.commit_sha, round: briefingAt(c.db, task.id, qn.commit_sha)?.round ?? (conv?.commit === qn.commit_sha ? conv.round : 0) };
   }
   // Not the commit last briefed: once the PR is open, later rounds converge with no briefing.
   const conv = convergedAt(c.db, task);
@@ -1225,7 +1260,7 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   const author = task ? authorOf(db, task.id) : undefined;
   const client = advisorWorkspace(db, p)!;
   let moved: ReturnType<typeof refreshCase> = null;
-  if (u.kind === 'consult') {
+  if (u.kind === 'consult' || u.k.second) {
     try {
       moved = refreshCase(c, p, client, task);
     } catch (e) {
@@ -1258,7 +1293,8 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   run(db, 'UPDATE advisor_checks SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.k.id);
   createHandoff(db, slotTask, assignmentKey(db, `check:K${u.k.id}`), 'advisor-check', p, 0, (id) => {
     const a = { id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), itemFile };
-    return u.k.purpose === 'look' ? lookPrompt(a) : checkPrompt({ ...a, canAsk: !!author });
+    return u.k.second ? secondLookPrompt({ ...a, ...secondRead(db, u.k), moved: !!moved })
+      : u.k.purpose === 'look' ? lookPrompt({ ...a, alone: latestBriefing(db, u.k.task_id)?.status === 'skipped' }) : checkPrompt({ ...a, canAsk: !!author });
   });
   logEvent(db, 'advisor-check', `K${u.k.id} on Q${u.k.question_id} given to ${p.agent_name}`, { task: u.task, participant: p.id });
 }
@@ -1430,8 +1466,8 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
   const journal = git(task.repo, ['diff', '--name-only', '--diff-filter=AMR', fork, commit, '--', 'docs/journal'])
     .split('\n').filter((f) => f.endsWith('.md') && !f.endsWith('/README.md'));
   const ini = q.initiative(db, task.initiative_id)!;
-  const qs = all<{ id: number; text: string; status: string; answer: string | null; kind: string | null }>(db,
-    'SELECT id, text, status, answer, kind FROM questions WHERE task_id = ? ORDER BY id', task.id);
+  const qs = all<{ id: number; text: string; context: string | null; status: string; answer: string | null; kind: string | null }>(db,
+    'SELECT id, text, context, status, answer, kind FROM questions WHERE task_id = ? ORDER BY id', task.id);
   const reports = all<{ id: number; outcome: string; text: string }>(db, 'SELECT id, outcome, text FROM reports WHERE task_id = ? ORDER BY id', task.id);
   const lines = [
     `# Task ${task.id}: ${task.title || task.branch}`,
@@ -1449,7 +1485,7 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
     "## The developer's questions and answers on this task",
     '',
     ...(qs.length
-      ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
+      ? qs.map((x) => `Q${x.id}${x.kind ? ` (${x.kind})` : ''}: ${x.text}${x.context ? `\nContext: ${x.context}` : ''}\nAnswer: ${x.status === 'answered' ? (x.answer ?? '(answered in the terminal)') : '(not answered yet)'}\n`)
       : ['None: the developer was not asked anything on this task.', '']),
     ...(reports.length ? ['## Reports', '', ...reports.flatMap((r) => [`R${r.id} (${r.outcome}):`, r.text.trim(), ''])] : []),
     ...readersLines(readersOf(db, task.id)),
@@ -1576,7 +1612,7 @@ export function advisorRoot(p: ParticipantRow): string {
 // ---------------------------------------------------------------- handoffs
 
 /** The handoff kinds between the advisor and an author, and to the advisor for the developer, which no turn of the review supersedes. */
-export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-case', 'memory-proposals']);
+export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-case', 'memory-proposals', 'advisor-points']);
 
 type QuestionState = AdvisorQuestionRow & { bstatus: string | null; cstatus: string | null; kstatus: string | null; kpurpose: string | null; holder: string | null };
 
@@ -1632,15 +1668,18 @@ export function awaitedQuestions(db: DB, taskId: string): number[] {
   return all<QuestionState>(db, `${QUESTION_STATE} WHERE a.task_id = ? AND a.answered_at IS NULL ORDER BY a.id`, taskId).filter(stillWanted).map((x) => x.id);
 }
 
-function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
+export function createHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
+  tx(db, () => addHandoff(db, task, key, kind, to, lastRound, compose));
+}
+
+/** createHandoff, inside its caller's transaction. */
+export function addHandoff(db: DB, task: TaskRow, key: string, kind: string, to: ParticipantRow, lastRound: number, compose: (id: number) => string): void {
   if (one(db, 'SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key)) return;
-  tx(db, () => {
-    const r = run(db,
-      `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, now());
-    run(db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
-    logEvent(db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
-  });
+  const r = run(db,
+    `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, '', 'pending', ?)`, task.id, key, kind, to.id, task.branch, lastRound, now());
+  run(db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', compose(r.lastId), r.lastId);
+  logEvent(db, 'handoff-created', `H${r.lastId} ${kind} to ${to.agent_name} (${key})`, { task: task.id, participant: to.id });
 }
 
 // ---------------------------------------------------------------- signals
@@ -2194,12 +2233,16 @@ export function memoryView(db: DB, client: string): {
 // ---------------------------------------------------------------- views and the developer's commands
 
 /** What a written briefing says, in a few words with its first claim, as the approval and attention give it. */
-function saysText(b: BriefingRow): string {
+function saysText(db: DB, b: BriefingRow): string {
   if (saysNothing(b)) return 'the advisor has nothing to add';
   if (b.disagrees === null || !b.text) return 'briefing ready';
   const bigger = b.bigger ? sectionText(b.text, 'bigger') : null;
-  if (!b.disagrees) return `the advisor sees a bigger picture: "${firstClaim(bigger ?? '')}"`;
-  return `the advisor disagrees: "${firstClaim(sectionText(b.text, 'disagree') ?? '')}"${bigger ? ', and gives the bigger picture' : ''}`;
+  // What the author fixed since is no longer held against the change.
+  const left = textLeft(db, b) ?? '';
+  const disagree = sectionText(left, 'disagree');
+  if (b.disagrees && !disagree && !b.bigger) return 'the author fixed what the advisor disagreed with';
+  if (!disagree) return `the advisor sees a bigger picture: "${firstClaim(bigger ?? '')}"`;
+  return `the advisor disagrees: "${firstClaim(disagree)}"${bigger ? ', and gives the bigger picture' : ''}`;
 }
 
 /** How a briefing stands, in one line, for status and attention. */
@@ -2210,12 +2253,13 @@ export function briefingLine(db: DB, b: BriefingRow): string {
   switch (b.status) {
     case 'written': {
       const on = postState(db, b);
-      return `${saysText(b)}${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}${on ? `; ${on}` : ''}: callboard briefing show ${b.task_id}`;
+      return `${saysText(db, b)}${asked}${b.read_at ? `; you read it ${ago(b.read_at)}` : ''}${on ? `; ${on}` : ''}: callboard briefing show ${b.task_id}`;
     }
     case 'briefing': return `the advisor is reading the change for you (since ${ago(b.started_at)}${asked})${b.reason ? `; ${b.reason}` : ''}. ${off}`;
     case 'queued': if (heldUnstarted(b)) return `no briefing yet: ${b.reason}. ${tryAgain(b)}. ${off}`;
       return `your briefing is due${b.reason ? `, and waits for ${b.reason.replace(/^waiting for /, '')}` : '; the advisor starts it next'}. ${off}`;
     case 'off': return 'no briefing: the advisor is off for this work';
+    case 'skipped': return `no briefing: ${b.reason}. To have one: callboard briefing ask ${b.task_id}`;
     default: return `no briefing: ${b.reason ?? 'it failed'}`;
   }
 }
@@ -2225,9 +2269,9 @@ const ended = (s: string) => (/[.!?…]"?$/.test(s) ? s : `${s}.`);
 
 /**
  * Where the advisor stands on a task, beside the approval of its PR's text:
- * the briefing, then its look at that text (question; null beside a decision
- * on a task with no PR). Nothing waits for either. Null when no briefing was
- * ever due.
+ * the briefing, its look at that text (question; null beside a decision
+ * on a task with no PR), and what became of its points. Null when no briefing
+ * was ever due.
  */
 export function advisorLine(db: DB, taskId: string, question: number | null, where: 'terminal' | 'console' = 'terminal'): string | null {
   const b = latestBriefing(db, taskId);
@@ -2237,14 +2281,17 @@ export function advisorLine(db: DB, taskId: string, question: number | null, whe
     : b.status === 'queued' ? `The advisor has not read the change yet${b.reason ? ` (${b.reason})` : ''}; approving does not wait for it.`
       : b.status !== 'written' ? ended(capital(briefingLine(db, b)))
         : saysNothing(b) ? 'The advisor has nothing to add.'
-          : `${ended(capital(saysText(b)))}${b.read_at || where === 'console' ? '' : ` Read it: ${show}.`}`;
+          : `${ended(capital(saysText(db, b)))}${b.read_at || where === 'console' ? '' : ` Read it: ${show}.`}`;
   const k = question === null ? undefined : lookOf(db, question);
-  const look = !k || k.status === 'replaced' || b.status !== 'written' && k.status === 'waiting' ? ''
+  const qn = question === null ? undefined : one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', question);
+  const stands = qn?.advice ? adviceStands(db, qn).map((s) => ` ${s}`).join('') : '';
+  const look = !k || k.status === 'replaced' || !['written', 'skipped'].includes(b.status) && k.status === 'waiting' ? ''
     : k.status === 'waiting' ? " It is checking the PR's text."
       : k.status === 'clean' ? " It checked the PR's text and found nothing."
         : k.status === 'findings' ? ` It found ${plural(k.count ?? 0, 'thing')} in the PR's text to look at${where === 'console' ? '' : `: ${show}`}.`
           : ` It could not check the PR's text: ${k.reason}.`;
-  return first + look;
+  const passed = (qn ? passedLooks(db, qn) : []).map((x) => ` It also found ${plural(x.count ?? 0, 'thing')} in the text of Q${x.question_id}, which this one replaced${where === 'console' ? '' : `: ${show} K${x.id}`}.`).join('');
+  return first + look + stands + passed;
 }
 
 /**
@@ -2258,7 +2305,7 @@ export function unreadDisagreements(db: DB, taskId: string): BriefingRow[] {
     WHERE b.task_id = ?1 AND b.disagrees = 1 AND b.status = 'written' AND b.read_at IS NULL AND b.text IS NOT NULL AND b.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM briefings n WHERE n.task_id = b.task_id AND n.status = 'written' AND (n.round > b.round OR (n.round = b.round AND n.id > b.id))
         AND n.written_at < COALESCE((SELECT MIN(x.answered_at) FROM questions x WHERE x.task_id = b.task_id AND x.kind = 'pr-body' AND x.approved_doc IS NOT NULL), '9999'))
-    ORDER BY b.id`, taskId);
+    ORDER BY b.id`, taskId).filter((b) => !!sectionText(textLeft(db, b) ?? '', 'disagree'));
 }
 
 /** One disagreement or one look's findings the developer has not read: its ref (B<n>, K<n>), and whether a text was approved, and the task closed, before that. */
@@ -2272,14 +2319,18 @@ export function unreadAdvice(db: DB, client?: string): UnreadAdvice[] {
     WHERE b.disagrees = 1 AND b.read_at IS NULL AND b.text IS NOT NULL AND (t.closed_at IS NOT NULL OR ${approved}) ORDER BY t.id`)) {
     for (const b of unreadDisagreements(db, t.id)) {
       if (client && b.client !== client) continue;
-      out.push({ ref: `B${b.id}`, task: b.task_id, initiative: t.ini_name, at: b.written_at, text: ended(`${capital(saysText(b))}, on ${b.task_id} at round ${b.round}`), approved: !!t.approved, closed: !!t.closed });
+      out.push({ ref: `B${b.id}`, task: b.task_id, initiative: t.ini_name, at: b.written_at, text: ended(`${capital(saysText(db, b))}, on ${b.task_id} at round ${b.round}`), approved: !!t.approved, closed: !!t.closed });
     }
   }
-  for (const k of all<CheckRow & { ini_name: string; closed: number }>(db, `SELECT k.*, i.name AS ini_name, t.closed_at IS NOT NULL AS closed FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
-    WHERE k.purpose = 'look' AND k.status = 'findings' AND k.read_at IS NULL AND k.findings IS NOT NULL AND x.approved_doc IS NOT NULL ORDER BY k.id`)) {
+  for (const k of all<CheckRow & { ini_name: string; closed: number; replaced: number }>(db, `SELECT k.*, i.name AS ini_name, t.closed_at IS NOT NULL AS closed, x.approved_doc IS NULL AS replaced FROM advisor_checks k JOIN questions x ON x.id = k.question_id JOIN tasks t ON t.id = k.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE k.purpose = 'look' AND k.status = 'findings' AND k.read_at IS NULL AND k.findings IS NOT NULL
+      AND (x.approved_doc IS NOT NULL OR (EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') AND ${approved})
+        OR EXISTS (SELECT 1 FROM questions y WHERE y.task_id = k.task_id AND y.kind = 'pr-body' AND y.approved_doc IS NOT NULL AND y.advice IS NOT NULL AND y.id > k.question_id)) ORDER BY k.id`)) {
     if (client && k.client !== client) continue;
-    const more = (k.count ?? 1) - 1;
-    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(k.count ?? 1, 'thing')} in the text of ${k.task_id}'s PR: "${firstClaim(k.findings!)}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
+    const left = findingsLeft(db, k);
+    if (!left) continue;
+    const more = left.n - 1;
+    out.push({ ref: `K${k.id}`, task: k.task_id, initiative: k.ini_name, at: k.done_at, text: `The advisor found ${plural(left.n, 'thing')} in ${k.second ? `the fixes of ${k.task_id}` : k.replaced ? `the text of Q${k.question_id}, which a later one replaced` : `the text of ${k.task_id}'s PR`}: "${left.first}"${more ? `, and ${more} more` : ''}.`, approved: true, closed: !!k.closed });
   }
   return out;
 }
@@ -2297,8 +2348,9 @@ const ADVICE_WAIT_MS = 30 * 60_000;
 /** The text of a closed task's briefing, kept because the developer had not read it, goes a day after they did: a pane it is open in still has it. */
 function forgetRead(db: DB): void {
   const before = new Date(nowMs() - 24 * 60 * 60_000).toISOString();
-  run(db, `UPDATE briefings SET text = NULL, deleted_at = ? WHERE deleted_at IS NULL AND text IS NOT NULL AND read_at IS NOT NULL AND read_at < ?
-    AND task_id IN (SELECT id FROM tasks WHERE closed_at IS NOT NULL)`, now(), before);
+  const gone = run(db, `UPDATE briefings SET text = NULL, deleted_at = ? WHERE deleted_at IS NULL AND text IS NOT NULL AND read_at IS NOT NULL AND read_at < ?
+    AND task_id IN (SELECT id FROM tasks WHERE closed_at IS NOT NULL)`, now(), before).changes;
+  if (gone) dropPointTexts(db);
 }
 
 /** How the developer has a briefing that waits for them (heldUnstarted) start again. */
@@ -2332,14 +2384,16 @@ export function readBriefing(db: DB, taskId: string, briefing?: number, look?: n
 
 /** An earlier briefing or finding of the task's that waits for the developer's read, beside what is shown: its ref, a title, and its Markdown. */
 export function unreadBeside(db: DB, taskId: string, shown: readonly string[]): { ref: string; title: string; text: string }[] {
-  return unreadAdvice(db).filter((u) => u.task === taskId && !shown.includes(u.ref)).map((u) => {
-    const id = Number(u.ref.slice(1));
-    if (u.ref[0] === 'K') {
+  const qn = questionBeside(db, taskId);
+  const refs = new Set([...unreadAdvice(db).filter((u) => u.task === taskId).map((u) => u.ref), ...(qn?.status === 'open' ? passedLooks(db, qn).map((k) => `K${k.id}`) : [])]);
+  return [...refs].filter((ref) => !shown.includes(ref)).map((ref) => {
+    const id = Number(ref.slice(1));
+    if (ref[0] === 'K') {
       const k = one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id)!;
-      return { ref: u.ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${u.ref})`, text: k.findings! };
+      return { ref, title: `what it found in the PR's text for Q${k.question_id}, which you have not read (${ref})`, text: k.findings! };
     }
     const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE id = ?', id)!;
-    return { ref: u.ref, title: `an earlier briefing you have not read (${u.ref}, on round ${b.round})`, text: b.text! };
+    return { ref, title: `an earlier briefing you have not read (${ref}, on round ${b.round})`, text: b.text! };
   });
 }
 
@@ -2361,7 +2415,8 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   const found = k?.status === 'findings' && k.findings ? k : undefined;
   const others = unreadBeside(db, taskId, [b ? `B${b.id}` : '', found ? `K${found.id}` : '']).map((u) => `Also waiting for you, ${u.title}: callboard briefing show ${taskId} ${u.ref}`);
   const look = [
-    ...(found ? ['', `What it found in the PR's text for Q${found.question_id} (K${found.id}):`, '', found.findings!] : []),
+    ...(found ? ['', `${found.second ? 'What its check of the fixes found' : "What it found in the PR's text"} for Q${found.question_id} (K${found.id}):`, '', found.findings!] : []),
+    ...(opts.ref ? [] : pointLines(db, taskId)),
     ...(others.length ? ['', ...others] : []),
   ];
   if (lookAlone) {
@@ -2371,7 +2426,11 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   }
   if (!b) throw new Error(`${taskId} has no briefing: the advisor briefs a pair task once its review converges. To ask it something now: callboard advisor consult briefing:${taskId} "<question>"`);
   if (b.deleted_at && !look.length) throw new Error(`${taskId}'s briefing was deleted when the task closed`);
-  if (opts.developer) recordRead(db, b, found);
+  if (opts.developer) {
+    recordRead(db, b, found);
+    // A finding on a text that another replaced shows here as a point.
+    if (!opts.ref) for (const id of pointLooks(db, taskId)) if (id !== found?.id) recordRead(db, undefined, one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', id));
+  }
   if (b.deleted_at || b.status !== 'written' || !b.text) return [b.deleted_at ? `${taskId}: its briefing was deleted when the task closed` : `${taskId}: ${briefingLine(db, b)}`, ...look].join('\n');
   const qs = questionsOf(db, b.id);
   const p = b.advisor ? q.participant(db, b.advisor) : undefined;
@@ -2411,15 +2470,30 @@ export function forDocsLine(b: BriefingRow): string {
   return `For the docs: nothing; ${b.docs_none}.`;
 }
 
-/** callboard briefing skip: the developer calls off a briefing they do not want, its look at the PR's text with it. */
+/** Each point the author was sent, with what became of it, and the comment their approval would post when it is not the whole briefing. */
+function pointLines(db: DB, taskId: string): string[] {
+  const views = pointViews(db, taskId);
+  if (!views.length) return [];
+  const b = offeredBriefing(db, taskId);
+  const text = b && b.text && textLeft(db, b) !== b.text.trim() ? offeredText(db, b) : null;
+  return ['', 'What became of each point the author was asked to answer first:', '',
+    ...views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`),
+    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed:`, '', text] : [])];
+}
+
+/** callboard briefing skip: the developer calls off a briefing they do not want, its look at the PR's text with it, and a question that waits for either, or for the author's answers, comes to them now. */
 export function skipBriefing(db: DB, taskId: string): string {
   const b = latestBriefing(db, taskId);
   const looks = waitingLooks(db, 'task_id', taskId);
   const coming = !!b && ['queued', 'briefing'].includes(b.status);
-  if (!coming && !looks.length) throw new Error(`${taskId} has no briefing waiting to be written`);
+  const opened = skipWait(db, taskId);
+  if (!coming && !looks.length) {
+    if (opened) return `${taskId}: ${opened}, with the advisor's points as they stand`;
+    throw new Error(`${taskId} has no briefing waiting to be written`);
+  }
   if (coming) setBriefing(db, b, 'failed', 'you called it off');
   for (const k of looks) dropLook(db, k, 'the developer called it off');
-  return `${taskId}: ${coming ? `the briefing on round ${b.round}` : "the advisor's check of the PR's text"} is called off. To ask for one later: callboard briefing ask ${taskId}`;
+  return `${taskId}: ${coming ? `the briefing on round ${b.round}` : "the advisor's check of the PR's text"} is called off${opened ? `, and ${opened}` : ''}. To ask for one later: callboard briefing ask ${taskId}`;
 }
 
 const proposalsWait = (n: number) => `${plural(n, 'proposal')} ${n === 1 ? 'waits' : 'wait'}`;
@@ -2697,6 +2771,12 @@ export interface BriefingEvidence {
   questioned: number;
   /** The advisor's questions to the author it took to write. */
   asked: number;
+  /** Why the change was read, by the rules; '' for one from before them. sampled: they skip it, and it was read as a sample. */
+  why: string;
+  sampled: boolean;
+  /** What the author did with its points, those of the look at the PR's text included. */
+  fixed: number;
+  kept: number;
   /** I<n> when close proposed its note for the docs; 'dropped' when close did not; 'none' when it had nothing; 'open' while the task is open with a note; '' with neither. */
   docs: string;
 }
@@ -2718,16 +2798,49 @@ export function briefingEvidence(db: DB, client: string): { rows: BriefingEviden
       says: b.disagrees === null ? null : b.disagrees ? (b.bigger ? 'both' : 'disagrees') : b.bigger ? 'bigger picture' : 'nothing', reads: b.reads, questioned, asked: questionsOf(db, b.id).length,
       digest: readInDigest(db, b.id),
       onPr: b.posted_url ? 'posted' : q.pr(db, b.task_id)?.recorded_by !== 'callboard' ? '-' : keptHere(db, b) ? 'kept here' : 'not posted',
+      why: b.why ?? '', sampled: !!b.sampled, ...answered(db, b.task_id),
       docs: b.docs_idea ? ideaId(b.docs_idea) : b.docs_dropped ? 'dropped' : b.docs_none ? 'none' : b.docs_note ? 'open' : '',
     };
   });
-  const notWritten = all<{ why: string; n: number }>(db, `SELECT CASE WHEN status = 'off' THEN 'the advisor was off'
+  // Grouped by the first column, not by its name: the table has a why of its own.
+  const notWritten = all<{ why: string; n: number }>(db, `SELECT CASE WHEN status = 'off' THEN 'the advisor was off' WHEN status = 'skipped' THEN 'skipped by its rules'
       WHEN reason IN ('the developer went on without it', 'you called it off') THEN 'you called it off'
       WHEN reason LIKE 'round %''s briefing replaced it' THEN 'a later round replaced it' WHEN status = 'failed' THEN 'it failed' ELSE 'still coming' END AS why,
-    COUNT(*) AS n FROM briefings WHERE client = ? AND written_at IS NULL GROUP BY why ORDER BY n DESC, why`, client);
+    COUNT(*) AS n FROM briefings WHERE client = ? AND written_at IS NULL GROUP BY 1 ORDER BY n DESC, 1`, client);
   // Briefings written on tasks that have a PR, for each such PR: one, unless a round converged again before the approval or the developer asked for more.
   const withPr = rows.filter((x) => q.pr(db, x.task));
   return { rows, notWritten, prs: new Set(withPr.map((x) => x.task)).size, onPrs: withPr.length };
+}
+
+/** How many of the points a task's author was sent they fixed, how many they kept, and how many stand open. */
+const answered = (db: DB, taskId: string): { fixed: number; kept: number; open: number } => {
+  const views = pointViews(db, taskId);
+  return { fixed: views.filter((v) => v.standing === 'fixed').length, kept: views.filter((v) => v.standing === 'kept').length, open: views.filter((v) => v.standing === 'open').length };
+};
+
+/** What the read of a change that the rules skip showed: whether they miss something. What its check of the PR's text found is told apart: a text with a figure gets that check without the sample too. */
+export function sampleShowed(db: DB, b: BriefingRow): string {
+  const own = pointViews(db, b.task_id).filter((v) => v.name.startsWith(`B${b.id}.`));
+  const [fixed, kept, open] = (['fixed', 'kept', 'open'] as const).map((x) => own.filter((v) => v.standing === x).length);
+  const inText = textFindings(db, b.task_id);
+  return [b.disagrees ? 'it disagreed' : 'it had nothing against the change', fixed || kept ? `the author fixed ${fixed} and kept ${kept}` : '', open ? `${open} not answered or not in yet` : '',
+    inText ? `its check of the PR's text found ${plural(inText, 'thing')}` : ''].filter(Boolean).join('; ');
+}
+
+/** How many things the looks at the task's texts found. */
+const textFindings = (db: DB, taskId: string): number =>
+  one<{ n: number }>(db, "SELECT COALESCE(SUM(COALESCE(count, 1)), 0) AS n FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings'", taskId)!.n;
+
+/** What a workspace's whole sample showed, once its last read was written by then; null before. Its count takes only what the sampled briefings held against the change. */
+export function sampleResult(db: DB, client: string, by: string): SampleResult | null {
+  const read = all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND sampled = 1 AND status = 'written' AND julianday(written_at) <= julianday(?) GROUP BY task_id ORDER BY written_at, id LIMIT ?", client, by, SAMPLE_SIZE);
+  if (read.length < SAMPLE_SIZE) return null;
+  const code = read.map((b) => codeChange(db, b));
+  return {
+    read: read.length, held: read.filter((b) => b.disagrees).map((b) => ({ task: b.task_id, what: sampleShowed(db, b) })),
+    inText: read.filter((b) => !b.disagrees && textFindings(db, b.task_id)).map((b) => b.task_id),
+    code: code.filter((x) => x === 'yes').length, open: code.filter((x) => x === 'open').length,
+  };
 }
 
 /** The evidence in one sentence. */
@@ -2747,6 +2860,7 @@ function summaryOf(ev: ReturnType<typeof briefingEvidence>): string {
     `read ${r.filter((x) => x.digest).length} in a digest`,
     `questioned ${questioned}${questioned ? `, with ${plural(sum((x) => x.questioned), 'question')}` : ''}`,
     `they took ${plural(sum((x) => x.asked), 'question')} to authors`,
+    ...(sum((x) => x.fixed + x.kept) ? [`of the points the authors answered, ${sum((x) => x.fixed)} fixed, ${sum((x) => x.kept)} kept`] : []),
     `${posted} posted on their PR${posted ? ', where Callboard does not see whether you read it' : ''}`,
   ].join('; ');
 }
@@ -2755,14 +2869,22 @@ function summaryOf(ev: ReturnType<typeof briefingEvidence>): string {
 export function evidenceText(db: DB, client: string): string {
   const ev = briefingEvidence(db, client);
   const out = [`Briefings for workspace ${client}: what each said, how often you read and questioned it, and how many questions to the author it took.`];
-  if (!ev.rows.length && !ev.notWritten.length) return `${out[0]}\nNone yet: the advisor briefs you on each converged pair task.`;
+  if (!ev.rows.length && !ev.notWritten.length) return `${out[0]}\nNone yet: the advisor reads the converged changes of pair tasks that its rules pick.`;
   out.push(`${summaryOf(ev)}.`, '');
   const head = ['Task', 'Round', 'Written', 'Words', 'Says', 'Opened', 'Digest', 'On PR', 'Your questions', 'To authors', 'For the docs'];
   const cells = ev.rows.map((x) => [x.task, String(x.round), localTime(x.written), x.words === null ? '-' : String(x.words), x.says ?? '-', String(x.reads), x.digest ? 'read' : '-', x.onPr, String(x.questioned), String(x.asked),
     x.docs === 'open' ? 'at close' : x.docs || '-']);
   const width = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
   for (const row of [head, ...cells]) out.push(row.map((c, i) => c.padEnd(width[i]!)).join('  ').trimEnd());
-  out.push('', `If briefings prove unneeded, turn them off for a workspace or an initiative: callboard pref set [--workspace ${client} | --initiative <id>] advisor off`);
+  const read = ev.rows.filter((x) => x.why);
+  if (read.length) out.push('', 'Why each was read:', ...read.map((x) => `  ${x.task} round ${x.round}: ${x.why}${x.fixed || x.kept ? `; its points: ${x.fixed} fixed, ${x.kept} kept` : ''}`));
+  const skipped = all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'skipped' ORDER BY id", client);
+  if (skipped.length) out.push('', 'Skipped:', ...skipped.map((b) => `  ${b.task_id} round ${b.round}: ${b.reason}`));
+  const samples = ev.rows.filter((x) => x.sampled).length;
+  if (samples) out.push('', `${plural(samples, 'change')} that the rules skip ${samples === 1 ? 'was' : 'were'} read as a sample, one in ${SAMPLE_EVERY}.${samples >= SAMPLE_SIZE ? ' The sample has ended.' : ` It ends at ${SAMPLE_SIZE}.`}`);
+  const whole = sampleResult(db, client, now());
+  if (whole) out.push(...sampleTally(whole, client, false));
+  out.push('', `To have every change read: callboard pref set [--workspace ${client} | --initiative <id>] advisor every`, `If briefings prove unneeded, turn them off for a workspace or an initiative: callboard pref set [--workspace ${client} | --initiative <id>] advisor off`);
   return out.join('\n');
 }
 
@@ -2832,6 +2954,30 @@ export function freeAdvisor(c: Ctx, ref: string): string {
     `${p.agent_name}'s session ended${was.length ? `; it was ${was.join('; and ')}` : ''}.`,
     placed.length ? `Started in the freed slot: ${placed.join(', ')}.` : 'Nothing else was waiting for a session.',
   ].join('\n');
+}
+
+/**
+ * Before a rename, with no advisor session up: a prompt that waits for one
+ * is cancelled, and its question or check goes back to wait, so the next pass
+ * writes it anew. The prompt names folders that move, among the developer's
+ * own words, which a change to its text could reach. A briefing or a case
+ * needs no new prompt: a launch still waiting is told of it as it starts
+ * (advisorLaunchText), and keeps its place in line. Call it inside the
+ * rename's transaction.
+ */
+export function requeueUnsent(db: DB, client: string): void {
+  const why = 'the workspace was renamed before its advisor session had it';
+  for (const p of advisorsOf(db, client)) {
+    const unsent = all<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind IN ('advisor-case', 'advisor-consult', 'advisor-check')", p.id);
+    if (!unsent.length) continue;
+    for (const t of ['advisor_consults', 'advisor_checks']) {
+      run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL, reason = ? WHERE advisor = ? AND status = 'waiting'`, why, p.id);
+    }
+    for (const h of unsent) {
+      run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, h.id);
+      logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: ${why}`, { task: h.task_id });
+    }
+  }
 }
 
 /**
@@ -2914,7 +3060,9 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
   lines.push(...proposeForDocs(db, task));
   // What the day's digest keeps of each briefing, taken now for one written before Callboard took it when written.
   for (const b of rows.filter((x) => x.text && (x.brief === null || x.flagged === null))) {
-    run(db, 'UPDATE briefings SET brief = COALESCE(brief, ?), flagged = COALESCE(flagged, ?) WHERE id = ?', b.disagrees === null ? briefOf(b.text!, briefingKind(db, task)) : null, saysNothing(b) ? null : flagOf(b.text!), b.id);
+    // Without what the author fixed: that is not left for the developer.
+    const left = saysNothing(b) ? null : textLeft(db, b);
+    run(db, 'UPDATE briefings SET brief = COALESCE(brief, ?), flagged = COALESCE(flagged, ?) WHERE id = ?', b.disagrees === null ? briefOf(b.text!, briefingKind(db, task)) : null, left && flagOf(left), b.id);
   }
   // The note goes with the briefing: what it said is the idea's brief now, or was dropped for the reason kept.
   // A disagreement the developer has not read is the exception: attention still tells them of it. An abandoned change needs no opinion.
@@ -2935,6 +3083,7 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
     failCheck(db, k, 'the task closed');
     if (k.purpose === 'look') lines.push(`the advisor's check of the PR's text (K${k.id}): called off before it was done; the task closed`);
   }
+  dropPointTexts(db);
   const asked = run(db, 'UPDATE advisor_consults SET question = NULL, answer = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
   if (asked) lines.push(`questions to the advisor: deleted (${plural(asked, 'question')})`);
   const client = rows[0]?.client ?? workspaceOfTask(db, task.id);
@@ -3124,8 +3273,11 @@ export function consult(db: DB, ref: string, question: string): string {
   if (!text) throw new Error('write the question');
   if (text.length > CONSULT_LIMIT) throw new Error(`the question is longer than ${CONSULT_LIMIT} characters`);
   const key = itemKey(it.item);
-  const r = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES (?, ?, ?, ?, ?, 'waiting')", it.client, key, it.task?.id ?? null, text, now());
-  logEvent(db, 'advisor-consult', `C${r.lastId} asked about ${key}`, { task: it.task?.id ?? null });
+  const r = inWorkspace(db, { client: it.client }, () => {
+    const added = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES (?, ?, ?, ?, ?, 'waiting')", it.client, key, it.task?.id ?? null, text, now());
+    logEvent(db, 'advisor-consult', `C${added.lastId} asked about ${key}`, { task: it.task?.id ?? null });
+    return added;
+  });
   return `C${r.lastId} asked about ${key}. Callboard gives it to the advisor session for it, or starts one; the answer shows in the console and in: callboard advisor consults ${key}`;
 }
 
@@ -3203,6 +3355,28 @@ export function advisorHold(db: DB, taskId: string): AdvisorHold | null {
 /** The latest check of a PR-body question's text: the developer's edit, or the advisor's look at the author's. */
 export function checkOf(db: DB, questionId: number): CheckRow | undefined {
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE question_id = ? ORDER BY id DESC LIMIT 1', questionId);
+}
+
+/** Whether the developer approved an edited text of this question and its check is not settled: the text is theirs, and what comes of it too. */
+export function approvalUnderWay(db: DB, questionId: number): boolean {
+  return !!one(db, "SELECT 1 FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status != 'replaced'", questionId);
+}
+
+/**
+ * What the developer is told where the advisor found nothing in the edited
+ * text they approved, while its question waited for a newer revision: the
+ * approval did not go, since they have not seen that revision; and the command
+ * that approves that text as they did. Null otherwise.
+ */
+export function heldApproval(db: DB, questionId: number): { text: string; command: string } | null {
+  const k = one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status = 'clean' ORDER BY id DESC LIMIT 1", questionId);
+  const text = k && one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', questionId, k.version);
+  if (!k || !text) return null;
+  const ready = k.pr_ready === null ? '' : k.pr_ready ? ' --ready' : ' --draft';
+  return {
+    text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.',
+    command: `callboard answer Q${questionId} --approve${ready} --body ${shellWord(text.path)} --anyway`,
+  };
 }
 
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
@@ -3288,7 +3462,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
       : waitsOn ? `it waits for ${author?.agent_name ?? 'the author'}'s answer to A${waitsOn.id}, asked ${ago(waitsOn.asked_at)}${author ? authorState(db, author) : ''}`
         : b.reason ?? 'the advisor is still writing it';
     // Waiting on the author's answer: the author's session, where a typed hold would be released; else the advisor writing it.
-    out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: waitsOn && author ? author.id : b.advisor, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. Nothing waits for it; to call it off: callboard briefing skip ${b.task_id}` });
+    out.push({ key: `B${b.id}`, task: b.task_id, client: b.client, participant: waitsOn && author ? author.id : b.advisor, at: b.created_at, text: `your briefing on round ${b.round} has waited ${ago(b.created_at).replace(/ ago$/, '')}: ${why}. To call it off: callboard briefing skip ${b.task_id}` });
   }
   for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE status = 'waiting' ORDER BY id")) {
     if (!old(x.asked_at) || x.reason?.startsWith(POOL_FULL)) continue;

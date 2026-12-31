@@ -17,6 +17,7 @@ If a message still says **delivering**, [check what holds it up and whether you 
 
    - **Another session holds the turn.** The idle session isn’t listed. For example, a resumed author waits during review.
    - **Nobody holds the turn.** An ordinary open question pauses the exchange. A session isn’t listed while its own question is unanswered or the answer awaits delivery, even across resume.
+   - **The item names a draft.** The session wrote it in Claude Code’s plan folder and may be waiting for comments nobody was told to give. Read the file, then answer in the session.
    - **The author has the turn after findings.** An open PR-body question alone no longer prevents **[stopped]**. The author still owes a reply.
    - **Nothing is left for the author.** An answer needs no reply once the review has converged on the branch’s current commit, the PR is open with its approved text, the journal is closed, and the PR has no conflict or failed check. If you comment on a PR body instead of approving it, the author still owes a new request for approval, so the session is listed even then. A turn that ended with a provider error is still listed.
 

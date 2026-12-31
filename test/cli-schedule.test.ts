@@ -221,7 +221,7 @@ test('two schedules of one workspace run apart; one that cannot queue its run is
   assert.equal(gone[0]!.status, 'error');
   assert.equal(gone[0]!.reason!, `its repository, ${other}, is not there any more`);
   const att = e.cb('attention');
-  assert.match(att, /\[schedule-error\] Maintenance[^\n]*\n {3}Schedule gone could not queue its run due [\d-]+: .*\. It tries again at its next due time\.\n {3}→ fix the cause, then wait for the next due time, or pause it: callboard schedule pause gone/);
+  assert.match(att, /\[schedule-error\] Maintenance[^\n]*\n {3}Schedule gone could not queue its run due [\d-]+: .*\. It tries again at its next due time\.\n {3}→ fix the cause\n {5}then wait for the next due time\n {5}or pause it: callboard schedule pause gone/);
   // A schedule add refuses what a run could not use.
   const refusals: [string[], RegExp][] = [
     [['schedule', 'add', 'daily', '--initiative', 'ops', '--every', 'day', '--brief-file', brief], /already has a schedule named daily/],
@@ -409,8 +409,8 @@ test('auto-merge merges only the run\'s own PR, with every check succeeded: anot
   assert.deepEqual(merges(), [], 'not a PR the run did not open');
   assert.match(item(), new RegExp(`: PR #31 is from feat/someone-else on acme/demo, not the run's branch ${branch} on acme/demo\\.`));
   // Not the run's PR: never offered to merge by hand.
-  const action = () => new RegExp(`\\[schedule-merge\\][^\\n]*${id.replace('.', '\\.')}[^\\n]*\\n[^\\n]*\\n[^→]*→ ([^\\n]*)`).exec(e.cb('attention'))?.[1] ?? '';
-  assert.match(action(), new RegExp(`^if the run opened another PR, record it \\(callboard pr --task ${id.replace('.', '\\.')} --url <its URL>\\); if this is the run's PR, point it at ${branch} into main`));
+  const action = () => new RegExp(`\\[schedule-merge\\][^\\n]*${id.replace('.', '\\.')}[^\\n]*\\n[^\\n]*\\n[^→]*→ ([^\\n]*(?:\\n {5}[^\\n]*)*)`).exec(e.cb('attention'))?.[1] ?? '';
+  assert.match(action(), new RegExp(`^if the run opened another PR, record it \\(callboard pr --task ${id.replace('.', '\\.')} --url <its URL>\\)\\n {5}if this is the run's PR, point it at ${branch} into main`));
   assert.doesNotMatch(action(), /gh pr merge/);
   // A checkout whose origin Callboard cannot name on GitHub matches no PR: the URL is the worker's word only.
   e.git('remote', 'set-url', 'origin', join(e.dir, 'elsewhere.git'));

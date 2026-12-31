@@ -85,10 +85,18 @@ Signals are CLI commands an agent runs from its shell:
   input inside the repo is pinned to the submitted commit, and the prompt
   says `git show <commit>:<path>`. Callboard forwards exactly the named
   inputs and nothing else from the author's session.
-- `callboard ask --task T "question"` raises a question for you, scoped to
-  the named task. A question from a participant of another task is
+- `callboard ask --task T "question" [--context TEXT | --context-file F]`
+  raises a question for you, scoped to the named task. The context is kept
+  apart from the question (`questions.context`), so each place that shows
+  both sets the question off as a paragraph of its own. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
   question's task.
+- `callboard ask --task T --withdraw [Q<n>] --note "<why>"` takes a
+  session's own open question back once events settled it (callboard.261).
+  The task goes on, the item leaves Attention with no news of its own, and
+  the reason is in the task's log and in the refusal of a late answer. An
+  answered question, another session's, and a PR body (which a new ask
+  replaces) are refused, and the session is told.
 - `callboard done --task T [--outcome done|no-go] --note-file F` is a
   solo task's worker reporting that its chore is done, or that it could
   not do it (see Solo tasks).
@@ -590,8 +598,17 @@ earlier obligation. Use the latest remaining Callboard prompt.
   current commit, the PR is open with its approved text, the journal
   names it and is closed, and the PR has no conflict or failed check. A
   turn that ended with a provider error is listed all the same.
+- A PR-body question that waits for its author to renew its text does not
+  excuse that author: it waits on them, not on the developer.
 - Comments on a PR body require another ask even after intervening
   revisions. Approval tells the author to stop. Callboard publishes.
+
+A message typed with `callboard say` ends with where that role sends work
+and questions, and a relayed message says that nobody is told of a draft or
+a question left in the session. When a stopped Claude Code session wrote a
+file in its plan folder (`<profile>/plans/`, or the default profile's)
+since the prompt, the item names it: the `PostToolUse` hook passes on the
+path alone. Codex 0.179.0 keeps no such folder.
 
 If the session goes idle after its last prompt without signalling since
 the applicable Callboard prompt, Attention lists `[stopped]` after
@@ -1146,7 +1163,11 @@ repository opens a dialog:
 - *Brief*: the console's editor (`Editor`), which keeps its own draft in
   localStorage when given a key, so a redraw or a reload keeps it. The
   form keeps its other fields the same way, per repository, until the
-  task is added. The change-brief task's PR-body editor reuses `Editor`.
+  task is added. The other dialogs' one-line boxes keep only what you
+  changed (`keptFields`), and the message box under a session keeps its
+  text by participant. The view, the selected item, and the open dialog
+  are the tab's own, in sessionStorage (`callboard.place`), and come back
+  with the first board after a reload. The change-brief task's PR-body editor reuses `Editor`.
 
 The form refuses a missing initiative, workspace, brief, or reader (docs),
 and a branch that exists, before anything runs. "Add and plan" runs
@@ -1885,18 +1906,46 @@ carries what they would read instead:
   (`briefing docs`), so the briefing does not wait for it.
 - **Side by side.** The PR-body prompt and the briefing start in the same
   pass, at convergence, or once CI passed where it runs the full check.
-  Nothing waits for the briefing: not the prompt, the question, or the
-  approval. Once the author asked for approval and the briefing is
+  Once the author asked for approval and the briefing is
   written, the session that read the change looks at the text
   (`advisor_checks`, purpose `look`). If that session is gone, a fresh one
-  does, from the same case. A look holds nothing.
-- **One briefing for a PR.** After an approval, a convergence starts none;
-  the developer asks for one (`briefing ask`, `asked_by`).
+  does, from the same case.
+- **Which changes it reads** (callboard.258). `routeOf` in
+  `src/core/routing.ts` decides at each convergence until the first read. A
+  skipped change has a briefing row too, with status `skipped` and its
+  reason. The journal entry `2026-12-30-advisor-routing.md` has the rules'
+  replay over 77 changes and the developer's choices.
+- **The points go to the author first** (callboard.258, `src/points.ts`).
+  The PR body's question stays `waiting`, and its `advice` says for what:
+  `advisor` (the first read, 15 minutes from when neither a review nor CI
+  holds it), `author` (the answers), or `check` (the second read, 15
+  minutes of its own). Then it opens, and `advice` says how the wait ended:
+
+  | `advice` | How it ended |
+  | --- | --- |
+  | `none` | nobody read the change |
+  | `read` | the read ended with no point |
+  | `late` | the 15 minutes ended with no point |
+  | `answered` | the author kept every point |
+  | `checked`, `unchecked` | the author fixed some, and the second read ended or did not |
+  | `gone` | the author could not be reached |
+  | `skipped` | the developer ran `briefing skip` |
+
+  The points are sent once for a task. A point counts as fixed only beside a
+  question that carries what the author named: the commit, a text that
+  differs, or both. Until then the question goes on waiting. A text the
+  change moved past goes back to its author first (`textToRenew`), and the
+  advisor reads the one that replaces it.
+- **One briefing for a PR.** After it, or after an approval, a convergence
+  starts none; the developer asks for one (`briefing ask`, `asked_by`).
 - **Which one goes on the PR.** Only the briefing the approval named
   (`answer --approve --briefing B<n>`, `questions.briefing_id`). The
   console sends the ID of the one its form shows, so posting never rests on
   comparing times. Approvals from before `approvals_name_briefings_since`
   keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
+  The comment leaves out the points that count as fixed. Its text is kept
+  with the question when it is first offered (`questions.offer_text`), so
+  what is posted is what the developer saw.
 - **What came too late.** A disagreement, or a look's findings, that the
   developer had not read when they approved is an `[advisor]` item until
   they read it, by its own number (`briefing show <task> B<n>`, or `K<n>`).
@@ -2501,12 +2550,17 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   replaces the pending review handoff with one for that commit, and so does
   one of the same commit that says it is no longer a plan (or now is). A
   submission at the same commit with unchanged type updates a pending
-  request in place. Extra context alone triggers no resend.
+  request in place. Once the request was sent, added inputs trigger
+  nothing. An added note does when the reviewer converges on the commit
+  without it: the submission counts as made after that round
+  (`lateNotes` in `src/core/predict.ts`), so one more request carries it.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
   the name belongs to the other role.
 - **After convergence.** An author round that follows a converged review
-  is held. A new `callboard submit` reopens the review.
+  is held. A new `callboard submit` reopens the review. A submission no
+  review has covered still asks for its review when the author's round is
+  on the same commit (callboard.259).
 - **Plans** (callboard.189). `callboard submit --plan` marks a revision as
   a plan (`submissions.plan`). An answer to findings on a plan stays
   a plan until a submission changes that. Normally plan convergence
@@ -2795,7 +2849,9 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
   passes, for example `decision:Q4`, `relay:<task>:round:6`, or
   `converged:<task>:<round>`, `finished:<task>:R<report>`, or `no-go:<task>:R<report>`. The pass records the key before it starts the
   command, so a restarted watcher never pushes an item twice. A crash
-  between the two loses that push rather than repeating it.
+  between the two loses that push rather than repeating it. One item is
+  news twice: a PR-body question that returns for another commit than it
+  was last raised for is forgotten there, and so is pushed again.
 - **No backlog.** Setting the command records every item listed at that
   moment as already notified. Only items that appear afterwards are
   pushed. `callboard config set notify-command ''` turns pushes off.
@@ -2877,6 +2933,22 @@ this order:
    <repo>@<rev>`). Then stop and wait. The question says that approving it
    lets Callboard push the branch, open the PR with that title and body
    exactly, and push again after each review of it converges.
+
+**A text the change moved past** (callboard.261). A PR-body question keeps
+the commit its text was written for (`questions.text_commit`: the one
+converged, or under review, when it was asked). When a later commit
+converges, `textToRenew` in `src/engine.ts` compares what the branch
+changes at the two (`changedSince` in `src/followup.ts`: the older change
+put on what the newer commit stands on, as a rebase would, against that
+commit's files, so a merge of the base or a clean rebase counts as no
+change). If anything but the journal differs, the
+question keeps waiting, and its author gets the `pr-body` prompt with what
+differs and Callboard's copy of the text. They ask again, with the same
+text if it still holds, and that question replaces the old one. There is
+no separate command to confirm: asking is the confirmation. Where nobody
+would prompt the author, or the developer has already approved an edited
+text that the advisor still checks, the question stays the developer's as
+it is, with `ageLine` beside it.
 
 The journal step comes after the PR opens, so the entry's close names the
 PR: that one commit replaces both the close before the PR and the `prs:`

@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { bwrapStatus } from '../src/lanes.ts';
-import { LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
+import { KEEPS_POINTS, LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
 import { advance, agentDid, AUTHOR_STD, cbAsync, fakeGh, MEMORY_MAKER, openGate, REVIEWER_STD, ROOT, rows, serverSocket, setup, waitFor, type Cleanup, type Env } from './helpers.ts';
 
 const bw = bwrapStatus();
@@ -351,7 +351,7 @@ test('the advisor briefs from inside the workspace\'s lane: its session runs in 
 test('a laned advisor checks an edited PR body it reads from the file Callboard writes it, since advisor item is refused in the lane', { skip: noBwrap }, async (t) => {
   const { e, custProfile, custRepo } = twoWorkspaces(t);
   writeFileSync(join(custProfile, 'advisor.script.json'), JSON.stringify([
-    { match: 'You are the advisor', do: briefSteps({ text: '## Where I disagree\nFrom the lane.' }) },
+    { match: 'You are the advisor', do: briefSteps({ text: '## Where I disagree\n- From the lane.' }) },
     // The look at the author's text comes first; it finds nothing.
     LOOK_CLEAN,
     { match: '\\(check K2\\)', do: [
@@ -363,6 +363,7 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   mkdirSync(bodies, { recursive: true });
   writeFileSync(join(custProfile, 'author.script.json'), JSON.stringify([
     ...AUTHOR_STD,
+    KEEPS_POINTS,
     { match: 'draft the PR body', do: [{ askDoc: { file: join(bodies, 'feat-cust.md'), text: '## TL;DR\n\nThe author drafted this.\n', question: 'Approve the PR body?' } }] },
   ]));
   e.cb('pref', 'set', '--workspace', 'customer', 'advisor.harness', 'fake');
@@ -370,6 +371,8 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   e.cb('delivery', 'on', 'custwork');
   e.cb('start', 'custwork.1');
   await e.tickUntil("the advisor's look at the author's text", () => rows(e, "SELECT 1 FROM advisor_checks WHERE id = 1 AND purpose = 'look' AND status = 'clean'").length > 0);
+
+  await e.tickUntil('the question before the developer', () => rows(e, "SELECT 1 FROM questions WHERE id = 1 AND status = 'open'").length > 0);
 
   const mine = join(e.dir, 'mine.md');
   writeFileSync(mine, '## TL;DR\n\nThe developer says it is fully tested.\n');
@@ -382,7 +385,7 @@ test('a laned advisor checks an edited PR body it reads from the file Callboard 
   const [k] = rows<{ findings: string }>(e, 'SELECT findings FROM advisor_checks WHERE id = 2');
   assert.match(k!.findings, /^- \[overstated\] What I read: .*The developer says it is fully tested\..*The author drafted this\./);
   // The file carries the briefing the approval named, as advisor item would.
-  assert.match(k!.findings, /The author drafted this\..*The briefing B1, as the developer saw it when they approved: ## Where I disagree From the lane\./);
+  assert.match(k!.findings, /The author drafted this\..*The briefing B1, as the developer saw it when they approved: ## Where I disagree - From the lane\./);
   assert.deepEqual(rows(e, 'SELECT reason FROM rejected_signals'), []);
 });
 

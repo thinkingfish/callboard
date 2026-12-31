@@ -141,6 +141,14 @@ const SIGNALS_OF: Record<PartCtx['role'], string> = {
   writer: 'callboard writer task, writer close, or callboard ask',
 };
 
+/** A session that waits in its chat after a message is stuck: neither a question nor a draft there reaches anyone. */
+const NO_WAITING = 'Do not wait here for a go-ahead, or for comments on a draft: nobody is told of either.';
+
+/** What a message a delegate types into a task's session ends with, before its marker: where the work and the questions go. */
+export function sayTail(role: PartCtx['role'] | undefined): string {
+  return role === 'author' || role === 'reviewer' || role === 'worker' ? `${NO_WAITING} Do the work, and send it, or a question, through ${SIGNALS_OF[role]}.\n` : '';
+}
+
 /**
  * Who is talking to the session, told from the agent's side: Callboard tags
  * its prompts, a delegate's message starts with its name in brackets, and
@@ -159,10 +167,14 @@ export function speakersSection(t: TaskCtx, p: PartCtx): string {
   );
 }
 
+/** What goes in a question and what beside it, so the developer finds what to answer. */
+export const CONTEXT_LINE = `Quote only the question. What you found or tried, and what follows from each answer, goes in --context (or --context-file <path>), which shows below it; leave it out when there is none.`;
+
 const SIGNALS = (t: TaskCtx) =>
   `If you need the developer's judgment (not the other agent's), run:\n` +
-  `  callboard ask --task ${t.taskId} "<your question>"\n` +
-  `then stop and wait. Callboard pauses this exchange until the developer answers.`;
+  `  callboard ask --task ${t.taskId} "<your question>" --context "<what it rests on>"\n` +
+  `then stop and wait. Callboard pauses this exchange until the developer answers. ${CONTEXT_LINE} ` +
+  `If events settle it first, take it back: callboard ask --task ${t.taskId} --withdraw --note "<why>"`;
 
 /** A message to another task's session, through the developer (callboard message send): when to use it rather than callboard ask. */
 export const MESSAGE_LINE = (t: TaskCtx) =>
@@ -302,8 +314,8 @@ export function workerBriefing(t: TaskCtx, p: PartCtx): string {
     `Leave out friction you cannot state that concretely. The pr-guide skill is beta and asks for exactly this feedback.\n` +
     `The report must not be empty, and it is limited to ${REPORT_LIMIT / 1024} KiB. After signalling done, stop: the developer reads the report and closes the task.\n` +
     `If you need the developer's judgment or permission, run:\n` +
-    `  callboard ask --task ${t.taskId} "<your question>"\n` +
-    `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here.\n` +
+    `  callboard ask --task ${t.taskId} "<your question>" --context "<what it rests on>"\n` +
+    `then stop and wait. Callboard pauses the task until the developer answers, and the answer arrives here. ${CONTEXT_LINE}\n` +
     IDEA_LINE(t, 'worker') +
     MESSAGE_LINE(t) +
     `\n${speakersSection(t, p)}` +
@@ -373,9 +385,10 @@ function briefingBody(t: TaskCtx, p: PartCtx): string {
       docsPart(t, p) +
       `\n${renderPrefs(t.prefs, t)}\n` +
       `\nWhen a revision is ready for review, commit it and run:\n` +
-      `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...]\n` +
+      `  callboard submit --task ${t.taskId} --revision <commit> --input <path> [--input <path> ...] [--note "<text>"]\n` +
       `Run it in your worktree: the revision is resolved there, so --revision HEAD means your worktree's HEAD.\n` +
       `Name exactly the files the reviewer should read besides the diff. Callboard forwards only those; nothing from this conversation reaches the reviewer.\n` +
+      `--note "<text>" reaches the reviewer with them, so nothing needs a file of its own: a first submission says there, for each new test, how it failed before the change, or why there is none.\n` +
       PLAN_LINE(t) +
       AUTHOR_CHECK(t) +
       CHECK_LINE(t) +
@@ -447,6 +460,10 @@ export function carriesSubmission(prompt: string, s: Submitted): boolean {
 const implementationLine = (implementsPlan: boolean | undefined): string =>
   implementsPlan ? `The implementation of the plan is now under review, not only the plan: review its code and tests too. --verdict converged converges the change.\n` : '';
 
+/** What a request says when the reviewer converged on the same commit before it was sent the note or inputs the request brings. */
+const convergedLine = (round: number | null | undefined): string =>
+  round ? `You converged on this commit in round ${round}, before this reached you. The code is the same: say in your round whether what the author adds changes your verdict.\n` : '';
+
 export interface FirstReviewArgs {
   id: number;
   revision: string;
@@ -457,7 +474,9 @@ export interface FirstReviewArgs {
   earlier?: Submitted[];
   implementsPlan?: boolean;
   verdictRule?: boolean;
-  rebase?: RebaseOf;
+  rebases?: RebaseOf[];
+  /** The reviewer's round that converged on this commit already, before it was sent what this request brings. */
+  converged?: number | null;
   /** The revision was submitted as a plan (submit --plan). */
   plan?: boolean;
   /** The recorded check of the commit; left out, the request says nothing about one. */
@@ -494,6 +513,8 @@ function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string, plan?: boolean): 
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
     (t.docs?.textOnly ? `List what blocks under "## Findings" and what does not under "## Notes", as the charter in your briefing says: a round with notes and no findings is converged.\n` : '') +
     (t.journal && !plan ? `A journal entry whose text is not finished, such as its results or the branch that merges it, is a finding: once the review converges, only its status, updated, and prs change.\n` : '') +
+    (plan || t.docs ? '' : `Say in the round, on a line of its own, whether the developer's advisor should read this change too: "Second opinion: yes, <why>" or "Second opinion: no, <why>". Yes where a fault would be costly, or where you are not sure.\n` +
+      `When readers need docs that this change leaves out, propose them: callboard idea propose --task ${t.taskId} "<title>"\n`) +
     `If the branch moves while you review, sign your round as usual: Callboard then sends you the newer commits to review, so there is nothing to ask the developer.\n` +
     `Questions for the author go in the round under Open questions. ` +
     SIGNALS(t)
@@ -504,6 +525,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
   return (
     `${handoffNonce(a.id)}\n` +
     `Review request for task ${t.taskId}: branch ${t.branch} at ${a.revision === a.commit ? `commit ${a.commit}` : `revision ${a.revision} (commit ${a.commit})`}, base ${t.base}.\n` +
+    convergedLine(a.converged) +
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     (a.inputs.length
@@ -511,7 +533,7 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
       : `The author supplied no inputs beyond the diff.\n`) +
     noteLine(a.note) +
     (a.earlier?.length ? `No review has covered these earlier submissions, so this request covers them too:\n${submittedPart(a.earlier)}` : '') +
-    rebaseLine(t, a.rebase) +
+    rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
@@ -524,15 +546,18 @@ export function firstReviewPrompt(t: TaskCtx, p: PartCtx, a: FirstReviewArgs): s
 export function reReviewPrompt(
   t: TaskCtx,
   p: PartCtx,
-  a: { id: number; round: number; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; covers?: Submitted[]; implementsPlan?: boolean; rebase?: RebaseOf; plan?: boolean; check?: CheckStanding },
+  /** round: the author's round that answers the review; null when a submission alone asks for another. */
+  a: { id: number; round: number | null; repliesTo: number | null; commit: string; priorRounds: number[]; author: string; covers?: Submitted[]; implementsPlan?: boolean; rebases?: RebaseOf[]; converged?: number | null; plan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
-    `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n` +
+    (a.round === null ? `${a.author} submitted a revision of ${t.branch} for review, at commit ${a.commit}.\n`
+      : `${a.author} answered in round ${a.round}${a.repliesTo ? ` (replying to round ${a.repliesTo})` : ''} on ${t.branch}, now at commit ${a.commit}.\n`) +
+    convergedLine(a.converged) +
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     submittedPart(a.covers) +
-    rebaseLine(t, a.rebase) +
+    rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.commit, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.commit}\n` +
@@ -550,7 +575,7 @@ export function catchUpPrompt(
    * named: the round named the commit it reviewed (reviewed), and recorded the tip beside it; else the bridge stamped it with the tip.
    * covers: the submissions the author made during that review, whose notes and inputs no other request carries.
    */
-  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; implementsPlan?: boolean; rebase?: RebaseOf; check?: CheckStanding },
+  a: { id: number; round: number; reviewed: string; tip: string; named?: boolean; plan?: boolean; covers?: Submitted[]; rebases?: RebaseOf[]; implementsPlan?: boolean; check?: CheckStanding },
 ): string {
   return (
     `${handoffNonce(a.id)}\n` +
@@ -561,7 +586,7 @@ export function catchUpPrompt(
     planLine(a.plan) +
     implementationLine(a.implementsPlan) +
     submittedPart(a.covers) +
-    rebaseLine(t, a.rebase) +
+    rebaseLines(t, a.rebases) +
     reviewCheckLine(t, a.tip, a.check) +
     `\nSteps:\n` +
     `1. In your worktree: git checkout --detach ${a.tip}\n` +
@@ -636,9 +661,9 @@ export function answerPrompt(t: TaskCtx, a: { id: number; qid: number; question:
   if (a.kind === 'no-pr') return noPrAnswerPrompt(t, a);
   return (
     `${handoffNonce(a.id)}\n` +
-    `The developer answered your question Q${a.qid} on task ${t.taskId}.\n` +
-    `Question: ${a.question}\n` +
-    `Answer: ${a.answer}\n` +
+    `The developer answered your question Q${a.qid} on task ${t.taskId}.\n\n` +
+    `Question: ${a.question}\n\n` +
+    `Answer: ${a.answer}\n\n` +
     `Continue the work that was waiting on this answer.`
   );
 }
@@ -673,12 +698,14 @@ export function stackNotePrompt(a: { id: number; below: string; branch: string; 
 export const SIGNAL_WORDS: Readonly<Record<string, { what: string; command: string }>> = {
   submit: { what: 'submission', command: 'callboard submit' },
   ask: { what: 'question', command: 'callboard ask' },
+  'ask-withdraw': { what: 'withdrawal of your question', command: 'callboard ask --withdraw' },
   done: { what: 'report', command: 'callboard done' },
   derive: { what: 'derived task', command: 'callboard derive' },
   message: { what: 'message', command: 'callboard message send' },
   pr: { what: 'pull request', command: 'callboard pr' },
   idea: { what: 'idea', command: 'callboard idea propose' },
   'advisor-answer': { what: "answer to the advisor's question", command: 'callboard advisor answer' },
+  'advisor-settle': { what: "answers to the advisor's points", command: 'callboard advisor settle' },
   briefing: { what: 'briefing', command: 'callboard briefing submit' },
   'briefing-docs': { what: 'note for the docs', command: 'callboard briefing docs' },
   'advisor-ask': { what: "question for the task's author", command: 'callboard advisor ask' },
@@ -743,7 +770,7 @@ export function messagePrompt(a: MessageArgs): string {
     `A message from ${a.from.agent}, the ${a.from.role} on task ${a.from.task}, ${relayed}\n\n` +
     `${a.text.trim()}\n\n` +
     `It came through ${a.by ?? 'the developer'}, not your review exchange, and it asks for no signal: act on it as your own work needs. ` +
-    `Nobody reads your reply in this chat. To answer ${a.from.agent}, send a message back the same way:\n` +
+    `${NO_WAITING} Nobody reads your reply in this chat. To answer ${a.from.agent}, send a message back the same way:\n` +
     `  callboard message send --task ${a.toTask} --to ${a.from.participant} "<text>"`
   );
 }
@@ -813,6 +840,8 @@ export interface RebaseOf {
   old: string;
   /** The git range-diff command comparing the old commits with the rebased ones, when Callboard could work it out. */
   range: string | null;
+  /** The rebased commit, when later commits are under review with it. */
+  at?: string;
   /** A task of a stack, rebased onto what it builds on now. */
   stacked?: boolean;
   /** Nobody said that it was rebased: the commit does not descend from the one last reviewed. */
@@ -824,21 +853,22 @@ export function carriesRebase(prompt: string, old: string): boolean {
   return prompt.includes(rebasedFrom(old));
 }
 
-const rebasedFrom = (old: string): string => `This revision is a rebase: the author rebased the branch, which was at ${old},`;
+const rebasedFrom = (old: string): string => ` is a rebase: the author rebased the branch, which was at ${old},`;
 
-function rebaseLine(t: TaskCtx, r: RebaseOf | undefined): string {
-  if (!r) return '';
+const rebaseLines = (t: TaskCtx, rs: RebaseOf[] | undefined): string => (rs ?? []).map((r) => rebaseLine(t, r)).join('');
+
+function rebaseLine(t: TaskCtx, r: RebaseOf): string {
+  const what = r.at ? `Commit ${r.at}` : 'This revision';
   const compare = `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. `;
   if (r.stacked || r.seen) {
     return (
-      `${r.seen ? `This revision does not descend from the commit last reviewed: the author rebased the branch, which was at ${r.old}, or rewrote its commits.` : `${rebasedFrom(r.old)}${t.below ? ` onto ${t.below.branch}` : ` onto ${t.base}`}, since what it builds on changed.`} ` +
+      `${r.seen ? `This revision does not descend from the commit last reviewed: the author rebased the branch, which was at ${r.old}, or rewrote its commits.` : `${what}${rebasedFrom(r.old)}${t.below ? ` onto ${t.below.branch}` : ` onto ${t.base}`}, since what it builds on changed.`} ` +
       `${compare}Check what differs closely, conflict resolutions above all; the rest was reviewed before.\n`
     );
   }
   return (
-    `${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
-    `Compare the rebased commits with the old ones${r.range ? `: ${r.range}` : ` (git range-diff, from ${r.old})`}. ` +
-    `Check the conflict resolutions closely; the rest was reviewed before.\n`
+    `${what}${rebasedFrom(r.old)} onto ${t.base} to resolve conflicts with changes merged there since. ` +
+    `${compare}Check the conflict resolutions closely; the rest was reviewed before.\n`
   );
 }
 
@@ -858,7 +888,9 @@ export interface ConvergedArgs {
   /** pr-body: where the journal stands; its entry is closed once the PR is open. */
   journal?: 'open' | 'closed' | 'no-entry' | 'none';
   /** journal: the open PR, whose number the entry's close names. pr-body: the draft that is open with placeholder text. */
-  pr?: { number: number; url: string; ready?: boolean };
+  pr?: { number: number; url: string; ready?: boolean; /** It carries a text the developer approved. */ approved?: boolean };
+  /** pr-body: a text asked about before the change moved on, which the author brings up to date: its question, what it was written for and what differs since, and Callboard's copy. */
+  renew?: { question: number; words: string; copy: string | null };
   /** pr-body: no PR is open yet, and Callboard opens a draft for this round. */
   drafting?: boolean;
   /** private: where a private name is, never the name. */
@@ -942,17 +974,21 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const later = a.journal === 'open' ? ` Leave the journal entry open: once the PR is open${a.pr || a.drafting ? ' with the approved text' : ''}, Callboard tells you to set its status, updated, and prs, and nothing else.` : '';
   // Published before the approval: the branch is on GitHub, so its commits are not rewritten.
   const onPr = !!a.pr || !!a.drafting;
-  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS(t)}`
+  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.approved ? 'with a title and body the developer approved earlier' : a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS(t)}`
     : a.drafting ? ` Callboard pushes the reviewed commits and opens a draft PR with placeholder text. ${ADD_COMMITS(t)}`
     : ` No PR is open yet${why}.`;
   return (
     `${head}${state}\n` +
-    (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Neither of you waits for the other.\n` : '') +
-    `\nNext: draft the PR body and ask the developer to approve it.\n` +
+    (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Do not wait for it: what it holds against the change or your text comes to you once you have asked, before the developer sees the question.\n` : '') +
+    (a.renew ? `Your PR body (Q${a.renew.question}) ${a.renew.words}. The developer has not been asked to approve it since.\n` +
+      `\nNext: bring its text up to date with commit ${a.commit}, and ask again. The new question replaces Q${a.renew.question}.\n`
+      : `\nNext: draft the PR body and ask the developer to approve it.\n`) +
     (a.notes ? `Before that, you may take notes of round ${a.round} that give exact text. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: ` +
       `callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Callboard checks that commit itself, and the convergence stands. Anything else in it sends it to the ${roleName(t.docs?.labels, 'reviewer')}. Leaving every note is fine too.\n` : '') +
-    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed. ${PR_TEXT_RULE}` +
+    (a.renew ? `1. Read ${a.renew.copy ? `Callboard's copy: ${a.renew.copy}` : 'the text you asked about'}. Check each statement against that commit: what the change does, the commits, links, and numbers it names, and the results it gives. ` +
+      `Correct what no longer holds with the ${skill} skill, and write the text to ${file}; if all of it still holds, ask again with it as it is. Keep`
+      : `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep`) + ` it outside the repository, so it is not committed. ${PR_TEXT_RULE}` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
     `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
@@ -977,9 +1013,9 @@ export function prBodyAnswerPrompt(
   const body = a.body ?? '<the file the answer names>';
   const head =
     `${handoffNonce(a.id)}\n` +
-    `The developer answered your PR-body question Q${a.qid} on task ${t.taskId}.\n` +
-    `Question: ${a.question}\n` +
-    `Answer: ${a.answer}\n`;
+    `The developer answered your PR-body question Q${a.qid} on task ${t.taskId}.\n\n` +
+    `Question: ${a.question}\n\n` +
+    `Answer: ${a.answer}\n\n`;
   if (a.approved) {
     const what = a.pr?.opened
       ? `Callboard pushed ${t.branch} and opened PR #${a.pr.number} (${a.pr.url}) with the approved title and body exactly`

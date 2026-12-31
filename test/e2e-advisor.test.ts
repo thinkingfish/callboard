@@ -13,8 +13,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
-import { MEMORY_MAKER, agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded, type SeedOpts } from './helpers.ts';
+import { KEEPS_POINTS, LOOK_CLEAN, briefSteps } from './briefing-fixtures.ts';
+import { MEMORY_MAKER, advance, agentDid, basicInitiative, fakeGh, openGate, rows, seededConverged, setup, type Env, type Seeded, type SeedOpts } from './helpers.ts';
 import { writeSpool } from '../src/spool.ts';
 
 /** The advisor set up for workspace acme on the fake harness, standby off. */
@@ -36,11 +36,14 @@ const FOR_DOCS = [
  * author first when asked to). The tasks converge seeded (converged below),
  * so the reviewer never runs.
  */
-function profiles(e: Env, opts: { ask?: boolean; gate?: string; look?: unknown } = {}): string {
+function profiles(e: Env, opts: { ask?: boolean; gate?: string; look?: unknown; settle?: string } = {}): string {
+  const answers = join(e.dir, 'settle.md');
   const prof = e.profile('acme', {
     author: [
       { match: 'asks you \\(question A', do: [{ cb: ['advisor', 'answer', '--task', '{task}', '--question', '{aq}', 'Three tries matched the old workspace.'] }] },
       { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+      // The advisor's points, before the developer is asked: kept, unless the test says otherwise.
+      opts.settle ? { match: 'holds this against them', do: [{ write: { file: answers, text: opts.settle } }, { cb: ['advisor', 'settle', '--task', '{task}', '--file', answers] }] } : KEEPS_POINTS,
     ],
   });
   const brief = [
@@ -70,13 +73,15 @@ function converged(e: Env, task: string, files?: SeedOpts['files']): Seeded {
 const prBody = (e: Env, task: string) => rows<{ prompt: string; created_at: string; status: string }>(e, "SELECT prompt, created_at, status FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", task)[0];
 const briefing = (e: Env, task: string) => rows<{ status: string; reason: string | null; text: string | null; written_at: string | null; read_at: string | null; deleted_at: string | null; checkout: string | null; launch_id: number | null }>(e,
   'SELECT * FROM briefings WHERE task_id = ? ORDER BY id DESC LIMIT 1', task)[0];
+/** The PR text's question: waiting for the advisor or for the author's answers to it, or open. */
+const textQuestion = (e: Env, task: string) => rows<{ id: number; status: string; advice: string | null }>(e, "SELECT id, status, advice FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting')", task)[0];
 const textAsked = (e: Env, task: string) => rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'open'", task)[0];
 const advisorLaunches = (e: Env, client = 'acme') => rows<{ id: number; status: string }>(e, 'SELECT id, status FROM launches WHERE participant_id = ? ORDER BY id', `advisor-${client}.advisor`);
 
-test("the author writes the PR's text while the advisor reads; the same session then checks that text; the briefing goes when the task closes", async (t) => {
+test("the author writes the PR's text while the advisor reads; the same session then checks that text; its points reach the author, and the developer is asked with the answers; the briefing goes when the task closes", async (t) => {
   const e = setup(t);
   const prof = profiles(e, {
-    ask: true, gate: 'brief',
+    ask: true, gate: 'brief', settle: 'B1.1 kept: three tries matched the old workspace\nK1.1 kept: the body says it under Changes',
     look: { match: '\\(look K1\\)', do: [
       { write: { file: '{findings-file}', text: '- [left out] The limit changed from five to three. `draft.md:1`' } },
       { cb: ['advisor', 'checked', '{check}', '--file', '{findings-file}'] },
@@ -105,13 +110,14 @@ test("the author writes the PR's text while the advisor reads; the same session 
   // The case says what the developer already knows: here, nothing looked at yet.
   assert.match(readFileSync(join(caseDir, 'case.md'), 'utf8'), /## What the developer already knows\n\n- Their questions on this task: none answered; .*\n- They have not looked at this task since it was added, /);
 
-  // The author is asked for the PR's text meanwhile, and asks for its approval: neither waits for the other.
-  await e.tickUntil("the PR's text asked for", () => textAsked(e, task) !== undefined);
+  // The author is asked for the PR's text meanwhile, and asks for its approval, which waits for the advisor.
+  await e.tickUntil("the PR's text asked for", () => textQuestion(e, task) !== undefined);
   assert.equal(briefing(e, task)!.status, 'briefing', 'the advisor still works');
-  assert.match(prBody(e, task)!.prompt, /The developer's advisor reads the change while you write\. It may ask you something; answer it when it arrives\. Neither of you waits for the other\./);
-  const qid = `Q${textAsked(e, task)!.id}`;
+  assert.match(prBody(e, task)!.prompt, /The developer's advisor reads the change while you write/);
+  const qid = `Q${textQuestion(e, task)!.id}`;
   const line = () => e.cb('attention').replace(/\n\s+/g, ' ');
-  assert.match(line(), /The advisor is still reading the change; approving does not wait for it\./);
+  assert.equal(textAsked(e, task), undefined, 'the developer is not asked yet');
+  assert.match(line(), /The question to you about the PR's text waits: the advisor is reading the change, for at most \d+ more minutes?; callboard briefing skip demo\.1 brings it to you now\./);
 
   openGate(prof, 'brief');
   // It drafts in the case's directory, which its launch may write and close removes.
@@ -121,6 +127,10 @@ test("the author writes the PR's text while the advisor reads; the same session 
   // The session that read the change checks the text, in its next turn: no second session.
   assert.equal(rows(e, "SELECT 1 FROM launches WHERE participant_id LIKE 'advisor-acme%' AND participant_id != 'advisor-acme-memory.advisor'").length, 1);
   assert.equal(rows<{ launch_id: number }>(e, "SELECT launch_id FROM advisor_checks WHERE purpose = 'look'")[0]!.launch_id, briefing(e, task)!.launch_id);
+  // Both points go to the author's own session, in one prompt, and its answers open the question.
+  await e.tickUntil('the question before the developer', () => textAsked(e, task) !== undefined);
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'advisor-points' AND to_participant = ?", `${task}.author`).length, 1);
+  assert.match(line(), /The author answered its 2 points first: 0 fixed, 2 kept, 0 open\./);
   assert.match(line(), new RegExp(`${qid} .*It found 1 thing in the PR's text to look at: callboard briefing show demo\\.1\\.`));
 
   // The briefing is the developer's: show records the first read, and no session may read it.
@@ -184,7 +194,7 @@ function firstPrompt(e: Env, prof: string, launchId: number): string {
   throw new Error(`no transcript for L${launchId}`);
 }
 
-test('a disagreement that comes after the approval still reaches the developer: attention lists it until they read it, and close keeps it until then', async (t) => {
+test('a question waits 15 minutes for the advisor; a disagreement that comes after the approval still reaches the developer: attention lists it until they read it, and close keeps it until then', async (t) => {
   const e = setup(t);
   const prof = profiles(e, { gate: 'brief' });
   const task = basicInitiative(e, { profileDir: prof });
@@ -193,7 +203,10 @@ test('a disagreement that comes after the approval still reaches the developer: 
   e.cb('delivery', 'off', 'demo');
   converged(e, task);
   e.cb('delivery', 'on', 'demo');
-  await e.tickUntil("the PR's text asked for, the advisor still at its gate", () => textAsked(e, task) !== undefined && agentDid(prof, 'waiting', { role: 'advisor', detail: 'brief' }) > 0);
+  await e.tickUntil("the PR's text asked for, the advisor still at its gate", () => textQuestion(e, task) !== undefined && agentDid(prof, 'waiting', { role: 'advisor', detail: 'brief' }) > 0);
+  // The question waits for the advisor 15 minutes, and no longer.
+  advance(e, 15 * 60_000);
+  await e.tickUntil('the question before the developer', () => textAsked(e, task) !== undefined);
   assert.match(e.cb('answer', `Q${textAsked(e, task)!.id}`, '--approve'), /answered/);
   assert.doesNotMatch(e.cb('attention'), /\[advisor\]/);
 
@@ -300,12 +313,13 @@ test('one briefing for a PR: a convergence after the approval is pushed with non
   const entry = 'docs/journal/2026-12-01-demo.md';
   writeFileSync(join(prof, 'author.script.json'), JSON.stringify([
     { match: 'draft the PR body', do: [{ askAsPrompted: true }] },
+    KEEPS_POINTS,
     { match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] },
     { match: 'is open: Callboard pushed', do: [{ commit: { file: 'draft.md', text: 'draft v2\n', message: 'Fix the draft' } }, { submit: { inputs: [] } }] },
     { match: 'is open: Callboard pushed', do: [{ commit: { file: entry, text: '---\nstatus: shipped\nprs: [7]\n---\n# Demo\n', message: 'Close the journal entry: PR #7' } }, { submit: { inputs: [] } }] },
   ]));
   // Review prompts only: the launch's own text ("Do not start reviewing yet") must not set off a convergence.
-  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|has verdict converged for commit', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
+  writeFileSync(join(prof, 'reviewer.script.json'), JSON.stringify([1, 2, 3, 4, 5, 6].map(() => ({ match: 'Review request|answered in round|submitted a revision of|has verdict converged for commit', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Nothing actionable.' } }] }))));
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
   fakeAdvisor(e);

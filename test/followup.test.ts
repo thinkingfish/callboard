@@ -6,12 +6,12 @@ import assert from 'node:assert/strict';
 import { placesSummary, redact, scanDiff, scanMessages, scanText } from '../src/core/privacy.ts';
 import { scanBranch } from '../src/privacy.ts';
 import { execFileSync } from '../src/spawn.ts';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './helpers.ts';
 import { parsePrUrl, prSummary, readHumanAt, readPoll, unsureAuthors } from '../src/prwatch.ts';
 import { maskedValue, prefKey, privateNames, renderPrefs, resolvePrefs } from '../src/core/prefs.ts';
-import { entryPrs, entryStatus } from '../src/followup.ts';
+import { changedSince, entryPrs, entryStatus } from '../src/followup.ts';
 import { briefing, checksPrompt, convergedPrompt, conflictPrompt, prBodyAnswerPrompt, prBodyQuestion, type TaskCtx } from '../src/core/prompts.ts';
 import { openDb } from '../src/db.ts';
 import { setPref } from '../src/prefs.ts';
@@ -48,6 +48,7 @@ test('privacy.names takes a comma or line separated list, belongs to the global 
   assert.equal(maskedValue('notes', 'hi'), 'hi');
   const db = openDb(':memory:');
   assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'privacy.names', 'Zanzibar'), /set only on a global or workspace layer/);
+  db.exec("INSERT INTO clients (name) VALUES ('iop')");
   setPref(db, { layer: 'client', scope: 'iop' }, 'privacy.names', 'Zanzibar');
   const events = all<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'pref-set'");
   assert.doesNotMatch(events.map((e) => e.detail).join('\n'), /Zanzibar/);
@@ -254,4 +255,59 @@ test('a merge commit is scanned for what its resolution added, not for what its 
   assert.equal(git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length, 4, 'three parents');
   const octopus = git('rev-parse', '--short=7', 'HEAD');
   assert.deepEqual(scanBranch(repo, 'main', git('rev-parse', 'HEAD'), 'feat', ['Zanzibar']).map((h) => h.place).filter((p) => p.endsWith(octopus)), [`octopus:1 in commit ${octopus}`]);
+});
+
+test('changedSince: the same lines changed in another function are another change; a base merged in, or a clean rebase past lines it moved, is none (I402)', (t) => {
+  const repo = tempDir(t);
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const access = (guests: boolean, staff: boolean, head = '') => `${head}function guests() {\n  return ${guests};\n}\n\n// apart\n\n// apart\n\nfunction staff() {\n  return ${staff};\n}\n`;
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(repo, file), text);
+    git('add', '.');
+    git('commit', '-qm', file);
+    return git('rev-parse', 'HEAD');
+  };
+  const at = (c: string) => ({ base: 'main', commit: c });
+  git('init', '-q', '-b', 'main');
+  commit('access.ts', access(false, false));
+  git('checkout', '-q', '-b', 'work');
+  const staff = commit('access.ts', access(false, true));
+  const guests = commit('access.ts', access(true, false));
+  assert.deepEqual(changedSince(repo, at(staff), at(guests)), ['access.ts']);
+
+  // Main moves the functions down in that file, and the branch takes it in, by a merge and by a rebase.
+  git('checkout', '-q', 'main');
+  commit('access.ts', access(false, false, '// one\n// two\n// three\n'));
+  git('checkout', '-q', '-b', 'merged', staff);
+  git('merge', '-q', '--no-edit', 'main');
+  assert.deepEqual(changedSince(repo, at(staff), at(git('rev-parse', 'HEAD'))), []);
+  git('checkout', '-q', '-b', 'rebased', staff);
+  git('rebase', '-q', 'main');
+  assert.deepEqual(changedSince(repo, at(staff), at(git('rev-parse', 'HEAD'))), []);
+  // Moved to the other function in the same step, which only where it applies tells.
+  const other = commit('access.ts', access(true, false, '// one\n// two\n// three\n'));
+  assert.deepEqual(changedSince(repo, at(staff), at(other)), ['access.ts']);
+  // A conflict settled by hand is looked at again.
+  git('checkout', '-q', 'main');
+  commit('access.ts', '// gone\n');
+  git('checkout', '-q', '-b', 'settled', staff);
+  assert.throws(() => git('merge', '-q', '--no-edit', 'main'));
+  const settled = commit('access.ts', access(false, true));
+  assert.deepEqual(changedSince(repo, at(staff), at(settled)), ['access.ts']);
+  // Main took the file away and the branch keeps it: git leaves it whole, with no marks, and the change now brings it back. The journal's own conflict is none of it.
+  git('checkout', '-q', 'main');
+  mkdirSync(join(repo, 'docs', 'journal'), { recursive: true });
+  commit('docs/journal/entry.md', 'one\n');
+  commit('legacy.ts', 'old\n');
+  git('checkout', '-q', '-b', 'keeps');
+  commit('docs/journal/entry.md', 'two\n');
+  const edited = commit('legacy.ts', 'edited\n');
+  git('checkout', '-q', 'main');
+  git('rm', '-q', 'legacy.ts', 'docs/journal/entry.md');
+  git('commit', '-qm', 'Remove both');
+  git('checkout', '-q', 'keeps');
+  assert.throws(() => git('merge', '-q', '--no-edit', 'main'));
+  git('add', '.');
+  git('commit', '-qm', 'Keep both');
+  assert.deepEqual(changedSince(repo, at(edited), at(git('rev-parse', 'HEAD'))), ['legacy.ts']);
 });

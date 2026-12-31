@@ -48,7 +48,7 @@ function exchangeTask(e: Env, extra: { author?: unknown[]; reviewer?: unknown[] 
       // A rule answers one prompt: one for each answer and review a test may bring.
       ...[1, 2, 3].map(() => ({ match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] })),
     ],
-    reviewer: [...(extra.reviewer ?? []), ...[1, 2, 3, 4, 5].map(() => ({ match: 'Review request|answered in round', do: converged() }))],
+    reviewer: [...(extra.reviewer ?? []), ...[1, 2, 3, 4, 5].map(() => ({ match: 'Review request|answered in round|submitted a revision of', do: converged() }))],
   });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
@@ -94,7 +94,7 @@ test('a failed push and a failed gh pr create go to the developer with the comma
   await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
   let att = e.cb('attention');
   assert.match(att, new RegExp(`Callboard could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: .*rejected.*\\. It tries again only when you ask; nothing was forced\\.`));
-  assert.ok(att.includes(`→ run it by hand: git -C ${e.repo} push origin ${commit}:refs/heads/feat/demo; or fix the cause, then: callboard pr retry demo.1`), att);
+  assert.ok(att.includes(`→ run it by hand: git -C ${e.repo} push origin ${commit}:refs/heads/feat/demo\n     or fix the cause\n     then callboard pr retry demo.1`), att);
   assert.equal(onOrigin(gh, 'feat/demo'), other, 'the remote kept what it had');
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM publishes WHERE step = 'push'").length, 1, 'not tried again on its own');
@@ -106,7 +106,7 @@ test('a failed push and a failed gh pr create go to the developer with the comma
   assert.equal(onOrigin(gh, 'feat/demo'), commit);
   att = e.cb('attention');
   assert.match(att, /Callboard could not open the PR for feat\/demo with the body you approved in Q1: GraphQL: Resource not accessible by integration \(createPullRequest\)\./);
-  assert.match(att, /→ run it by hand: gh pr create --repo acme\/demo --base main --head feat\/demo --title 'Change feat\/demo' --body-file \S+v1-agent\.md, then record it: callboard pr --task demo\.1 --url <the URL gh printed>; or fix the cause, then: callboard pr retry demo\.1/);
+  assert.match(att, /→ run it by hand: gh pr create --repo acme\/demo --base main --head feat\/demo --title 'Change feat\/demo' --body-file \S+v1-agent\.md\n {5}then record it: callboard pr --task demo\.1 --url <the URL gh printed>\n {5}or fix the cause\n {5}then callboard pr retry demo\.1/);
   assert.doesNotMatch(att, /could not push/, 'the push is done');
 
   gh.failCreate(null);
@@ -131,7 +131,7 @@ test('a rebased branch is never force-pushed: the developer gets the command, an
   await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
   const att = e.cb('attention');
   assert.match(att, new RegExp(`does not descend from ${old.slice(0, 10)}, the head of feat/demo on origin \\(the branch was rebased, or someone else pushed to it\\); Callboard never force-pushes`));
-  const cmd = new RegExp(`run it by hand: (git -C \\S+ push --force-with-lease=refs/heads/feat/demo:${old} origin ${rebased}:refs/heads/feat/demo);`).exec(att)?.[1];
+  const cmd = new RegExp(`run it by hand: (git -C \\S+ push --force-with-lease=refs/heads/feat/demo:${old} origin ${rebased}:refs/heads/feat/demo)\\n`).exec(att)?.[1];
   assert.ok(cmd, att);
   assert.equal(onOrigin(gh, 'feat/demo'), old);
 
@@ -169,7 +169,7 @@ test('a body edited on GitHub is shown against the approved one, then restored o
   await e.tickUntil('the edit seen', () => /\[pr-body-edited\]/.test(e.cb('attention')));
   let att = e.cb('attention');
   assert.match(att, /PR #7 \(https:\/\/github\.com\/acme\/demo\/pull\/7\) has a body that differs from the one you approved in Q1: someone edited it on GitHub\. 2 lines added \(- yours, \+ GitHub's\):\n {5}\+ \n {5}\+ Edited on GitHub\./);
-  assert.match(att, /→ put yours back: callboard pr restore demo\.1; or keep GitHub's as the approved body: callboard pr keep demo\.1/);
+  assert.match(att, /→ put yours back: callboard pr restore demo\.1\n {5}or keep GitHub's as the approved body: callboard pr keep demo\.1/);
   // A name marked private since the approval is not put back: the body says "## Summary".
   e.cb('pref', 'set', 'privacy.names', 'Summary');
   const refused = e.cbRaw({}, 'pr', 'restore', task);
@@ -230,7 +230,7 @@ test('a parked task gets its PR opened on approval with no session started; the 
   assert.match(e.cb('status'), /PR #7/);
 });
 
-test('a PR-body question waits while a newer revision is under review, never holds that review, and is raised again for the commit that converged', async (t) => {
+test('a PR-body question waits while a newer revision is under review, never holds that review, and goes back to its author, who asks again for the commit that converged', async (t) => {
   const e = setup(t);
   const { task, s } = pairTask(e);
   const first = await e.tickUntil('the PR-body question', () => openQuestion(e));
@@ -247,9 +247,14 @@ test('a PR-body question waits while a newer revision is under review, never hol
   assert.deepEqual(rows<{ to_participant: string; status: string; hold_reason: string }>(e, 'SELECT to_participant, status, hold_reason FROM handoffs WHERE trigger_key = ?', `submission:${sub}`).map((h) => ({ ...h })),
     [{ to_participant: `${task}.reviewer`, status: 'pending', hold_reason: 'waiting: fake-reviewer is planned' }], 'the review of the new revision is not held for the question');
   s.review('converged');
-  await e.tickUntil('the new review converged and the question raised again', () => openQuestion(e)?.commit_sha === next);
+  // The change moved on since the text was written: its author looks at it first, and asks again, here with the same text.
+  await e.tickUntil('the author asked to renew the text', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body' AND trigger_key LIKE 'converged:%:text:Q1:%'").length === 1);
+  assert.equal(openQuestion(e), undefined, 'the developer is not asked about the old text');
+  const again = s.askPrBody();
+  assert.equal(openQuestion(e)?.id, again.id);
+  assert.equal(again.commit_sha, next);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('re-review', 'first-review') AND hold_reason LIKE 'paused%'").length, 0, 'no review was paused on it');
-  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 1, 'the author is not asked for a body again');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 2, 'the author is asked once');
 
   // A body asked for while a review is under way waits for it; a newer one replaces it.
   submitAsAuthor(s, 'draft.md', 'draft v3\n');
@@ -258,7 +263,7 @@ test('a PR-body question waits while a newer revision is under review, never hol
   for (const title of ['One', 'Two']) assert.equal(e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', title, '--file', file, 'Again?').status, 0);
   e.cb('tick');
   const states = rows<{ id: number; status: string; title: string }>(e, "SELECT id, status, title FROM questions WHERE kind = 'pr-body' ORDER BY id");
-  assert.deepEqual(states.map((q) => `${q.title}:${q.status}`), ['Change feat/demo:withdrawn', 'One:withdrawn', 'Two:waiting']);
+  assert.deepEqual(states.map((q) => `${q.title}:${q.status}`), ['Change feat/demo:withdrawn', 'Change feat/demo:withdrawn', 'One:withdrawn', 'Two:waiting']);
   assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 withdrawn: Q2 replaces its PR body\. Nothing was recorded/);
 });
 
@@ -285,7 +290,7 @@ test('a failed gh pr create stays before the developer after a later push; on re
   await e.tickUntil('the moved branch reported', () => /is no longer the converged commit/.test(e.cb('attention')));
   const att = e.cb('attention');
   assert.match(att, new RegExp(`Callboard could not open the PR for feat/demo with the body you approved in Q1: feat/demo on origin is no longer the converged commit ${next.slice(0, 10)}: pushing it again to check, git refused \\(.*rejected.*\\)\\. Callboard opens the PR only on the commit whose review converged`));
-  assert.match(att, /→ fix the cause, then: callboard pr retry demo\.1/);
+  assert.match(att, /→ fix the cause\n {5}then callboard pr retry demo\.1/);
   assert.equal(gh.calls().filter((c) => c.startsWith('pr create')).length, creates, 'gh pr create was not run');
   assert.equal(onOrigin(gh, 'feat/demo'), other, 'nothing was forced');
   assert.equal(rows(e, 'SELECT 1 FROM prs').length, 0);
@@ -302,7 +307,7 @@ test('origin pushing to another repository than the one Callboard checks is refu
   await e.tickUntil('the push refused', () => /\[publish\]/.test(e.cb('attention')));
   const att = e.cb('attention');
   assert.match(att, new RegExp(`could not push ${commit.slice(0, 10)}, the converged commit, to feat/demo on origin: origin fetches from https://github\\.com/acme/demo\\.git but pushes to https://github\\.com/someone/fork\\.git, a different repository\\.`));
-  assert.match(att, /→ fix the cause, then: callboard pr retry demo\.1/);
+  assert.match(att, /→ fix the cause\n {5}then callboard pr retry demo\.1/);
   assert.equal(onOrigin(gh, 'feat/demo'), null, 'nothing was pushed');
   assert.deepEqual(gh.calls().filter((c) => /^pr (create|edit)/.test(c)), []);
 
@@ -556,7 +561,7 @@ test('a converged branch with no commits gets one decision, close with no PR, ne
   assert.match(qn!.text, /^feat\/demo converged at commit [0-9a-f]{10}, but it has no commits beyond main: there is nothing to push and no PR to open\. Answer 'close it' to close demo\.1 with no PR, or say what you expected, and it goes back to its author\.$/);
   const att = e.cb('attention');
   assert.match(att, /\[decision\] Initiative demo · demo\.1/);
-  assert.match(att, /→ close it with no PR: callboard answer Q1 "close it"; or send it back: callboard answer Q1 "<what you expected>"/);
+  assert.match(att, /→ close it with no PR: callboard answer Q1 "close it"\n {5}or send it back: callboard answer Q1 "<what you expected>"/);
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 0, 'no PR body is asked for');
   assert.equal(rows(e, "SELECT 1 FROM questions").length, 1, 'one decision, raised once');

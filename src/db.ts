@@ -28,8 +28,10 @@ function questionsTable(name: string): string {
   answered_at  TEXT,
   kind         TEXT,                -- NULL is a plain question; pr-body carries a document; no-pr is Callboard's
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
+  text_commit  TEXT,                -- the commit a pr-body question's text was written for: it stays when a later convergence moves commit_sha
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
+  context      TEXT,                -- what the question rests on, given apart from it (ask --context)
   approved_doc INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );`;
@@ -53,6 +55,14 @@ CREATE TABLE IF NOT EXISTS clients (
   codex_profile  TEXT,
   fake_profile   TEXT,
   color          TEXT              -- the console's color picked for it, kept (src/colors.ts); workspace.color goes before it
+);
+
+-- The names a workspace had before callboard workspace rename: each still
+-- names it, until callboard workspace forget frees the name.
+CREATE TABLE IF NOT EXISTS former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS initiatives (
@@ -302,7 +312,8 @@ CREATE TABLE IF NOT EXISTS launches (
   requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
-  resolved_at     TEXT
+  resolved_at     TEXT,
+  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
 );
 
 CREATE TABLE IF NOT EXISTS submissions (
@@ -963,7 +974,7 @@ CREATE TABLE IF NOT EXISTS briefings (
   round       INTEGER NOT NULL,      -- the converged round it briefs
   commit_sha  TEXT NOT NULL,
   client      TEXT NOT NULL,
-  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off
+  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off | skipped (the rules gave the change no read)
   reason      TEXT,                  -- failed, off, or why a queued one waits: in words
   advisor     TEXT,                  -- the advisor's participant id
   launch_id   INTEGER,               -- the session that wrote it
@@ -995,6 +1006,8 @@ CREATE TABLE IF NOT EXISTS briefings (
   bigger      INTEGER,               -- 1: it gives a bigger picture
   words       INTEGER,               -- its length, kept when the text is deleted
   asked_by    TEXT,                  -- developer: they asked for it; NULL: Callboard started it at the convergence
+  why         TEXT,                  -- why the change was read or skipped, in words (src/core/routing.ts)
+  sampled     INTEGER NOT NULL DEFAULT 0, -- 1: a skipped change picked to be read anyway
   UNIQUE (task_id, round)
 );
 
@@ -1077,7 +1090,29 @@ CREATE TABLE IF NOT EXISTS advisor_checks (
   decided_at  TEXT,
   purpose     TEXT NOT NULL DEFAULT 'edit', -- edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing
   read_at     TEXT,                  -- the developer first read a look's findings
-  briefing_id INTEGER                -- the briefing the approval named, kept until the approval goes
+  briefing_id INTEGER,               -- the briefing the approval named, kept until the approval goes
+  second      INTEGER NOT NULL DEFAULT 0 -- 1: a look at whether the author's fixes of the advisor's points hold, and at what changed since
+);
+
+-- The advisor's points the author was asked to answer before the developer is
+-- asked to approve the PR's text: one batch a task (src/points.ts). What
+-- became of each; a point the author never got has no row. A fix counts once
+-- fixed_at is set: the question it was shown beside carried what fixes it.
+CREATE TABLE IF NOT EXISTS advisor_points (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE,  -- B<n>.<i> of a briefing, K<n>.<i> of a look
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  question_id INTEGER NOT NULL REFERENCES questions(id), -- the question whose wait the batch closed, and whose text the points were made on
+  commit_sha  TEXT NOT NULL,         -- the commit the point was made on
+  text        TEXT,                  -- NULL once the task closed
+  sent_at     TEXT NOT NULL,
+  kept        INTEGER,               -- NULL until answered; 1: the author keeps it as it is; 0: they say it is fixed
+  fix_commit  TEXT,                  -- by this commit
+  fix_text    INTEGER NOT NULL DEFAULT 0, -- 1: by the next text
+  answer      TEXT,                  -- how, or why not
+  answered_by TEXT,
+  answered_at TEXT,
+  fixed_at    TEXT
 );
 
 -- The advisor's memory of the developer and the project, per workspace: never
@@ -1543,6 +1578,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'questions', 'kind', 'TEXT');
   // The commit a pr-body question's body was asked for: the task's converged commit when it was asked. NULL before it was recorded.
   addColumn(db, 'questions', 'commit_sha', 'TEXT');
+  // The commit its text was written for. NULL before it was recorded: commit_sha is all there is to go by.
+  addColumn(db, 'questions', 'text_commit', 'TEXT');
   // The PR's body as the watcher last read it, and the approved question whose body Callboard last set on it.
   addColumn(db, 'prs', 'body', 'TEXT');
   addColumn(db, 'prs', 'body_question', 'INTEGER');
@@ -1560,6 +1597,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'questions', 'title', 'TEXT');
   // The converged review round a no-pr decision was asked for: a later round (even at the same commit) gets a decision of its own.
   addColumn(db, 'questions', 'round', 'INTEGER');
+  // What a question rests on, given apart from it; NULL for one asked before, whose text may hold both.
+  addColumn(db, 'questions', 'context', 'TEXT');
   if (!(db.prepare('PRAGMA table_info(questions)').all() as { name: string }[]).some((c) => c.name === 'approved_doc')) {
     addColumn(db, 'questions', 'approved_doc', 'INTEGER');
     backfillApprovals(db);
@@ -1574,6 +1613,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'submissions', 'carry_note', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
+  addColumn(db, 'launches', 'launcher', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
   addColumn(db, 'launch_waits', 'short_since', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
@@ -1646,6 +1686,13 @@ export function setUp(db: DB): void {
   // The briefing the developer's approval named, which goes on the PR; for an edited body, kept with its check until the approval goes.
   addColumn(db, 'advisor_checks', 'briefing_id', 'INTEGER');
   addColumn(db, 'questions', 'briefing_id', 'INTEGER');
+  // Where a PR text's question stands with the advisor (src/points.ts): advisor, author, or check while it waits for one, else how that wait ended;
+  // since when it waits, when the batch of points closed, and the briefing's comment its approval offers. NULL: asked before questions waited.
+  for (const col of ['advice', 'advice_from', 'advice_closed', 'offer_text']) addColumn(db, 'questions', col, 'TEXT');
+  addColumn(db, 'questions', 'offer_briefing', 'INTEGER');
+  addColumn(db, 'briefings', 'why', 'TEXT');
+  addColumn(db, 'briefings', 'sampled', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'advisor_checks', 'second', 'INTEGER NOT NULL DEFAULT 0');
   // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
   // A briefing has one length now: what was set for its depth says nothing.
@@ -1879,7 +1926,7 @@ function relaxQuestions(db: DB): void {
   const strict = () => (db.prepare('PRAGMA table_info(questions)').all() as { name: string; notnull: number }[])
     .some((c) => c.name === 'task_id' && c.notnull === 1);
   if (!strict()) return;
-  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, title, round, approved_doc';
+  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, text_commit, title, round, context, approved_doc';
   // As SQLite's recipe for changing a table's definition: constraints off around the copy (it cannot change inside a transaction).
   db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');

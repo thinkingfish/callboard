@@ -180,7 +180,7 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
     ],
     reviewer: [
       { match: 'Review request', do: converge('Read cold.') },
-      { match: 'answered in round', do: converge('Read again.') },
+      { match: 'answered in round|submitted a revision of', do: converge('Read again.') },
     ],
   }, [READER]);
   e.cb('start', task);
@@ -189,7 +189,7 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
   const att = e.cb('attention');
   assert.match(att, /\[docs-scope\] Docs · demo\.1[^]*S1 of demo\.1: a session changed a tracked repository[^]*lib worktree of the author at .*track-demo-1-author: 1 changed or untracked path: NOTES\.md/);
   assert.match(att, /\[behavior-change\] Docs · demo\.1[^]*demo\.1 changes behavior \(code or configuration\) in commit [0-9a-f]{7}, which a docs task normally doesn't, so the editor cannot converge past it:\n {3}src\/app\.ts: changes code, not only comments\n {5}@@ -1 \+1 @@\n {5}-export const answer = 42; \/\/ the answer\n {5}\+export const answer = 43; \/\/ the answer/);
-  assert.match(att, /→ accept it here with callboard verdict demo\.1 behavior-change accept, or reject it to have the author revert it: callboard verdict demo\.1 behavior-change reject \[--note TEXT\]/);
+  assert.match(att, /→ accept it here with callboard verdict demo\.1 behavior-change accept\n {5}or reject it to have the author revert it: callboard verdict demo\.1 behavior-change reject \[--note TEXT\]/);
   assert.match(att, /\[skills\] Docs · demo\.1[^]*submission S1 by fake-author \(author\) misses technical-prose \(observed: none; declared: none\)\. A round without an always skill holds the editor's convergence\./);
   assert.doesNotMatch(att, /\[hold-docs-check\]/);
   assert.match(e.cb('status'), /Next {4}nobody, waiting on Yao \(docs-check\): reviewer round 1 converged, but commit [0-9a-f]{7} changes behavior \(code or configuration\); submission S1 by fake-author \(author\) misses technical-prose/);

@@ -15,6 +15,7 @@
 // rules), or closes the input with the reason. It never edits docs itself.
 // Once its turn ends after the decision, its notes are in: the session ends,
 // and the next input starts a fresh one.
+import { type Asked, askedItem } from './core/attention.ts';
 import { execFileSync } from './spawn.ts';
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -30,6 +31,7 @@ import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, heldLaunch, waitOf, waitText } from './gate.ts';
 import { laneOn, otherWorkspacesRepo, realPath } from './lanes.ts';
 import { clearDeadPane } from './close.ts';
+import { inWorkspace, renameHolds } from './renamemoves.ts';
 import { within } from './core/lanes.ts';
 import { ago, plural } from './view.ts';
 import { addTracked, setReaders } from './docs.ts';
@@ -230,7 +232,7 @@ export function requestDocs(db: DB, client: string, text: string): string {
   const t = text.trim();
   if (!t) throw new Error('say what you want documented: callboard writer ask "<request>"');
   if (t.length > REQUEST_LIMIT) throw new Error(`the request is ${t.length} characters; keep it to ${REQUEST_LIMIT}, or make it an idea labeled ${DOCS_LABEL} with a brief`);
-  const n = addInput(db, client, { kind: 'request', text: t });
+  const n = inWorkspace(db, { client }, () => addInput(db, client, { kind: 'request', text: t }));
   const ahead = one<{ n: number }>(db, "SELECT COUNT(*) AS n FROM writer_inputs WHERE client = ? AND status IN ('waiting', 'working') AND id < ?", client, n)!.n;
   const off = writerOn(db, client) ? '' : ` The writer is off for ${client}, so it waits until you turn it on: callboard pref set --workspace ${client} writer on`;
   return `${inputId(n)} queued for the writer of ${client}${ahead ? `, after ${plural(ahead, 'input')} ahead of it` : ''}. callboard writer status shows what it decides.${off}`;
@@ -371,11 +373,13 @@ export function trackRepo(db: DB, client: string, path: string): string {
   if (was && !was.untracked_at) return `${repo} is tracked already (${was.why === 'merged' ? `since ${was.task_id}'s PR merged there` : 'you added it'})`;
   const tip = defaultTip(repo);
   if (!tip) throw new Error(`${repo} has no default branch to check: no main, master, or origin HEAD`);
-  run(db, `INSERT INTO writer_repos (client, repo, why, since, checked_rev, checked_at, result) VALUES (?, ?, 'added', ?, ?, ?, ?)
-           ON CONFLICT(client, repo) DO UPDATE SET why = 'added', task_id = NULL, since = excluded.since, checked_rev = excluded.checked_rev,
-           checked_at = excluded.checked_at, result = excluded.result, untracked_at = NULL`,
-    client, repo, now(), tip.sha, now(), `tracked by you from ${tip.branch} at ${tip.sha.slice(0, 10)}`);
-  logEvent(db, 'writer-track', `${repo}: tracked for drift by the developer, from ${tip.sha.slice(0, 10)}`, { task: writerIds(client).task });
+  inWorkspace(db, { client }, () => {
+    run(db, `INSERT INTO writer_repos (client, repo, why, since, checked_rev, checked_at, result) VALUES (?, ?, 'added', ?, ?, ?, ?)
+             ON CONFLICT(client, repo) DO UPDATE SET why = 'added', task_id = NULL, since = excluded.since, checked_rev = excluded.checked_rev,
+             checked_at = excluded.checked_at, result = excluded.result, untracked_at = NULL`,
+      client, repo, now(), tip.sha, now(), `tracked by you from ${tip.branch} at ${tip.sha.slice(0, 10)}`);
+    logEvent(db, 'writer-track', `${repo}: tracked for drift by the developer, from ${tip.sha.slice(0, 10)}`, { task: writerIds(client).task });
+  });
   return `${repo} is tracked for drift from ${tip.branch} at ${tip.sha.slice(0, 10)}: a change merged there that docs cite goes to the writer`;
 }
 
@@ -389,10 +393,12 @@ export function untrackRepo(db: DB, client: string, path: string): string {
   }
   const was = one<WriterRepoRow>(db, 'SELECT * FROM writer_repos WHERE client = ? AND repo = ?', client, repo);
   if (!was || was.untracked_at) throw new Error(`the writer of ${client} does not track ${repo}; callboard writer status lists what it tracks`);
-  run(db, 'UPDATE writer_repos SET untracked_at = ? WHERE client = ? AND repo = ?', now(), client, repo);
-  logEvent(db, 'writer-untrack', `${repo}: no longer tracked for drift, by the developer`, { task: writerIds(client).task });
-  const waiting = run(db, "UPDATE writer_inputs SET status = 'closed', reason = 'you stopped tracking its repository', decided_at = ? WHERE client = ? AND kind = 'drift' AND repo = ? AND status = 'waiting'",
-    now(), client, repo).changes;
+  const waiting = inWorkspace(db, { client }, () => {
+    run(db, 'UPDATE writer_repos SET untracked_at = ? WHERE client = ? AND repo = ?', now(), client, repo);
+    logEvent(db, 'writer-untrack', `${repo}: no longer tracked for drift, by the developer`, { task: writerIds(client).task });
+    return run(db, "UPDATE writer_inputs SET status = 'closed', reason = 'you stopped tracking its repository', decided_at = ? WHERE client = ? AND kind = 'drift' AND repo = ? AND status = 'waiting'",
+      now(), client, repo).changes;
+  });
   return `${repo} is no longer tracked for drift; a later merge there does not track it again (callboard writer track ${repo} does)${waiting ? `. Its drift waiting for the writer is closed` : ''}`;
 }
 
@@ -868,6 +874,7 @@ export function writers(c: Ctx): void {
     .filter((cl) => writerOn(c.db, cl) || !!one(c.db, `SELECT 1 FROM writer_inputs WHERE client = ? AND (status = 'working' OR (started_at IS NOT NULL AND done_at IS NULL AND status IN ('tasked', 'closed')))`, cl)
       || !!liveLaunch(c.db, writerOf(c.db, cl)));
   for (const client of clients) {
+    if (renameHolds(c.db, client)) continue; // Its folder has still to move: a session now would make another.
     try {
       driveWriter(c, client);
     } catch (e) {
@@ -1478,7 +1485,7 @@ export function dismissInput(db: DB, ref: string): string {
 }
 
 /** Writer work that needs the developer, for attention: its questions, failed inputs, and an input that has stalled. */
-export function writerItems(c: Ctx, client?: string): { key: string; kind: string; initiative: string; task: string; at: string | null; participant?: string; text: string; action: string; brief?: string }[] {
+export function writerItems(c: Ctx, client?: string): { key: string; kind: string; initiative: string; task: string; at: string | null; participant?: string; text: string; asks?: Asked; action: string; brief?: string }[] {
   const db = c.db;
   const out: ReturnType<typeof writerItems> = [];
   const clients = all<{ client: string }>(db, `SELECT DISTINCT client FROM writer_inputs UNION SELECT client FROM writer_repos UNION SELECT i.client FROM initiatives i WHERE i.lifecycle = 'writer'`)
@@ -1491,7 +1498,7 @@ export function writerItems(c: Ctx, client?: string): { key: string; kind: strin
       const where = p!.adapter_ref ? `, or reply in ${c.adapter.attachCommand(p!.adapter_ref)} then: callboard answered Q${qn.id}` : '';
       out.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: ini, task: ids.task, at: qn.created_at, participant: p!.id,
-        text: `Q${qn.id} from the writer ${p!.agent_name} for workspace ${cl}, about the docs: ${qn.text}`, brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
+        ...askedItem(`Q${qn.id} from the writer ${p!.agent_name} for workspace ${cl}, about the docs`, qn), brief: `Q${qn.id} from the writer of ${cl}; the question is in callboard attention`,
         action: `callboard answer Q${qn.id} "<answer>"${where}`,
       });
     }

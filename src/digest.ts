@@ -22,7 +22,8 @@ import { DOCS_LABEL } from './core/advisor.ts';
 import { inputId } from './core/writer.ts';
 import { isDocsTask, lastChecked, readOf, readersOf, recordRead } from './docs.ts';
 import { writerOn, type InputRow } from './writer.ts';
-import { briefingKind, type BriefingRow } from './advisor.ts';
+import { briefingKind, type BriefingRow, sampleResult, sampleShowed } from './advisor.ts';
+import { pointsOf } from './points.ts';
 import type { Ctx } from './engine.ts';
 
 export interface DigestRow {
@@ -60,6 +61,14 @@ export function bodyOf(db: DB, id: number): DigestBody {
 /** A drift input's status as the digest compares it: a session working on a waiting input has not changed what it is. */
 const settled = (status: string) => (status === 'working' ? 'waiting' : status);
 
+/** Whether the advisor's rules skipped the task's change, and why; and what a skipped one read as a sample showed. */
+function routeOfTask(db: DB, taskId: string): Pick<DigestTask, 'skipped' | 'sampled'> {
+  const b = one<BriefingRow>(db, 'SELECT * FROM briefings WHERE task_id = ? ORDER BY round DESC, id DESC LIMIT 1', taskId);
+  if (b?.status === 'skipped') return { skipped: b.reason };
+  if (!b?.sampled || b.status !== 'written') return {};
+  return { sampled: sampleShowed(db, b) };
+}
+
 /** What the window (since, until] has to report for the workspace. open: the writer's inputs still open, when the cut did not wait longer for them. */
 function collect(db: DB, client: string, since: string, until: string, open: InputRow[]): DigestBody {
   const inWindow = (col: string) => `(${col} IS NOT NULL AND julianday(${col}) > julianday(?) AND julianday(${col}) <= julianday(?))`;
@@ -83,7 +92,8 @@ function collect(db: DB, client: string, since: string, until: string, open: Inp
       pr: t.number !== null && t.url ? { number: t.number, url: t.url } : null,
       docs: isDocsTask(db, t) ? { readers: readersOf(db, t.id) } : null,
       brief: approved ? changeInBrief(approved.text) : null,
-      briefing: b ? { id: b.id, brief: b.brief ?? (text && b.disagrees === null ? briefOf(text, kind) : null), flagged: b.flagged ?? (text ? flagOf(text) : null), url: comment?.url ?? null } : null,
+      briefing: b ? { id: b.id, brief: b.brief ?? (text && b.disagrees === null ? briefOf(text, kind) : null), flagged: b.flagged ?? (text && !pointsOf(db, t.id).some((p) => p.fixed_at) ? flagOf(text) : null), url: comment?.url ?? null } : null,
+      ...routeOfTask(db, t.id),
     };
   });
   // New by the cut, or changed since the digest last reported it. One the developer dismissed is no news to them.
@@ -97,7 +107,10 @@ function collect(db: DB, client: string, since: string, until: string, open: Inp
      WHERE i.client = ? AND ${inWindow('i.created_at')} ORDER BY i.id`, DOCS_LABEL, client, since, until)
     .map((i) => ({ id: i.id, title: i.title, by: i.proposed_by ? `proposed by ${i.proposed_by}` : null }));
   const writerWait = open.map((i) => `${inputId(i.id)} (${i.kind}), ${i.status} since ${i.started_at ?? i.created_at}`);
-  return { tasks, drift, ideas, writerWait };
+  // Told once: a digest that has it is the record.
+  const told = one(db, "SELECT 1 FROM digests WHERE client = ? AND json_extract(body, '$.sample') IS NOT NULL", client);
+  const sample = told ? null : sampleResult(db, client, until);
+  return { tasks, drift, ideas, writerWait, ...(sample ? { sample } : {}) };
 }
 
 /**

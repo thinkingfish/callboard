@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync } from 'node:fs';
-import { execFileSync } from '../src/spawn.ts';
+import { execFileSync, spawnSync } from '../src/spawn.ts';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, q, run } from '../src/store.ts';
@@ -19,6 +19,7 @@ import { attachOf } from '../src/board.ts';
 import { runInProcess } from './inprocess.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
 import { dismissRejection, dismissTold } from '../src/rejected.ts';
+import { processMark } from '../src/ticklock.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { tempDir, type Cleanup } from './helpers.ts';
@@ -590,4 +591,27 @@ test("the memory-maker's next batch says once what it was refused, and nothing o
   assert.match(batch, /you are the memory-maker/);
   assert.equal(one(w.db, "SELECT 1 FROM handoffs WHERE kind = 'signal-rejected'"), undefined);
   assert.deepEqual(items(w).map((i) => /refused 3 commands .*: callboard status, callboard tick, callboard cap\./.test(i.text)), [true]);
+});
+
+test('a requested launch with no session is left alone while the process that asked for it runs, and fails once that has gone', (t) => {
+  const w = world(t);
+  w.seen.inspect = null;
+  const gone = spawnSync('true').pid;
+  const at = new Date().toISOString();
+  const cases: [string, string, string][] = [
+    // With no instance recorded (no /proc), a live pid counts for as long as a launch may take, and no longer.
+    [String(process.ppid), at, 'requested'],
+    [String(process.ppid), AT, 'failed'],
+    [`${process.ppid} another:1`, at, 'failed'],
+    [String(gone), at, 'failed'],
+    // This process has no launch under way.
+    [processMark(), at, 'failed'],
+  ];
+  for (const [k, [launcher, requested, want]] of cases.entries()) {
+    const id = 20 + k;
+    run(w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, 'demo.1', ?, 'claude', '/r', 'h', '/p/claude', 'launching')", `demo.1.h${k}`, `h${k}`);
+    run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, requested_at, launcher) VALUES (?, ?, 'requested', ?, ?, ?)", id, `demo.1.h${k}`, `ref-${id}`, requested, launcher);
+    reconcileLaunches(w.c);
+    assert.equal(one<{ status: string }>(w.db, 'SELECT status FROM launches WHERE id = ?', id)!.status, want, `${launcher} at ${requested}`);
+  }
 });

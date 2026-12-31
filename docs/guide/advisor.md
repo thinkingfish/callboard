@@ -2,7 +2,7 @@
 id: "advisor"
 kind: "extension"
 requires: ["attention"]
-teaches: ["pref set", "briefing show", "briefing ask", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
+teaches: ["pref set", "briefing show", "briefing ask", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
 for: ["operator"]
 ---
 
@@ -10,9 +10,9 @@ for: ["operator"]
 
 ## Steps
 
-1. Read `callboard advisor status --workspace orchard`. For an unconfirmed launch or **[advisor-waiting]**, see [advisor startup](#advisor-startup). The advisor starts reading the change when implementation review converges, while the author writes the PR’s text. If the pair [starts with a plan](review.md), expect the advisor to stay quiet while the author implements the reviewed plan. The default is on. If you turned it off for your first pair, run `callboard pref set --workspace orchard advisor on` before asking a question. Inspect `callboard pref show --workspace orchard` for the pool limit, standby target and harness.
+1. Read `callboard advisor status --workspace orchard`. For an unconfirmed launch or **[advisor-waiting]**, see [advisor startup](#advisor-startup). When implementation review converges, [the advisor’s rules](#which-changes-it-reads) decide whether it reads the change. If so, it starts while the author writes the PR’s text. If the pair [starts with a plan](review.md), expect the advisor to stay quiet while the author implements the reviewed plan. The default is on. If you turned it off for your first pair, run `callboard pref set --workspace orchard advisor on` before asking a question. Inspect `callboard pref show --workspace orchard` for the pool limit, standby target and harness.
 
-   Nothing waits for the briefing. You can approve the PR’s text before it arrives. If you don’t want it, the developer can run `callboard briefing skip harvest.1`. As a delegate, ask the developer to call it off.
+   **The question about the PR’s text waits for the advisor**, for at most 15 minutes, and only for a change it reads, or a skipped one whose text gives a figure with a unit, such as 40%. If the advisor holds something against the change or the text, the author answers first, and you’re asked with the answers. To have the question now, the developer can run `callboard briefing skip harvest.1`. As a delegate, ask the developer to. See [what the question waits for](#what-the-question-waits-for).
 2. If you have no open task with a briefing, skip to step 3. **As a delegate**, look for what the advisor says in the task’s **[converged]** item. While a delegate holds the item under the `converged` grant, find it with `callboard delegated --workspace orchard`. If the developer holds it, check `callboard attention`. Once the advisor writes the briefing, `callboard advisor briefings --workspace orchard` also lists it. Match **Task** and **Round** to the implementation review. **Says** tells whether it disagrees, gives a bigger picture or has nothing to add. **On PR** shows `-` until Callboard opens the PR (step 6). In a session Callboard didn’t launch, including a delegate’s separate terminal, `briefing show` and `digest show` record the developer’s read of the briefing or digest. The console also records a developer read when it displays a briefing in the briefing pane or PR-body dialog, or when you open a digest.
 
    **As developer**, start with the PR’s own text. The author opens it with a **TL;DR** of at most three sentences and, when something needs you, **To decide or check**. The advisor doesn’t repeat it. Read `callboard briefing show harvest.1` for what the PR’s text, the review and CI wouldn’t tell you, in at most 250 words:
@@ -22,13 +22,13 @@ for: ["operator"]
 
    Often the advisor has nothing to add, and says so in one line. Ask for more whenever you want it.
 
-   **Approve with or without it.** The approval has one line on where the advisor stands: still reading, nothing to add, or what it says. Once the author has asked for your approval, the advisor also checks the PR’s text and lists anything unsupported, overstated or left out under **what it found in the PR’s text**. That check never holds your approval.
+   **Approve with or without it.** The approval has one line on where the advisor stands: why it didn’t read the change, still reading, nothing to add, or what it says. Once the author has asked for your approval, the advisor also checks the PR’s text and lists anything unsupported, overstated or left out under **what it found in the PR’s text**. **What became of each point** shows what the author fixed or kept, and why.
 
    **Put it on the PR only if you want it there.** Anyone who can read the repository can read the comment. In the console, the line beside **Approve** names the briefing that goes with your approval. In a terminal, add its number: `callboard answer Q2 --approve --briefing B12`. Without `--briefing`, the briefing stays here. One that arrives after you open the dialog counts once the dialog shows it. See [which briefing reaches the PR](publication.md#which-briefing-reaches-the-pr).
 
    **If it disagrees after you approved**, look for **[advisor]** in [Attention](attention.md). Reading the briefing clears the item. A later briefing doesn’t replace it: each stays until you read it, by its own number (`callboard briefing show harvest.1 B12`). If you close the task first, the briefing stays until a day after you read it. When a PR merges, the automatic close waits up to 30 minutes for a briefing still on its way.
 
-   **A PR gets one briefing by itself.** A round that converges after your approval gets none. Ask for one with `callboard briefing ask harvest.1`, or **Ask for a briefing** in the briefing pane (`b`). Use the same command after a briefing failed or you called it off.
+   **A PR gets one briefing by itself.** A round that converges after it, or after your approval, gets none. Ask for one with `callboard briefing ask harvest.1`, or **Ask for a briefing** in the briefing pane (`b`). Use the same command for a change the advisor skipped, or after a briefing failed or you called it off.
 
    **To keep a briefing that isn’t on the PR**, save it before another round converges or the task closes. The command shows only the latest round, and closing deletes the text once you’ve read it.
 
@@ -40,7 +40,7 @@ for: ["operator"]
 
    If you released early, check again at turn end. As developer, your release covers messages that Codex’s own session log shows it had taken by the time you released. A message still queued behind a tool can hold later. Look for **you typed into it** in `callboard advisor status --workspace orchard`. If work in progress masks the hold, use `callboard probe advisor-orchard.advisor`. Release again only if held. See [Attention step 4](attention.md) for missing log entries and thread compaction.
 5. Look for the advisor’s proposal (for example, P7) in advisor status. The memory-maker settles proposals. Run `callboard advisor memory --workspace orchard --log` and look for the resulting memory note (for example, N4), the proposal and your quoted words, or a decline reason. A waiting P number still needs the memory-maker. If its session is idle but Callboard can’t type into it, advisor status says why beside the number of proposals that wait. After two hours, **[advisor-waiting]** says so too, with what to do. A standby loads updated notes with its next case.
-6. Read `callboard advisor briefings --workspace orchard` for each briefing’s length, what it says and docs disposition. If the advisor supplied a docs note, ordinary close proposes a docs idea. **Opened** counts opening the briefing here (`briefing show`, the console's briefing pane or its PR-body dialog), **Digest** says whether a digest carrying it was read, and **On PR** tracks publication. Callboard cannot see who reads the comment on the PR.
+6. Read `callboard advisor briefings --workspace orchard` for each briefing’s length, what it says and docs disposition, why each change was read or skipped, and how many points authors fixed or kept. If the advisor supplied a docs note, ordinary close proposes a docs idea. **Opened** counts opening the briefing here (`briefing show`, the console's briefing pane or its PR-body dialog), **Digest** says whether a digest carrying it was read, and **On PR** tracks publication. Callboard cannot see who reads the comment on the PR.
 
    | On PR | Meaning |
    | --- | --- |
@@ -48,6 +48,45 @@ for: ["operator"]
    | kept here | Your approval named no briefing or another one, or an older rule keeps it here ([publication](publication.md#which-briefing-reaches-the-pr)). As developer, use `briefing show` for the latest briefing’s reason. |
    | not posted | Posting is pending or blocked. After close, see [Attention](attention.md) step 9. |
    | `-` | Callboard hasn’t opened a PR for this task. |
+
+### Which changes it reads
+
+The first rule that holds decides.
+
+| Rule | The advisor |
+| --- | --- |
+| The `advisor` preference is `off`, or `every` | reads nothing, or every change |
+| A changed file is in a class the repository wants read | reads it |
+| The task builds on an open task, or an open task builds on it | reads it |
+| Another open task of the workspace changes the same code file | reads it |
+| Three or more review rounds had findings on the implementation | reads it |
+| It’s a docs task, or changes only files in classes the repository skips | skips it |
+| The reviewer’s last round says `Second opinion: yes, <why>` or `no, <why>` | does as it says |
+| None of these | reads it |
+
+- **To have every change read**, run `callboard pref set --workspace orchard advisor every`, or give `--initiative harvest` for one initiative.
+- **To have one skipped change read**, run `callboard briefing ask harvest.1`. The question beside it says **No briefing**, with the reason.
+- **One skipped change in five is read anyway**, to see what the rules miss. The digest and `callboard advisor briefings` say what those reads showed. A workspace’s sample ends at 20 such reads. The next digest says that it ended, what the 20 showed and how to change the rules. While authors still work on points that could change the result, it says so and gives no verdict. `callboard advisor briefings` shows the current count. It counts only what the briefings held against the change. Changes where just the check of the PR’s text found something are named apart. A briefing you ask for never counts towards the 20. After that, skipped changes stay unread unless you ask.
+- **A skipped change that grows is judged again** at each convergence, until the first read. A skipped change whose PR text gives a figure with a unit, such as 40%, gets a check of that text alone.
+
+**To name classes for your repository**, add `advisor` to `check-scope.json` at its root. Callboard reads the copy at the merge base, so a change can’t exempt itself.
+
+```json
+{
+  "advisor": {
+    "read": [{ "name": "the database", "paths": ["src/db.ts"] }],
+    "skip": [{ "name": "docs", "paths": ["docs/**", "**/*.md"] }]
+  }
+}
+```
+
+### What the question waits for
+
+1. **The advisor’s read:** its briefing and its check of the PR’s text, for at most 15 minutes. They start when neither a review nor CI holds the question.
+2. **The author’s answers.** Whatever the advisor held against the change by then goes to the author once, in one prompt. The author answers each point with `callboard advisor settle`: fixed in a commit, fixed in the text, or kept, with the reason. The question waits for every answer, and for the commit or the new text that an answer names. A commit goes through review again. With every point kept, the question opens at once.
+3. **A check of the fixes**, when there are any, for at most 15 minutes more. What it finds comes to you. Nothing goes back to the author a second time. A finding that came too late for the author stays with you too: if another text replaces the one it was about, the approval still shows it until you read it.
+
+The task’s **[converged]** item says what the question waits for. It opens without the answers if the author’s session ends, the task is parked or delivery is off. A point then shows as open, even one the author said they fixed, until the question carries the fix. What the advisor says after its 15 minutes comes to you beside the question.
 
 ### Advisor startup
 
@@ -59,7 +98,7 @@ If a confirmed session exits on its own, Callboard moves unfinished work to a fr
 
 For **it did not start**, including the [agy warning](#choosing-antigravity-for-the-advisor), check what the session was handling.
 
-- **Briefing.** Callboard automatically tries one fresh session with its own ten-minute window. After two consecutive startup failures, status and **[advisor-waiting]** give the reason immediately, without the usual 30-minute wait. Other work can use the slot. The author and your approval don’t wait for it.
+- **Briefing.** Callboard automatically tries one fresh session with its own ten-minute window. After two consecutive startup failures, status and **[advisor-waiting]** give the reason immediately, without the usual 30-minute wait. Other work can use the slot. The question to you doesn’t wait for it any longer.
 - **Consult or PR-body check already given to that session.** The slot frees and the request fails. Check `callboard advisor consults idea:I1` with your item ID and ask again for a failed consult. For a failed check, choose **Approve** again. Only choose **Approve anyway** if you intend to bypass the check as developer. Requests still waiting for assignment are unaffected.
 - **Pending memory proposals.** The memory-maker can try again ten minutes after the launch request. That time may already have elapsed when startup fails.
 

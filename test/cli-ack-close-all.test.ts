@@ -82,8 +82,8 @@ test('--all with --workspace and --initiative across two workspaces; attention s
 
   const att = e.cb('attention');
   assert.equal((att.match(/\[converged\]/g) ?? []).length, 3);
-  assert.match(att, /→ callboard ack demo\.2, or all 3 at once: callboard ack --all\n/);
-  assert.match(e.cb('attention', '--workspace', 'acme'), /→ callboard ack demo\.3, or all 2 at once: callboard ack --all --workspace acme\n/);
+  assert.match(att, /→ callboard ack demo\.2\n {5}or all 3 at once: callboard ack --all\n/);
+  assert.match(e.cb('attention', '--workspace', 'acme'), /→ callboard ack demo\.3\n {5}or all 2 at once: callboard ack --all --workspace acme\n/);
   const beta = e.cb('attention', '--workspace', 'beta');
   assert.match(beta, /→ callboard ack other\.1\n/);
   assert.doesNotMatch(beta, /--all/, 'one [converged] item: no --all suggestion');

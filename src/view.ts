@@ -37,14 +37,15 @@ import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
 import { unreached, unsent } from './outage.ts';
-import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem } from './publish.ts';
+import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
+import { advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
+import { adviceWait, heldByAdvice } from './points.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
 import { REACHABLE, rejectionsToSee } from './rejected.ts';
@@ -57,7 +58,8 @@ import { MAX_ADVISOR_SESSIONS, resolvePrefs } from './core/prefs.ts';
 import { placeOf } from './repository.ts';
 import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { numbersText, taskName, titleBeyond } from './core/names.ts';
-import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection } from './core/attention.ts';
+import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection, stepsText, type Asked, askedItem, itemTextLines } from './core/attention.ts';
+import { ageLine } from './documents.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -384,6 +386,8 @@ export interface AttentionItem {
   initiative: string;
   task: string;
   text: string;
+  /** A question's text in its parts, which show as paragraphs, the question apart from the rest. */
+  asks?: Asked;
   /** The text for a push, when text carries more than a one-line summary should (a question's own words). */
   brief?: string;
   action: string;
@@ -635,11 +639,14 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   // The advisor's briefing on this convergence, once one is due: nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
+  // A question that waits for the advisor or for the author's answers to it: why, and how to have it now.
+  const held = one<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting' ORDER BY id DESC LIMIT 1", t.id);
+  const asks = held && heldByAdvice(held) ? ` The question to you about the PR's text waits: ${adviceWait(c.db, held)}.` : '';
   const pr = q.pr(c.db, t.id);
   const waits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(c.db, t) : null;
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}${asks}`,
     action: `callboard ack ${t.id}`,
   };
 }
@@ -787,6 +794,15 @@ function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
   }
 }
 
+/** What a pass brings to the task's publishing (processTask); null when its thread cannot be read, which status tells. */
+function publishInput(c: Ctx, t: TaskRow): PublishInput | null {
+  try {
+    return { converged: taskSnapshot(c, t).converged, delivery: q.initiative(c.db, t.initiative_id)?.delivery === 1, parked: deferring(t) };
+  } catch {
+    return null;
+  }
+}
+
 /** What a failed publish was to do, in words that follow "could not". */
 function publishWhat(db: DB, t: TaskRow, failed: PublishRow): string {
   switch (failed.step) {
@@ -810,7 +826,7 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
   for (const t of tasks) {
     const pr = q.pr(c.db, t.id);
     const on = pr ? `${t.id}, PR #${pr.number}` : t.id;
-    const failed = publishProblem(c.db, t);
+    const failed = publishProblem(c.db, t, () => publishInput(c, t));
     const lost = unreached(failed);
     if (failed && lost) {
       publishing.push(t.id);
@@ -860,7 +876,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       action: `see what runs there: ps -o pid,lstart,command -g ${unsure.number}; once none of the processes it lists is Callboard's git, gh, or ghwrite.ts: callboard pr retry ${t.id}`,
     });
   }
-  const failed = publishProblem(c.db, t);
+  const failed = publishProblem(c.db, t, () => publishInput(c, t));
   const beside = failed && openedBeside(failed);
   if (failed && beside) {
     const n = parsePrUrl(beside)!.number;
@@ -992,7 +1008,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
         ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
-        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`),
+        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
+      (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
     // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
     action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
@@ -1065,6 +1082,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
+      // A text written for an earlier commit says so.
+      const held = doc ? heldApproval(c.db, qn.id) : null;
+      const written = doc ? [ageLine(c.db, t, qn), held?.text].filter(Boolean).join(' ') : '';
       // Where the advisor stands on it, and what of it the approval may put on the PR.
       const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
       const b = doc ? offeredBriefing(c.db, t.id) : null;
@@ -1074,9 +1094,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
+        ...askedItem(from, qn, [doc ? `The body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''}.` : '', written, `${draft}${posts}`.trim()]), brief: `${from}; the question is in callboard attention`,
         action: doc
-          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          ? `${held ? `approve your edited text: ${held.command}; or ` : ''}read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
             ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
             : `callboard answer Q${qn.id} "<answer>"${where}`,
@@ -1270,7 +1290,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     const from = `Q${qn.id} from ${agent}, delegate in ${qn.client}`;
     items.push({
       key: `decision:Q${qn.id}`, kind: 'decision', initiative: `Delegate ${agent} of ${qn.client}`, task: '-', at: qn.created_at, participant: null,
-      text: `${from}: ${qn.text}${files.length ? ` (attached: ${files.join(', ')})` : ''}`, brief: `${from}; the question is in callboard attention`,
+      ...askedItem(from, qn, files.length ? [`Attached: ${files.join(', ')}.`] : []), brief: `${from}; the question is in callboard attention`,
       action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id}`,
     });
   }
@@ -1501,7 +1521,7 @@ export function attentionText(c: Ctx, client?: string, o: { delegated?: boolean 
     const d = i.delegated;
     const tag = yoursLabel(i);
     const status = d ? `\n   ${statusOf(d)}` : '';
-    return `${label} [${i.kind}] ${i.initiative} · ${itemHead(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n   ${i.text}${i.secret ? `\n   ${i.secret}` : ''}\n   → ${i.action}`;
+    return `${label} [${i.kind}] ${i.initiative} · ${itemHead(i)}${i.at ? ` · ${ago(i.at)}` : ''}${tag ? ` · ${tag}` : ''}${status}\n${itemTextLines(i)}${i.secret ? `\n   ${i.secret}` : ''}\n   ${stepsText(i.action)}`;
   };
   // Under a heading per section, numbered across sections; idle turns go under what looks wrong, after its items.
   const shown = bySection([...items, ...idle].map((i) => ({ ...i, section: i.section ?? attentionSection(i.kind) })));
@@ -1563,7 +1583,7 @@ export function delegatedText(c: Ctx, listed: AttentionItem[], waiting: WaitingT
       out.push(`   ${statusOf(d)}`);
       out.push(d.waits ? `   waits on ${d.waits}, so it stays with ${agent} without a status`
         : `   comes back to you in ${d.leftMin} min unless ${agent} posts a status${d.near ? ' (soon)' : ''}`);
-      out.push(`   ${i.text}`);
+      out.push(itemTextLines(i));
       out.push(`   ${agent} would run: ${d.command}`);
       out.push(`   → to take it back: callboard delegated take ${takeRef(i, held)}`);
     }

@@ -54,6 +54,12 @@ export interface RunConfig {
    * drawn by configFor: withJournal(cfg) turns it on.
    */
   journal?: { text: number };
+  /**
+   * With prFlow: how often the author fixes a point of the advisor's, rather
+   * than keep it, and how often it leaves the points unanswered. Never drawn
+   * by configFor, whose authors keep every point: withAdvice(cfg) turns it on.
+   */
+  advice?: { fix: number; ignore: number };
   /** How likely the developer is to type a prompt, or leave a draft, at each event. */
   dev: { type: number; draft: number; revise?: number };
   /** Random events before the run goes on fairly. */
@@ -137,6 +143,11 @@ export function withDrafts(cfg: RunConfig): RunConfig {
 /** The run with an engineering journal, whose close changes the entry's text too in one run of two; not drawn by configFor, as for withDrafts. */
 export function withJournal(cfg: RunConfig): RunConfig {
   return { ...cfg, prFlow: true, journal: { text: 0.5 } };
+}
+
+/** The run whose author fixes, keeps, or ignores the advisor's points, before the developer is asked to approve the PR's text; not drawn by configFor, as for withDrafts. */
+export function withAdvice(cfg: RunConfig): RunConfig {
+  return { ...cfg, prFlow: true, advice: { fix: 0.6, ignore: 0.2 } };
 }
 
 export type Ev =
@@ -240,6 +251,11 @@ class SimGh {
     return this.pr?.state === 'OPEN' ? this.pr : null;
   }
 
+  /** Whether the PR merged and no poll saw it yet: the next may be due minutes later. */
+  mergeUnseen(): boolean {
+    return this.pr?.state === 'MERGED' && !one(this.w.db, "SELECT 1 FROM prs WHERE task_id = ? AND state = 'MERGED'", this.w.taskId);
+  }
+
   /** Whether the open PR is a draft, which GitHub does not merge. */
   draft(): boolean {
     const f = join(this.w.paths.ghDir, `text-${this.pr?.n}.json`);
@@ -301,6 +317,7 @@ export class World implements RuntimeHost, ActorHost {
   readonly findingsRounds: number;
   readonly privateName: string | null;
   readonly journal: { text: number } | null;
+  readonly advice: { fix: number; ignore: number } | null;
   private readonly root: Rng;
   private readonly sched: Rng;
   readonly actors: Actor[] = [];
@@ -318,6 +335,9 @@ export class World implements RuntimeHost, ActorHost {
   judged = 0;
   /** Watcher passes so far. */
   passes = 0;
+  /** When the last pass started; and the advisor's points already seen to be fixed, for the advice invariant. */
+  passedAt = 0;
+  readonly fixesJudged = new Set<string>();
   /** The pass counts at which the developer's close was refused while every session looked idle. */
   closeRefused: number[] = [];
   predictionChecked = '';
@@ -348,6 +368,7 @@ export class World implements RuntimeHost, ActorHost {
     this.findingsRounds = cfg.findingsRounds;
     this.privateName = cfg.privateName ?? null;
     this.journal = cfg.journal ?? null;
+    this.advice = cfg.advice ?? null;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
     this.runtime = new SimRuntime(this);
@@ -610,6 +631,8 @@ export class World implements RuntimeHost, ActorHost {
     const out: { w: number; x: Ev }[] = [{ w: this.quietTick ? 0 : 3, x: { k: 'tick' } }];
     out.push({ w: 0.4, x: { k: 'jump', ms: this.sched.pick([1000, 5000, 30_000, 61_000, 300_000]) } });
     if (this.cfg.schedule) out.push({ w: 1, x: { k: 'jump', ms: HALF_DAY } });
+    // Past the 15 minutes that a question waits for the advisor, while it still reads.
+    if (this.advice && one(this.db, "SELECT 1 FROM questions WHERE status = 'waiting' AND advice IN ('advisor', 'check')")) out.push({ w: 0.3, x: { k: 'jump', ms: 16 * 60_000 } });
     out.push(...this.concurrentChoices());
     for (const c of devChoices(this, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x } });
     return out;
@@ -655,7 +678,9 @@ export class World implements RuntimeHost, ActorHost {
         // A pass ingests the spool first, before anything in it can change the thread.
         const waiting = this.submits.filter((x) => x.roundsAtIngest === undefined && existsSync(join(spoolDir(), x.spool)));
         const rounds = waiting.length ? this.thread().length : 0;
+        const from = this.clock.t;
         tick(this.ctx);
+        this.passedAt = from;
         this.passes++;
         for (const x of waiting) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
         return;
@@ -800,7 +825,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const fp = w.fingerprint();
           quiet = fp === last ? quiet + 1 : 0;
           last = fp;
-          if (quiet >= 12) break;
+          if (quiet >= 12 && !w.gh.mergeUnseen()) break;
         }
       }
       if (ok && w.closing) {

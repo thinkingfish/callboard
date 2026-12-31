@@ -4,7 +4,7 @@ import './stdio.ts';
 import { execFileSync, spawnSync } from './spawn.ts';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
@@ -95,12 +95,17 @@ import {
 } from './writer.ts';
 import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
 import {
-  ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, briefingProblems, isMemoryKind, parseFindings,
+  ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, FINDING_KINDS, briefingProblems, isMemoryKind, parseFindings,
   parseItem,
 } from './core/advisor.ts';
 import { dismissRejection } from './rejected.ts';
 import { prTextProblems } from './core/prtext.ts';
+import { finishRename, formerNames, type PendingRename, pendingRename, RENAME_ACTION, renameLeftText, workspaceNow } from './renamemoves.ts';
+import { renameWorkspace, RenameRefused } from './rename.ts';
+import { crashPoint, pausePoint } from './faults.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
+import { settleRead } from './points.ts';
+import { SETTLE_FORM } from './core/points.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
 
@@ -112,6 +117,10 @@ callboard ask --task <your task> "<what you need>".
 Setup
   workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]   bind a workspace to profiles
   workspace list
+  workspace rename <old> <new>          give a workspace another name, and keep all it has: tasks, history,
+                                        preferences, ideas, memory. None of its sessions may be running; it
+                                        names those that are, and how to end each. --workspace <old> still works
+  workspace forget <old>                free a workspace's former name: --workspace <old> stops working
   initiative [list] [--workspace W]     the active initiatives: id, name, workspace, delivery, open tasks
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
@@ -279,7 +288,11 @@ Signals (run by agents)
   private-check --task T [--file PATH]...
                                         look for names the developer marked private in your branch's diff,
                                         commit messages, and name, and in each file; prints places, never names
-  ask --task T "<question>" [--as NAME]
+  ask --task T "<question>" [--context TEXT | --context-file F] [--as NAME]
+                                        ask the developer what needs their judgment. The question alone goes in quotes;
+                                        what you found or tried, and what follows from each answer, is the context, shown below it
+  ask --task T --withdraw [Q<n>] --note "<why>" [--as NAME]
+                                        take back your own open question, once events settled it; Q<n> when you have several
   ask --task T --kind pr-body --title TITLE --file F "<question>" [--as NAME]
                                         ask the developer to approve a PR's title and body; Callboard keeps a copy
                                         of F as it is now, which the developer reads and edits. Asked before the
@@ -343,14 +356,15 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   briefing show <task> [B<n> | K<n>]    what the advisor says of the task's latest convergence, and what it found in the PR's
                                         text (your first read is recorded); with B<n> or K<n>,
                                         that briefing or those findings alone. It goes on the PR, as a comment, only when your
-                                        approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. Nothing
-                                        waits on it; a disagreement you had not read when you approved is in attention, under
+                                        approval of the PR's text names it: answer Q<n> --approve --briefing B<n>. What it
+                                        holds against the change goes to the author first; a disagreement you had not read when you approved is in attention, under
                                         [advisor]. The copy here is deleted when the task closes; a disagreement you had not
                                         read by then stays until a day after you read it
-  briefing ask <task>                   ask for one: on a round that converged after your approval, which gets none by itself,
-                                        or after one that failed or that you called off
+  briefing ask <task>                   ask for one: on a change the advisor did not read (the advisor preference says which it reads),
+                                        on a round that converged since it did, or after one that failed or that you called off
   briefing read <task> [B<n>] [K<n>]    record that you read the briefing, or the findings K<n>, without printing it (the console's)
-  briefing skip <task>                  call off one that is not written yet
+  briefing skip <task>                  call off one that is not written yet; a question that waits for the advisor, or for the
+                                        author's answers to its points, comes to you at once
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
                                         pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
@@ -388,6 +402,8 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   advisor ask --task T [--consult C<n> | --check K<n>] "<question>"
                                         the advisor asks the task's author, for the briefing, your question, or a check
   advisor answer --task T --question A<n> "<answer>" | --file F    the author answers it
+  advisor settle --task T --file F      the author answers each of the advisor's points, before you are asked to approve the
+                                        PR's text: fixed in a commit, in the text, or in both; or kept, and why
   advisor reply C<n> --file F           the advisor answers your question
   advisor checked K<n> --file F | --none  the advisor's findings on the PR's text, or none
   advisor propose --kind K --topic "<topic>" --because "<why>" [--replaces N<n> | --forget N<n>] [--developer "<their words>"]
@@ -742,11 +758,19 @@ function repoWorkspace(db: DB, repo: string): string {
 }
 
 function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
+  let a;
   try {
-    return parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
   } catch (e) {
     die((e as Error).message);
   }
+  nameNow(a.values);
+  return a;
+}
+
+/** Puts the workspace that parsed flags name under the name it has now. */
+function nameNow(values: { workspace?: unknown }): void {
+  if (typeof values.workspace === 'string') values.workspace = calledNow(values.workspace);
 }
 
 /** An argument a view does not use, refused with what does what was asked: never dropped, which would show something else than was asked for. */
@@ -769,6 +793,7 @@ function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view:
   if (empty) die(`${view}: --${empty} was given no value: name one, or leave out --${empty}`);
   const extra = a.positionals[words];
   if (extra !== undefined) unusedArg(view, `"${extra}"`, instead);
+  nameNow(a.values);
   return a;
 }
 
@@ -905,19 +930,58 @@ function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
     return;
   }
   try {
-    githubBudget(c.db, () => {
-      progress('taking in what sessions reported');
-      ingestSpool(c);
-      progress('looking at the sessions');
-      reconcileLaunches(c);
-      refreshParticipants(c);
-    });
+    freshen(c);
   } catch (e) {
     if (!(e instanceof TmuxTimeout)) throw e;
     say(`sessions not brought up to date first: ${e.message}; going on with what the last pass recorded`);
   } finally {
     lock.release();
   }
+}
+
+/** A pass's first steps, with the tick lock held: what sessions reported, and how each stands. */
+function freshen(c: Ctx): void {
+  githubBudget(c.db, () => {
+    progress('taking in what sessions reported');
+    ingestSpool(c);
+    progress('looking at the sessions');
+    reconcileLaunches(c);
+    refreshParticipants(c);
+  });
+}
+
+/** callboard workspace rename, under the tick lock from its first check to its last move, so no pass sees the state between. */
+function renameCommand(c: Ctx, from: string, to: string, say: (s: string) => void): void {
+  const lock = tickLock(c.db, 'callboard workspace rename', say);
+  if ('heldBy' in lock) die(`nothing was renamed. ${notTaken(c.db, lock.heldBy)}`);
+  try {
+    freshen(c);
+    const lines = renameWorkspace(c, from, to);
+    crashPoint('rename-after-commit');
+    const left = finishRename(c.db);
+    for (const l of lines) say(l);
+    if (left) die(`${renameLeftText(left)}. ${RENAME_ACTION[0]!.toUpperCase()}${RENAME_ACTION.slice(1)}`);
+  } catch (e) {
+    if (e instanceof RenameRefused) die(e.message);
+    throw e;
+  } finally {
+    lock.release();
+  }
+}
+
+/** Finishes a rename that a crash cut short before a command that changes anything runs, or refuses the command while a folder cannot move. */
+function finishRenameFirst(db: DB, argv: string[]): void {
+  if (!pendingRename(db) || laneOf(argv)?.spec.lane === 'read' || onlyReads(argv) || ['tick', 'watch', 'console'].includes(argv[0]!)) return;
+  // One still running holds the lock: this waits for it.
+  const lock = tickLock(db, `callboard ${commandWords(argv)}`, (s) => process.stderr.write(`${s}\n`));
+  if ('heldBy' in lock) die(notTaken(db, lock.heldBy));
+  let left: PendingRename | null;
+  try {
+    left = finishRename(db);
+  } finally {
+    lock.release();
+  }
+  if (left) die(`${renameLeftText(left)}. Until then only commands that read work. ${RENAME_ACTION[0]!.toUpperCase()}${RENAME_ACTION.slice(1)}`);
 }
 
 /** Removes test temp directories last touched more than this long ago. */
@@ -1114,6 +1178,8 @@ function hookCommand(argv: string[]): void {
       notification_type: payload['notification_type'] ?? null,
       // A skills-mcp tool or the Skill tool: only the skill's name leaves the hook.
       skill: event === 'PostToolUse' ? skillOfTool(String(payload['tool_name'] ?? ''), payload['tool_input']) : null,
+      // A draft written where the harness keeps its plans, which no one is told of: only its path leaves the hook.
+      ...(event === 'PostToolUse' && harness === 'claude' ? planDraft(payload['tool_name'], payload['tool_input']) : {}),
       // Judged per prompt: a Codex turn can carry a Callboard prompt and a
       // typed one together, and Claude Code submits its own notifications.
       // Only nonces and flags leave the hook, never the text.
@@ -1129,6 +1195,25 @@ function hookCommand(argv: string[]): void {
   } catch {
     /* ignore */
   }
+}
+
+/** callboard ask --withdraw: the asker's own question, taken back; Callboard finds it, and checks whose it is, when it reads the signal. */
+function withdrawAsked(v: { task?: string; as?: string; note?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, named: string): void {
+  if (!v.task) die('--withdraw needs --task: a session takes back its own question on its task');
+  if (v.kind !== undefined || v.file !== undefined || v.title !== undefined || v.workspace !== undefined) die('--withdraw takes only the question (Q<n>), --note, and --as');
+  if (named && !/^Q?\d+$/i.test(named)) die(`--withdraw takes back the question you name by its number, Q<n>, or your only open one; "${named}" is no number`);
+  const note = v.note?.trim();
+  if (!note) die('--withdraw needs --note "<why>": the developer reads why the question no longer needs an answer');
+  writeSpool('ask-withdraw', { task: v.task, question: named ? Number(named.replace(/^Q/i, '')) : null, note, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: v.as ?? null });
+  process.stdout.write(`withdrawal of ${named || 'your open question'} on ${v.task} queued: go on with your work. If Callboard refuses it, as when the developer has answered meanwhile, it tells you here.\n`);
+}
+
+/** The file of a write into Claude Code's plan folder, under the session's own profile or the default one; nothing for any other tool call. */
+function planDraft(tool: unknown, input: unknown): { draft?: string } {
+  const file = ['Write', 'Edit', 'MultiEdit'].includes(String(tool)) ? (input as { file_path?: unknown } | null)?.file_path : null;
+  if (typeof file !== 'string') return {};
+  const folders = [process.env['CLAUDE_CONFIG_DIR'], join(homedir(), '.claude')].filter((x): x is string => !!x).map((x) => `${join(x, 'plans')}/`);
+  return folders.some((x) => file.startsWith(x)) ? { draft: file.slice(0, 500) } : {};
 }
 
 /** A revision resolved in the checkout at cwd: the full commit, and the repository's shared git directory. */
@@ -1309,7 +1394,7 @@ export const LANES: Record<string, LaneEntry> = {
   advisor: {
     subs: {
       status: READ, memory: READ, item: { lane: 'read', scope: itemScope, names: 'item' }, ask: SIGNAL, answer: SIGNAL, propose: SIGNAL,
-      remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL,
+      remember: SIGNAL, forget: SIGNAL, decline: SIGNAL, reply: SIGNAL, checked: SIGNAL, settle: SIGNAL,
       briefings: DEV_READ, consults: { ...DEV_READ, names: 'item' },
     },
     other: DEV,
@@ -1395,7 +1480,7 @@ const NAMING_FLAGS = { workspace: 'workspace', initiative: 'id', for: 'id', task
 /** What an argument names, by what it stands for; an item other than a briefing or a brief names none of these. */
 function named(kind: NonNullable<LaneSpec['names']>, arg: string | undefined): Named[] {
   if (!arg) return [];
-  if (kind !== 'item') return [{ kind, name: arg }];
+  if (kind !== 'item') return [{ kind, name: kind === 'workspace' ? calledNow(arg) : arg }];
   const item = parseItem(arg);
   return item?.kind === 'brief' || item?.kind === 'briefing' ? [{ kind: 'id', name: item.id }] : [];
 }
@@ -1435,6 +1520,9 @@ function flagValues(tokens: string[], name: string): string[] {
   return out;
 }
 
+/** Every workspace given with --workspace, by the name it has now. */
+const workspacesNamed = (tokens: string[]) => flagValues(tokens, 'workspace').map(calledNow);
+
 /**
  * Who runs this command. The developer when CALLBOARD_PARTICIPANT is unset;
  * otherwise the participant and its task, and, given the database, its
@@ -1466,7 +1554,7 @@ const STATUS_OPTIONS = { all: { type: 'boolean' }, workspace: { type: 'string' }
 
 /** The default scope: the agent's own workspace, and never another's. */
 const workspaceScope: Scope = (args, who) => {
-  const named = flagValues(args, 'workspace');
+  const named = workspacesNamed(args);
   if (named.some((c) => c !== who.client)) {
     return { refuse: `you can read only your own workspace's work (workspace ${who.client}); leave out --workspace, or pass --workspace ${who.client}` };
   }
@@ -1504,7 +1592,7 @@ function gcScope(args: string[], who: Agent & { client: string }, db: DB): Retur
 function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const mine = { refuse: `you can read only your own workspace's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
   if (flagValues(args, 'repo').length) return mine;
-  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return mine;
+  if (workspacesNamed(args).some((c) => c !== who.client)) return mine;
   // Another workspace's task or initiative is refused just as one that does not exist.
   for (const t of flagValues(args, 'for')) {
     if (one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', t)?.client !== who.client) return mine;
@@ -1538,7 +1626,7 @@ function parkShowScope(args: string[], who: Agent & { client: string }, db: DB):
 
 /** idea show I<n>: only an idea of the agent's own workspace; another workspace's is refused as one that does not exist. */
 function ownIdeaScope(args: string[], who: Agent & { client: string }): ReturnType<Scope> {
-  if (flagValues(args, 'workspace').some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
+  if (workspacesNamed(args).some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
   return [...args, '--workspace', who.client];
 }
 
@@ -1630,7 +1718,7 @@ export function laneGate(argv: string[]): string[] {
     }
     // Another launch's figures are not kept; the profile's own status line still shows.
     if (argv[0] === 'statusline' && caller.launch && flagValues(argv, 'launch').some((l) => l !== caller.launch)) return ['statusline'];
-    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && argv[1] === 'answer') || (argv[0] === 'message' && argv[1] === 'send');
+    const taskSignal = TASK_SIGNALS.includes(argv[0]!) || (argv[0] === 'idea' && argv[1] === 'propose') || (argv[0] === 'advisor' && (argv[1] === 'answer' || argv[1] === 'settle')) || (argv[0] === 'message' && argv[1] === 'send');
     // The writer asks the developer on its own task; the rest of its work goes to the docs tasks it starts.
     if (taskSignal && caller.participant.endsWith('.writer') && argv[0] !== 'ask') {
       refuseAgent(caller, argv, 'signal', `${commandWords(argv)}: the writer sends no task signal but callboard ask. A change to the docs goes to a docs task: callboard writer task W<n> ...; ` +
@@ -1730,7 +1818,7 @@ let self: Self | null = null;
  */
 function delegateSelf(db: DB, argv: string[], agent: string, client?: string): Self | { refuse: string } {
   const words = commandWords(argv);
-  const named = flagValues(argv, 'workspace');
+  const named = workspacesNamed(argv);
   if (named.length > 1) return { refuse: `${words}: name one workspace` };
   if (client !== undefined) {
     if (named.length && named[0] !== client) return { refuse: `${words}: this session works in workspace ${client}, and reaches no other; leave out --workspace` };
@@ -2010,7 +2098,13 @@ function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void): void
   const named = a.positionals[0];
   if (self) {
     if (named !== undefined && named !== self.agent) die(`delegate handoff: a delegate reads its own handoff; the developer reads ${named}'s`);
-    process.stdout.write(delegateHandoffText(c, self.client, self.agent, !a.values.peek));
+    let text: string;
+    try {
+      text = delegateHandoffText(c, self.client, self.agent, !a.values.peek);
+    } catch (e) {
+      die((e as Error).message);
+    }
+    process.stdout.write(text);
     return;
   }
   if (named === undefined) die('delegate handoff names the delegate: callboard delegate handoff <agent> [--workspace W]');
@@ -2035,6 +2129,16 @@ function readAsked(file: string): { path: string; text: string } {
   return { path, text: body };
 }
 
+/** What a question rests on, given apart from it so the question stands out: the text, or the file's as it is now; null for none. */
+function askedWith(text: string | undefined, file: string | undefined): string | null {
+  if (text !== undefined && file !== undefined) die('--context and --context-file say the same thing: give one');
+  if (file !== undefined) return readAsked(file).text.trim();
+  if (text === undefined) return null;
+  if (!text.trim()) die('the context is empty: leave --context out, or say what the question rests on');
+  if (Buffer.byteLength(text) > DOC_LIMIT) die(`the context is ${Buffer.byteLength(text)} bytes; the limit is ${DOC_LIMIT}`);
+  return text.trim();
+}
+
 /**
  * callboard ask --as A without --task: a delegate's question to the
  * developer that names no task, such as a draft brief to add or a choice
@@ -2042,12 +2146,12 @@ function readAsked(file: string): { path: string; text: string } {
  * launched asks on its own task. Checked here, read now, and recorded by
  * the next pass, like every question.
  */
-function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, text: string): void {
+function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, text: string, context: () => string | null): void {
   if (!v.as) die('ask needs --task, or --as <agent> for a delegate\'s question that names no task');
   if (resolveCaller().kind === 'agent') die('ask needs --task: a session Callboard launched asks on its own task');
   if (v.kind !== undefined) die(`--kind ${v.kind} needs --task: a PR body is a task's`);
   if (v.title !== undefined) die('--title goes with --kind pr-body, which needs --task');
-  if (!text) die(`usage: ask --as ${v.as} [--workspace W] [--file <path>]... "<question>"`);
+  if (!text) die(`usage: ask --as ${v.as} [--workspace W] [--file <path>]... "<question>" [--context "<what it rests on>" | --context-file <path>]`);
   const db = openOwn();
   const r = delegateWorkspace(db, v.as, v.workspace);
   db.close();
@@ -2055,7 +2159,7 @@ function askAsDelegateCli(v: { as?: string; kind?: string; file?: string[]; titl
   const files = v.file ?? [];
   if (files.length > QUESTION_FILES) die(`a question carries at most ${QUESTION_FILES} files`);
   const docs = files.map(readAsked);
-  writeSpool('ask', { task: null, workspace: r.client, text, as: v.as, files: docs });
+  writeSpool('ask', { task: null, workspace: r.client, text, context: context(), as: v.as, files: docs });
   process.stdout.write(`question queued for the developer in workspace ${r.client}. ${docs.length ? `Callboard keeps a copy of ${docs.map((d) => d.path).join(', ')} as ${docs.length === 1 ? 'it is' : 'they are'} now. ` : ''}` +
     `Attention lists it for the developer, who answers it there or in this conversation. Read the answer in: ${handoffCommand(v.as, r.client)}\n`);
 }
@@ -2634,7 +2738,7 @@ function advisorSignal(argv: string[]): void {
     }
     const body = text();
     const parsed = parseFindings(body);
-    if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with [unsupported], [overstated], or [left out], with its evidence`);
+    if (parsed.problems.length) die(`the findings: ${parsed.problems.join('; ')}. Each finding is a list item that starts with one of ${FINDING_KINDS.map((k) => `[${k}]`).join(', ')}, with its evidence`);
     if (Buffer.byteLength(body) > ANSWER_LIMIT) die(`the findings are ${Buffer.byteLength(body)} bytes; the limit is ${ANSWER_LIMIT}`);
     writeSpool('advisor-checked', { ...base, check: id, text: body });
     process.stdout.write(`${id}: ${parsed.findings.length} finding${parsed.findings.length === 1 ? '' : 's'} queued for the developer. End your turn.\n`);
@@ -2646,6 +2750,25 @@ function advisorSignal(argv: string[]): void {
     if (ans.length > ANSWER_LIMIT) die(`the answer is ${ans.length} characters; the limit is ${ANSWER_LIMIT}. Shorten it.`);
     writeSpool('advisor-answer', { ...base, task: v.task, question: v.question, text: ans });
     process.stdout.write(`answer to ${v.question} queued; Callboard delivers it to the advisor. End your turn: answering changes nothing in the task.\n`);
+    return;
+  }
+  if (sub === 'settle') {
+    const said = text();
+    if (!v.task || v.file === undefined || !said) die(`usage: advisor settle --task T --file F, with one line for each point:\n${SETTLE_FORM.map((f) => `  ${f}`).join('\n')}`);
+    if (Buffer.byteLength(said) > ANSWER_LIMIT) die(`the answers are ${Buffer.byteLength(said)} bytes; the limit is ${ANSWER_LIMIT}. Say each reason briefly.`);
+    // Checked here where the database can be read, so the author hears at once; ingest checks it again.
+    let problems: string[] = [];
+    try {
+      const rdb = openDbReadOnly(dbPath());
+      try {
+        problems = settleRead(rdb, v.task, said).problems;
+      } finally {
+        rdb.close();
+      }
+    } catch { /* ingest checks it */ }
+    if (problems.length) die(`advisor settle: nothing is recorded. ${problems.join('; ')}. One line for each point:\n${SETTLE_FORM.map((f) => `  ${f}`).join('\n')}`);
+    writeSpool('advisor-settle', { ...base, task: v.task, text: said });
+    process.stdout.write(`your answers to the advisor's points on ${v.task} queued. What you said is fixed counts once Callboard has it: submit a commit, and ask again with a new text. With every point kept, the question goes to the developer.\n`);
     return;
   }
   // The memory: advisors propose; the memory-maker alone writes, citing the proposals.
@@ -2838,6 +2961,38 @@ export function renamedArgs(argv: string[]): { argv: string[]; note: string | nu
   return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
 }
 
+/** The former names this command was given and has said the new name of. */
+let formerSaid = new Set<string>();
+
+/**
+ * A workspace by the name it has now, given one a command reads as a
+ * workspace: the value of its --workspace, or the word lanes show takes. A
+ * former name gives the new one, and says so once on standard error. The
+ * arguments themselves are never changed: only the command knows which of
+ * them are flags and which are the words of an answer or a note. In a
+ * namespaced lane the database is absent and nothing takes a workspace. An
+ * agent is told only of its own: another's names are not its to learn.
+ */
+function calledNow(name: string): string {
+  if (process.env[LANE_ENV] !== undefined || !existsSync(dbPath())) return name;
+  let db: DB | null = null;
+  let now: string | null;
+  try {
+    // Only read: a session's sandbox may not write Callboard's home. The command itself says what is wrong with a database this cannot read.
+    db = io.db ?? openDbReadOnly(dbPath());
+    now = workspaceNow(db, name);
+    const who = now === null ? null : resolveCaller(db);
+    if (now === null || (who?.kind === 'agent' && who.client !== now)) return name;
+  } catch {
+    return name;
+  } finally {
+    if (db && db !== io.db) db.close();
+  }
+  if (!formerSaid.has(name)) process.stderr.write(`callboard: workspace ${name} is now ${now}; use the new name.\n`);
+  formerSaid.add(name);
+  return now;
+}
+
 /** Other words for a command: pref list is pref show, and initiative alone, or with only --workspace, is initiative list. */
 function sameCommand(argv: string[]): string[] {
   const [cmd, sub, ...rest] = argv;
@@ -2860,6 +3015,7 @@ function dispatch(argv: string[], given: CliIo): void {
   io = given;
   acting = null;
   self = null;
+  formerSaid = new Set();
   const renamed = renamedArgs(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
   argv = laneGate(sameCommand(renamed.argv));
@@ -2945,9 +3101,13 @@ function dispatch(argv: string[], given: CliIo): void {
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' }, withdraw: { type: 'boolean' }, note: { type: 'string' }, context: { type: 'string' }, 'context-file': { type: 'string' } });
     const text = a.positionals.join(' ').trim();
-    if (!a.values.task) return askAsDelegateCli(a.values, text);
+    if (a.values.note !== undefined && !a.values.withdraw) die('--note goes with --withdraw: why the question no longer needs an answer');
+    if (a.values.withdraw && (a.values.context ?? a.values['context-file']) !== undefined) die('--context goes with a question: why you take one back goes in --note');
+    if (a.values.withdraw) return withdrawAsked(a.values, text);
+    const context = () => askedWith(a.values.context, a.values['context-file']);
+    if (!a.values.task) return askAsDelegateCli(a.values, text, context);
     if (a.values.workspace !== undefined) die('--workspace goes with a delegate\'s question that names no task: a task names its own workspace');
     if (!text) die('ask needs --task and the question text');
     if ((a.values.file ?? []).length > 1) die('--file names one file: the PR body');
@@ -2966,7 +3126,7 @@ function dispatch(argv: string[], given: CliIo): void {
     // The developer reads the text's opening first, and may read no more: the author fixes it now, not they.
     const problems = kind === 'pr-body' && doc ? prTextProblems(doc.text) : [];
     if (problems.length) die(`${problems.join(' ')} Then ask again.`);
-    writeSpool('ask', { task: a.values.task, text, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
+    writeSpool('ask', { task: a.values.task, text, context: context(), participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: a.values.as ?? null, ...(kind ? { question_kind: kind, doc, title } : {}) });
     process.stdout.write(`question queued for the developer on ${a.values.task}. ${doc ? `Callboard keeps a copy of ${doc.path} as it is now; later edits to the file do not reach the developer. ` : ''}Stop and wait for the answer: Callboard delivers it to a session it launched; in any other session, the developer replies there.\n`);
     return;
   }
@@ -3122,7 +3282,7 @@ function dispatch(argv: string[], given: CliIo): void {
   }
 
   // The advisor's signals, and an author's answer to it: through the spool, like every signal.
-  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
+  if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked', 'settle'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
     return advisorSignal(argv);
   }
   // The writer's signals: through the spool, like every signal.
@@ -3133,23 +3293,52 @@ function dispatch(argv: string[], given: CliIo): void {
   const db = io.db ?? openOwn();
   const c = ctx(db);
   const say = (s: string) => process.stdout.write(`${s}\n`);
+  finishRenameFirst(db, argv);
 
   switch (cmd) {
     case 'workspace': {
       const [sub, name] = rest;
       if (sub === 'list') {
         for (const r of all<Record<string, string | null>>(db, 'SELECT * FROM clients ORDER BY name')) {
-          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}`);
+          const former = formerNames(db, r['name']!);
+          say(`${r['name']}: claude=${r['claude_profile'] ?? '-'} codex=${r['codex_profile'] ?? '-'}${r['fake_profile'] ? ` fake=${r['fake_profile']}` : ''}${former.length ? ` (formerly ${former.join(', ')})` : ''}`);
         }
         return;
       }
-      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR]');
+      if (sub === 'rename') {
+        const a = args(rest.slice(1), {});
+        const [from, to, extra] = a.positionals;
+        if (!from || to === undefined || extra !== undefined) die('usage: workspace rename <old> <new>');
+        renameCommand(c, from, to, say);
+        return;
+      }
+      if (sub === 'forget') {
+        const a = args(rest.slice(1), {});
+        const [old, extra] = a.positionals;
+        if (!old || extra !== undefined) die('usage: workspace forget <old name>');
+        const now = workspaceNow(db, old);
+        if (!now) die(q.client(db, old) ? `${old} is a workspace, not a former name of one` : `${old} is not a former name of a workspace`);
+        run(db, 'DELETE FROM former_workspaces WHERE name = ?', old);
+        logEvent(db, 'workspace-forgotten', `${old} no longer names workspace ${now}`);
+        say(`the name ${old} is free: --workspace ${shellWord(old)} no longer goes to ${now}, and a workspace may take it`);
+        return;
+      }
+      if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR] | workspace rename <old> <new> | workspace forget <old> | workspace list');
       const a = args(rest.slice(2), { claude: { type: 'string' }, codex: { type: 'string' }, fake: { type: 'string' } });
       const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
-      run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
-               ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
-               codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
-        name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+      // A script that still has the old name would make a second workspace, empty, and fill it. Looked at and saved in one
+      // transaction: a rename that came between would leave the name free of both.
+      const nowCalled = tx(db, () => {
+        const renamed = workspaceNow(db, name);
+        if (renamed) return renamed;
+        pausePoint('workspace-checked');
+        run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
+                 codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
+          name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+        return null;
+      });
+      if (nowCalled) die(`${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`);
       assignColors(db);
       say(`workspace ${name} saved`);
       return;
@@ -3789,7 +3978,8 @@ function dispatch(argv: string[], given: CliIo): void {
     case 'lanes': {
       const [sub, ...more] = rest;
       if (sub === 'show') {
-        const [client, extra] = more;
+        const [given, extra] = more;
+        const client = given === undefined ? undefined : calledNow(given);
         if (extra !== undefined) die('usage: lanes show [<workspace>]');
         if (client !== undefined && !q.client(db, client)) die(`no workspace ${client}`);
         say(lanesShowText(db, client));
@@ -3799,7 +3989,8 @@ function dispatch(argv: string[], given: CliIo): void {
         // As the developer, in a terminal: what the workspace's sessions would see. Its exit status is the command's.
         const dash = more.indexOf('--');
         const a = args(dash < 0 ? more : more.slice(0, dash), { cwd: { type: 'string' } });
-        const [client] = a.positionals;
+        const [given] = a.positionals;
+        const client = given === undefined ? undefined : calledNow(given);
         const cmd = dash < 0 ? [] : more.slice(dash + 1);
         if (!client || a.positionals.length > 1 || !cmd.length) die('usage: lanes run <workspace> [--cwd DIR] -- <command> [args...]');
         if (!q.client(db, client)) die(`no workspace ${client}`);
@@ -3891,7 +4082,7 @@ function dispatch(argv: string[], given: CliIo): void {
         say(checkText(db, id));
         return;
       }
-      die('usage: advisor status|memory|briefings|restart [--workspace W] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer');
+      die('usage: advisor status|memory|briefings|restart [--workspace W] (memory: [--log]) | advisor consult|consults|item <kind:id> | advisor check Q<n>; the advisor runs advisor ask, reply, checked, remember, and forget, and an author advisor answer and settle');
     }
     case 'writer': {
       const [sub] = rest;
@@ -4149,7 +4340,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
-      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!)}.`);
+      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!, qn)}.`);
       if (qn.status === 'withdrawn') {
         const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
         die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);
@@ -4992,14 +5183,21 @@ function dispatch(argv: string[], given: CliIo): void {
       } catch (e) {
         die((e as Error).message);
       }
+      const changed = (f: () => string): void => {
+        try {
+          say(f());
+        } catch (e) {
+          die((e as Error).message);
+        }
+      };
       if (sub === 'add') {
         // Decisions are recorded by name: a delegate of this one would read as the developer.
         if (agent.trim().toLowerCase() === 'developer') die('delegate add: Callboard records you by the name developer, so no delegate can have it; choose another');
-        say(addDelegation(db, agent, kinds!, scope!));
+        changed(() => addDelegation(db, agent, kinds!, scope!));
         for (const k of kinds!) say(`  ${k}: ${KIND_HELP[k]}`);
         say(`Never delegated: delivery on|off, workspace and profile settings, preferences, answers to a task's question, verdicts, and another workspace's work. ${agent} acts with --as ${agent}; from a session Callboard launched, under its own agent name.`);
       } else {
-        say(removeDelegation(db, agent, kinds, scope));
+        changed(() => removeDelegation(db, agent, kinds, scope));
       }
       return;
     }

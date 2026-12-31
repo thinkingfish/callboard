@@ -79,6 +79,10 @@ export const GUIDED: Record<string, string> = { 'check.full': 'docs/guide/checks
 export const WITHHELD: Record<string, string> = { 'pr.draft-at-convergence': 'off', 'push.policy': 'ask' };
 
 export const ADVISOR_SWITCH = ['on', 'off'] as const;
+
+/** Which converged changes the advisor reads: on, those the rules pick (src/core/routing.ts); every, each one; off, none. */
+export const ADVISOR_SETTINGS = ['on', 'every', 'off'] as const;
+export type AdvisorSetting = (typeof ADVISOR_SETTINGS)[number];
 /** delivery.default's values: an initiative added without --delivery starts delivered, or in shadow (Callboard predicts, you relay). */
 export const DELIVERY_DEFAULTS = ['on', 'shadow'] as const;
 /** The harnesses the writer may run on; the workspace's binding for it gives the profile. */
@@ -250,11 +254,11 @@ export const PREF_KEYS: readonly PrefKey[] = [
   },
   {
     key: 'advisor',
-    help: "on: the workspace's advisor reads each converged pair task and tells you where it disagrees and the bigger picture, if there is anything to say, while the author writes the PR's text; off: no briefing",
+    help: "on: the workspace's advisor reads the converged changes where it is likely to help, by fixed rules, and its points go to the author before you are asked to approve the PR's text; every: it reads each change; off: it reads none",
     default: 'on',
     check: (v) => {
       const s = v.trim();
-      if (!(ADVISOR_SWITCH as readonly string[]).includes(s)) throw new Error(`advisor is on or off, not "${v}"`);
+      if (!(ADVISOR_SETTINGS as readonly string[]).includes(s)) throw new Error(`advisor is on, every, or off, not "${v}"`);
       return s;
     },
   },

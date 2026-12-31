@@ -32,7 +32,7 @@ test('a section\'s body ends at the next heading; a stored briefing\'s sections 
 
 test('a section that only says there is nothing is refused; one that disagrees by saying "none of" is not', () => {
   for (const s of ['None.', 'Nothing to add.', '- No disagreements', 'N/A', '_None_']) assert.match(briefingProblems(shortBriefing({ disagree: s })).join(' '), /"Where I disagree" says nothing/, s);
-  assert.deepEqual(briefingProblems(shortBriefing({ disagree: 'None of the tests cover a cold start. `a.test.ts:4`' })), []);
+  assert.deepEqual(briefingProblems(shortBriefing({ disagree: '- None of the tests cover a cold start. `a.test.ts:4`' })), []);
 });
 
 test('what a briefing says is counted, and its first claim quoted on one line', () => {
@@ -59,7 +59,7 @@ test('a line inside a fenced code block is never a heading: it neither ends a se
   assert.equal(postedText(fenced), fenced);
   assert.equal(shownText(fenced, 'normal', 'demo.4'), fenced);
   // A ## heading inside a fence is no section of a briefing written now, and hides none after it.
-  assert.deepEqual(briefingProblems(shortBriefing({ disagree: `It runs:\n${fence('# check\n## Where I disagree')}`, bigger: '- ```sh\n  # x\n  ```' })), []);
+  assert.deepEqual(briefingProblems(shortBriefing({ disagree: `- It runs:\n${fence('# check\n## Where I disagree').replace(/^/gm, '  ')}`, bigger: '- ```sh\n  # x\n  ```' })), []);
   assert.match(briefingProblems(fence('## Where I disagree\nx')).join(' '), /no ## heading for either of its sections/);
 });
 
@@ -290,13 +290,13 @@ test("the check asks for each kind of finding with evidence, never wording, and 
   assert.match(p, /With nothing to report, Callboard sends the developer's approval to the author at once/);
 });
 
-test("the look at the author's text says the developer does not wait, that nothing is the usual answer, and never asks for wording", () => {
+test("the look at the author's text says how long the question may wait for it, that nothing is the usual answer, and never asks for wording", () => {
   const p = lookPrompt({ id: 10, kid: 3, question: 7, task: 'demo.4', author: 'claude-author', findingsFile: '/h/check-K3.md' });
   assert.match(p, /^\[callboard handoff H10\]\nclaude-author asked the developer to approve the PR's text of task demo\.4 \(question Q7\)[^\n]*\(look K3\)[^\n]*callboard advisor item pr-body:Q7\n/);
   for (const tag of ['[unsupported]', '[overstated]', '[left out]']) assert.ok(p.includes(`- ${tag}`), tag);
   assert.match(p, /With nothing to report, which is the usual case: callboard advisor checked K3 --none\n/);
   assert.match(p, /never suggest wording/);
-  assert.match(p, /does not wait for you: be quick/);
+  assert.match(p, /may wait for you, for at most 15 minutes: be quick/);
   assert.doesNotMatch(p, /approval to the author|approve anyway/);
   assert.match(lookPrompt({ id: 10, kid: 3, question: 7, task: 'demo.4', author: 'a', findingsFile: '/f', itemFile: '/h/item-K3.md' }), /Read it: \/h\/item-K3\.md, which Callboard wrote for you/);
 });

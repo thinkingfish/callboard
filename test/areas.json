@@ -38,7 +38,7 @@
       ],
       "tests": [
         "test/attention-sections.test.ts", "test/cli-alerts.test.ts", "test/cli-db-lock.test.ts", "test/cli-message.test.ts",
-        "test/cli-notify.test.ts", "test/e2e-message.test.ts", "test/e2e-receipt.test.ts", "test/e2e-say.test.ts", "test/e2e-tick-lock.test.ts",
+        "test/cli-notify.test.ts", "test/cli-withdraw.test.ts", "test/e2e-message.test.ts", "test/e2e-receipt.test.ts", "test/e2e-say.test.ts", "test/e2e-tick-lock.test.ts",
         "test/e2e-typed.test.ts", "test/e2e-typing-release.test.ts", "test/engine-refusals.test.ts", "test/message.test.ts", "test/speakers.test.ts",
         "test/ticklock.test.ts", "test/typed-hold.test.ts", "test/typing-release.test.ts", "test/wait.test.ts", "test/waiting.test.ts"
       ]
@@ -104,10 +104,16 @@
         "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
       ],
       "tests": [
-        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-outage.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
-        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts", "test/ghwrites.test.ts",
+        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-outage.test.ts", "test/cli-outage-left.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
+        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/cli-stale-text.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts", "test/ghwrites.test.ts",
         "test/e2e-publish.test.ts", "test/publish-decision.test.ts", "test/publish-pass.test.ts", "test/publish-sequences.test.ts"
       ]
+    },
+    {
+      "name": "renaming",
+      "about": "a workspace's name: changing it, its former names, and what a rename has left to move",
+      "source": ["src/core/rename.ts", "src/rename.ts", "src/renamemoves.ts"],
+      "tests": ["test/cli-workspace-rename.test.ts", "test/e2e-workspace-rename.test.ts", "test/workspace-rename.test.ts"]
     },
     {
       "name": "preferences",
@@ -137,11 +143,13 @@
       "name": "advisor",
       "about": "the advisor",
       "source": [
-        "src/advisor.ts", "src/core/advisor.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/sections.ts", "test/briefing-fixtures.ts"
+        "src/advisor.ts", "src/core/advisor.ts", "src/core/points.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/routing.ts", "src/core/sections.ts", "src/points.ts",
+        "src/route.ts", "test/advice.ts", "test/briefing-fixtures.ts"
       ],
       "tests": [
         "test/advisor-depth.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
-        "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts"
+        "test/cli-advice.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts",
+        "test/points.test.ts", "test/routing.test.ts"
       ]
     },
     {
@@ -225,7 +233,7 @@
         "test/sim/**"
       ],
       "tests": [
-        "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
+        "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-advice-seeds.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
         "test/sim-engine.test.ts", "test/sim-layout.test.ts", "test/sim-merged.test.ts", "test/sim-predict.test.ts", "test/sim-prefs.test.ts",
         "test/sim-publish.test.ts", "test/sim-scenarios.test.ts", "test/sim-seeds-1.test.ts", "test/sim-seeds-2.test.ts", "test/sim-seeds-3.test.ts"
       ]

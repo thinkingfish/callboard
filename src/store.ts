@@ -120,6 +120,8 @@ export interface LaunchRow {
   temp_dir: string | null;
   requested_by: 'developer' | 'delegate' | 'callboard' | null;
   requested_agent: string | null;
+  /** The process asking for its session (launcherRuns, src/launch.ts); it says something only while the launch is requested. */
+  launcher: string | null;
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;
@@ -202,6 +204,16 @@ export function questionTask(qn: Pick<QuestionRow, 'id' | 'task_id'>): string {
   return qn.task_id;
 }
 
+/**
+ * Where a PR text's question stands with the advisor. While it waits:
+ * advisor (the first read), author (their answers, or what they said fixes a
+ * point), check (the second read). Once it does not: none (nothing to wait
+ * for), read (the read ended with no point), late (the read did not end in
+ * time), answered (every point kept), checked and unchecked (the fixes),
+ * gone (nobody to answer), skipped (the developer called the wait off).
+ */
+export type Advice = 'advisor' | 'author' | 'check' | 'none' | 'read' | 'late' | 'answered' | 'checked' | 'unchecked' | 'gone' | 'skipped';
+
 export interface QuestionRow {
   id: number;
   /** null for a question a delegate asked without a task (callboard ask --as A): client names its workspace. */
@@ -209,7 +221,10 @@ export interface QuestionRow {
   /** The workspace of a question that names no task; null for a task's. */
   client: string | null;
   raised_by: string | null;
+  /** The question alone, when it was asked with a context; one asked without may carry its context in it. */
   text: string;
+  /** What the question rests on, as the asker gave it apart (callboard ask --context); null when it gave none. */
+  context: string | null;
   status: string;
   answer: string | null;
   answered_via: string | null;
@@ -219,6 +234,8 @@ export interface QuestionRow {
   kind: string | null;
   /** For a pr-body question, the task's converged commit when it was asked; null for one asked before Callboard recorded it. */
   commit_sha: string | null;
+  /** For a pr-body question, the commit its text was written for: the one converged, or under review, when it was asked. Null for one asked before it was recorded. */
+  text_commit: string | null;
   /** For a pr-body question, the PR's title as the asker gave it. */
   title: string | null;
   /** For an approved pr-body question, the document version the developer approved. */
@@ -228,6 +245,14 @@ export interface QuestionRow {
   pr_ready_at: string | null;
   /** For an approved pr-body question, the briefing the approval named, which Callboard posts on the PR; null when it named none. */
   briefing_id: number | null;
+  /** Where a pr-body question stands with the advisor (src/points.ts); null for one asked before questions waited for it. */
+  advice: Advice | null;
+  /** Since when it waits for the advisor or for a check of the author's fixes; and when its batch of points closed. */
+  advice_from: string | null;
+  advice_closed: string | null;
+  /** The briefing its approval may name, and that briefing's comment as it was first shown there: what goes on the PR. */
+  offer_briefing: number | null;
+  offer_text: string | null;
   /** A no-pr decision's converged review round. */
   round: number | null;
 }
@@ -415,6 +440,11 @@ export const q = {
     all<SentRequest>(db, `SELECT h.trigger_key AS "trigger", h.commit_sha AS "commit", COALESCE(h.sending_at, h.sent_at, h.created_at) AS at
       FROM handoffs h JOIN participants p ON p.id = h.to_participant
       WHERE h.task_id = ? AND p.role = 'reviewer' AND h.kind IN ('first-review', 're-review', 'catch-up') AND h.status IN ('sending', 'sent', 'uncertain') ORDER BY h.id`, taskId),
+  /** The text of each review request the task's reviewer was sent, before a time (ISO) where one is given. */
+  sentPrompts: (db: DB, taskId: string, before?: string) =>
+    all<{ prompt: string }>(db, `SELECT h.prompt FROM handoffs h JOIN participants p ON p.id = h.to_participant
+      WHERE h.task_id = ? AND p.role = 'reviewer' AND h.kind IN ('first-review', 're-review', 'catch-up') AND h.status IN ('sending', 'sent', 'uncertain')
+        AND COALESCE(h.sending_at, h.sent_at, h.created_at) < ? ORDER BY h.id`, taskId, before ?? '9999').map((h) => h.prompt),
   /** The worker's latest report that no reopen has superseded: a solo task is finished while there is one. */
   currentReport: (db: DB, taskId: string) =>
     one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? AND superseded_at IS NULL ORDER BY id DESC LIMIT 1', taskId),

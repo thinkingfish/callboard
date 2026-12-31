@@ -244,7 +244,7 @@ export interface SentRequest {
 }
 
 /** A round as planVerdicts reads it; seenAt: when Callboard first read it (ISO), left out for one it has not recorded yet. */
-export interface SeenRound extends Pick<Round, 'n' | 'role' | 'verdict' | 'commit'> {
+export interface SeenRound extends Pick<Round, 'n' | 'role' | 'verdict' | 'commit' | 'tip'> {
   seenAt?: string;
 }
 
@@ -280,9 +280,42 @@ export function planVerdicts(rounds: readonly SeenRound[], submissions: readonly
   return out;
 }
 
+/**
+ * The submissions whose note the reviewer had not been sent when it
+ * converged on their commit: each one's ID, with the index of that round. The
+ * author submitted them at the commit already under review, after the request
+ * for it went out. They count as submitted after the round, with any made
+ * after them, so the reviewer gets them with one more request. Findings need nothing: the next request
+ * covers them. told: whether a request sent before then (ISO; left out, any)
+ * carried the note, or there is none. A round that needs a catch-up needs
+ * nothing either: that request covers them.
+ */
+export function lateNotes(rounds: readonly SeenRound[], submissions: readonly SubmissionRef[], sent: readonly SentRequest[], told: (s: SubmissionRef, before: string | undefined) => boolean): Map<number, number> {
+  const out = new Map<number, number>();
+  let prev = -1;
+  rounds.forEach((r, i) => {
+    if (r.role !== 'reviewer') return;
+    const since = submissions.filter((s) => s.roundsBefore > prev && s.roundsBefore <= i);
+    prev = i;
+    if (r.verdict !== 'converged' || (r.tip !== undefined && r.tip !== r.commit)) return;
+    // Callboard sent no request of this commit (delivery is off, say): it cannot tell what the reviewer was shown.
+    if (!sent.some((x) => x.commit === r.commit && (r.seenAt === undefined || x.at < r.seenAt))) return;
+    // The latest submissions at that commit, from the first whose note the reviewer was not sent: what came after it goes with it, since the latest says what is asked.
+    const last = since.slice(since.findLastIndex((s) => s.commit !== r.commit || !!s.carry) + 1);
+    const first = last.findIndex((s) => !told(s, r.seenAt));
+    if (first >= 0) for (const s of last.slice(first)) out.set(s.id, i);
+  });
+  return out;
+}
+
 /** Whether the round at index i reviewed a plan: the latest submission made before it was one. An author's answer to findings on a plan is still the plan. */
 function reviewedPlan(submissions: SubmissionRef[], i: number): boolean {
   return submissions.filter((s) => s.roundsBefore <= i).at(-1)?.plan === true;
+}
+
+/** How many review rounds had findings on the implementation, a plan's own review left out. */
+export function findingRounds(rounds: Round[], submissions: SubmissionRef[]): number {
+  return rounds.filter((r, i) => r.role === 'reviewer' && r.verdict === 'findings' && !reviewedPlan(submissions, i)).length;
 }
 
 /**
@@ -584,12 +617,18 @@ export function predict(input: PredictInput): Prediction {
 
   // Last round is the author's.
   const convergedBefore = [...rounds].reverse().find((r) => r.role === 'reviewer');
-  if (convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore) && !submissionIsLatest) {
-    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore.n}; submit a new revision to reopen review`);
+  const reopens = !!convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore);
+  const first = isFirstReview(rounds, submissions);
+  const context = requestContext(rounds, submissions);
+  // The first review, and one after a convergence, need a submission. One no review has covered still counts after the
+  // author signs a round on its commit, as to pass a remark on; a round on another commit is of work nobody submitted.
+  const uncovered = first || reopens ? context.covers?.at(-1) : undefined;
+  const standing = uncovered?.commit === last.commit ? uncovered : null;
+  if (reopens && !submissionIsLatest && !standing) {
+    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore!.n}; submit a new revision to reopen review`);
   }
   if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
   if (capped) return capped;
-  const first = isFirstReview(rounds, submissions);
   // A submission after the author's round is a newer event with its own
   // trigger when it asks for another review: of a different commit, or of the
   // implementation where the round's was of the plan (or the reverse).
@@ -602,23 +641,19 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: last,
       submission,
-      ...requestContext(rounds, submissions),
+      ...context,
       reason: `author submitted ${submitted(submission)} for review after round ${last.n}`,
     };
   }
-  const context = requestContext(rounds, submissions);
-  // The first review needs a submission. One no review has covered still counts after the author signs a round on its
-  // commit, as to pass a remark on; a round on another commit is of work nobody submitted.
-  const standing = first ? context.covers?.at(-1) : undefined;
   return {
     next: 'reviewer',
     trigger: `round:${last.n}`,
     kind: first ? 'first-review' : 're-review',
     target: reviewer,
     round: last,
-    submission: submissionIsLatest ? submission : standing?.commit === last.commit ? standing : null,
+    submission: submissionIsLatest ? submission : standing,
     ...context,
-    reason: `author round ${last.n} answers the review`,
+    reason: standing && !submissionIsLatest ? `author submitted ${submitted(standing)} for review, then signed round ${last.n} on it` : `author round ${last.n} answers the review`,
   };
 }
 

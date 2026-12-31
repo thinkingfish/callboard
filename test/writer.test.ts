@@ -5,6 +5,7 @@
 // the lane it is held to, an input that fails and its retry, an input that
 // stalls, and writer restart.
 import { attention } from '../src/view.ts';
+import { buildBoard } from '../src/board.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
@@ -1300,4 +1301,13 @@ test('writer restart ends the session, puts the input it was on back to wait, an
   assert.match(restartWriter(off.c, 'zeta'), /^the writer had no session; the writer is off for zeta, so no session starts$/);
   setPref(off.db, { layer: 'client', scope: 'zeta' }, 'writer', 'on');
   assert.match(restartWriter(off.c, 'zeta'), /^the writer had no session; no input waits, so no session starts$/);
+});
+
+test("the console's board names the writer that asked, and says its session is Callboard's; an asker it did not launch is outside", (t) => {
+  const { c, db } = world(t);
+  const p = ensureWriter(db, 'acme');
+  run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES (?, ?, 'Which guide?', 'open', ?)", p.task_id, p.id, AT);
+  run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('demo.1', 'my-codex', 'Which lock?', 'open', ?)", AT);
+  const asked = buildBoard(c, { client: 'acme' }).attention.map((i) => i.question).filter((x) => !!x);
+  assert.deepEqual(asked.map((x) => [x.text, x.asker, x.agent, x.outside]).sort(), [['Which guide?', p.id, p.agent_name, false], ['Which lock?', null, 'my-codex', true]]);
 });

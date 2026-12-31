@@ -16,8 +16,9 @@ const FENCE_CLOSE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/;
  * there is code, not a heading. A fence may open on a list item's or a
  * quote's line, and closes on a line of the same character, at least as
  * long, at any indentation. A line's CR, from CRLF line ends, is ignored.
+ * code says the line is in such a block, its closing fence included.
  */
-export function outline(lines: readonly string[]): { h: string | null; ends: boolean }[] {
+export function outline(lines: readonly string[]): { h: string | null; ends: boolean; code: boolean }[] {
   let open: string | null = null;
   // A CRLF text split on LF keeps each line's CR: read each line without it, and leave the text as it is.
   return lines.map((raw) => {
@@ -25,14 +26,14 @@ export function outline(lines: readonly string[]): { h: string | null; ends: boo
     if (open !== null) {
       const f = FENCE_CLOSE.exec(l)?.[1];
       if (f && f[0] === open[0] && f.length >= open.length) open = null;
-      return { h: null, ends: false };
+      return { h: null, ends: false, code: true };
     }
     const f = FENCE_OPEN.exec(l)?.[1];
     if (f) {
       open = f;
-      return { h: null, ends: false };
+      return { h: null, ends: false, code: false };
     }
-    return { h: heading(l), ends: /^#{1,2}\s/.test(l) };
+    return { h: heading(l), ends: /^#{1,2}\s/.test(l), code: false };
   });
 }
 

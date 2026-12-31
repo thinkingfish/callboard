@@ -10,7 +10,7 @@ for: ["operator"]
 
 ## Steps
 
-1. In `callboard status harvest.1`, match **Next** to the participant and role. Each session uses the assigned `--as` name from its launch prompt. Before submitting a committed revision, the author runs the check that the briefing asks for and gives the command, the test files and the result for that exact commit. The reviewer relies on this [evidence](checks.md) and runs no tests. For an implementation, the author runs `callboard submit --task harvest.1 --revision HEAD` with any `--input` paths and a `--note` for the reviewer.
+1. In `callboard status harvest.1`, match **Next** to the participant and role. Each session uses the assigned `--as` name from its launch prompt. Before submitting a committed revision, the author runs the check that the briefing asks for and gives the command, the test files and the result for that exact commit. The reviewer relies on this [evidence](checks.md) and runs no tests. In a round that converges, the reviewer adds a line that says whether the change needs a [second opinion](advisor.md#which-changes-it-reads), and why. For an implementation, the author runs `callboard submit --task harvest.1 --revision HEAD` with any `--input` paths and a `--note` for the reviewer.
 
    **Optional plan first.** As author, commit `plan.md` on the task branch so the reviewer can read it. Run the author-round check before submitting the plan. The harness’s private plan view stays in the author’s session. The `--plan` flag marks the submission as a plan.
 
@@ -43,7 +43,7 @@ for: ["operator"]
    callboard submit --task harvest.1 --revision HEAD --input plan.md --note "Compare the implementation with plan.md."
    ```
 
-   The reviewer gets a `first-review` request for the implementation with its inputs and note. After accepted convergence on either a plan or an implementation, use `callboard submit`. An author `git review-note` pauses the exchange instead, until the author submits. If the design needs another review before implementation, commit the revised plan and repeat step 1 with `--plan`.
+   The reviewer gets a `first-review` request for the implementation with its inputs and note. After accepted convergence on either a plan or an implementation, use `callboard submit`. An author `git review-note` alone pauses the exchange until the author submits. On a commit already submitted and not yet reviewed, it goes with the review request instead. If the design needs another review before implementation, commit the revised plan and repeat step 1 with `--plan`.
 3. **If the branch moves during any review**, sign for the commit you reviewed. Format 4 records it and the branch tip at signing. Findings still go to the author. Convergence behind that tip sends the reviewer a **catch-up**, subject to the round limit in step 5. In the catch-up, review the commits up to the tip recorded at signing. A recorded check covers only the commit it ran on.
 
    Every review request lists the submissions no review has covered yet, each with its commit, named inputs and note. That includes one made while the reviewer was still on an earlier commit. If the branch moves without a new submission, the request adds none of these. In that case, the reviewer checks the new commits and a plan stays in design review, with the `This revision is a plan` line in the request.
@@ -56,9 +56,9 @@ for: ["operator"]
 
    If the last covered submission was a plan and the newest uncovered one is code, look for `The implementation of the plan is now under review`. Review the code and tests too. Convergence then signs off on the change.
 
-   **Send essentials up front.** Adding context at the same commit can update a pending request in place. After delivery, context alone triggers no resend. Only a later request, if any, can carry uncovered additions.
+   **Send essentials up front.** Adding context at the same commit can update a pending request in place. After delivery, an added note waits for the next request: the one that follows findings or, if the reviewer converges on that commit without having been sent the note, one more request for the same commit. That request says `You converged on this commit in round N, before this reached you`, and the convergence counts once the reviewer signs again. Added inputs or `--rebase-of` alone trigger none.
 
-   **Pending rebase example.** Your reply points to the rebased tip. While its re-review is still pending, submit that same commit with `--rebase-of OLD`, replacing OLD with the previous tip. The request can now name that tip for comparison. First review and re-review can give a range-diff command for the target when Callboard can compute it. Don’t expect one per entry or in catch-up.
+   **Pending rebase example.** Your reply points to the rebased tip. While its re-review is still pending, submit that same commit with `--rebase-of OLD`, replacing OLD with the previous tip. The request can now name that tip for comparison. Each request names every rebase among the submissions it covers, with a range-diff command when Callboard can compute it, also when the author’s round or a catch-up came after the rebase.
 
    Suppose the author submits the implementation before the reviewer signs off on the plan. With the implementation at a newer signing tip, the reviewer checks it in the catch-up, which has no plan line, and can converge directly on the change. The earlier plan verdict neither sends the author back to implement nor resets the reviewer count.
 

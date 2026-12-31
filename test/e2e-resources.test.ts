@@ -26,7 +26,7 @@ test('a launch waits below the memory threshold, starts by itself once memory is
 
   const att = e.cb('attention');
   assert.match(att, /\[waiting: memory\] Initiative demo · demo\.1 [^·\n]+ · \d+s ago\n {3}author fake-author and reviewer fake-reviewer of demo\.1 wait to start \(start, since [^)]+\): 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\)\. Largest consumers: no Callboard sessions are running\. everything else on this machine: [\d.]+ GiB\. Callboard starts it by itself once there is room, oldest first\./);
-  assert.match(att, /→ raise the threshold: callboard pref set resources\.min-available <smaller size>; or start it now: callboard start demo\.1 --force/);
+  assert.match(att, /→ raise the threshold: callboard pref set resources\.min-available <smaller size>\n {5}or start it now: callboard start demo\.1 --force/);
   assert.match(e.cb('status'), /author {3}fake-author .* · waiting to start since (?:\d{4}-\d\d-\d\d )?\d\d:\d\d: 1\.5 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\); starts by itself once memory is available, or now with: callboard start demo\.1 --role author --force/);
 
   // A pass while memory is still short starts nothing.
@@ -108,7 +108,7 @@ test('callboard resources reports memory, swap, pressure, tmpfs, and Callboard\'
   e.cb('tick');
   const att = e.cb('attention');
   assert.match(att, /\[memory\] - · - · \d+s ago\n {3}2 GiB of memory is available, below the 4 GiB threshold \(resources\.min-available\), while 1 Callboard session runs holding [\d.]+ [KMG]iB\. Largest consumers: Callboard sessions by task: demo\.1 \(finished; worker idle\) [\d.]+ [KMG]iB\. tmpfs \(held in memory\): /);
-  assert.match(att, /→ close a task that is done: callboard close demo\.1; or see everything: callboard resources/);
+  assert.match(att, /→ close a task that is done: callboard close demo\.1\n {5}or see everything: callboard resources/);
   const key = rows<{ value: string }>(e, "SELECT value FROM settings WHERE key = 'memory_low_since'")[0]!.value;
   e.cb('tick');
   assert.equal(rows<{ value: string }>(e, "SELECT value FROM settings WHERE key = 'memory_low_since'")[0]!.value, key, 'one item while memory stays short');

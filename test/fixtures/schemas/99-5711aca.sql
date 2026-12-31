@@ -36,7 +36,8 @@ CREATE TABLE advisor_checks (
   decided_at  TEXT,
   purpose     TEXT NOT NULL DEFAULT 'edit', -- edit: the developer's edited body, before its approval goes; look: the author's text, which holds nothing
   read_at     TEXT,                  -- the developer first read a look's findings
-  briefing_id INTEGER                -- the briefing the approval named, kept until the approval goes
+  briefing_id INTEGER,               -- the briefing the approval named, kept until the approval goes
+  second      INTEGER NOT NULL DEFAULT 0 -- 1: a look at whether the author's fixes of the advisor's points hold, and at what changed since
 , pr_ready INTEGER);
 
 CREATE TABLE advisor_consults (
@@ -85,6 +86,23 @@ CREATE TABLE advisor_notes (
   updated_at  TEXT NOT NULL,
   removed_at  TEXT,
   source      TEXT NOT NULL DEFAULT 'advisor'  -- developer: its text rests on the developer's own words, which only their word changes
+);
+
+CREATE TABLE advisor_points (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE,  -- B<n>.<i> of a briefing, K<n>.<i> of a look
+  task_id     TEXT NOT NULL REFERENCES tasks(id),
+  question_id INTEGER NOT NULL REFERENCES questions(id), -- the question whose wait the batch closed, and whose text the points were made on
+  commit_sha  TEXT NOT NULL,         -- the commit the point was made on
+  text        TEXT,                  -- NULL once the task closed
+  sent_at     TEXT NOT NULL,
+  kept        INTEGER,               -- NULL until answered; 1: the author keeps it as it is; 0: they say it is fixed
+  fix_commit  TEXT,                  -- by this commit
+  fix_text    INTEGER NOT NULL DEFAULT 0, -- 1: by the next text
+  answer      TEXT,                  -- how, or why not
+  answered_by TEXT,
+  answered_at TEXT,
+  fixed_at    TEXT
 );
 
 CREATE TABLE advisor_proposals (
@@ -166,7 +184,7 @@ CREATE TABLE briefings (
   round       INTEGER NOT NULL,      -- the converged round it briefs
   commit_sha  TEXT NOT NULL,
   client      TEXT NOT NULL,
-  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off
+  status      TEXT NOT NULL,         -- queued | briefing | written | failed | off | skipped (the rules gave the change no read)
   reason      TEXT,                  -- failed, off, or why a queued one waits: in words
   advisor     TEXT,                  -- the advisor's participant id
   launch_id   INTEGER,               -- the session that wrote it
@@ -198,6 +216,8 @@ CREATE TABLE briefings (
   bigger      INTEGER,               -- 1: it gives a bigger picture
   words       INTEGER,               -- its length, kept when the text is deleted
   asked_by    TEXT,                  -- developer: they asked for it; NULL: Callboard started it at the convergence
+  why         TEXT,                  -- why the change was read or skipped, in words (src/core/routing.ts)
+  sampled     INTEGER NOT NULL DEFAULT 0, -- 1: a skipped change picked to be read anyway
   UNIQUE (task_id, round)
 );
 
@@ -271,7 +291,7 @@ CREATE TABLE delegate_notes (
 CREATE TABLE delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
-  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests | messages
   layer  TEXT NOT NULL,              -- client (a workspace) | initiative | repo
   scope  TEXT NOT NULL,              -- the workspace, initiative id, or repository root
   client TEXT NOT NULL,              -- the workspace whose work it covers
@@ -413,6 +433,12 @@ CREATE TABLE events (
   detail         TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
+);
+
 CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
@@ -542,7 +568,8 @@ CREATE TABLE launches (
   requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
-  resolved_at     TEXT
+  resolved_at     TEXT,
+  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
 );
 
 CREATE TABLE messages (
@@ -553,7 +580,7 @@ CREATE TABLE messages (
   to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
   spool_name       TEXT UNIQUE,
   text             TEXT NOT NULL,     -- as the sender wrote it
-  sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
+  sent_text        TEXT,              -- the edit of whoever delivered it; NULL for the sender's text
   status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered
   reason           TEXT,              -- a decline's reason, or why it was not delivered
   decided_by       TEXT,
@@ -733,9 +760,11 @@ CREATE TABLE questions (
   answered_at  TEXT,
   kind         TEXT,                -- NULL is a plain question; pr-body carries a document; no-pr is Callboard's
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
+  text_commit  TEXT,                -- the commit a pr-body question's text was written for: it stays when a later convergence moves commit_sha
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
-  approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER,             -- the document version the developer approved
+  context      TEXT,                -- what the question rests on, given apart from it (ask --context)
+  approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER, advice TEXT, advice_from TEXT, advice_closed TEXT, offer_text TEXT, offer_briefing INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );
 

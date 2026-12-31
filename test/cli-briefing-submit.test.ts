@@ -36,7 +36,7 @@ const submitter = (t: T) => {
 
 test('briefing submit takes a disagreement, a bigger picture, or both, with no depth, kind, or note for the docs', (t) => {
   const submit = submitter(t);
-  for (const text of [shortBriefing({ disagree: '- Three tries is too few: `src/retry.ts:40`.' }), shortBriefing({ bigger: 'Two open tasks need this.' }), shortBriefing({ disagree: 'A.', bigger: 'B.' })]) {
+  for (const text of [shortBriefing({ disagree: '- Three tries is too few: `src/retry.ts:40`.' }), shortBriefing({ bigger: 'Two open tasks need this.' }), shortBriefing({ disagree: '- A.', bigger: 'B.' })]) {
     const r = submit(text);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /briefing on demo\.4 queued/);
@@ -65,12 +65,13 @@ test('briefing submit refuses more than 250 words in all, and says to keep the l
 test('briefing submit refuses any other section, text before the first, a section twice, and one that says nothing', (t) => {
   const submit = submitter(t);
   for (const [text, why] of [
-    [`${shortBriefing({ disagree: 'A.' })}\n\n## Action Items\n- Wait for CI.`, /only "## Where I disagree" and "## The bigger picture"; leave out: Action Items/],
-    [`The change adds retries.\n\n${shortBriefing({ disagree: 'A.' })}`, /text before its first section/],
-    [`${shortBriefing({ disagree: 'A.' })}\n\n## Where I disagree\nB.`, /more than one ## heading for: Where I disagree/],
+    [`${shortBriefing({ disagree: '- A.' })}\n\n## Action Items\n- Wait for CI.`, /only "## Where I disagree" and "## The bigger picture"; leave out: Action Items/],
+    [`The change adds retries.\n\n${shortBriefing({ disagree: '- A.' })}`, /text before its first section/],
+    [`${shortBriefing({ disagree: '- A.' })}\n\n## Where I disagree\n- B.`, /more than one ## heading for: Where I disagree/],
     [shortBriefing({ disagree: '', bigger: 'B.' }), /"Where I disagree" says nothing: leave the section out/],
+    [shortBriefing({ disagree: 'Three tries is too few.' }), /"Where I disagree" is a list, one point an item/],
     [shortBriefing({ disagree: 'None.' }), /"Where I disagree" says nothing: .*--nothing/],
-    [shortBriefing({ disagree: 'A.', bigger: 'Nothing to add.' }), /"The bigger picture" says nothing/],
+    [shortBriefing({ disagree: '- A.', bigger: 'Nothing to add.' }), /"The bigger picture" says nothing/],
     ['It looks good.', /no ## heading/],
   ] as const) {
     const r = submit(text);
@@ -78,7 +79,7 @@ test('briefing submit refuses any other section, text before the first, a sectio
     assert.match(r.stderr, why, text);
   }
   // A heading inside a fence is code.
-  const fenced = submit(shortBriefing({ disagree: 'This prints a heading:\n```sh\n# not one\n## nor this\n```\nIt should not.' }));
+  const fenced = submit(shortBriefing({ disagree: '- This prints a heading:\n  ```sh\n  # not one\n  ## nor this\n  ```\n  It should not.' }));
   assert.equal(fenced.status, 0, fenced.stderr);
 });
 
