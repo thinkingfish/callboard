@@ -6163,3 +6163,16 @@ test('in repositories a click on a repository goes to its tasks, and on a task t
   assert.deepEqual(at(p), ['attention', 2, 'att:close-left:demo.0.author:L4']);
 });
 
+test('a on a finished or no-go task in workstreams opens its latest report, to read before you acknowledge it', () => {
+  for (const state of ['finished', 'no-go']) {
+    const p = withReport({}, [reportView(1, { superseded: true }), reportView(2)]);
+    p.run(`runCommand(':ws'); key('Enter'); B.tasks[0].state = '${state}'; key('a');`);
+    assert.equal(p.run('S.cmd'), null);
+    assert.deepEqual([p.run('DLG && DLG.kind'), p.run('DLG && DLG.rep.id')], ['report', 2]);
+  }
+  // A converged pair task has no report: its ack is on the command line, as before.
+  const p = withBoard();
+  p.run("B.tasks[0].state = 'converged'; runCommand(':ws'); key('Enter'); key('a');");
+  assert.equal(p.run('S.cmd'), 'ack demo.1');
+});
+

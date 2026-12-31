@@ -837,6 +837,9 @@ function taskRows(t) {
   return t.thread.slice(-6).map((r) => row(r.label, r.text, '', r.tone));
 }
 
+/** The task's latest report, which a opens; a superseded one opens only by its row. */
+const latestReport = (t) => (t.thread.filter((r) => r.report && !r.report.superseded).at(-1) || {}).report || null;
+
 function taskPane(t) {
   return {
     key: `task:${t.id}`, kind: 'task', ...numbered('', t.id), sub: t.name || '', tag: `${t.template} · ${t.branch}`,
@@ -861,7 +864,9 @@ function taskPane(t) {
       t.thread.length ? [sep(), taskRows(t)] : [],
     ],
     enter: () => openTask(t.id, S.mode === 'repos' ? 'repos' : 'streams'),
-    act: () => (t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : waiting(t) && t.brief !== null ? openBrief(t.id) : show(`the thread: ${t.peek}`, t.peek)),
+    // A finished task's report is read before it is acknowledged, in its dialog.
+    act: () => ((t.state === 'finished' || t.state === 'no-go') && latestReport(t) ? openReport(latestReport(t))
+      : t.state === 'converged' || t.state === 'finished' || t.state === 'no-go' ? startCmd(`ack ${t.id}`) : waiting(t) && t.brief !== null ? openBrief(t.id) : show(`the thread: ${t.peek}`, t.peek)),
   };
 }
 
@@ -914,9 +919,7 @@ function sessionPane(t, s, releaseHow) {
 }
 
 function threadPane(t) {
-  // The task's latest report, which a opens; a superseded one only by its row.
-  const reports = t.thread.filter((r) => r.report && !r.report.superseded);
-  const latest = reports.length ? reports[reports.length - 1].report : null;
+  const latest = latestReport(t);
   return {
     key: `thread:${t.id}`, kind: 'thread', ...numbered('thread ·', t.id), sub: t.name || '', tag: `${t.branch} · ${t.stage}`,
     body: () => [
