@@ -116,6 +116,13 @@ restart finished work. It held for any task's session whose prompt could not be
 typed at once, not only at the advisor's limit. `sendHandoff` now checks that the
 error still stands (`goOnStands`).
 
+## What CI found
+
+One case of `test/advisor-down.test.ts` failed there only: it launches an agy
+session, whose lane needs bubblewrap and a session bus. The author's machine has
+both, CI's runner has no session bus. The test now stands in for them, and for
+agy's profile, which it had read from the home of whoever ran it.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.

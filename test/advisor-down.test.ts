@@ -264,8 +264,17 @@ test("agy's recovery menu at a quota limit counts as one, and a transcript that 
   assert.match(w.items()[0]!.text, shown);
 });
 
+/** What an agy lane needs of the machine, stood in for: the stub starts nothing in it, and CI's runner has no session bus. */
+function agyLaneHere(t: Cleanup, profile: string): void {
+  const set = { CALLBOARD_AGY_PROFILE: profile, CALLBOARD_BWRAP: '/bin/true', CALLBOARD_DBUS_PROXY: '/bin/true', DBUS_SESSION_BUS_ADDRESS: 'tcp:host=localhost,port=1' };
+  const before = Object.keys(set).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, set);
+  t.after(() => before.forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v))));
+}
+
 test('a session at its quota menu that the developer typed into stays theirs, and the limit is noted once', (t) => {
   const w = world(t, 'demo.1');
+  agyLaneHere(t, w.profile);
   w.pass();
   const l = w.launches()[0]!;
   run(w.db, "UPDATE launches SET status = 'confirmed' WHERE id = ?", l.id);
