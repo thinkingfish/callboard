@@ -3,7 +3,7 @@
 // decides, and src/publish.ts reads the facts it asks for and does what it
 // says. test/publish-decision.test.ts checks it in every case.
 
-/** The latest attempt at a step for what it is for now: none, or one that ended well; one that failed, which waits for the developer; or a failed one they asked to have tried again. */
+/** The latest attempt at a step for what it is for now: none, or one that ended well; one that failed, which waits for the developer, or for its next try by itself; or a failed one to try again now. */
 export type Attempt = 'none' | 'failed' | 'retry';
 
 /** What the decision depends on. */
@@ -24,7 +24,7 @@ export interface Facts {
   draftAllowedNow: boolean;
   /** The PR on record, as last read; unread before the first read. */
   pr: 'none' | 'unread' | 'draft' | 'ready' | 'closed' | 'merged';
-  /** GitHub has an approved text on the PR, though no answer to Callboard said so. */
+  /** GitHub has an approved text on the PR that is not on record: no answer to Callboard said so, or the developer set it by hand. */
   hasApprovedText: boolean;
   /** The converged commit has changes beyond the base. */
   hasCommits: boolean;

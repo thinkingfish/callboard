@@ -1,16 +1,16 @@
 // The status overview and the attention list.
 import { parseSwitches, switchesText } from './core/switches.ts';
 import { laneStatusLine } from './lanes.ts';
-import { type DB } from './db.ts';
+import { type DB, now } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import {
-  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type PrRow, type QuestionRow, type ReportRow, type TaskRow,
+  type DerivationRow, type HandoffRow, type InitiativeRow, type LaunchRow, type ParticipantRow, type PrRow, type PublishRow, type QuestionRow, type ReportRow, type TaskRow,
   all, one, q, requesterOf, requesterText,
 } from './store.ts';
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, submissionOwed, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
@@ -30,6 +30,8 @@ import { unsureWrite } from './github.ts';
 import { ciTrouble } from './cigate.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
+import { unreachable } from './core/ghwrites.ts';
+import { unreached } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
@@ -750,6 +752,48 @@ function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
   }
 }
 
+/** What a failed publish was to do, in words that follow "could not". */
+function publishWhat(db: DB, t: TaskRow, failed: PublishRow): string {
+  switch (failed.step) {
+    case 'push': return `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`;
+    case 'draft': return `open a draft PR for ${t.branch}`;
+    case 'ready': return `mark PR #${q.pr(db, t.id)!.number} ready for review`;
+    case 'open': return `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}`;
+    default: return `set the body you approved in Q${failed.question_id} on the PR`;
+  }
+}
+
+/**
+ * The one item for a GitHub that cannot be reached, whatever waits for it in
+ * these tasks: approved publishes and reads of PRs, each tried again by
+ * itself (src/outage.ts). Null when nothing does.
+ */
+function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
+  const publishing: string[] = [];
+  const waits: { what: string; since: string; next: string | null; error: string }[] = [];
+  for (const t of tasks) {
+    const pr = q.pr(c.db, t.id);
+    const on = pr ? `${t.id}, PR #${pr.number}` : t.id;
+    const failed = publishProblem(c.db, t);
+    const lost = unreached(failed);
+    if (failed && lost) {
+      publishing.push(t.id);
+      waits.push({ what: `${on}: ${publishWhat(c.db, t, failed)}`, since: lost.since, next: failed.retry_at, error: failed.error! });
+    } else if (pr?.error && unreachable(pr.error)) waits.push({ what: `${on}: read it`, since: pr.error_at!, next: pr.due_at, error: pr.error });
+  }
+  if (!waits.length) return null;
+  const since = waits.map((w) => w.since).sort()[0]!;
+  // One due already goes on the next pass.
+  const next = waits.map((w) => w.next ?? '').sort()[0]!;
+  return {
+    key: `github:${since}`, kind: 'github', initiative: '-', task: '-', at: since,
+    text: `Callboard cannot reach GitHub since ${clock(since)}: ${waits[0]!.error}. It keeps trying by itself, less often each time (${next > now() ? `next after ${clock(next)}` : 'next on its next pass'}); what you approved stands. ` +
+      `Waiting: ${waits.map((w) => w.what).join('; ')}.`,
+    // Reads are tried by the watcher alone: pr retry is for a publish.
+    action: `nothing, once the network is back; to see whether gh reaches GitHub: gh api user${publishing.length ? `; to publish on the next pass: ${publishing.map((id) => `callboard pr retry ${id}`).join('; ')}` : ''}`,
+  };
+}
+
 function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): AttentionItem[] {
   const items: AttentionItem[] = [];
   const base = { initiative: t.ini_name, task: t.id };
@@ -784,12 +828,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at, text: `${failed.error}.`,
       action: `close #${n} if it is not wanted: gh pr close ${beside}; or follow it instead: callboard pr --task ${t.id} --url ${beside}. To clear this: callboard pr retry ${t.id}`,
     });
-  } else if (failed) {
-    const what = failed.step === 'push'
-      ? `push ${failed.commit_sha!.slice(0, 10)}, the converged commit, to ${t.branch} on origin`
-      : failed.step === 'draft' ? `open a draft PR for ${t.branch}`
-      : failed.step === 'ready' ? `mark PR #${q.pr(c.db, t.id)!.number} ready for review`
-      : failed.step === 'open' ? `open the PR for ${t.branch} with the body you approved in Q${failed.question_id}` : `set the body you approved in Q${failed.question_id} on the PR`;
+  } else if (failed && !unreached(failed)) { // else in the outage's item (outageItem)
+    const what = publishWhat(c.db, t, failed);
     items.push({
       ...base, key: `publish:${t.id}:P${failed.id}`, kind: 'publish', at: failed.at,
       text: `Callboard could not ${what}: ${failed.error}. It tries again only when you ask; nothing was forced.`,
@@ -852,7 +892,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       action: `read them on GitHub and decide what the author does; then callboard pr seen ${t.id}`,
     });
   }
-  if (pr.error) {
+  if (pr.error && !unreachable(pr.error)) {
     items.push({
       ...base, key: `pr-watch:${t.id}:${pr.error_at}`, kind: 'pr-watch', at: pr.error_at,
       text: `Callboard cannot read PR #${pr.number} (${pr.url}): ${pr.error}. It keeps trying, less often (next after ${clock(pr.due_at ?? '')}).`,
@@ -1059,8 +1099,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // One for a session whose own launch waits goes once that starts: the launch's item says so when that needs someone (src/launchwaits.ts).
         if (heldLaunch(c.db, to.id) && /^waiting: .* is (planned|failed|offline)$/.test(h.hold_reason)) continue;
+        const owed = submissionOwed(c.db, h);
+        if (owed?.seenTo) continue;
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
-        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`,
+          action: owed ? `have ${owed.author ? sessionName(c.db, owed.author) : 'the author'} run, in its worktree: ${owed.command}` : `callboard handoff show H${h.id}` });
       }
     }
     try {
@@ -1114,6 +1157,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       });
     }
   }
+  const outage = outageItem(c, tasks);
+  if (outage) items.push(outage);
   // A closed task is hidden, except for a session its close left running, in any initiative.
   const leftover = leftoverSessions(c);
   for (const x of leftover) {
@@ -1200,7 +1245,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   const news = (k: string) => k === 'converged' || k === 'finished' || k === 'no-go';
   // A stopped watcher, or a tmux that does not answer, comes first: until it runs, nothing else moves.
   // A stopped session may hold a question, so it comes right after the questions asked properly.
-  const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
+  const rank = (k: string) => (k === 'watcher' || k === 'lock' || k === 'tmux' || k === 'github' ? -1 : k === 'decision' ? 0 : k === 'relay' || k === 'stopped' ? 1 : k.startsWith('launch') || k === 'profile' || k === 'typed' || k === 'close-left' || k === 'close-waits' || k.startsWith('waiting') || k === 'memory' || k === 'advisor-waiting' || k === 'advisor-full' ? 2 : k.startsWith('handoff') || k === 'session-ended' ? 3 : news(k) ? 5 : 4);
   markDelegated(c.db, items);
   // Read from the items above, and whose they are: whether the sessions that hold the places wait on the developer.
   const waits = launchWaitItems(c, client, items);

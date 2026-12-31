@@ -100,12 +100,12 @@
       "about": "branches, pull requests, and what goes on them",
       "source": [
         "src/briefingpost.ts", "src/codediff.ts", "src/conflicts.ts", "src/core/codediff.ts", "src/core/conflicts.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
-        "src/core/publish.ts", "src/documents.ts", "src/ghwrite.ts", "src/github.ts", "src/guardedwrite.ts", "src/privacy.ts", "src/prwatch.ts",
+        "src/core/publish.ts", "src/documents.ts", "src/ghwrite.ts", "src/github.ts", "src/guardedwrite.ts", "src/outage.ts", "src/privacy.ts", "src/prwatch.ts",
         "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
       ],
       "tests": [
-        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
-        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts",
+        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-outage.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
+        "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts", "test/ghwrites.test.ts",
         "test/e2e-publish.test.ts", "test/publish-decision.test.ts", "test/publish-pass.test.ts", "test/publish-sequences.test.ts"
       ]
     },
@@ -151,7 +151,7 @@
         "src/core/docs.ts", "src/core/textonly.ts", "src/core/writer.ts", "src/docs.ts", "src/transpile.ts", "src/writer.ts"
       ],
       "tests": [
-        "test/docs.test.ts", "test/e2e-docs.test.ts", "test/e2e-writer.test.ts", "test/writer.test.ts"
+        "test/cli-writer.test.ts", "test/docs.test.ts", "test/e2e-docs.test.ts", "test/e2e-writer.test.ts", "test/writer.test.ts"
       ]
     },
     {
