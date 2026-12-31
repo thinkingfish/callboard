@@ -1,7 +1,9 @@
 // What test/leftovers.check.ts reports of a test directory a run left
-// behind. Its own module, so a test can import it without the check's test.
-import { closeSync, constants, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+// behind, and of a tmux server. Its own module, so a test can import it
+// without the check's test.
+import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { holdingTag, type Listener, serverRunning, serverSocket, testServer, tmuxListeners } from './tmux-server.ts';
 
 /** The most a spool entry's text the check shows: one is a few hundred bytes. */
 const ENTRY_BYTES = 2048;
@@ -66,5 +68,43 @@ function entryText(path: string): string {
     return buf.subarray(0, n).toString('utf8');
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * The tmux servers a run left: those listening in its root, where a test
+ * ran one in a socket directory of its own, and at each of its homes' tags,
+ * the server or its socket file; and the tags its homes still claim, which
+ * their cleanup lets go of. Each tag is looked at while the run holds it:
+ * once its home let go, another run's home may have claimed it and run a
+ * server under its name. A server that was just ended listens for a moment
+ * more, so what is found is looked at again until it has gone, or ms have
+ * passed. `looked` is for a test that ends a server after the first look.
+ */
+export async function leftServers(root: string, tags: string[], ms: number, looked?: () => void): Promise<{ servers: string[]; claims: string[] }> {
+  const named = (l: Listener) => `${l.path} (pid ${l.pid ?? 'unknown'})`;
+  const under = `${realpathSync(root)}/`;
+  const claims: string[] = [];
+  /** What is left at a tag. */
+  const at = (tag: string): string[] => {
+    const left: string[] = [];
+    holdingTag(tag, root, () => {
+      const s = testServer(tag);
+      // One whose socket file is gone answers no tmux command, but the kernel lists what it listens on.
+      const lost = tmuxListeners((path) => path === serverSocket(s));
+      if (lost.length) left.push(...lost.map(named));
+      else if (serverRunning(s) || existsSync(serverSocket(s))) left.push(s);
+    });
+    return left;
+  };
+  for (const t of tags) holdingTag(t, root, (home) => void (home && claims.push(`${t} (${home})`)));
+  const until = Date.now() + ms;
+  for (let pending = tags; ; ) {
+    const tagged = pending.map((t) => ({ t, left: at(t) })).filter((x) => x.left.length);
+    const servers = [...tmuxListeners((path) => path.startsWith(under)).map(named), ...tagged.flatMap((x) => x.left)];
+    looked?.();
+    if (!servers.length || Date.now() >= until) return { servers, claims };
+    pending = tagged.map((x) => x.t);
+    await new Promise((r) => setTimeout(r, 50));
   }
 }

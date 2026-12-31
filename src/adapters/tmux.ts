@@ -690,8 +690,7 @@ export class TmuxAdapter implements RuntimeAdapter {
   kill(ref: string): void {
     const r = this.spawn(['kill-session', '-t', `=${ref}`]);
     if (r.status === 0 || this.status(ref) === null) return;
-    this.timeouts++;
-    throw unreachable(String(r.stderr ?? ''));
+    throw this.counted(unreachable(String(r.stderr ?? '')));
   }
 
   /** Whether tmux confirms there is no session named ref, as status does; false, not an error, when it could not be asked. */

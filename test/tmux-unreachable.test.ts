@@ -6,7 +6,7 @@
 // each test's own, in a socket directory of its own.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { TmuxAdapter, TmuxTimeout, TmuxUnreachable } from '../src/adapters/tmux.ts';
@@ -179,6 +179,29 @@ test('a pass leaves a running participant and a starting launch as they are whil
   await s.die();
   refreshParticipants(running.c);
   assert.equal(q.participant(running.db, 'demo.1.author')!.status, 'offline');
+});
+
+test("a kill tmux refuses is counted with tmux's own words, not an earlier call's", (t) => {
+  if (noSockets(t)) return;
+  const s = server(t);
+  s.lose();
+  assert.throws(() => s.a.sessions(), TmuxUnreachable);
+  s.find();
+  // A tmux that refuses this one command, and does the rest.
+  const bin = join(s.dir, 'bin');
+  mkdirSync(bin);
+  const real = spawnSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(bin, 'tmux'), `#!/bin/sh\ncase " $* " in *" kill-session "*) echo 'not now' >&2; exit 1;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const path = process.env['PATH'];
+  process.env['PATH'] = `${bin}:${path}`;
+  const before = s.a.timeouts;
+  try {
+    assert.throws(() => s.a.kill(REF), TmuxUnreachable);
+  } finally {
+    process.env['PATH'] = path;
+  }
+  assert.equal(s.a.timeouts, before + 1);
+  assert.match(s.a.lastSilence, /\(not now\)$/);
 });
 
 test("the event for a tmux that does not answer keeps tmux's own words", (t) => {

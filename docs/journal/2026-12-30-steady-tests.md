@@ -52,7 +52,9 @@ What changed:
   `/proc/net/unix` itself. The adapter's `socketListening` answers yes when that
   list cannot be read, which would leave no tag free on a system without one.
 - The leftovers check finds servers by the sockets they listen on: at a run's
-  tags, and anywhere under the run's root. It names each with its process ID.
+  tags, and anywhere under the run's root. It names each with its process ID. A
+  server that was just ended can listen for a moment more, so it looks again for
+  up to 2 s before it fails.
 
 ## What the leak explains (I458, I459, I432)
 
@@ -92,6 +94,10 @@ names the file and passes. A run with nothing held back is judged as before.
 The cost is that a file may grow past its limit by up to half and only be named,
 until a run with nothing held back judges it.
 
+The gate never holds the only file of a run, so `npm test -- <file>` always
+applies the exact limit, on a busy machine too. That is kept as a strict second
+look, and the guide says to take it when no other run is in progress.
+
 ## Results
 
 Each test failed before its change:
@@ -101,6 +107,8 @@ Each test failed before its change:
 | `tag-claims`, "a home does not take a tag whose tmux server runs on" | the home took it |
 | `leftovers`, "the check fails for a server whose socket file is gone" | the check's status was 0, expected 1 |
 | the leftovers check, after `tmux-unreachable` and `e2e-tmux-stuck` | named `cb-lost (pid …)` and `cb-test-cb9c7f (pid …)` |
+| `leftovers`, "a server just ended … is not left" | with one look at each tag, the tag's server was reported |
+| `tmux-unreachable`, "a kill tmux refuses is counted" | the words were an earlier call's |
 | `tmux-unreachable`, "the event … keeps tmux's own words" | the event had only the general words |
 | `runner-place`, "a run that keeps more in memory", fixture slowed | `keeps 4.1 MiB`, where the test wants 6 |
 | `cpu-limit`, "on a busy machine", and "a run whose CPU gate held files back" | the file failed the run |

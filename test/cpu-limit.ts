@@ -17,7 +17,9 @@
 // cores share their caches and execution units: a file that uses 67 s alone
 // used 101 s beside other runs. So where the run's CPU gate held files back
 // (test/cpugate.ts), a file fails only past BUSY_GROWTH times its limit, and
-// between the two the run only says so. Its name does not end in .test.ts, so the
+// between the two the run only says so. The gate never holds the only file of
+// a run, so a file run on its own is held to its limit as it stands: a strict
+// second look, to take when no other run is in progress. Its name does not end in .test.ts, so the
 // suite does not run it.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

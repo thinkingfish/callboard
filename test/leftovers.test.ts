@@ -7,11 +7,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { leftIn } from './leftovers.ts';
+import { leftIn, leftServers } from './leftovers.ts';
 import { spawnSync } from '../src/spawn.ts';
 import { tempDir } from './base.ts';
 import { noSockets } from './sockets.ts';
-import { testServer, tmuxListeners } from './tmux-server.ts';
+import { serverSocket, testServer, tmuxListeners } from './tmux-server.ts';
 
 test('a left directory is listed by name, with the text of its spool entries, cut at 2 KiB', (t) => {
   const dir = join(tempDir(t), 'cb-e2e-x');
@@ -101,4 +101,26 @@ test('the check fails for a server whose socket file is gone, a test home\'s or 
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /tmux servers \(tmux -L\) left by the suite/);
   for (const s of [own, home]) assert.ok(r.stdout.includes(s), `${s} in:\n${r.stdout}`);
+});
+
+test('a server just ended, which still listens at the first look, is not left: at a home\'s tag as in the run\'s root', async (t) => {
+  if (noSockets(t)) return;
+  const pids: number[] = [];
+  const end = () => pids.splice(0).forEach((pid) => process.kill(pid, 'SIGKILL'));
+  t.after(end);
+  const [root, homes] = [tempDir(t), tempDir(t)];
+  const was = process.env['TMUX_TMPDIR'];
+  t.after(() => {
+    if (was === undefined) delete process.env['TMUX_TMPDIR'];
+    else process.env['TMUX_TMPDIR'] = was;
+  });
+  const tag = 'cb0f15-';
+  for (const [dir, name] of [[root, 'cb-gone'], [homes, testServer(tag)]] as const) {
+    process.env['TMUX_TMPDIR'] = dir;
+    const r = spawnSync('tmux', ['-L', name, 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { encoding: 'utf8' });
+    assert.ok(Number(r.stdout) > 0, r.stderr);
+    pids.push(Number(r.stdout));
+    rmSync(serverSocket(name));
+  }
+  assert.deepEqual(await leftServers(root, [tag], 30_000, end), { servers: [], claims: [] });
 });
