@@ -42,7 +42,7 @@ import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDi
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { everPushed, logOnce, mayDraft, publishPass, settlePublishes, unreadHeld } from './publish.ts';
+import { everPushed, logOnce, mayDraft, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publish.ts';
 import { pausedRead } from './outage.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
@@ -2494,7 +2494,8 @@ export function settleHandoffs(c: Ctx, task: TaskRow): void {
 }
 
 /** Records what a stacked task is to stand on now, and that GitHub shows it once it does. */
-function restack(c: Ctx, task: TaskRow, converged: string | null): void {
+function restack(c: Ctx, task: TaskRow, x: PublishInput): void {
+  const converged = x.converged?.commit ?? null;
   const fetched = (waits: string) => {
     const failed = fetchBase(task.repo, task.base);
     if (failed) logOnce(c.db, 'stack-waits', `${waits}${failed}`, task.id);
@@ -2509,7 +2510,7 @@ function restack(c: Ctx, task: TaskRow, converged: string | null): void {
     // Nothing there is older where nothing went: work that stays here waits for no answer from GitHub.
     if (!slug || !everPushed(c.db, task)) return null;
     // One read that failed is enough: the publish that waits on it says when GitHub is asked again.
-    if (writeOf(c.db, task.id) || unreadHeld(c.db, task)) return undefined;
+    if (writeOf(c.db, task.id) || unreadHeld(c.db, task, x)) return undefined;
     return pausedRead(c.db, `head_read:${task.id}`, () => githubHead(slug, task.branch, task.repo), letPending);
   });
 }
@@ -2517,6 +2518,7 @@ function restack(c: Ctx, task: TaskRow, converged: string | null): void {
 export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
   const snap = taskSnapshot(c, task);
   recordRounds(c, task, snap.rounds);
+  const publishing: PublishInput = { converged: snap.converged, delivery, parked: deferring(task) };
   if (!snap.solo) {
     settleQuestions(c, task, snap);
     // The developer's approval of a PR body is what publishes, with delivery on or off and whatever its sessions are doing.
@@ -2524,13 +2526,13 @@ export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {
     // Neither waits for GitHub beyond the pass's budget, and what follows waits for neither.
     checkOwed(c, task);
     // What a task of a stack is to stand on, before anything of it goes to GitHub, and then whether GitHub shows it.
-    whenAnswered(() => githubStep(`stack:${task.id}`, { what: `reading what ${task.id} builds on`, task: task.id }, () => restack(c, task, snap.converged?.commit ?? null)));
-    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, { converged: snap.converged, delivery, parked: deferring(task) })));
+    whenAnswered(() => githubStep(`stack:${task.id}`, { what: `reading what ${task.id} builds on`, task: task.id }, () => restack(c, task, publishing)));
+    whenAnswered(() => githubStep(`publish:${task.id}`, { what: `publishing ${task.id}`, task: task.id }, () => publishPass(c, task, publishing)));
     // The advisor's briefing goes on the PR Callboard opened, as a comment.
     whenAnswered(() => githubStep(`post:${task.id}`, { what: `posting the briefing of ${task.id}`, task: task.id }, () => postBriefings(c, task)));
   }
   // Nothing of a solo task goes to GitHub by Callboard, but others may wait for its work to reach the base.
-  if (snap.solo) whenAnswered(() => githubStep(`stack:${task.id}`, { what: `reading whether the work of ${task.id} is in its base`, task: task.id }, () => restack(c, task, null)));
+  if (snap.solo) whenAnswered(() => githubStep(`stack:${task.id}`, { what: `reading whether the work of ${task.id} is in its base`, task: task.id }, () => restack(c, task, publishing)));
   // A docs task's checks run here, in the pass, so the views find them cached.
   if (templateOfTask(c.db, task)) openChecks(c.db, task, snap.rounds);
   if (snap.prediction.next === 'converged') recordChecked(c.db, task, snap.prediction.round.n);

@@ -2506,7 +2506,9 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   against the assignment. A mismatch is held and shown, including when
   the name belongs to the other role.
 - **After convergence.** An author round that follows a converged review
-  is held. A new `callboard submit` reopens the review.
+  is held. A new `callboard submit` reopens the review. A submission no
+  review has covered still asks for its review when the author's round is
+  on the same commit (callboard.259).
 - **Plans** (callboard.189). `callboard submit --plan` marks a revision as
   a plan (`submissions.plan`). An answer to findings on a plan stays
   a plan until a submission changes that. Normally plan convergence
