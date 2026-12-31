@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-31
 updated: 2026-12-31
+prs: [247]
 ---
 
 # Tests that fail only for a fault, and counts that say what is so
