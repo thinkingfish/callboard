@@ -148,6 +148,12 @@ and the writer's sessions go on as before: settling the memory is no signal.
   was listed nowhere after the fourth failure. `[stopped]` now lists it, and only
   after an error: a reply in the chat still settles the message.
 
+Round 13 found that such a reply settled it only until a later turn broke off: a
+note that asks for nothing, failing, brought the answered message back. Any turn
+that ends well after the message now settles it (`endedWell`), one that went on
+after an error included. Codex reports a prompt and its turn's end in one event,
+which counts as that end.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.

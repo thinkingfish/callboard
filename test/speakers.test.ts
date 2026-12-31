@@ -762,6 +762,13 @@ test('a Codex turn its provider ended with an error, which runs no notify, is a 
   assert.match(item!.text, /Its turn ended on an error from its provider, so it did not finish what was asked: ".*This content can't be shown/);
 });
 
+/** Callboard tells the author what became of its message to another task: a prompt that asks for nothing. */
+function aside(db: DB): void {
+  const at = new Date(nowMs()).toISOString();
+  run(db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (90, 'demo.1', 'message:1', 'message-outcome', 'demo.1.author', 'feat/demo', 0, 0, '', 'sent', ?)", at);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H90', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H90]\"]}')", at);
+}
+
 const DISCONNECTED = 'stream disconnected before completion: error sending request';
 
 /** The author's Codex rollout: each call ends a turn on an error, which runs no notify, and two passes read it. */
@@ -846,11 +853,29 @@ test("a delegate's work that keeps breaking off while the reviewer has the turn 
   minutes(limit.w, 3);
   assert.match(stopped(limit.w)[0]?.text ?? '', /claude-lead's message M1 .*usage limit/);
 
-  const answered = given();
-  turnEnds([answered.w.sent.at(-1)!]);
-  tick(answered.w.c);
-  minutes(answered.w, 10);
-  assert.deepEqual(stopped(answered.w), []);
+  // Answered in the chat, at once or by the turn that went on after an error: a later turn that breaks off is not the message's.
+  for (const retried of [false, true]) {
+    const { w: a, fails: later } = given();
+    if (retried) {
+      later();
+      minutes(a, 5);
+      tick(a.c);
+      assert.equal(goOns(a), 1);
+    }
+    turnEnds([a.sent.at(-1)!]);
+    tick(a.c);
+    minutes(a, 10);
+    assert.deepEqual(stopped(a), []);
+    minutes(a, 1);
+    aside(a.db);
+    later();
+    minutes(a, 24 * 60);
+    tick(a.c);
+    assert.equal(goOns(a), retried ? 1 : 0, 'not asked to go on again');
+    later('This content can\'t be shown.');
+    minutes(a, 10);
+    assert.deepEqual(stopped(a), []);
+  }
 });
 
 test('a session whose turn an API error ended is listed as stopped, not as waiting on a background task it had stopped itself (I302)', (t) => {

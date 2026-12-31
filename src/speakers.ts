@@ -275,18 +275,25 @@ function owes(c: Ctx, p: ParticipantRow, launch: LaunchRow, prompts: Prompt[]): 
   return { owed, turn };
 }
 
+/** Whether a turn has ended well since a prompt: the prompt's own, or one that went on after an error. Codex reports a prompt and its turn's end in one event. */
+function endedWell(db: DB, launch: LaunchRow, prompt: Prompt): boolean {
+  const own = ownThread(launch);
+  return !!one(db, `SELECT 1 FROM hook_events WHERE launch_id = ? AND event IN ('Stop', 'agent-turn-complete') AND ${own.sql} AND (at > ? OR spool_name = ?)`,
+    launch.id, ...own.args, prompt.at, prompt.spool);
+}
+
 /**
  * What a session whose turn broke off has left to do: the signal it owes, or
- * a delegate's message, the last work it was given, with no signal since. A
- * message is work whoever has the turn, but asks for no signal, so a turn
- * that ends well settles it (asked).
+ * a delegate's message, the last work it was given, with no signal and no
+ * turn that ended well since. A message is work whoever has the turn, but
+ * asks for no signal (asked): an answer in the chat settles it.
  */
 function unfinished(c: Ctx, p: ParticipantRow, launch: LaunchRow, prompts: Prompt[]): { owed: Prompt; turn: ReturnType<typeof turnOf>; asked: boolean } | null {
   const due = owes(c, p, launch, prompts);
   if (due) return { ...due, asked: true };
   // Callboard's own asides, a prompt to go on among them, change nothing about who gave the work.
   const last = prompts.find((x) => !isAside(c.db, x.speaker));
-  if (last?.speaker.who !== 'delegate' || signalled(c.db, p, promptStart(c.db, p, launch, last))) return null;
+  if (last?.speaker.who !== 'delegate' || endedWell(c.db, launch, last) || signalled(c.db, p, promptStart(c.db, p, launch, last))) return null;
   return { owed: last, turn: turnOf(c, p), asked: false };
 }
 

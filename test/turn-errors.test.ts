@@ -211,6 +211,35 @@ test('a session a delegate gave work is asked to go on once the delegate lets go
   }
 });
 
+test("a delegate's message is done with once a turn ends well, its own or the one that went on: a later turn that breaks off is not asked to go on for it", (t) => {
+  for (const retried of [false, true]) {
+    const w = world(t);
+    w.advance(1000);
+    SIGNALS['a submission']!(w);
+    run(w.db, "INSERT INTO says (id, participant_id, launch_id, agent, text, at) VALUES (1, 'demo.1.worker', 1, 'lead', 'Which file is it?', ?)", iso());
+    w.hook('UserPromptSubmit', { nonces: ['[callboard say M1]'], typed: false });
+    if (retried) {
+      w.fails();
+      w.pass();
+      w.advance(5 * MIN);
+      tick(w.c);
+      assert.equal(goOns(w), 1);
+      takes(w);
+    }
+    w.hook('Stop', {});
+    w.pass();
+    // What became of its message to another task: a prompt that asks for nothing.
+    run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (90, 'demo.1', 'message:1', 'message-outcome', 'demo.1.worker', 'feat/one', 0, 0, '', 'sent', ?)", iso());
+    w.hook('UserPromptSubmit', { nonces: ['[callboard handoff H90]'], typed: false });
+    w.fails();
+    w.pass();
+    w.advance(24 * 60 * MIN);
+    tick(w.c);
+    assert.equal(goOns(w), retried ? 1 : 0);
+    assert.deepEqual(w.stopped(), []);
+  }
+});
+
 // The memory-maker is a participant of the advisor's initiative with the advisor's role.
 test("the advisor's, the memory-maker's, and the writer's sessions go on, though their briefing asks for no signal", (t) => {
   for (const [lifecycle, role] of [['advisor', 'advisor'], ['writer', 'writer']] as const) {
