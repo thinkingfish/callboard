@@ -7,13 +7,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { addIdea, dropIdea, editIdea, labelIdea } from '../src/ideas.ts';
 import { setPref } from '../src/prefs.ts';
 import { all, q, run } from '../src/store.ts';
-import type { Ctx } from '../src/engine.ts';
+import { ingestSpool, type Ctx } from '../src/engine.ts';
+import { githubBudget } from '../src/github.ts';
+import { readSpool, writeSpool } from '../src/spool.ts';
 import {
   checkDrift, checkTaskAsk, noteWriterLaunch, noteWriterQuestion, writerLaunchText, workspaceRepos, collectIdeas, driveWriter, ensureWriter, dismissInput, ingestWriterClose, ingestWriterMemory, ingestWriterTask,
   inputOf, inputsOf, requestDocs, restartWriter, retryInput, trackedOf, trackMerged, trackRepo, untrackRepo, writerItems, writerReadDirs, writerMemoryText, writerStatusLines, writerView, type TaskAsk,
@@ -21,7 +23,7 @@ import {
 import { nowIso, nowMs, useClockSource } from '../src/clock.ts';
 import { citeNeedles, isDocPath, writerBriefing, type WriterCtx } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir, waitFor } from './helpers.ts';
 import { owedOnRelaunch } from '../src/park.ts';
 
 const AT = '2026-12-01T09:00:00.000Z';
@@ -245,6 +247,95 @@ test('the writer starts a docs task from an idea: the idea is accepted, the task
   // Planned from the docs template and started as a delegate would: here, the launch reaches the adapter.
   assert.deepEqual((db.prepare("SELECT role, harness FROM participants WHERE task_id = 'demo.2' ORDER BY role").all() as { role: string; harness: string }[]).map((r) => `${r.role} ${r.harness}`), ['author codex', 'reviewer claude']);
   assert.match(w.said.join('\n'), /^the writer of acme started docs task demo\.2 "Explain the setup" from I1 for W1: .*blocked: no tmux in this test/m);
+});
+
+/** An origin for the app that has these branches and answers ls-remote only once open() is called; a pass waits for no answer at all. */
+function slowOrigin(t: { after: (fn: () => void) => void }, w: World, branches: string[]): { open: () => void } {
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: w.app, stdio: 'pipe' });
+  const [origin, script, gate] = ['origin.git', 'upload-pack', 'gate'].map((n) => join(w.dir, n)) as [string, string, string];
+  execFileSync('git', ['init', '-q', '--bare', origin], { stdio: 'pipe' });
+  git('remote', 'add', 'origin', origin);
+  for (const b of branches) git('push', '-q', origin, `main:refs/heads/${b}`);
+  writeFileSync(script, `#!/bin/sh\nwhile [ -e '${script}' ] && [ ! -e '${gate}' ]; do sleep 0.02; done\nexec git-upload-pack "$@"\n`);
+  chmodSync(script, 0o755);
+  git('config', 'remote.origin.uploadpack', script);
+  const saved = process.env['CALLBOARD_GITHUB_WAIT_MS'];
+  process.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
+  t.after(() => {
+    if (saved === undefined) delete process.env['CALLBOARD_GITHUB_WAIT_MS'];
+    else process.env['CALLBOARD_GITHUB_WAIT_MS'] = saved;
+  });
+  return { open: () => writeFileSync(gate, '') };
+}
+
+/** The writer's idea in progress, and what a pass does with the spool. */
+function askedWriter(w: World): { from: Record<string, unknown>; take: () => void; refused: () => string[]; left: () => unknown[] } {
+  docsIdea(w.db, 'acme', 'Explain the setup', { title: '', initiative: 'demo' });
+  collectIdeas(w.db, 'acme');
+  serving(w, 1);
+  return {
+    from: { participant: 'writer-acme.writer', launch: 1 },
+    take: () => githubBudget(w.db, () => ingestSpool(w.c)),
+    refused: () => rows(w.db, 'SELECT reason FROM rejected_signals').map((r) => String(r['reason'])),
+    left: () => readSpool().map((x) => x.data['kind']),
+  };
+}
+
+test("a docs task waits for an origin that is slow to say which branches it has: its signal stays, the session's later ones wait behind it, and it makes one task", async (t) => {
+  const w = world(t);
+  const { from, take, refused, left } = askedWriter(w);
+  // The first name is taken on origin, so it is asked twice: the first answer is kept while the second is awaited.
+  const origin = slowOrigin(t, w, ['explain-the-setup']);
+  writeSpool('writer-task', { ...from, ...ask(w, {}) });
+  writeSpool('writer-memory', { ...from, action: 'remember', note_kind: 'voice', topic: 'setup', text: 'Say install, not set up.', because: 'the idea' });
+  writeSpool('hook', { harness: 'codex', event: 'agent-turn-complete', launch: 1, session_id: 's1', at: nowIso() });
+  writeSpool('notify-failed', { key: 'k', why: 'no such command' });
+  take();
+  take();
+  assert.deepEqual(refused(), []);
+  assert.equal(q.task(w.db, 'demo.2'), undefined);
+  assert.deepEqual(left(), ['writer-task', 'writer-memory'], "a report of the session's own state, and what no session sent, are taken in");
+  // The writer ended its turn, and did decide.
+  run(w.db, "UPDATE participants SET status = 'running' WHERE id = 'writer-acme.writer'");
+  driveWriter(w.c, 'acme');
+  assert.deepEqual(statusOf(w.db, 1), { status: 'working', reason: null });
+  origin.open();
+  await waitFor('the task', () => (take(), left().length === 0));
+  assert.deepEqual(refused(), []);
+  assert.deepEqual(rows(w.db, "SELECT id, branch FROM tasks WHERE initiative_id = 'demo' AND id != 'demo.1'"), [{ id: 'demo.2', branch: 'explain-the-setup-2' }]);
+  assert.equal(rows(w.db, 'SELECT 1 FROM writer_notes').length, 1);
+  assert.equal(statusOf(w.db, 1).status, 'tasked');
+  assert.equal(rows(w.db, "SELECT 1 FROM settings WHERE key LIKE 'signal-waits:%'").length, 0);
+});
+
+test('a signal origin leaves unanswered past the limit is refused, with the command to send it again, and what waited behind it goes on', (t) => {
+  const w = world(t);
+  const { from, take, refused, left } = askedWriter(w);
+  slowOrigin(t, w, []);
+  const clock = { at: nowMs(), nowMs: () => clock.at, sleep: () => {} };
+  useClockSource(clock);
+  t.after(() => useClockSource(null));
+  // As many reads under way as may be: the signal's own never gets its turn.
+  const busy = () => {
+    run(w.db, 'DELETE FROM github_calls');
+    for (let i = 0; i < 8; i++) run(w.db, "INSERT INTO github_calls (key, what, started_at) VALUES (?, 'a read', ?)", `other|${i}`, nowIso());
+  };
+  writeSpool('writer-task', { ...from, ...ask(w, {}) });
+  writeSpool('writer-close', { ...from, input: 'W1', because: 'the guide says it' });
+  busy();
+  take();
+  clock.at += 9 * 60_000;
+  busy();
+  take();
+  assert.deepEqual([refused(), left()], [[], ['writer-task', 'writer-close']]);
+  clock.at += 2 * 60_000;
+  busy();
+  take();
+  assert.equal(refused().length, 1);
+  assert.match(refused()[0]!, /has not answered .* 10 minutes.*nothing was done.*send it again: callboard writer task/s);
+  assert.deepEqual(left(), []);
+  assert.equal(statusOf(w.db, 1).status, 'closed');
+  assert.equal(rows(w.db, "SELECT 1 FROM settings WHERE key LIKE 'signal-waits:%'").length, 0);
 });
 
 test('a request the writer turns into a docs task becomes an idea labeled docs, filed by the writer', (t) => {

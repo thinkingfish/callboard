@@ -6,7 +6,12 @@
 // ended; its task is closed; delivery is off; or it was told once and sent
 // the same again. Each row names its workspace and its task, so the item is
 // listed under them.
-import { type DB, now, tx } from './db.ts';
+//
+// A signal whose handling needs an answer GitHub or origin has not given yet
+// is not refused: it waits in the spool, and later passes handle it
+// (signalWaited), up to a limit.
+import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
+import { nowMs } from './clock.ts';
 import { all, one, q, run, type ParticipantRow } from './store.ts';
 import { SIGNAL_REJECTED, SIGNAL_WORDS, signalRejectedPrompt } from './core/prompts.ts';
 import { addHandoff } from './message.ts';
@@ -53,6 +58,41 @@ export function originOf(db: DB, d: Record<string, unknown>, lane: string | null
   const task = participant?.task_id ?? (str('task') && ours(str('task')) ? str('task') : null);
   const named = str('workspace') && one(db, 'SELECT 1 FROM clients WHERE name = ?', str('workspace')) ? str('workspace') : null;
   return { client: lane ?? (task ? workspaceOfTask(db, task)! : named), task, participant };
+}
+
+/** How long a signal waits for GitHub or origin before it is refused. */
+const SIGNAL_WAIT_MS = 10 * 60_000;
+const WAITS = 'signal-waits:';
+
+/** The command that sends a signal again, where SIGNAL_WORDS, for the sessions told of refusals, has none. */
+const SENT_BY: Readonly<Record<string, string>> = { 'writer-task': 'callboard writer task, with the same arguments' };
+
+/**
+ * Notes that a signal waits for GitHub or origin; what each pass that could
+ * not handle it calls. Null while it may go on waiting; past the limit, the
+ * error to refuse it with.
+ */
+export function signalWaits(db: DB, spool: string, d: Record<string, unknown>, o: Origin, why: string): Error | null {
+  const kind = String(d['kind'] ?? '');
+  const since = getSetting(db, `${WAITS}${spool}`, '').split(' ')[0];
+  if (!since) {
+    setSetting(db, `${WAITS}${spool}`, `${now()} ${o.participant?.id ?? ''}`);
+    logEvent(db, 'signal-waits', `a ${kind} signal waits for an answer; each pass tries it again: ${why}`, { task: o.task, participant: o.participant?.id });
+    return null;
+  }
+  if (nowMs() - Date.parse(since) < SIGNAL_WAIT_MS) return null;
+  const words = SIGNAL_WORDS[kind];
+  return new Error(`GitHub or origin has not answered for ${SIGNAL_WAIT_MS / 60_000} minutes (${why}), so this ${kind} signal is given up and nothing was done. Once it answers, send it again: ${words?.command ?? SENT_BY[kind] ?? 'with the command that sent it'}`);
+}
+
+/** Forgets that a signal waited: it was handled, or refused. */
+export function signalDone(db: DB, spool: string): void {
+  run(db, 'DELETE FROM settings WHERE key = ?', `${WAITS}${spool}`);
+}
+
+/** Whether a signal a participant sent waits for GitHub or origin. */
+export function signalWaiting(db: DB, participant: string): boolean {
+  return all<{ value: string }>(db, 'SELECT value FROM settings WHERE substr(key, 1, ?) = ?', WAITS.length, WAITS).some((r) => r.value.split(' ')[1] === participant);
 }
 
 /** What a workspace reads of a refusal over work it may not see. */

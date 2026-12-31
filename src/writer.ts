@@ -37,7 +37,8 @@ import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
 import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { conflictWith } from './rejected.ts';
+import { githubStep } from './github.ts';
+import { conflictWith, signalWaiting } from './rejected.ts';
 import { branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
@@ -652,6 +653,8 @@ function checkWorking(c: Ctx, i: InputRow): void {
   const db = c.db;
   const p = writerOf(db, i.client);
   if (!p) return setInput(db, i, 'failed', 'the writer is gone');
+  // It decided: its docs task waits for origin to answer (ingestSpool), whatever became of its session since.
+  if (signalWaiting(db, p.id)) return;
   const launch = launchFor(db, i);
   if (!launch) {
     if (waitOf(db, p.id)) return; // Its launch waits for memory; the watcher starts it.
@@ -1015,10 +1018,14 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
   const closeStopped = (i: InputRow): boolean => cancelIfStopped(c, i, 'asked for a docs task');
   const served = servedInput(db, p, ask.input, 'writer task', launch);
   if (closeStopped(served.i)) return;
-  const k = checkTaskAsk(db, p, ask, launch);
+  // Before anything is written: while origin has not said which branches it has, this throws GithubPending, and a later
+  // pass takes the signal up again. One step, so that the names already asked about are not asked about again.
+  const { k, id, branch } = githubStep(`writer-task:${inputId(served.i.id)}`, { what: `asking origin for a branch name for ${inputId(served.i.id)}'s docs task` }, () => {
+    const k = checkTaskAsk(db, p, ask, launch);
+    const id = nextTaskId(db, k.initiative);
+    return { k, id, branch: k.branch ?? freeDocsBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id)) };
+  });
   const by = p!.agent_name;
-  const id = nextTaskId(db, k.initiative);
-  const branch = k.branch ?? freeDocsBranch(db, k.repo, branchFor({ name: k.name, title: k.title }, id));
   const base = defaultBranch(k.repo);
   const what = k.i.kind === 'drift' ? `drift in ${k.i.repo}` : k.i.kind === 'request' ? 'your request' : 'its idea';
   const idea = tx(db, () => {

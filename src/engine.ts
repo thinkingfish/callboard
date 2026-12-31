@@ -60,7 +60,7 @@ import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
 import { DEFERRED, PARK_NOTE, deferring, parkPass } from './park.ts';
 import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } from './message.ts';
-import { conflictWith, originOf, REACHABLE, recordRejection, SignalRefused, workspaceOfTask } from './rejected.ts';
+import { conflictWith, originOf, REACHABLE, recordRejection, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
@@ -94,41 +94,73 @@ export function receiptTimeout(db: DB): number {
 
 export function ingestSpool(c: Ctx): void {
   const lanes = new Map(all<{ name: string }>(c.db, 'SELECT name FROM clients').map((r) => [laneDirName(r.name), r.name]));
+  // The sessions one of whose signals waits for GitHub: their later ones wait behind it.
+  const behind = new Set<string>();
   for (const { name, data, lane } of readSpool()) {
     const from = lane === undefined ? undefined : lanes.get(lane) ?? null;
     const kind = String(data['kind'] ?? '');
+    const session = sessionOf(kind, data);
     try {
       if (lane !== undefined) ownWorkspaceOnly(c, lanes.get(lane), lane, kind, data);
       if (OWN_TASK_SIGNALS.includes(kind)) ownTaskOnly(c, kind, data);
-      if (kind === 'refused') ingestRefused(c, data);
-      else if (kind === 'hook') ingestHook(c, name, data);
-      else if (kind === 'submit') ingestSubmit(c, name, data);
-      else if (kind === 'ask') ingestAsk(c, name, data);
-      else if (kind === 'message') ingestMessageSignal(c, name, data);
-      else if (kind === 'derive') ingestDerive(c, data, lane === undefined ? undefined : lanes.get(lane));
-      else if (kind === 'done') ingestDone(c, data);
-      else if (kind === 'handoff-note') ingestNote(c, data);
-      else if (kind === 'pr') ingestPr(c, data);
-      else if (kind === 'idea') ingestIdea(c, data);
-      else if (kind === 'notify-failed' && lane === undefined) ingestNotifyFailed(c, data);
-      else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
-      else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
-      else if (kind === 'briefing') ingestBriefing(c, data);
-      else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
-      else if (kind === 'advisor-memory') ingestMemory(c, data, name);
-      else if (kind === 'advisor-propose') ingestPropose(c, data, name);
-      else if (kind === 'advisor-decline') ingestDecline(c, data, name);
-      else if (kind === 'advisor-reply') ingestReply(c, data);
-      else if (kind === 'advisor-checked') ingestChecked(c, data);
-      else if (kind === 'writer-task') ingestWriterTask(c, data);
-      else if (kind === 'writer-close') ingestWriterClose(c, data);
-      else if (kind === 'writer-memory') ingestWriterMemory(c, data);
-      else reject(c, name, new Error(`unknown signal kind "${kind}"`), data, from);
+      if (session && behind.has(session)) continue;
+      ingestSignal(c, name, kind, data, lane === undefined ? undefined : lanes.get(lane), lane !== undefined);
     } catch (e) {
-      reject(c, name, e as Error, data, from);
+      const late = e instanceof GithubPending ? signalWaits(c.db, name, data, originOf(c.db, data, from), e.message) : null;
+      if (e instanceof GithubPending && !late) {
+        if (session) behind.add(session);
+        continue;
+      }
+      reject(c, name, late ?? (e as Error), data, from);
     }
+    signalDone(c.db, name);
     removeSpool(name);
   }
+}
+
+/**
+ * Who a signal is from, for the order of one session's: null for what asks
+ * for nothing. A hook reports the session's own state, which every view and
+ * delivery needs as it is, so it is taken in at once.
+ */
+function sessionOf(kind: string, d: Record<string, unknown>): string | null {
+  if (kind === 'hook' || kind === 'notify-failed') return null;
+  const [participant, launch, as] = ['participant', 'launch', 'as'].map((k) => (d[k] == null ? '' : String(d[k])));
+  return participant || (launch ? `L${launch}` : as ? `${as} on ${String(d['task'] ?? '')}` : null);
+}
+
+/**
+ * Does what one signal says. It may throw GithubPending, and then runs again
+ * in a later pass: a kind that reads from GitHub or origin does so before it
+ * writes anything, in one step (ingestWriterTask), or catches that itself
+ * (ingestSubmit; a launch waits for its fetch by itself, launchParticipant).
+ * client: the workspace whose lane sent it, if one did (laned).
+ */
+function ingestSignal(c: Ctx, name: string, kind: string, data: Record<string, unknown>, client: string | undefined, laned: boolean): void {
+  if (kind === 'refused') ingestRefused(c, data);
+  else if (kind === 'hook') ingestHook(c, name, data);
+  else if (kind === 'submit') ingestSubmit(c, name, data);
+  else if (kind === 'ask') ingestAsk(c, name, data);
+  else if (kind === 'message') ingestMessageSignal(c, name, data);
+  else if (kind === 'derive') ingestDerive(c, data, client);
+  else if (kind === 'done') ingestDone(c, data);
+  else if (kind === 'handoff-note') ingestNote(c, data);
+  else if (kind === 'pr') ingestPr(c, data);
+  else if (kind === 'idea') ingestIdea(c, data);
+  else if (kind === 'notify-failed' && !laned) ingestNotifyFailed(c, data);
+  else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
+  else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
+  else if (kind === 'briefing') ingestBriefing(c, data);
+  else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
+  else if (kind === 'advisor-memory') ingestMemory(c, data, name);
+  else if (kind === 'advisor-propose') ingestPropose(c, data, name);
+  else if (kind === 'advisor-decline') ingestDecline(c, data, name);
+  else if (kind === 'advisor-reply') ingestReply(c, data);
+  else if (kind === 'advisor-checked') ingestChecked(c, data);
+  else if (kind === 'writer-task') ingestWriterTask(c, data);
+  else if (kind === 'writer-close') ingestWriterClose(c, data);
+  else if (kind === 'writer-memory') ingestWriterMemory(c, data);
+  else throw new Error(`unknown signal kind "${kind}"`);
 }
 
 /** A push that failed, from its background runner, which could not record it itself (src/notify.ts). */
