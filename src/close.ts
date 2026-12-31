@@ -42,7 +42,8 @@ export interface CloseOpts {
   reason?: string;
   force?: boolean;
   /**
-   * The watcher's close of a task whose PR merged: it records the close only
+   * The watcher's close, as of a task whose PR merged or a scheduled run: it
+   * records the close only
    * once every session it ends took /exit. A session no longer ready for
    * /exit when its turn comes (it turned busy after the readiness check)
    * stops the close, which leaves the task open for a later pass, and the

@@ -37,7 +37,7 @@ for: ["operator"]
 
    Check the PR on GitHub. Callboard waits while GitHub is still deciding whether the PR can merge. The default PR polling interval is two minutes (`pr-poll`). If several passes change nothing, you can review and merge the PR yourself.
 
-   After a successful merge, Callboard waits for GitHub to show that head as merged before closing the task. If the log says the merge was interrupted, the process ended without reporting a result. Callboard reads the PR first. A merged PR can proceed to close. If the PR is still open and eligible, Callboard can try the same head again.
+   After a successful merge, Callboard waits for GitHub to show that head as merged before closing the task. If the run’s session is busy when Callboard would end it, the task stays open and each pass tries the close again. If the log says the merge was interrupted, the process ended without reporting a result. Callboard reads the PR first. A merged PR can proceed to close. If the PR is still open and eligible, Callboard can try the same head again.
 
    Automatic merge policies never merge a draft PR, or a PR opened by [`pr.draft-at-convergence`](workspace.md) before you approve its title and body. Once you approve and Callboard marks the PR ready, the policy goes on. If you keep it a draft, the run waits for you.
 
