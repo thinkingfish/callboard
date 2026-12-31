@@ -27,9 +27,9 @@ for: ["operator"]
 
    **If the merge itself failed or timed out**, Callboard won’t retry that head. Check GitHub first. By the time Callboard reports a timeout, it can no longer find any of its merge processes. GitHub may already have accepted the merge. If the PR is still open and you’ve reviewed it, use the displayed merge command. It requires the head commit Callboard checked. Callboard can close the run once it sees the merge. If the task stays open, run `callboard close TASK`.
 
-   **If there’s no such item**, read `callboard status TASK`. Check for an open question, a missing solo report or a `no-go` outcome. For a pair run, check that review converged and the journal entry is closed. A commit that only closes the entry needs no second review, but the merge still waits for checks on it. Look for `checks running` or `gh failing` on the **PR** line. Use `callboard log TASK` to find failed reads and merge attempts.
+   **If there’s no such item**, read `callboard status TASK`. Under an automatic policy, a **Schedule** line gives the reason after `not merged yet:`. Check for an open question, a missing solo report or a `no-go` outcome. For a pair run, check that review converged and the journal entry is closed. A commit that only closes the entry needs no second review, but the merge still waits for checks on it. Look for `checks running` or `gh failing` on the **PR** line. Use `callboard log TASK` to find failed reads and merge attempts.
 
-   After a push or merge, Callboard needs a fresh read before it can merge. It waits for an outstanding read and, after a failed read, for a successful one. This can take several passes. Solo tasks have no **Check** line to show a pending read.
+   After a push or merge, Callboard needs a fresh read before it can merge. It waits for an outstanding read and, after a failed read, for a successful one. This can take several passes. Solo tasks have no **Check** line, so their **PR** line shows a pending read.
 
    **If nothing explains the wait**, open console **Health**. Check that the watcher is running and its last pass is recent. With no live sessions, a stopped watcher raises no **[watcher]** alert. If no watcher runs, start `callboard watch` in a second terminal with the same Callboard home. For a stalled pass, see [Waiting](waiting.md) steps 6–7.
 

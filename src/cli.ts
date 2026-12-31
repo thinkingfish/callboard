@@ -499,6 +499,8 @@ Delegation (the developer's; delegates act with --as <agent>)
                                         cleanup    close an ended task's idle sessions; remove a Callboard
                                                    session's temp files (cleanup temp)
                                         park       park a task (callboard park) and resume it (never --force)
+                                        tests      move a task's test run to the head of its lane of the test
+                                                   queue, and put it back (callboard tests first)
                                         Never delegated: delivery, workspace, pref set|unset, answer,
                                         answered, verdict, delegate add|rm, and another workspace's work
   delegate rm <agent> [--what <kind>[,...]] [--workspace W | --initiative I | --repo PATH]
@@ -1041,6 +1043,7 @@ function namedTasks(cmd: string, positionals: string[], v: { all?: boolean; work
 }
 
 function filterOf(db: DB, v: { workspace?: string; initiative?: string }): { f: TaskFilter; where: string } {
+  knownWorkspace(db, v.workspace);
   if (v.initiative !== undefined && !q.initiative(db, v.initiative)) die(`no initiative ${v.initiative}`);
   const parts = [v.workspace !== undefined && `workspace ${v.workspace}`, v.initiative !== undefined && `initiative ${v.initiative}`].filter(Boolean);
   return { f: { client: v.workspace, initiative: v.initiative }, where: parts.length ? ` in ${parts.join(', ')}` : '' };
@@ -1828,6 +1831,7 @@ function instructionCmd(db: DB, rest: string[], say: (s: string) => void): void 
       kind: { type: 'string' }, topic: { type: 'string' }, text: { type: 'string' }, because: { type: 'string' }, on: { type: 'string' },
       until: { type: 'string' }, tasks: { type: 'string' }, 'no-end': { type: 'boolean' }, workspace: { type: 'string' },
     });
+    if (!mine) knownWorkspace(db, a.values.workspace);
     const s = ownStanding(db, a.positionals[0], 'instruction change G<n> [--kind K] [--topic T] [--text "<text>"] [--until <time> | --tasks a,b | --no-end] [--because "<the developer\'s words>"]');
     if (mine && a.values.because === undefined) die(BECAUSE);
     if (s.ended_at) die(`G${s.id} has ended; add a new instruction instead`);
@@ -1848,6 +1852,7 @@ function instructionCmd(db: DB, rest: string[], say: (s: string) => void): void 
   }
   if (sub === 'end') {
     const a = args(more, { because: { type: 'string' }, workspace: { type: 'string' } });
+    if (!mine) knownWorkspace(db, a.values.workspace);
     const s = ownStanding(db, a.positionals[0], 'instruction end G<n> [--because "<why>"]');
     if (mine && a.values.because === undefined) die(BECAUSE);
     // A blank quote is refused as add and change refuse it, before anything ends or is logged.
@@ -2091,7 +2096,7 @@ function ideaFields(v: { [K in keyof typeof IDEA_FIELDS]?: string }): IdeaFields
 
 /** The workspace a new idea belongs to: --workspace, or the workspace of its initiative or parent, or the only workspace there is. */
 function ideaWorkspace(db: DB, v: { workspace?: string; initiative?: string; parent?: string }): string {
-  if (v.workspace) {
+  if (v.workspace !== undefined) {
     if (!q.client(db, v.workspace)) die(`no workspace ${v.workspace}; callboard workspace list shows them`);
     return v.workspace;
   }
@@ -2173,7 +2178,8 @@ function ideaCommand(db: DB, rest: string[], say: (s: string) => void): void {
       const a = args(more, { workspace: { type: 'string' } });
       const [ref, ...extra] = a.positionals;
       if (!ref || extra.length) die('usage: idea show I<n>');
-      const idea = attempt(() => ideaOf(db, ref, a.values.workspace));
+      const ws = knownWorkspace(db, a.values.workspace);
+      const idea = attempt(() => ideaOf(db, ref, ws));
       say(ideaShowText(ideaView(db, idea.id)!));
       return;
     }
@@ -3870,7 +3876,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const pos = first === undefined || /^D?\d+$/.test(first) ? a.positionals : more;
       const usage = 'usage: digest [show] [D<n>] [--workspace W] | digest list [--workspace W] | digest helped D<n> <task>=yes|partly|no... | digest skip D<n> | digest read D<n>';
       if (!['show', 'list', 'helped', 'skip', 'read'].includes(sub)) die(usage);
-      if (a.values.workspace && !one(db, 'SELECT 1 FROM clients WHERE name = ?', a.values.workspace)) die(`no workspace ${a.values.workspace}`);
+      knownWorkspace(db, a.values.workspace);
       try {
         if (sub === 'list') {
           if (pos.length) die(usage);
@@ -5118,8 +5124,30 @@ function dispatch(argv: string[], given: CliIo): void {
 if (!existsSync(callboardHome())) {
   /* created on first database open */
 }
+/**
+ * What a write to standard output or error does once its reader has gone
+ * (`| head`, a pager that was quit): the rest of the output is dropped, and
+ * the command goes on, so it does all of what it was asked, a check records
+ * its result, and the exit status is the command's own. watch and console,
+ * which have no end of their own, stop when standard output fails: the error
+ * arrives between two turns of the event loop, so never inside a pass.
+ */
+function dropUnreadOutput(cmd: string | undefined): void {
+  const unread = (e: NodeJS.ErrnoException) => {
+    if (e.code !== 'EPIPE') throw e;
+  };
+  process.stderr.on('error', unread);
+  process.stdout.on('error', (e: NodeJS.ErrnoException) => {
+    unread(e);
+    if (cmd === 'watch' || cmd === 'console') process.exit();
+  });
+}
+
 // Run as the CLI, not when a test imports the lane table.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  dropUnreadOutput(process.argv[2]);
+  main(process.argv.slice(2));
+}
 
 /** The task among those whose full check CI runs, as a pass listed it where a session can read it; undefined for any other. */
 function ciTask(cwd: string, task: string): CiTasks[string] | undefined {
