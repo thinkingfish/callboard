@@ -91,8 +91,13 @@ Read on commit a2dc9b7.
 - **The console renders Markdown itself**, with no diagram format. A fenced
   block keeps its spacing and scrolls sideways (`.md pre`).
 - **The console can show an SVG without cleaning it.** Its content policy allows
-  `img-src data:` and nothing else for images (`src/console.ts`). A browser runs
-  no script in an SVG shown as an image, and loads nothing it refers to.
+  `img-src data:` and nothing else for images (`src/console.ts`). I tried a
+  hostile SVG in Chromium 158, with a script, an `onload`, an imported style, an
+  outside image, an outside `use`, and an HTML image in a `foreignObject`, all
+  pointing at a local server. In an `img` with a `data:` address, under a copy of
+  the console's policy, it was drawn, ran nothing, and made no request. The same
+  SVG put in a page with no policy ran its script, which changed the page's
+  title, and made all six requests.
 - **`timg` can show an SVG in a terminal**, as the developer suggested. By its
   documentation it uses librsvg where built with it (Ubuntu's 1.6.3 package
   depends on that), and needs a size when its output is no terminal. In tmux it
@@ -456,8 +461,8 @@ implementation.
   shown in an `img` and never put in the page itself. A hostile SVG (a script, an
   `onload`, an outside image, a style that imports) is stored without the check
   of `stack submit`, and its text must appear only in the `data:` address.
-  Those tests start no browser, so I also open that SVG once in a real one, with
-  a local server that must get no request, and record the result here.
+  Those tests start no browser. So `test/layout.chromium.ts`, the optional check
+  in a real one, gets the trial under Evidence against the console itself.
 
 The test files are named again when the code starts, if `callboard.258` has moved
 what they cover. The change touches the schema and the engine's pass, so its
