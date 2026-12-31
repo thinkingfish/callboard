@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-30
+prs: [221]
 ---
 
 # A queue for each initiative, and linked tasks drawn as a stack
