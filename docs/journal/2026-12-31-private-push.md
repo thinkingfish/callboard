@@ -59,10 +59,16 @@ nothing: it asks GitHub to test commits it has.
 - `test/cli-private-range.test.ts`: six cases, each failing before the fix.
 - The simulator's scenario runs as a plain test, and I399 is gone from
   `test/sim/known.ts`. Seed 142 with `--closing` passes.
-- Two changes to the simulator: its origin now has `main`, and its author
+- Three changes to the simulator: its origin now has `main`, and its author
   resets to the commit the prompt names. It used to reset to the local main,
-  and never got the name out.
-SWEEP
+  and never got the name out. And where GitHub's merge of a PR conflicts with
+  an old draft only the local main holds, the PR's side stands.
+- Simulator sweeps, 90 seeds. 101 to 150 with `--closing`: 42 closed, 4 hit the
+  known I400, 2 stalled, 2 failed. Seed 148 failed in the simulator's own
+  merge, which the third change fixes: it closes now. Seed 129 breaks a rule
+  about advice, on main without this change too, and is proposed as an idea.
+  1 to 40 with `--drafts`: 38 closed, 2 stalled, none failed. The stalls were
+  not compared with main.
 
 ## Known limits
 
