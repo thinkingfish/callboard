@@ -83,6 +83,9 @@ the setting goes once they are done.
   fails (permissions, or a folder with files in the way) stays on the list
   with its reason. Nothing is overwritten or deleted.
 
+Moving the folders first was rejected: a crash would leave the database
+naming folders that are gone, with no record of why.
+
 ### Unfinished moves stop the workspace, not the others
 
 If the workspace went on, a standby advisor would make and fill the new
@@ -108,9 +111,6 @@ name than the launch was prepared for, nothing is recorded or started. The
 refusal says the workspace was renamed meanwhile and gives the command to
 run again. The worktree it made is reused. A pass needs no retry of its
 own, since it holds the tick lock and no rename can interleave with it.
-
-Moving the folders first was rejected: a crash would leave the database
-naming folders that are gone, with no record of why.
 
 ### Standing IDs change too
 
@@ -166,13 +166,22 @@ In this order, each with its reason and what to run:
 5. A `<new>` whose standing IDs exist. Workspace `acme`'s memory-maker and
    workspace `acme-memory`'s first advisor share an ID.
 6. A `<new>` whose folders exist and are not empty.
-7. An `<old>` whose existing advisor or writer folder is not strictly
-   inside `advisors/` or `writers/`, or is, holds, or lies in another
-   workspace's, compared as real paths. It names both workspaces and the
-   folder. An odd name with a folder of its own can be renamed. The path
-   columns are rewritten only under a folder that moves.
-8. A live or launching session, of any role, a park still collecting notes, or a close
-   still ending sessions. Each is listed with its command:
+7. A home shared with another workspace, on either side. A home is the
+   path `advisorHome` or `writerHome` gives, whether or not it exists: its
+   nearest existing ancestor as a real path, plus the missing parts
+   normalized. Two overlap when one is, holds, or lies in the other.
+   - `<new>`'s homes may not overlap any other workspace's. With `./east`
+     set up and never started, nothing can be renamed to `east`.
+   - `<old>`'s homes must lie strictly inside `advisors/` and `writers/`,
+     and may not overlap another workspace's, if `<old>` has ever had the
+     advisor or writer the folder is for. If it has not, the folder holds
+     nothing of its own: it stays, and the rename goes on. That is the way
+     out of a shared name: rename the workspace that never started one.
+
+   The refusal names both workspaces and the folder. The path columns are
+   rewritten only under a folder that moves.
+8. A live or launching session, of any role, a park still collecting
+   notes, or a close still ending sessions. Each is listed with its command:
 
    | Session | Command |
    |---|---|
@@ -243,6 +252,11 @@ Each step starts with its failing test.
   rename of either is refused, and both homes and all rows are unchanged.
   The same for `acme` and `acme/x`, and for `..`. `odd name`, which shares
   with nobody, is renamed, its lane folders found by `laneDirName`.
+- Test: `west` has an advisor's files and `./east` has never started one,
+  so its home does not exist. Renaming `west` to `east` is refused, and the
+  database and every file are unchanged. The same with `east/x`, and with a
+  parent folder that is a link. Renaming `./east` to `north` first is
+  allowed and moves nothing, and `west` to `east` then succeeds.
 - Test: a home with two workspaces, `acme` and `acme-memory`, with every
   table that can name one filled. After the rename, a search of every
   column finds the old name only in those listed under "What stays as it
