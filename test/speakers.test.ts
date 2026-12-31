@@ -689,7 +689,7 @@ test('no stopped item after an answer once nothing is left to do: converged on t
   // A turn its provider ended with an error did not finish, whatever is owed.
   const end = one<{ s: string; payload: string }>(w.db, "SELECT spool_name AS s, payload FROM hook_events WHERE event = 'agent-turn-complete' ORDER BY at DESC LIMIT 1")!;
   run(w.db, "UPDATE hook_events SET event = 'turn-failed', payload = '{\"error\":\"no response\"}' WHERE spool_name = ?", end.s);
-  assert.match(stopped(w)[0]?.text ?? '', /Its provider ended the turn with an error/);
+  assert.match(stopped(w)[0]?.text ?? '', /Its turn ended on an error from its provider/);
   run(w.db, "UPDATE hook_events SET event = 'agent-turn-complete', payload = ? WHERE spool_name = ?", end.payload, end.s);
   assert.deepEqual(stopped(w), []);
   // A commit past the converged one is not reviewed yet.
@@ -759,7 +759,123 @@ test('a Codex turn its provider ended with an error, which runs no notify, is a 
   const [item, ...more] = stopped(w);
   assert.equal(more.length, 0);
   assert.match(item!.text, /^codex-author stopped on its turn at .* after Callboard's prompt H8 \(findings\)/);
-  assert.match(item!.text, /Its provider ended the turn with an error, so it did not finish what was asked: ".*This content can't be shown/);
+  assert.match(item!.text, /Its turn ended on an error from its provider, so it did not finish what was asked: ".*This content can't be shown/);
+});
+
+/** Callboard tells the author what became of its message to another task: a prompt that asks for nothing. */
+function aside(db: DB): void {
+  const at = new Date(nowMs()).toISOString();
+  run(db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES (90, 'demo.1', 'message:1', 'message-outcome', 'demo.1.author', 'feat/demo', 0, 0, '', 'sent', ?)", at);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H90', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H90]\"]}')", at);
+}
+
+const DISCONNECTED = 'stream disconnected before completion: error sending request';
+
+/** The author's Codex rollout: each call ends a turn on an error, which runs no notify, and two passes read it. */
+function codexFails(t: Cleanup, w: World): (message?: string) => void {
+  const profile = join(tempDir(t), 'codex');
+  const day = join(profile, 'sessions', '2026', '01', '01');
+  mkdirSync(day, { recursive: true });
+  const rollout = join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl');
+  writeFileSync(rollout, '');
+  run(w.db, "UPDATE participants SET profile = ? WHERE id = 'demo.1.author'", profile);
+  let n = 0;
+  return (message = DISCONNECTED) => {
+    minutes(w, 0.5);
+    appendFileSync(rollout, `${JSON.stringify({ timestamp: new Date(nowMs()).toISOString(), type: 'event_msg', payload: { type: 'task_complete', turn_id: `turn-${++n}`, last_agent_message: null, error: { message } } })}\n`);
+    minutes(w, 0.5);
+    tick(w.c);
+    tick(w.c);
+  };
+}
+const submits = (w: World) => run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, by_participant, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', 0, 'demo.1.author', ?)", 'a'.repeat(40), new Date(nowMs()).toISOString());
+const goOns = (w: World) => w.sent.filter((x) => /ended on an error/.test(x)).length;
+
+test("a Codex session whose first turn breaks off, which no hook reports, goes on with its briefing; not after a signal, nor a reviewer's, whose briefing asks for none", (t) => {
+  for (const [what, before, typed] of [
+    ['the author', () => {}, 1],
+    ['an author that had submitted', submits, 0],
+    ['a reviewer', (w: World) => {
+      run(w.db, "UPDATE participants SET role = 'was-reviewer' WHERE id = 'demo.1.reviewer'");
+      run(w.db, "UPDATE participants SET role = 'reviewer' WHERE id = 'demo.1.author'");
+    }, 0],
+  ] as const) {
+    const w = world(t);
+    const fails = codexFails(t, w);
+    before(w);
+    fails();
+    assert.deepEqual(all(w.db, "SELECT event FROM hook_events").map((x) => (x as { event: string }).event), ['turn-failed'], 'nothing else is known of the session');
+    minutes(w, 5);
+    tick(w.c);
+    assert.equal(goOns(w), typed, what);
+  }
+});
+
+test('a Codex first turn that ends on an error nothing is tried again for is listed as stopped, after its briefing', (t) => {
+  const w = world(t);
+  codexFails(t, w)('This content can\'t be shown.');
+  minutes(w, 3);
+  assert.match(stopped(w)[0]?.text ?? '', /^codex-author stopped on its turn at .* after Callboard's briefing.*This content can't be shown/);
+});
+
+test("a delegate's work that keeps breaking off while the reviewer has the turn is listed as stopped once Callboard no longer tries, or at a limit with no reset; its answer in the chat is not", (t) => {
+  /** The author has submitted, and a delegate then gave it work and let go of it. */
+  const given = () => {
+    const w = world(t);
+    const fails = codexFails(t, w);
+    turnEnds([BRIEFING]);
+    submits(w);
+    tick(w.c);
+    minutes(w, 1);
+    say(w.c, author(w.db), 'claude-lead', 'Say in the PR text what the limit is.');
+    releaseHold(w.db, author(w.db));
+    assert.match(describePrediction(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction), /^me-reviewer/, 'the reviewer holds the turn');
+    return { w, fails };
+  };
+  const { w, fails } = given();
+  let n = 0;
+  for (const pause of [5, 30, 120]) {
+    fails();
+    minutes(w, 3);
+    assert.deepEqual(stopped(w), [], 'Callboard tries again by itself');
+    minutes(w, pause);
+    tick(w.c);
+    assert.equal(goOns(w), ++n);
+  }
+  fails();
+  minutes(w, 24 * 60);
+  tick(w.c);
+  assert.equal(goOns(w), 3);
+  assert.match(stopped(w)[0]?.text ?? '', /^codex-author's turn on claude-lead's message M1 \(callboard say\) broke off at .*, with no submission, round, question, or report since\. .*4 times in a row.*stream disconnected/);
+
+  const limit = given();
+  limit.fails("You've hit your usage limit.");
+  minutes(limit.w, 3);
+  assert.match(stopped(limit.w)[0]?.text ?? '', /^codex-author's turn on claude-lead's message M1 .* broke off at .*usage limit/);
+
+  // Answered in the chat, at once or by the turn that went on after an error: a later turn that breaks off is not the message's.
+  for (const retried of [false, true]) {
+    const { w: a, fails: later } = given();
+    if (retried) {
+      later();
+      minutes(a, 5);
+      tick(a.c);
+      assert.equal(goOns(a), 1);
+    }
+    turnEnds([a.sent.at(-1)!]);
+    tick(a.c);
+    minutes(a, 10);
+    assert.deepEqual(stopped(a), []);
+    minutes(a, 1);
+    aside(a.db);
+    later();
+    minutes(a, 24 * 60);
+    tick(a.c);
+    assert.equal(goOns(a), retried ? 1 : 0, 'not asked to go on again');
+    later('This content can\'t be shown.');
+    minutes(a, 10);
+    assert.deepEqual(stopped(a), []);
+  }
 });
 
 test('a session whose turn an API error ended is listed as stopped, not as waiting on a background task it had stopped itself (I302)', (t) => {

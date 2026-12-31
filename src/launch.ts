@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
-import { type ParticipantRow, type Requester, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
+import { type ParticipantRow, type Requester, type WaitRow, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { agyProfile, askCodexSkillServers, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { TmuxTimeout, type TmuxAdapter } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
@@ -26,7 +26,7 @@ import { processMark, processRuns } from './ticklock.ts';
 import { pendingRename, RENAME_ACTION, renameHolds, renameLeftText } from './renamemoves.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask, pausing } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -34,6 +34,7 @@ import { advisorDirs, advisorLaunchText, advisorRoot } from './advisor.ts';
 import { noteWriterLaunch, writerLaunchText, writerReadDirs } from './writer.ts';
 import { leftRunning, stopLeftRunning, stoppedText } from './background.ts';
 import { settleRemoved } from './message.ts';
+import { pauseStart } from './startagain.ts';
 
 export interface RoleSpec {
   harness: HarnessName;
@@ -689,6 +690,8 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     dropWait(db, p.id);
     return { participant: p.id, launch: null, outcome: closed };
   }
+  // Asked for by hand: the pause after a failed start is over, and so is its count.
+  if (o.via !== 'watcher' && (waitOf(db, p.id)?.failures ?? 0) > 0) dropWait(db, p.id);
   const last = q.latestLaunch(db, p.id);
   const lost = last?.status === 'confirmed' && p.status === 'offline';
   /** A launch that does not go on, and would not on a later pass either: a wait left behind would be tried first on each pass, ahead of the rest. */
@@ -723,6 +726,9 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
     clearDeadPane({ db, adapter, out: () => {} }, last);
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), last.id);
   }
+  const failures = waitOf(db, p.id)?.failures ?? 0;
+  // Nothing else ends the empty session a failed start left, once another launch replaces it.
+  if (last && failures) clearDeadPane({ db, adapter, out: () => {} }, last);
   const chk = checkProfile(db, p);
   if (!chk.ok) {
     logEvent(db, 'launch-blocked', `${p.role}: ${chk.problem}`, { task: p.task_id, participant: p.id });
@@ -768,7 +774,7 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   const waited = waitOf(db, p.id);
   if (waited) {
     dropWait(db, p.id);
-    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waitsUntil(waited) ? `it waited until ${waitsUntil(waited)}` : 'there is room for it now'}`, { task: p.task_id, participant: p.id });
+    logEvent(db, 'launch-unwaited', `${p.role} waited since ${waited.since}; ${o.force ? 'started with --force' : waitsUntil(waited) ? `it waited until ${waitsUntil(waited)}` : waited.not_before ? 'its pause after a failed start is over' : 'there is room for it now'}`, { task: p.task_id, participant: p.id });
   }
   const readers = missingReaders(db, task);
   if (readers) {
@@ -809,16 +815,16 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
   } catch (e) {
     return { participant: p.id, launch: null, outcome: `blocked: worktree ${p.worktree}: ${(e as Error).message.split('\n')[0]}` };
   }
-  const r = launchIn(db, adapter, p, task, { laned, client, bwrap, keyring, by, resume, owed });
+  const r = launchIn(db, adapter, p, task, { laned, client, bwrap, keyring, by, resume, owed, failures });
   return branchNote ? { ...r, outcome: `${r.outcome}; ${branchNote}` } : r;
 }
 
 /** The rest of a launch, once its worktree is there: what launchParticipant returns after it made it. */
 function launchIn(
   db: DB, adapter: TmuxAdapter, p: ParticipantRow, task: TaskRow,
-  o: { laned: boolean; client: string; bwrap: string; keyring: { proxy: string; bus: string } | undefined; by: Requester; resume: ReturnType<typeof resumeFor>; owed: ReturnType<typeof owedOnRelaunch> },
+  o: { laned: boolean; client: string; bwrap: string; keyring: { proxy: string; bus: string } | undefined; by: Requester; resume: ReturnType<typeof resumeFor>; owed: ReturnType<typeof owedOnRelaunch>; failures: number },
 ): StartResult {
-  const { laned, client, bwrap, keyring, by, resume, owed } = o;
+  const { laned, client, bwrap, keyring, by, resume, owed, failures } = o;
   const agy = p.harness === 'agy';
   const advisor = p.role === 'advisor';
   const writer = p.role === 'writer';
@@ -855,10 +861,10 @@ function launchIn(
       const switches = parseSwitches(q.task(db, p.task_id)!);
       const refusal = switchRefusal(p, switches, servers);
       if (refusal) throw new SwitchRefused(refusal);
-      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at, launcher)
-                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?, ?)`,
+      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at, launcher, start_failures)
+                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?, ?, ?)`,
         // A lane's temp files are in its scratch, recorded below once the session has its name.
-        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now(), processMark());
+        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now(), processMark(), failures);
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
       // A task's session may write its repository's check records (callboard check); outside a lane, its harness's sandbox is told so.
       const checks = advisor || writer ? null : checksDirFor(root);
@@ -977,6 +983,7 @@ function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: st
       run(db, "UPDATE launches SET status = 'failed', cause = ?, resolved_at = ? WHERE id = ?", cause, now(), launchId);
       run(db, "UPDATE participants SET status = 'failed' WHERE id = ?", p.id);
       logEvent(db, 'launch-failed', `L${launchId} ${p.role}: ${cause}`, { task: p.task_id, participant: p.id });
+      pauseStart(db, launchId);
     });
     return { participant: p.id, launch: launchId, outcome: `failed: ${cause}` };
   }
@@ -1005,7 +1012,7 @@ export function retryParticipant(db: DB, adapter: TmuxAdapter, participantId: st
  * It never stops or closes anything to make room.
  */
 export function startWaiting(c: Ctx): void {
-  const waits = all<{ participant_id: string }>(c.db, 'SELECT participant_id FROM launch_waits ORDER BY since, participant_id');
+  const waits = all<WaitRow>(c.db, 'SELECT * FROM launch_waits ORDER BY since, participant_id');
   if (!waits.length) return;
   if (one(c.db, "SELECT 1 FROM launches WHERE status IN ('requested', 'started')")) return;
   const full = new Set<string>();
@@ -1018,7 +1025,7 @@ export function startWaiting(c: Ctx): void {
       continue;
     }
     // A parked task's roles keep their place in the queue, and start once it is resumed or the park is called off.
-    if (deferring(task)) continue;
+    if (deferring(task) || pausing(w)) continue;
     const client = workspaceOfTask(c.db, task);
     if (full.has(client) && !isStanding(c.db, task)) continue;
     if (renameHolds(c.db, client)) continue; // It keeps its place; the other workspaces' go on.
@@ -1057,6 +1064,7 @@ export function abandonLaunch(db: DB, adapter: TmuxAdapter, launchId: number, by
   tx(db, () => {
     run(db, "UPDATE launches SET status = 'superseded', resolved_at = ? WHERE id = ?", now(), launchId);
     run(db, "UPDATE participants SET status = 'failed', verified = 0 WHERE id = ?", l.participant_id);
+    dropWait(db, l.participant_id);
     const p = q.participant(db, l.participant_id)!;
     logEvent(db, 'launch-abandoned', `L${launchId} abandoned by ${requesterText(by)}${info ? '; session stopped' : ''}${also}`, { task: p.task_id, participant: p.id });
   });

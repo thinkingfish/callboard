@@ -51,7 +51,7 @@ test('preview starts nothing, roles can be reversed, a missing profile blocks wi
   assert.deepEqual(rows<{ harness: string }>(e, "SELECT harness FROM participants WHERE task_id = 'three.2' AND role = 'reviewer'").map((r) => r.harness), ['fake']);
 });
 
-test('reviewer launch failure surfaces while the author works; retry fills only the reviewer', async (t) => {
+test('a reviewer that failed to start is said to start again by itself while the author works; retry fills only the reviewer', async (t) => {
   const e = setup(t);
   const prof = e.profile('acme', {
     // The author works on its draft until the test opens the gate.
@@ -67,11 +67,9 @@ test('reviewer launch failure surfaces while the author works; retry fills only 
   assert.equal(rows(e, 'SELECT 1 FROM launches').length, 2);
   await e.tickUntil('a failed launch', () => rows(e, "SELECT 1 FROM launches WHERE status = 'failed'").length > 0);
   assert.equal(rows(e, 'SELECT 1 FROM submissions').length, 0, 'the author is still working');
-  const att = e.cb('attention');
-  assert.match(att, /\[launch-failed\] Initiative demo · demo\.1/);
-  assert.match(att, /\n {3}fake-reviewer launch L\d+ failed/);
-  assert.match(att, /model "bogus" is not available/);
-  assert.match(att, /callboard retry demo\.1\.reviewer/);
+  // Not an item while Callboard tries again (test/start-again.test.ts); status says when, and how to try now.
+  assert.doesNotMatch(e.cb('attention'), /launch-failed/);
+  assert.match(e.cb('status'), /model "bogus" is not available[^\n]* · starts again by itself at \d\d:\d\d \(try 2 of 4\), or now with: callboard retry demo\.1\.reviewer/);
   openGate(prof, 'draft');
 
   rmSync(join(prof, 'reviewer.fail'));

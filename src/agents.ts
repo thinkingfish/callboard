@@ -44,6 +44,7 @@ import { type DB, logEvent, tx } from './db.ts';
 import { nowIso, nowMs } from './clock.ts';
 import { callboardHome, inside } from './paths.ts';
 import { type Ctx, TURN_FAILED, typedHold } from './engine.ts';
+import { turnErrorKind, type TurnErrorKind } from './core/turnerrors.ts';
 import { holdCausedBy, releaseCommand } from './delegate.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
@@ -266,6 +267,36 @@ export interface FailedTurn {
   turn: string;
   at: string;
   error: string;
+  of: TurnErrorKind;
+}
+
+/** The provider's own words, on one line and short: they say why the turn ended. */
+function shortError(message: string): string {
+  const flat = message.replace(/\s+/g, ' ').trim();
+  return flat.length > 200 ? `${flat.slice(0, 199)}…` : flat;
+}
+
+/**
+ * The turn a line of Claude Code's transcript says ended on an error, or null
+ * (2.1.358): an assistant line it wrote itself, with isApiErrorMessage and
+ * the error's class. Only a server_error and a rate_limit, the usage limits:
+ * it goes on by itself after some of the others, such as max_output_tokens.
+ */
+export function claudeFailedTurn(line: string): FailedTurn | null {
+  if (!line.includes('"isApiErrorMessage"')) return null;
+  let d: Record<string, unknown>;
+  try {
+    d = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const of = d['error'] === 'server_error' ? 'connection' : d['error'] === 'rate_limit' ? 'limit' : null;
+  if (d['type'] !== 'assistant' || d['isApiErrorMessage'] !== true || d['isSidechain'] === true || !of) return null;
+  const content = (d['message'] as Record<string, unknown> | undefined)?.['content'];
+  const text = Array.isArray(content) ? content.map((x) => str((x as Record<string, unknown>)?.['text']) ?? '').join(' ') : str(content) ?? '';
+  const turn = str(d['uuid']);
+  const at = str(d['timestamp']);
+  return text.trim() && turn && at ? { turn, at, error: shortError(text), of } : null;
 }
 
 /** The turn a rollout line says failed, or null. Only a task_complete line with an error is parsed. */
@@ -284,9 +315,7 @@ export function codexFailedTurn(line: string): FailedTurn | null {
   const turn = str(p['turn_id']);
   const at = str(d['timestamp']);
   if (!message || !turn || !at) return null;
-  // The provider's own words, on one line and short: they say why the turn ended.
-  const flat = message.replace(/\s+/g, ' ').trim();
-  return { turn, at, error: flat.length > 200 ? `${flat.slice(0, 199)}…` : flat };
+  return { turn, at, error: shortError(message), of: turnErrorKind(message) };
 }
 
 /**
@@ -510,6 +539,8 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
     : (s: string) => {
       claudeLine(u, s, onCall, main);
       if (work) claudeWorkLine(work, s);
+      const f = main ? claudeFailedTurn(s) : null;
+      if (f) failed.push(f);
     };
   const offset = st.size > from ? readAppended(path, from, line) : from;
   if (work) refreshWork(work, p.harness, p.profile, path, readAppended);
@@ -530,7 +561,7 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
     // Once per turn: a file read again from the start finds the same ones.
     for (const f of failed) {
       run(db, "INSERT OR IGNORE INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'callboard', ?, ?, ?)",
-        `${TURN_FAILED}-L${l.id}-${f.turn}`, f.at, l.id, p.id, TURN_FAILED, l.harness_session, JSON.stringify({ turn: f.turn, error: f.error }));
+        `${TURN_FAILED}-L${l.id}-${f.turn}`, f.at, l.id, p.id, TURN_FAILED, l.harness_session, JSON.stringify({ turn: f.turn, error: f.error, of: f.of }));
     }
     // Read until it names a type: the meta file may follow the transcript's first line.
     if (!main && !one(db, 'SELECT 1 FROM usage_subagents WHERE path = ? AND agent_type IS NOT NULL', path)) {

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
-import { advisorHold, briefingsOnClose, driveAdvisor, freeAdvisor, overdueWork, restartAdvisor } from '../src/advisor.ts';
+import { advisorHold, advisorStopped, briefingsOnClose, driveAdvisor, freeAdvisor, overdueWork, restartAdvisor } from '../src/advisor.ts';
 import { all, one, q, run } from '../src/store.ts';
 import { TmuxTimeout } from '../src/adapters/tmux.ts';
 import { agyTranscript } from '../src/adapters/harness.ts';
@@ -166,20 +166,27 @@ test("a close goes on when tmux does not answer for the advisor's session that s
 /** A context whose runtime has no sessions. */
 const noSessions = (db: DB) => ({ db, adapter: { inspect: () => null, status: () => null, settledIdle: () => ({ idle: false, why: 'test', info: null }) }, out: () => {} }) as unknown as Ctx;
 
-test("a briefing that waits for you because its session did not start goes once a newer round's is due, which briefing skip acts on", (t) => {
+/** Records that the workspace's advisor sessions did not start, four times in a row. */
+const stopped = (db: DB) => run(db, "INSERT INTO settings (key, value) VALUES ('advisor_down:acme', ?)",
+  JSON.stringify({ kind: 'start', why: 'L1: no models', n: 4, at: AT, until: null, harness: 'codex' }));
+
+test("a briefing that waits because no session starts goes once a newer round's is due, which briefing skip acts on", (t) => {
   const db = pool(t);
-  const due = (round: number, reason: string | null) => run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES ('demo.1', ?, 'abcdef1234567', 'acme', 'queued', ?, ?)", round, reason, AT);
-  due(2, "the advisor's session did not start, twice in a row (the last, L1: no models)");
-  assert.match(overdueWork(db, Date.parse(AT))[0]!.text, /round 2 is not coming: the advisor's session did not start, twice in a row/, 'told at once, not after 30 minutes');
-  due(3, null);
+  stopped(db);
+  const due = (round: number) => run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at) VALUES ('demo.1', ?, 'abcdef1234567', 'acme', 'queued', ?)", round, AT);
+  due(2);
+  assert.deepEqual(overdueWork(db, Date.now()), [], "the workspace's one item says so instead");
+  assert.match(advisorStopped(db, 'acme')!.text, /^The advisor of acme does not start, 4 times in a row \(the last, L1: no models\), so your briefing on demo\.1 waits\. No PR waits/);
+  due(3);
   run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor', 'off', ?)", AT);
   driveAdvisor(noSessions(db), 'acme');
   assert.deepEqual({ ...all<{ round: number; status: string; reason: string }>(db, 'SELECT round, status, reason FROM briefings ORDER BY round')[0] }, { round: 2, status: 'failed', reason: "round 3's briefing replaced it" });
 });
 
-test('a briefing that waits for you because its session did not start goes when you turn the advisor off', (t) => {
+test('a briefing that waits because no session starts goes when you turn the advisor off', (t) => {
   const db = pool(t);
-  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at) VALUES ('demo.1', 2, 'abcdef1234567', 'acme', 'queued', 'the advisor''s session did not start, twice in a row (the last, L1: no models)', ?)", AT);
+  stopped(db);
+  run(db, "INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at) VALUES ('demo.1', 2, 'abcdef1234567', 'acme', 'queued', ?)", AT);
   run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor.standby', '0', ?)", AT);
   const status = () => all<{ status: string }>(db, 'SELECT status FROM briefings')[0]!.status;
   driveAdvisor(noSessions(db), 'acme');
@@ -187,26 +194,6 @@ test('a briefing that waits for you because its session did not start goes when 
   run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('client', 'acme', 'advisor', 'off', ?)", AT);
   driveAdvisor(noSessions(db), 'acme');
   assert.equal(status(), 'off');
-});
-
-test('a memory-maker that did not start is tried again after ten minutes, not on every pass', (t) => {
-  const db = pool(t);
-  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('advisor-acme-memory', 'advisor-acme', '/h', 'advisor-memory', '', '', ?)", AT);
-  run(db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, status) VALUES ('advisor-acme-memory.advisor', 'advisor-acme-memory', 'advisor', 'fake', '/h', 'fake-memory-maker', 'failed')");
-  run(db, "INSERT INTO advisor_proposals (client, action, because, source, proposed_by, proposed_at, status) VALUES ('acme', 'add', 'x', 'advisor', 'advisor-acme.advisor', ?, 'waiting')", AT);
-  const failed = (minutesAgo: number) => {
-    const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
-    run(db, "INSERT INTO launches (participant_id, status, cause, adapter_ref, requested_at, started_at) VALUES ('advisor-acme-memory.advisor', 'failed', 'it did not start: no models', 'r9', ?, ?)", at, at);
-  };
-  // No profile is bound here, so a try to start it is the error it logs.
-  const tries = () => all(db, "SELECT 1 FROM events WHERE kind = 'error' AND detail LIKE '%the memory-maker cannot start%'").length;
-  failed(9);
-  driveAdvisor(noSessions(db), 'acme');
-  assert.equal(tries(), 0);
-  run(db, "DELETE FROM launches WHERE adapter_ref = 'r9'");
-  failed(11);
-  driveAdvisor(noSessions(db), 'acme');
-  assert.equal(tries(), 1);
 });
 
 /** The pool's first session as an agy launch made 11 minutes ago, still open, whose hooks never ran; and the sessions Callboard killed. */

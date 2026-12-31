@@ -23,7 +23,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import { TmuxTimeout } from './adapters/tmux.ts';
-import { ensureAnswerHandoffs, eventState, sendHandoff, settleHandoffs, tookPrompt, typedHold, type Ctx } from './engine.ts';
+import { ensureAnswerHandoffs, eventState, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { launchParticipant, planTask, repoRoot, resolveProfile, startTask } from './launch.ts';
 import { prefsFor } from './prefs.ts';
 import { valueOf } from './core/prefs.ts';
@@ -31,6 +31,8 @@ import { callboardHome, expandHome } from './paths.ts';
 import { dropWait, heldLaunch, waitOf, waitText } from './gate.ts';
 import { laneOn, otherWorkspacesRepo, realPath } from './lanes.ts';
 import { clearDeadPane } from './close.ts';
+import { againAt } from './outage.ts';
+import { failedToStart } from './startagain.ts';
 import { inWorkspace, renameHolds } from './renamemoves.ts';
 import { within } from './core/lanes.ts';
 import { ago, plural } from './view.ts';
@@ -61,13 +63,6 @@ export const DRIFT_EVERY_MS = 5 * 60_000;
 
 /** How long an input may wait, or a session work on it, before attention flags it. */
 export const WRITER_FLAG_AFTER_MS = 30 * 60_000;
-
-/**
- * The wait after each session that failed to start: after the first, second,
- * and third. The fourth failure asks the developer. A start mostly fails on
- * what passes by itself, such as the network, and has decided nothing yet.
- */
-export const START_BACKOFF_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 
 const LIVE = ['requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous'];
 
@@ -630,7 +625,7 @@ function launchFor(db: DB, i: InputRow): LaunchRow | undefined {
  * itself, whatever the harness's own records say.
  */
 function neverStarted(db: DB, launch: LaunchRow): boolean {
-  if (launch.status !== 'failed' || tookPrompt(db, launch)) return false;
+  if (!failedToStart(db, launch)) return false;
   return !one(db, 'SELECT 1 FROM writer_memory_log WHERE launch_id = ?', launch.id)
     && !one(db, `SELECT 1 FROM writer_questions w JOIN questions x ON x.id = w.question_id JOIN writer_sessions s ON s.input_id = w.input_id
       WHERE s.launch_id = ? AND x.created_at >= ?`, launch.id, launch.requested_at);
@@ -646,11 +641,10 @@ function startFailed(c: Ctx, i: InputRow, launch: LaunchRow): void {
   const db = c.db;
   clearDeadPane(c, launch);
   const cause = launch.cause ?? 'no cause recorded';
-  const wait = START_BACKOFF_MS[i.start_failures];
-  if (wait === undefined) {
+  const at = againAt('other', i.start_failures + 1);
+  if (!at) {
     return setInput(db, i, 'failed', `the writer's session L${launch.id} failed to start, as ${i.start_failures} before it did: ${cause}`, { decided_at: now() });
   }
-  const at = new Date(nowMs() + wait).toISOString();
   setInput(db, i, 'waiting', `its session L${launch.id} failed to start: ${cause}; Callboard tries again at ${localTime(at)}, or now with callboard writer retry ${inputId(i.id)}`,
     { start_failures: i.start_failures + 1, retry_at: at, launch_id: null, started_at: null });
 }

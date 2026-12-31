@@ -917,6 +917,17 @@ function tickLock(db: DB, what: string, say: (s: string) => void, onWait?: (h: H
   return acquireWaiting(TICK_LOCK, what, LOCK_WAIT_S, { onWait, onStuck: (h) => say(`${stuckLine(h)} To ${stuckAction(h)}`), passes: () => passesOf(db) });
 }
 
+/** Does what a pass must not do at the same time: a pass and the command would each fill the same free slot. Throws, saying what did not happen, when the lock is not let go. */
+function underTickLock<T>(c: Ctx, what: string, undone: string, step: () => T): T {
+  const lock = tickLock(c.db, what, (s) => process.stderr.write(`${s}\n`));
+  if ('heldBy' in lock) throw new Error(`${undone}. ${notTaken(c.db, lock.heldBy)}`);
+  try {
+    return step();
+  } finally {
+    lock.release();
+  }
+}
+
 /** Why a command that needs the tick lock did not get it. */
 function notTaken(db: DB, h: Holder): string {
   const s = stuck(h, passesOf(db));
@@ -3738,6 +3749,10 @@ function dispatch(argv: string[], given: CliIo): void {
           if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
           return;
         }
+        if (['advisor.harness', 'advisor.model'].includes(key)) {
+          say(`Each advisor session, and the memory-maker, that starts from now on runs on it; one already running keeps the ${key === 'advisor.harness' ? 'harness' : 'model'} it started with. To start them all again: callboard advisor restart --workspace ${scope.layer === 'client' ? shellWord(scope.scope) : '<workspace>'}`);
+          return;
+        }
         if (GUIDED[key]) say(`What to weigh, and when to look again: ${GUIDED[key]}.`);
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
@@ -4080,7 +4095,7 @@ function dispatch(argv: string[], given: CliIo): void {
         const [ref] = a.positionals;
         if (!ref || a.positionals.length !== 1) die('usage: advisor free <session>, its participant ID, as callboard advisor status lists it');
         try {
-          say(freeAdvisor(c, ref));
+          say(underTickLock(c, 'callboard advisor free', 'nothing was freed', () => freeAdvisor(c, ref)));
         } catch (e) {
           die((e as Error).message);
         }
@@ -4089,7 +4104,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (sub === 'restart') {
         const client = pick('advisor restart');
         try {
-          say(restartAdvisor(c, client));
+          say(underTickLock(c, 'callboard advisor restart', 'nothing was restarted', () => restartAdvisor(c, client)));
         } catch (e) {
           die((e as Error).message);
         }

@@ -124,20 +124,37 @@ export interface WriteRead {
   stop?: { at: 'push' | 'head' | 'moved' | 'list' | 'newer' | 'view' | 'changed' | 'closed' | 'ready' | 'not a draft'; error: string };
 }
 
-/** What gh, git, ssh, and Callboard's own time limits say when GitHub was not reached, or gave no answer: never what GitHub itself answered. */
+/**
+ * What gh, git, ssh, and Callboard's own time limits say when GitHub was not
+ * reached, or the connection broke off before its answer came: never what
+ * GitHub itself answered. Of a write that broke off, GitHub may have done it,
+ * so whatever tries again reads what GitHub has first. The wordings are those
+ * in gh 2.98 (Go's net/http), curl 8, git 2.53, and OpenSSH.
+ */
 const UNREACHABLE = [
   /\berror connecting to /i, /\bdial (tcp|udp)\b/i, /\bi\/o timeout\b/i, /\bTLS handshake timeout\b/i, /\bcould not resolve (host|proxy)/i, /\bno such host\b/i,
-  /\btemporary failure in name resolution\b/i, /\b(connection|operation) timed out\b/i, /\bconnection (refused|reset)\b/i, /\bnetwork is (unreachable|down)\b/i,
+  /\btemporary failure in name resolution\b/i, /\b(connection|operation|resolving) timed out\b/i, /\bconnection (refused|reset)\b/i, /\bnetwork is (unreachable|down)\b/i,
   /\bno route to host\b/i, /\bfailed to connect to\b/i, /\bcouldn't connect to server\b/i, /\bClient\.Timeout exceeded\b/, /\bdid not answer in \d+ seconds\b/,
+  // Broken off: gh.
+  /\bunexpected EOF$/i, /": EOF$/, /\bbroken pipe\b/i, /\bhttp2: (server sent GOAWAY|client connection |timeout awaiting)/, /\btimeout awaiting response headers\b/, /\bserver closed idle connection\b/,
+  /\btransport connection broken\b/, /\buse of closed network connection\b/, /\bstream error: stream ID \d+/,
+  // git, through curl.
+  /\bin the HTTP\/?2 framing layer\b/i, /\bHTTP\/2 stream \d+ was not closed cleanly\b/, /\bEmpty reply from server\b/, /\bSSL_ERROR_SYSCALL\b/, /\bconnection timeout\b/i, /\bconnection was non-properly terminated\b/,
+  /\bFailure when receiving data from the peer\b/, /\btransfer closed with\b/,
+  // ssh.
+  /\bconnection (to \S+ )?closed by\b/i, /\bTimeout, server \S+ not responding\b/,
 ];
 
-/** The line of a command's error that says GitHub could not be reached, or null: a refusal by GitHub is not one. */
-export function unreachable(error: string): string | null {
-  return error.split('\n').map((l) => l.trim()).find((l) => UNREACHABLE.some((x) => x.test(l))) ?? null;
-}
+/** What git says when the other end stopped answering, which it also says after GitHub refused: it counts only where nothing else says that GitHub answered. */
+const HUNG_UP = /\bthe remote end hung up unexpectedly\b/i;
+/** GitHub's own words in what git prints: an HTTP status, or a line it sent. */
+const ANSWERED = /\bHTTP [45]\d\d\b|\breturned error: \d|\bPermission denied\b|(^|\s)(remote|ERROR): /;
 
-/** How long a publish waits after this many tries in a row that could not reach GitHub: a minute, twice as long each time, at most half an hour. */
-export const retryPauseMs = (tries: number): number => Math.min(60_000 * 2 ** (tries - 1), 30 * 60_000);
+/** The line of a command's error that says GitHub could not be reached or broke off, or null: a refusal by GitHub is not one. */
+export function unreachable(error: string): string | null {
+  const lines = error.split('\n').map((l) => l.trim()).filter((l) => !l.startsWith('remote: '));
+  return lines.find((l) => UNREACHABLE.some((x) => x.test(l))) ?? (ANSWERED.test(error) ? null : lines.find((l) => HUNG_UP.test(l)) ?? null);
+}
 
 /** The child's exit status when it wrote nothing (read.json says why). */
 export const STOPPED = 90;

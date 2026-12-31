@@ -193,7 +193,7 @@ function starts(rest: string, ids: ReadonlySet<string>): string[] {
  * when the key may be the workspace's or another's.
  */
 export function renameKey(key: string, n: KeyNames, task: string | null = null): string {
-  for (const before of ['advisor-full:', 'advisor-waiting:memory:', 'memory_maker_problem:']) if (key === before + n.from) return before + n.to;
+  for (const before of ['advisor-full:', 'advisor-waiting:memory:', 'advisor-waiting:down:', 'memory_maker_problem:', 'advisor_down:']) if (key === before + n.from) return before + n.to;
 
   // A name, then a repository: the names after which one follows.
   const named = (before: string, rest: string, after: string): string => {
