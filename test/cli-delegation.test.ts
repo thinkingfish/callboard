@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { DELEGATION_KINDS } from '../src/delegate.ts';
 import { advance, basicInitiative, clockNow, rows, setup, type Env } from './helpers.ts';
 
 /** Adds a task on a new branch with an external reviewer, converged at round 1 unless `converge` is false. */
@@ -396,4 +397,10 @@ test('a status\'s horizon does not hold an item raised after it was posted', (t)
   assert.match(e.cb('delegated'), /\[converged\] [^\n]*\n {3}claude-lead: "nothing to do until it converges" \(60m ago\)\n {3}comes back to you in 30 min unless claude-lead posts a status\n/);
   advance(e, 31 * 60_000);
   assert.match(yours(e.cb('attention')), /\[converged\] Initiative demo · demo\.2 [^\n]* · delegated to claude-lead, no update for 31 min/);
+});
+
+test('callboard help lists every kind a delegation can cover', (t) => {
+  const help = setup(t).cb('help');
+  const kinds = help.slice(help.indexOf('  delegate add <agent>'), help.indexOf('Never delegated:'));
+  assert.deepEqual(DELEGATION_KINDS.filter((k) => !new RegExp(`^ {40}${k} `, 'm').test(kinds)), []);
 });

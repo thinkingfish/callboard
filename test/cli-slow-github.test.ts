@@ -540,7 +540,7 @@ from('open', 'a process that never shows an environment, in the session of a wri
   assert.ok(writing(e, 'body'), 'its outcome is not known');
   const att = items(e);
   assert.match(att, new RegExp(`Callboard cannot tell whether setting the title and body of PR #7 of demo\\.1, begun [^\\n]*, still runs in session ${wrapper}, so it stops nothing and publishes nothing else for demo\\.1 meanwhile\\.`));
-  assert.match(att, new RegExp(`→ see whether it runs: ps -o pid,lstart,command -g ${wrapper}; once it does not: callboard pr retry demo\\.1`));
+  assert.match(att, new RegExp(`→ see what runs there: ps -o pid,lstart,command -g ${wrapper}; once none of the processes it lists is Callboard's git, gh, or ghwrite\\.ts: callboard pr retry demo\\.1`));
   // A process shown to be the write's holds it, whatever the developer says of the other, before that or after.
   const mark = `CALLBOARD_GITHUB_CALL=${join(e.home, 'github', String(id))}\0`;
   show(own, mark);
@@ -624,7 +624,7 @@ from('asked', 'where processes cannot be read, a stale write whose group number 
   assert.equal(creates(gh), 0, 'so nothing else is published');
   const att = items(e);
   assert.match(att, /\[publish\][^\n]*\n {3}Callboard cannot tell whether pushing it, begun [^\n]*, still runs as process group 424242, so it stops nothing and publishes nothing else for demo\.1 meanwhile\./);
-  assert.match(att, /→ see whether it runs: ps -o pid,lstart,command -g 424242; once it does not: callboard pr retry demo\.1/);
+  assert.match(att, /→ see what runs there: ps -o pid,lstart,command -g 424242; once none of the processes it lists is Callboard's git, gh, or ghwrite\.ts: callboard pr retry demo\.1/);
   // The developer says it is gone: it is settled as any lost push, and the PR opens.
   e.cb('pr', 'retry', task);
   for (let i = 0; i < 3; i++) e.cb('tick');

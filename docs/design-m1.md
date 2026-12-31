@@ -5769,7 +5769,8 @@ callboard schedule list|show|pause|resume|rm
   name; a run already queued goes on, and the history is kept. Discarding
   a run's task fails the run, so its due time is not queued again.
 - **Where it shows.** `schedule list` and `show` (a session reads only its
-  own workspace's), status's `Schedule` lines on a run's task, and in the
+  own workspace's), status's `Schedule` lines on a run's task (under an
+  auto-merge policy, also why its PR is not merged yet), and in the
   console's ideas view a `schedules · <workspace>` pane per workspace: each
   schedule's cadence, template, policy, last run, next run, and state, and
   its recent runs.
