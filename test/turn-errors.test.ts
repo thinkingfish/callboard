@@ -66,7 +66,7 @@ test('a turn that ends on a connection error is asked to go on after 5 minutes, 
   for (const pause of [5, 30, 120]) {
     w.advance(3 * MIN);
     assert.deepEqual(w.stopped(), [], 'nothing to do while Callboard asks');
-    assert.match(statusText(w.c), /its turn ended on an error \("API Error: Connection lost.*"\); Callboard asks it to go on at \d\d:\d\d/);
+    assert.match(statusText(w.c), /its turn ended on an error \("API Error: Connection lost.*"\); Callboard asks it to go on at (?:\d{4}-\d\d-\d\d )?\d\d:\d\d/);
     w.advance((pause - 3) * MIN - 32_000);
     tick(w.c);
     assert.equal(w.typed.length, n, `not before ${pause} minutes`);

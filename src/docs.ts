@@ -15,7 +15,7 @@ import { forkPoint as baseForkPoint } from './privacy.ts';
 import { measuredFrom } from './stackwork.ts';
 import { prefsForTask } from './prefs.ts';
 import { findCodexRollout } from './adapters/harness.ts';
-import { ALWAYS, codexSkillCall, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
+import { ALWAYS, codexSkillUses, describeWhen, parseDeclared, resolveSkills, sameSkill, short, type DocsCtx, type Skill } from './core/docs.ts';
 import { classify, codeHunks, commentsChanged, isScript, parseHunks, sameCode, syntaxFor } from './core/textonly.ts';
 import { currentExchangeStart, settleCarries, type DocsBlock, type SubmissionRef } from './core/predict.ts';
 import type { Round } from './core/thread.ts';
@@ -522,15 +522,15 @@ function commentsChangedAt(db: DB, task: TaskRow, commit: string): boolean {
 
 // ---------------------------------------------------------------- skills
 
-/** Records a skill a session was observed to invoke: a Claude hook (PostToolUse), or a Codex rollout's MCP call. */
-export function recordObservedSkill(db: DB, participantId: string, launchId: number | null, skill: string, source: string, at: string): void {
-  run(db, "INSERT OR IGNORE INTO skill_uses (participant_id, launch_id, skill, how, source, at) VALUES (?, ?, ?, 'observed', ?, ?)", participantId, launchId, skill, source, at);
+/** Records a skill a session was seen to use: observed, by a Claude hook (PostToolUse) or a Codex rollout's MCP call; read, by a Codex rollout's command that read its SKILL.md. */
+export function recordObservedSkill(db: DB, participantId: string, launchId: number | null, skill: string, source: string, at: string, how: 'observed' | 'read' = 'observed'): void {
+  run(db, "INSERT OR IGNORE INTO skill_uses (participant_id, launch_id, skill, how, source, at) VALUES (?, ?, ?, ?, ?, ?)", participantId, launchId, skill, how, source, at);
 }
 
 /**
- * Reads the MCP tool calls a Codex session's rollout records (Codex 0.172
- * writes each as an item_completed event whose item is an McpToolCall) and
- * records those of a skills server as observed.
+ * Reads what a Codex session's rollout records of the skills it used (Codex
+ * writes each tool call as an item_completed event): the MCP calls of a
+ * skills server, as observed, and the commands that read a SKILL.md, as read.
  */
 export function syncCodexSkills(db: DB, p: ParticipantRow): void {
   if (p.harness !== 'codex') return;
@@ -544,8 +544,7 @@ export function syncCodexSkills(db: DB, p: ParticipantRow): void {
       continue;
     }
     for (const line of text.split('\n')) {
-      const x = codexSkillCall(line);
-      if (x) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? now());
+      for (const x of codexSkillUses(line)) recordObservedSkill(db, p.id, l.id, x.skill, x.source, x.at ?? now(), x.how);
     }
   }
 }
@@ -612,7 +611,7 @@ function checkSkillsOf(db: DB, task: TaskRow, u: Unit): CheckRow {
     ?? q.latestLaunch(db, u.participant.id);
   const until = Math.floor(Date.parse(u.at) / 1000) * 1000 + 999;
   const observed = launch
-    ? [...new Set(all<{ skill: string; at: string }>(db, "SELECT skill, at FROM skill_uses WHERE participant_id = ? AND launch_id = ? AND how = 'observed'", u.participant.id, launch.id)
+    ? [...new Set(all<{ skill: string; at: string }>(db, "SELECT skill, at FROM skill_uses WHERE participant_id = ? AND launch_id = ? AND how IN ('observed', 'read')", u.participant.id, launch.id)
       .filter((x) => Date.parse(x.at) <= until).map((x) => x.skill))]
     : [];
   const missing = required.filter((r) => !observed.some((o) => sameSkill(o, r.skill)) && !declared.some((d) => sameSkill(d, r.skill)));
@@ -839,7 +838,7 @@ export function docsShow(db: DB, task: TaskRow, full: boolean): string[] {
   for (const p of q.participantsOf(db, task.id)) {
     const uses = all<{ skill: string; how: string; launch_id: number | null; source: string; at: string }>(db, 'SELECT skill, how, launch_id, source, at FROM skill_uses WHERE participant_id = ? ORDER BY at', p.id);
     out.push(`  ${labelOf(db, task, p.role)} ${p.agent_name}: ${uses.length ? '' : 'none recorded'}`);
-    for (const u of uses) out.push(`      ${u.skill} ${u.how}${u.launch_id ? ` in L${u.launch_id}` : ''}${u.how === 'declared' ? ` in ${u.source.replace(':', ' ')}` : ''} at ${u.at}`);
+    for (const u of uses) out.push(`      ${u.skill} ${u.how === 'read' ? 'read from its SKILL.md' : u.how}${u.launch_id ? ` in L${u.launch_id}` : ''}${u.how === 'declared' ? ` in ${u.source.replace(':', ' ')}` : ''} at ${u.at}`);
   }
   for (const r of all<{ round: number; repo: string; rev: string }>(db, 'SELECT round, repo, rev FROM docs_checked WHERE task_id = ? ORDER BY round, repo', task.id)) {
     out.push(`Converged at round ${r.round}: checked against ${basename(r.repo)}@${short(r.rev)} (${r.rev})`);

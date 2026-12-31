@@ -1526,8 +1526,8 @@ checks them:
   `workspace list`, and `config show`. They count as the developer's.
 
   Outside a namespaced lane, a launched agent needs no grant for
-  `callboard tests`. It sees details for its workspace and counts for
-  others and unassigned runs. Naming another workspace is refused.
+  `callboard tests`. It sees details for its workspace, and for runs
+  started by hand in a worktree of its repositories, and counts for the rest. Naming another workspace is refused.
   With `CALLBOARD_LANE` set even its own listing is unavailable.
   `tests first`, including `--undo`, is a developer action (see the
   `tests` grant row for covered tasks).
@@ -4653,7 +4653,11 @@ the queries in `src/usage.ts`.
   invoke: Claude's through the PostToolUse hook (the Skill tool, or a
   skills-mcp tool), Codex's from the MCP calls in its rollout
   (`item_completed` with an `McpToolCall` of a skills server), read by
-  the watcher with the token counts. A skills server's tools named as a
+  the watcher with the token counts. A Codex session that reads a skill's
+  `SKILL.md` with a shell command (a `CommandExecution` whose output shows
+  the file's front matter and text after it) used it too, kept
+  as `read`, and coverage says how many of its hits are only that. A
+  listing, or a search that shows less than that, is no read. A skills server's tools named as a
   skill is (kebab-case) count; its catalog and vault tools do not. The
   record's source is the hook event or the call's ID, so nothing counts
   twice. The skill dimension of a call is each skill invoked in its turn,
@@ -5497,7 +5501,12 @@ files ahead takes the next place for its usual time), under the
 end-to-end limit the caller set (`CALLBOARD_TEST_E2E_RUNS`), else the one
 the latest run recorded in its ticket or run lock, else the default. From a session
 Callboard launched, and in a workspace's console, runs of other
-workspaces' tasks and runs of no task are counts only. The Agents pane
+workspaces' tasks and runs of no task are counts only, but for a run
+started by hand in a worktree of one of the workspace's repositories, which
+is listed with its folder. The counts are of every run, and say how many are
+not of the workspace. A waiting run's `why:` line ends with the runs in
+progress it waits for: each one's kind and about how long it has left, with
+the task only of a run that is listed. The Agents pane
 keeps those counts, rounds run times to minutes and omits load and open
 files. Outside a lane the CLI shows up to four longest-running reported
 files per run or quick check, with elapsed time and budget. Use `--json`

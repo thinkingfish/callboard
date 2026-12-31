@@ -395,6 +395,8 @@ export interface Turn {
   /** Every attribute but model and subagent. */
   attrs: Record<Exclude<AttrDim, 'model' | 'subagent'>, string>;
   skills: string[];
+  /** Those of the skills whose SKILL.md it read with a shell command, and did not call as a tool. */
+  read: string[];
   /** The calls made in it; a turn with none and no skill did no work and is left out. */
   calls: number;
   ended: string | null;
@@ -424,6 +426,8 @@ export interface Cell {
   /** Coverage: the turns in the group, and those that invoked the skill. */
   turns: number;
   hits: number;
+  /** Of the hits, those that only read the skill's SKILL.md. */
+  read: number;
 }
 
 export interface PivotRow {
@@ -465,6 +469,8 @@ interface Fact {
   at: number;
   attrs: Record<string, string>;
   skills: string[];
+  /** A turn's skills it only read. */
+  read?: string[];
   /** A turn, for coverage; else one token class of a call. */
   turn: boolean;
   cls: TokenClass | null;
@@ -487,7 +493,7 @@ function classRank(k: string): number {
 }
 
 function emptyCell(): Cell {
-  return { calls: 0, tokens: noTokens(), cost: noCost(), turns: 0, hits: 0 };
+  return { calls: 0, tokens: noTokens(), cost: noCost(), turns: 0, hits: 0, read: 0 };
 }
 
 function aggregate(facts: Iterable<Fact>, sel: Set<string> | null): Cell {
@@ -496,7 +502,9 @@ function aggregate(facts: Iterable<Fact>, sel: Set<string> | null): Cell {
   for (const f of facts) {
     if (f.turn) {
       c.turns++;
-      if (sel && f.skills.some((s) => sel.has(s))) c.hits++;
+      const used = sel ? f.skills.filter((s) => sel.has(s)) : [];
+      if (used.length) c.hits++;
+      if (used.length && used.every((s) => f.read?.includes(s))) c.read++;
       continue;
     }
     calls.add(f.id);
@@ -555,7 +563,7 @@ export function pivot(calls: Call[], turns: Turn[], table: PriceEntry[], spec: P
   if (m === 'coverage') {
     for (const t of turns) {
       if (!t.calls && !t.skills.length) continue;
-      facts.push({ id: t.id, at: t.at, attrs: t.attrs, skills: t.skills, turn: true, cls: null, n: 0, usd: 0, priced: false });
+      facts.push({ id: t.id, at: t.at, attrs: t.attrs, skills: t.skills, read: t.read, turn: true, cls: null, n: 0, usd: 0, priced: false });
     }
   } else {
     const prices = new Map<string, PriceEntry | null>();
