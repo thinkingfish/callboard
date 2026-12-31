@@ -158,6 +158,39 @@ onDraft('[ci] says so when no run started 10 minutes after the push, not a minut
   assert.equal(handoffs(e, 'rebase').length, 1);
 });
 
+/** Forgets the push of a commit, as in the moments between its convergence and the push. */
+function forgetPush(e: Env, commit: string): void {
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    db.prepare("DELETE FROM publishes WHERE step = 'push' AND commit_sha = ?").run(commit);
+  } finally {
+    db.close();
+  }
+}
+
+onDraft('[ci] gives a revision that converges on a PR opened long ago its 10 minutes, before its push and after it (I485)', async (h) => {
+  const { e, s } = h;
+  onGithub(h, {});
+  ticks(e);
+  advance(e, 11 * MIN);
+  const next = s.commit('more.md', 'v2\n');
+  s.submit();
+  s.review('converged');
+  await e.tickUntil('the push', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'push' AND status = 'done' AND commit_sha = ?", next).length === 1);
+  onGithub(h, undefined, { head: next });
+  ticks(e);
+  const restore = savedHome(h.t, e);
+  forgetPush(e, next);
+  assert.equal(ciItem(e), '', 'converged a moment ago, not pushed yet');
+  restore();
+  advance(e, 8 * MIN);
+  ticks(e);
+  assert.equal(ciItem(e), '');
+  advance(e, 3 * MIN);
+  ticks(e);
+  assert.match(ciItem(e), new RegExp(`CI has not started on ${next.slice(0, 10)}`));
+});
+
 onDraft('[ci] says so when a run goes on for three times CI\'s usual time, and at least 30 minutes', (h) => {
   const { e } = h;
   const run = { jobs: [{ id: 31, name: 'build', result: 'running' as const, startedAt: new Date(clockNow(e)).toISOString() }] };

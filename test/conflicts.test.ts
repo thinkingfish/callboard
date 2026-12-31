@@ -32,7 +32,8 @@ test('a merge that would conflict names each file that conflicts and no other, w
   const one = commit({ 'a.md': 'one\n', 'b.md': 'one\n', [odd]: 'one\n' });
   git('checkout', '-q', 'main');
   const two = commit({ 'a.md': 'two\n', 'c.md': 'two\n', [odd]: 'two\n' });
-  assert.deepEqual(tryMerge(dir, one, two), { kind: 'conflict', files: ['a.md', odd] });
+  const both = tryMerge(dir, one, two);
+  assert.deepEqual(both.kind === 'conflict' && both.files, ['a.md', odd]);
   git('checkout', '-q', '-b', 'three', 'main~1');
   const three = commit({ 'b.md': 'three\n' });
   assert.equal(tryMerge(dir, three, two).kind, 'clean');

@@ -28,6 +28,7 @@ function questionsTable(name: string): string {
   answered_at  TEXT,
   kind         TEXT,                -- NULL is a plain question; pr-body carries a document; no-pr is Callboard's
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
+  text_commit  TEXT,                -- the commit a pr-body question's text was written for: it stays when a later convergence moves commit_sha
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
   context      TEXT,                -- what the question rests on, given apart from it (ask --context)
@@ -1553,6 +1554,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'questions', 'kind', 'TEXT');
   // The commit a pr-body question's body was asked for: the task's converged commit when it was asked. NULL before it was recorded.
   addColumn(db, 'questions', 'commit_sha', 'TEXT');
+  // The commit its text was written for. NULL before it was recorded: commit_sha is all there is to go by.
+  addColumn(db, 'questions', 'text_commit', 'TEXT');
   // The PR's body as the watcher last read it, and the approved question whose body Callboard last set on it.
   addColumn(db, 'prs', 'body', 'TEXT');
   addColumn(db, 'prs', 'body_question', 'INTEGER');
@@ -1892,7 +1895,7 @@ function relaxQuestions(db: DB): void {
   const strict = () => (db.prepare('PRAGMA table_info(questions)').all() as { name: string; notnull: number }[])
     .some((c) => c.name === 'task_id' && c.notnull === 1);
   if (!strict()) return;
-  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, title, round, context, approved_doc';
+  const cols = 'id, task_id, raised_by, text, status, answer, answered_via, created_at, answered_at, kind, commit_sha, text_commit, title, round, context, approved_doc';
   // As SQLite's recipe for changing a table's definition: constraints off around the copy (it cannot change inside a transaction).
   db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');

@@ -48,7 +48,7 @@ function exchangeTask(e: Env, extra: { author?: unknown[]; reviewer?: unknown[] 
       // A rule answers one prompt: one for each answer and review a test may bring.
       ...[1, 2, 3].map(() => ({ match: 'answered your PR-body question', do: [{ say: 'nothing to do' }] })),
     ],
-    reviewer: [...(extra.reviewer ?? []), ...[1, 2, 3, 4, 5].map(() => ({ match: 'Review request|answered in round', do: converged() }))],
+    reviewer: [...(extra.reviewer ?? []), ...[1, 2, 3, 4, 5].map(() => ({ match: 'Review request|answered in round|submitted a revision of', do: converged() }))],
   });
   const task = basicInitiative(e, { profileDir: prof });
   e.cb('config', 'set', 'pr-poll', '0');
@@ -230,7 +230,7 @@ test('a parked task gets its PR opened on approval with no session started; the 
   assert.match(e.cb('status'), /PR #7/);
 });
 
-test('a PR-body question waits while a newer revision is under review, never holds that review, and is raised again for the commit that converged', async (t) => {
+test('a PR-body question waits while a newer revision is under review, never holds that review, and goes back to its author, who asks again for the commit that converged', async (t) => {
   const e = setup(t);
   const { task, s } = pairTask(e);
   const first = await e.tickUntil('the PR-body question', () => openQuestion(e));
@@ -247,9 +247,14 @@ test('a PR-body question waits while a newer revision is under review, never hol
   assert.deepEqual(rows<{ to_participant: string; status: string; hold_reason: string }>(e, 'SELECT to_participant, status, hold_reason FROM handoffs WHERE trigger_key = ?', `submission:${sub}`).map((h) => ({ ...h })),
     [{ to_participant: `${task}.reviewer`, status: 'pending', hold_reason: 'waiting: fake-reviewer is planned' }], 'the review of the new revision is not held for the question');
   s.review('converged');
-  await e.tickUntil('the new review converged and the question raised again', () => openQuestion(e)?.commit_sha === next);
+  // The change moved on since the text was written: its author looks at it first, and asks again, here with the same text.
+  await e.tickUntil('the author asked to renew the text', () => rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body' AND trigger_key LIKE 'converged:%:text:Q1:%'").length === 1);
+  assert.equal(openQuestion(e), undefined, 'the developer is not asked about the old text');
+  const again = s.askPrBody();
+  assert.equal(openQuestion(e)?.id, again.id);
+  assert.equal(again.commit_sha, next);
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('re-review', 'first-review') AND hold_reason LIKE 'paused%'").length, 0, 'no review was paused on it');
-  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 1, 'the author is not asked for a body again');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'pr-body'").length, 2, 'the author is asked once');
 
   // A body asked for while a review is under way waits for it; a newer one replaces it.
   submitAsAuthor(s, 'draft.md', 'draft v3\n');
@@ -258,7 +263,7 @@ test('a PR-body question waits while a newer revision is under review, never hol
   for (const title of ['One', 'Two']) assert.equal(e.cbRaw(asAuthor(task), 'ask', '--task', task, '--kind', 'pr-body', '--title', title, '--file', file, 'Again?').status, 0);
   e.cb('tick');
   const states = rows<{ id: number; status: string; title: string }>(e, "SELECT id, status, title FROM questions WHERE kind = 'pr-body' ORDER BY id");
-  assert.deepEqual(states.map((q) => `${q.title}:${q.status}`), ['Change feat/demo:withdrawn', 'One:withdrawn', 'Two:waiting']);
+  assert.deepEqual(states.map((q) => `${q.title}:${q.status}`), ['Change feat/demo:withdrawn', 'Change feat/demo:withdrawn', 'One:withdrawn', 'Two:waiting']);
   assert.match(e.cbRaw({}, 'answer', 'Q1', 'open it').out, /Q1 withdrawn: Q2 replaces its PR body\. Nothing was recorded/);
 });
 

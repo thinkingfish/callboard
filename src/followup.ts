@@ -5,6 +5,7 @@ import { exactGit, execFileSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
 import { JOURNAL } from './core/scope.ts';
 import { forkPoint } from './privacy.ts';
+import { tryMerge } from './conflicts.ts';
 
 function git(repo: string, args: string[]): string | null {
   try {
@@ -99,6 +100,37 @@ export function rangeDiff(repo: string, base: string, old: string, commit: strin
   const onto = forkPoint(repo, base, commit);
   if (!from || !onto) return null;
   return `git range-diff ${from.slice(0, 12)}..${old.slice(0, 12)} ${onto.slice(0, 12)}..${commit.slice(0, 12)}`;
+}
+
+/** Each comparison made, since two commits never compare differently: the board asks at every build. */
+const compared = new Map<string, string[]>();
+
+/**
+ * The files, journal entries aside, in which what a branch changes differs
+ * between two of its commits: none when only its journal or its base moved,
+ * as after a merge of the base or a clean rebase. Each is measured from what
+ * the task built on at that commit (measuredFrom). The older change is put on
+ * what the newer one stands on, as a rebase would, and the two results are
+ * compared, so a change made in another place is another change. A file that
+ * conflicts there was settled by hand, and differs. Null when git cannot say.
+ */
+export function changedSince(repo: string, old: { base: string; commit: string }, now: { base: string; commit: string }): string[] | null {
+  const key = JSON.stringify([repo, old, now]);
+  const known = compared.get(key);
+  if (known) return known;
+  const [from, onto] = [forkPoint(repo, old.base, old.commit), forkPoint(repo, now.base, now.commit)];
+  if (!from || !onto) return null;
+  const moved = from === onto ? null : tryMerge(repo, onto, old.commit, from);
+  if (moved?.kind === 'unknown') return null;
+  const differ = git(repo, ['diff', '-z', '--name-only', '--no-renames', '--no-ext-diff', moved?.tree ?? old.commit, now.commit, '--', '.', `:(exclude)${JOURNAL}`])
+    ?.split('\0').filter(Boolean);
+  if (!differ) return null;
+  // Not every conflict leaves marks: a file one side edited and the other took away stays whole.
+  const settled = moved?.kind === 'conflict' ? moved.files.filter((f) => !f.startsWith(`${JOURNAL}/`)) : [];
+  const files = [...new Set([...differ, ...settled])].sort();
+  if (compared.size > 500) compared.clear();
+  compared.set(key, files);
+  return files;
 }
 
 /** Where the author writes a PR body: next to its worktree, in pr-bodies/, so it is never committed. */

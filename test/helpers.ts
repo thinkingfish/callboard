@@ -560,7 +560,7 @@ export const AUTHOR_STD = [
 ];
 export const REVIEWER_STD = [
   { match: 'Review request', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'findings', body: 'Findings\n1. draft.md:1 wrong\n2. draft.md:1 also wrong' } }] },
-  { match: 'answered in round', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' } }] },
+  { match: 'answered in round|submitted a revision of', do: [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body: 'Finding 1 resolved; dispute of 2 accepted. Nothing actionable.' } }] },
 ];
 
 /**

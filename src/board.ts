@@ -39,11 +39,12 @@ import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
 import { offeredBriefing, saysNothing } from './briefingpost.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 import { digestView, type DigestView } from './digest.ts';
+import { ageLine } from './documents.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -295,6 +296,8 @@ export interface QuestionView {
   outside: boolean;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
+  /** For a pr-body question whose text was written for an earlier commit: which, the one it would now describe, and what differs (ageLine). Also an approval of yours that did not go (heldApproval). */
+  written?: string | null;
   /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
   pr: ReturnType<typeof questionPr>;
   /** For a pr-body question, where the advisor stands on the change (advisorLine); null when it has not been asked. */
@@ -881,10 +884,11 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
       attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
     };
   }
+  const held = doc ? heldApproval(c.db, qn.id) : null;
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: asker?.id ?? null, agent: asker?.agent_name ?? qn.raised_by, outside: !asker || asker.status === 'external',
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? [ageLine(c.db, q.task(c.db, qn.task_id)!, qn), held && `${held.text} To approve that text now: ${held.command}`].filter(Boolean).join(' ') || null : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }

@@ -70,7 +70,7 @@ const NO_NAME: Record<string, string> = {
   prs: 'url repo state merge_commit head_oid base_oid mergeable checks failing_json review_decision fingerprint pushed_oid error linear_history body head_repo head_ref base_ref unsettled_json ci_json ci_passed_json title',
   publishes: 'step commit_sha status error command before_json repo ref over_sha',
   question_files: 'source path text',
-  questions: 'text context status answer answered_via kind commit_sha title',
+  questions: 'text context status answer answered_via kind commit_sha text_commit title',
   readers: 'text',
   rejected_signals: 'reason payload told',
   relays: 'trigger_key',

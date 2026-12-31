@@ -180,7 +180,7 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
     ],
     reviewer: [
       { match: 'Review request', do: converge('Read cold.') },
-      { match: 'answered in round', do: converge('Read again.') },
+      { match: 'answered in round|submitted a revision of', do: converge('Read again.') },
     ],
   }, [READER]);
   e.cb('start', task);
