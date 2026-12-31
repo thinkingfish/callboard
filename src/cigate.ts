@@ -241,7 +241,7 @@ export function ciTrouble(db: DB, task: TaskRow, on: Convergence): Trouble | nul
   const asked = polled && askedTrouble(db, task, on, polled);
   if (asked !== undefined) return asked;
   const hold = ciHold(db, task, on);
-  if (!hold || publishProblem(db, task)) return null;
+  if (!hold || publishProblem(db, task, () => ({ converged: on, delivery: delivers(db, task), parked: deferring(task) }))) return null;
   const { verdict: v, pr } = hold;
   if (pr && (pr.state === 'CLOSED' || pr.state === 'MERGED')) return null;
   const conflicts = pr?.mergeable === 'CONFLICTING';

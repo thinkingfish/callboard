@@ -170,7 +170,7 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
   const names = privateNamesFor(db, t);
   if (!names.length) return null;
   const key = namesKey(names);
-  const had = one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', t.id, commit);
+  const had = checkedCommit(db, t.id, commit);
   const remote = remoteOf(t.repo);
   const vis = visibilityOf(remote, db);
   // A result holds for the repository it was checked for: origin may point elsewhere since, or that repository
@@ -186,8 +186,12 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
     // The event names the places, never the names: the log is shown in scoped views.
     logEvent(db, 'private-name', redact(`commit ${commit.slice(0, 10)} holds a private name in ${placesOf(hits).length} place(s), and ${remote ?? 'its origin'} is ${vis.visibility === 'public' ? 'public' : 'possibly public'}`, names), { task: t.id });
   }
-  return one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', t.id, commit)!;
+  return checkedCommit(db, t.id, commit);
 }
+
+/** The check on record of a commit, or null: it scans nothing, so a view may ask. */
+export const checkedCommit = (db: DB, taskId: string, commit: string): PrivateCheckRow | null =>
+  one<PrivateCheckRow>(db, 'SELECT * FROM private_checks WHERE task_id = ? AND commit_sha = ?', taskId, commit) ?? null;
 
 export function hitsOf(row: PrivateCheckRow): Hit[] {
   return JSON.parse(row.hits_json) as Hit[];
