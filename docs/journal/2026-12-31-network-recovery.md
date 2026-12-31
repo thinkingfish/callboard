@@ -164,6 +164,13 @@ apart from whether Callboard may type now (`mayType`), and only the first cancel
 it. One cancelled since nothing was left to do waits again if work comes back for
 the same error.
 
+**That return could type a prompt twice**, as the advisor's next briefing found.
+Closing a task cancels its uncertain prompts too, those tmux stopped answering for,
+and a session that refuses `/exit` lives on through a reopening. The prompt then
+came back as one never typed. One whose typing had begun (`sending_at`) now comes
+back uncertain, for evidence or the developer to settle, and is not typed by itself.
+Left cancelled, it would have been lost while status still promised it.
+
 `[stopped]` also said a session on a delegate's message had "stopped on its turn"
 while the other side had the turn. It now says the turn on that message broke off.
 

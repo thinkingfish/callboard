@@ -118,14 +118,24 @@ export function goOnPass(c: Ctx): void {
   for (const p of all<ParticipantRow>(db, `SELECT * FROM participants WHERE status = 'running' AND state = 'idle'
       AND EXISTS (SELECT 1 FROM hook_events h WHERE h.participant_id = participants.id AND h.event = '${TURN_FAILED}') ORDER BY id`)) {
     const due = goesOnAt(c, p);
-    if (!due || Date.parse(due.at) > nowMs() || !deliverable(c, p).ok) continue;
+    if (!due || Date.parse(due.at) > nowMs()) continue;
+    // Closing the task cancelled it while it was uncertain, and the reopened task's session still runs: it may have been
+    // typed, so evidence settles it, or the developer does. It keeps the time its typing began, which a refused one does not.
+    const maybe = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ? AND status = 'cancelled' AND sending_at IS NOT NULL", p.task_id, keyOf(due)!);
+    if (maybe) {
+      run(db, "UPDATE handoffs SET status = 'uncertain', hold_reason = ? WHERE id = ?",
+        `Callboard was typing it before the task was closed and reopened, so it may or may not have arrived. Resolve with: callboard handoff resolve H${maybe.id} --delivered|--resend`, maybe.id);
+      logEvent(db, 'handoff-uncertain', `H${maybe.id} delivery uncertain, as before the task was closed`, { task: p.task_id, participant: p.id });
+      continue;
+    }
+    if (!deliverable(c, p).ok) continue;
     // Its harness wakes it when that work ends.
     const bg = idleBackground(procs, p);
     if (bg && !bg.stale) continue;
     const task = q.task(db, p.task_id)!;
     const id = addHandoff(db, task, keyOf(due)!, GO_ON, p.id, (h) => goOnPrompt({ id: h, task: q.initiative(db, task.initiative_id)!.lifecycle === 'active' ? task.id : null, error: due.e.error, limit: due.e.of === 'limit' }));
-    // Cancelled while the session had nothing left to do, which it has again: the same prompt, never typed.
-    if (run(db, "UPDATE handoffs SET status = 'pending', hold_reason = NULL WHERE id = ? AND status = 'cancelled'", id).changes) {
+    // Cancelled while the session had nothing left to do, or its task was closed, and wanted again: the same prompt, never typed.
+    if (run(db, "UPDATE handoffs SET status = 'pending', hold_reason = NULL WHERE id = ? AND status = 'cancelled' AND sending_at IS NULL", id).changes) {
       logEvent(db, 'handoff-requeued', `H${id} waits again: the session has work left`, { task: task.id, participant: p.id });
     }
     const h = one<HandoffRow>(db, 'SELECT * FROM handoffs WHERE id = ?', id)!;

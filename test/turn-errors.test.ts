@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { all, run } from '../src/store.ts';
+import { all, q, run } from '../src/store.ts';
+import { closeTask, reopenTask } from '../src/close.ts';
 import { tick } from '../src/engine.ts';
 import { goOnPass } from '../src/turnerrors.ts';
 import { attention, statusText } from '../src/view.ts';
@@ -162,6 +163,38 @@ for (const [what, [on, off, status]] of Object.entries(PAUSES)) test(`a prompt t
   w.advance(MIN);
   goOnPass(w.c);
   assert.equal(goOns(w), 1);
+});
+
+for (const unsure of [true, false]) test(`a prompt to go on that ${unsure ? 'may have been typed' : 'was refused'} before its task was closed and reopened, its session still running, ${unsure ? 'is uncertain again, and typed only if the developer says so' : 'is typed then'}`, (t) => {
+  const w = world(t);
+  const adapter = w.c.adapter as unknown as { deliver: (ref: string, text: string) => { accepted: boolean; detail: string; unsure?: boolean } };
+  const deliver = adapter.deliver;
+  const status = () => all<{ status: string }>(w.db, "SELECT status FROM handoffs WHERE kind = 'go-on'").map((h) => h.status);
+  adapter.deliver = () => ({ accepted: false, detail: unsure ? 'tmux timed out' : 'copy mode', unsure });
+  w.fails();
+  w.pass();
+  w.advance(5 * MIN);
+  tick(w.c);
+  assert.deepEqual(status(), [unsure ? 'uncertain' : 'pending']);
+  adapter.deliver = () => ({ accepted: false, detail: 'copy mode' });
+  const closed = closeTask(w.c, q.task(w.db, 'demo.1')!, { abandon: true, reason: 'not now' });
+  assert.ok(w.db.prepare("SELECT 1 FROM tasks WHERE closed_at IS NOT NULL").get(), JSON.stringify(closed));
+  assert.deepEqual(status(), ['cancelled']);
+  reopenTask(w.db, q.task(w.db, 'demo.1')!);
+  assert.equal(q.participant(w.db, 'demo.1.worker')!.status, 'running');
+  adapter.deliver = deliver;
+  w.pass();
+  w.pass();
+  assert.equal(goOns(w), unsure ? 0 : 1);
+  assert.deepEqual(status(), [unsure ? 'uncertain' : 'sent']);
+  if (!unsure) return;
+  assert.match(attention(w.c).find((i) => i.kind === 'handoff-uncertain')?.text ?? '', /may or may not have arrived/);
+  assert.match(statusText(w.c), /delivery uncertain; needs Yao/);
+  // It had arrived: the session's own report of it settles it.
+  w.hook('UserPromptSubmit', { nonces: [`[callboard handoff H${all<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE kind = 'go-on'")[0]!.id}]`], typed: false });
+  w.pass();
+  assert.equal(goOns(w), 0);
+  assert.deepEqual(status(), ['sent']);
 });
 
 test('nothing is typed where delivery is off, or into a parked task', (t) => {
