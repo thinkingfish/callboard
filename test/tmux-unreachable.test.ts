@@ -158,6 +158,7 @@ test('a server of another mount namespace, as in a lane with its own /tmp, is at
   const laned = spawnSync('bwrap', ['--dev-bind', '/', '/', '--tmpfs', s.dir, 'sh', '-c', `tmux -L ${SERVER} new-session -d -s laned cat && tmux -L ${SERVER} display-message -p '#{pid}'`], { encoding: 'utf8' });
   if (laned.status !== 0) return t.skip(`no mount namespace here: ${String(laned.stderr ?? laned.error?.message).trim()}`);
   const pid = Number(laned.stdout);
+  assert.ok(pid > 0, 'a process ID, or the kill would reach the test\'s own process group');
   t.after(() => process.kill(pid, 'SIGKILL'));
   assert.equal(s.a.status('cbunit-1-other-L9'), null);
   assert.ok(s.a.sessions().has(REF));

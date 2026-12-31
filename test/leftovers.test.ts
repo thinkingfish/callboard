@@ -25,6 +25,22 @@ function tmuxDir(t: TestContext, dir: string): void {
   });
 }
 
+/** The process ID a command that started a tmux server printed (-P -F '#{pid}'), once cleanup of just that process is registered with t. */
+function serverPid(t: Pick<TestContext, 'after'>, stdout: string, said = ''): number {
+  assert.match(stdout, /^[1-9]\d*\n$/, `no process ID printed: ${said.trim() || JSON.stringify(stdout)}`);
+  const pid = Number(stdout);
+  t.after(() => process.kill(pid, 'SIGKILL'));
+  return pid;
+}
+
+test('a command that printed no process ID registers no kill, which would reach the whole process group of the test', () => {
+  for (const out of ['', '\n', '0\n', '-12\n', 'no server\n']) {
+    let registered = 0;
+    assert.throws(() => serverPid({ after: () => void registered++ }, out), /no process ID/);
+    assert.equal(registered, 0, JSON.stringify(out));
+  }
+});
+
 test('a left directory is listed by name, with the text of its spool entries, cut at 2 KiB', (t) => {
   const dir = join(tempDir(t), 'cb-e2e-x');
   mkdirSync(join(dir, 'home', 'spool'), { recursive: true });
@@ -145,8 +161,7 @@ test('a server at a tag\'s path in another mount namespace, as another lane\'s r
   // The directory of sockets is this one's own, as each lane's /tmp is; the kernel's list names the socket alike.
   const r = spawnSync('bwrap', ['--dev-bind', '/', '/', '--tmpfs', homes, 'tmux', '-L', testServer(tag), 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { encoding: 'utf8' });
   if (r.status !== 0) return t.skip(`no mount namespace here: ${String(r.stderr ?? r.error?.message).trim()}`);
-  const pid = Number(r.stdout);
-  t.after(() => process.kill(pid, 'SIGKILL'));
+  const pid = serverPid(t, r.stdout, r.stderr);
   assert.deepEqual(tmuxListeners((path) => path === serverSocket(testServer(tag))).map((l) => l.pid), [pid], 'it listens at the path');
   assert.deepEqual(await leftServers(root, [tag], 0), { servers: [], claims: [] });
 });
@@ -158,9 +173,7 @@ test('a server at a tag\'s path whose process this run cannot see is not its own
   for (const [dir, name] of [[root, 'cb-gone'], [homes, testServer(tag)]] as const) {
     tmuxDir(t, dir);
     const r = spawnSync('tmux', ['-L', name, 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { encoding: 'utf8' });
-    const pid = Number(r.stdout);
-    assert.ok(pid > 0, r.stderr);
-    t.after(() => process.kill(pid, 'SIGKILL'));
+    serverPid(t, r.stdout, r.stderr);
     rmSync(serverSocket(name));
   }
   // The look, from a process namespace of its own, as a lane's is: the servers run outside it.

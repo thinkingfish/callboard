@@ -247,8 +247,8 @@ test('a home does not take a tag whose tmux server runs on with its socket file 
   const tag = tagOf(join(taken, 'home'));
   const free = differentTag(base, tag);
   const r = spawnSync('tmux', ['-L', testServer(tag), 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { encoding: 'utf8' });
+  assert.match(r.stdout, /^[1-9]\d*\n$/, r.stderr);
   pid = Number(r.stdout);
-  assert.ok(pid > 0, r.stderr);
   // As a cleanup of /tmp leaves it: Callboard would find tmux unreachable at that path for as long as the server runs.
   rmSync(serverSocket(testServer(tag)));
   const tries = [taken, free];
