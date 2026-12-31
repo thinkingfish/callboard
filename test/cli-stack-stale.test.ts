@@ -100,11 +100,13 @@ test('once that work is in the base after all, what waits for it starts and the 
   assert.match(s.e.cb('attention'), /was merged into release/);
   assert.match(s.e.cb('log', 'demo.1'), /its work is not known to be in main yet; Callboard could not fetch origin/);
   assert.equal(closed(s), null);
+  assert.ok(!s.ready().includes('demo.2'));
   // GitHub has another main: the fetch puts that right.
   s.fetches(true);
   ticks(s);
   assert.match(s.e.cb('attention'), /was merged into release/);
   assert.equal(closed(s), null);
+  assert.ok(!s.ready().includes('demo.2'));
   s.e.git('push', '-q', s.gh.remote, `${merged}:refs/heads/main`);
   s.e.git('fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
   ticks(s);
@@ -132,6 +134,23 @@ test('the same for a solo task that another waits for', (t) => {
   ticks(s);
   assert.doesNotMatch(s.e.cb('attention'), /was merged into release/);
   assert.ok(s.ready().includes('demo.2'));
+});
+
+onTwo('while that is not confirmed, a task on its own base that depends on it is not to be merged either', (s) => {
+  // As one in another repository, or one linked while it ran: it builds on nothing, and only the link holds its PR.
+  exec(s.e, "INSERT INTO stack_moves (task_id, on_task, target, at, settled_at) VALUES ('demo.2', NULL, '" + s.e.git('rev-parse', 'main') + "', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')");
+  s.gh.set(8, { baseRefName: 'main' });
+  mergedElsewhere(s);
+  const merged = s.e.git('commit-tree', '-p', 'main', '-p', 'feat/demo', '-m', 'Merge feat/demo', 'feat/demo^{tree}');
+  s.e.git('update-ref', 'refs/remotes/origin/main', merged);
+  s.fetches(false);
+  ticks(s);
+  assert.equal(standsOn(s), null);
+  assert.match(s.e.cb('status', 'demo.2'), /Not to merge yet: it waits for demo\.1, below it/);
+  s.e.git('push', '-q', s.gh.remote, `${merged}:refs/heads/main`);
+  s.fetches(true);
+  ticks(s);
+  assert.doesNotMatch(s.e.cb('status', 'demo.2'), /it waits for demo\.1/);
 });
 
 onTwo('with its branch gone, work that only the local base holds is not taken to be on GitHub', (s) => {

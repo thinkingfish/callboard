@@ -928,8 +928,8 @@ tried; this is what holds.
   made or cleared, a merge below. It moves to its base only after a fetch of
   it succeeded, since this repository's copy may be old, or from a repository
   that origin named before. The same goes for a PR that was merged into
-  another branch: `[stack]` and the task's close wait until its work is in the
-  base after such a fetch (`noteInBase`).
+  another branch: `[stack]`, the task's close, and all that wait for it hold until
+  its work is in the base after such a fetch (`noteInBase`).
 - **A move** (`stack_moves`) says which commit to stand on: the latest one that
   converged below, or, after the merge, the base with the merge in it. It is
   settled only when GitHub shows the task's converged commit, on the right

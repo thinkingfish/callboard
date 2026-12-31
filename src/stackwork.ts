@@ -66,7 +66,7 @@ function belowOf(db: DB, m: MoveRow | undefined): { below: Below; task: TaskRow 
   if (!task) return { below: 'none', task };
   if (mergedPr(db, task)) return { below: 'merged', task };
   // A merge that only git shows may be from an old copy of the base: nothing moves until restand has fetched it.
-  return { below: task.closed_at && !mergedInto(db, task) ? 'closed' : 'open', task };
+  return { below: task.closed_at && !mergedText(db, task) ? 'closed' : 'open', task };
 }
 
 const holdsBranch = (db: DB) => function holds(upper: string, lower: string): boolean {
@@ -128,7 +128,10 @@ export function outText(db: DB, on: string): string {
  */
 function mergedText(db: DB, t: TaskRow): string | null {
   const pr = mergedPr(db, t);
-  return pr ? `merged into ${t.base} as PR #${pr.number}` : mergedInto(db, t);
+  if (pr) return `merged into ${t.base} as PR #${pr.number}`;
+  // Merged elsewhere, it waits for noteInBase: what git shows here may be an old copy of the base.
+  if (mergedAway(db, t, q.pr(db, t.id))) return null;
+  return mergedInto(db, t);
 }
 
 /** A task's PR, if GitHub said that it merged into the task's own base. */

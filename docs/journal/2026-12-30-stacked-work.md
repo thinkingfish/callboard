@@ -614,6 +614,8 @@ into the task's own base.
 That last fix left a warning that its own advice could not end: with the work
 brought into main, the item and the hold on the close stayed until the link was
 cleared. A pass now records the work as arrived, after a fetch.
+Until then nothing that waits for the task goes on, whatever this repository's
+copy of main shows; at first readiness and the merge hold still went by it.
 
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
