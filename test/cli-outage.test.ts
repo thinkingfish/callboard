@@ -48,6 +48,23 @@ on('open', 'an approved text GitHub could not be reached for is set once it can 
   assert.equal(calls(gh, 'pr edit'), 1);
 });
 
+const HUNG = 'non-200 OK status code: 499  body: ""';
+
+on('open', 'an edit whose request was closed on the way (499) is made again by itself, and once GitHub took it, it is not', async ({ e, gh, s }) => {
+  gh.failEdit(HUNG);
+  approve(e, s.askPrBody(B).id);
+  ticks(e, 3);
+  assert.equal(count(e, 'publish'), 0, 'nothing asks for a retry');
+  assert.match(item(e, 'github'), /499.*demo\.1, PR #7: set the body/);
+  gh.failEdit(null);
+  gh.failAfter('edit', HUNG);
+  advance(e, 65_000);
+  await e.tickUntil('the text', () => gh.view(7).body === B);
+  ticks(e, 3);
+  assert.equal(count(e, 'github') + count(e, 'publish'), 0, 'found on the PR, though the answer was lost');
+  assert.equal(calls(gh, 'pr edit'), 2);
+});
+
 on('open', 'the pauses between tries grow, and pr retry tries at once', ({ e, gh, s }) => {
   gh.failEdit(TIMEOUT);
   approve(e, s.askPrBody(B).id);

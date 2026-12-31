@@ -126,8 +126,8 @@ export interface WriteRead {
 
 /**
  * What gh, git, ssh, and Callboard's own time limits say when GitHub was not
- * reached, or the connection broke off before its answer came: never what
- * GitHub itself answered. Of a write that broke off, GitHub may have done it,
+ * reached, or the connection broke off before its answer came, or a gateway
+ * answered in its place: never what GitHub itself answered. Of a write that broke off, GitHub may have done it,
  * so whatever tries again reads what GitHub has first. The wordings are those
  * in gh 2.98 (Go's net/http), curl 8, git 2.53, and OpenSSH.
  */
@@ -141,6 +141,9 @@ const UNREACHABLE = [
   // git, through curl.
   /\bin the HTTP\/?2 framing layer\b/i, /\bHTTP\/2 stream \d+ was not closed cleanly\b/, /\bEmpty reply from server\b/, /\bSSL_ERROR_SYSCALL\b/, /\bconnection timeout\b/i, /\bconnection was non-properly terminated\b/,
   /\bFailure when receiving data from the peer\b/, /\btransfer closed with\b/,
+  // Answered on the way there, and not by GitHub: 499, the request was closed before its answer came, or a gateway's own error, with no message of GitHub's.
+  // gh's GraphQL writes print the body; its other calls the status line in place of a message, or nothing; git no body.
+  /\bnon-200 OK status code: (499|50[234])\b[^"]*body: "(?!.*\\"message\\"\s*:)/, /\bHTTP (499|50[234])(: \1\b[^()]*)? \(https?:/, /^gh: HTTP (499|50[234])$/, /\breturned error: (499|50[234])\b/,
   // ssh.
   /\bconnection (to \S+ )?closed by\b/i, /\bTimeout, server \S+ not responding\b/,
 ];
