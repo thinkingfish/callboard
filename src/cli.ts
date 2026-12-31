@@ -93,7 +93,7 @@ import {
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
-import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
+import { REASON_LIMIT, WRITER_KINDS, closingReason, isWriterKind } from './core/writer.ts';
 import {
   ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, FINDING_KINDS, briefingProblems, isMemoryKind, parseFindings,
   parseItem,
@@ -2925,9 +2925,11 @@ function writerSignal(argv: string[]): void {
   }
   if (sub === 'close') {
     const [input] = a.positionals;
-    if (!input || !v.because?.trim()) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    const because = closingReason(v.because ?? '');
+    if (!input || !because) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    if (because.length > REASON_LIMIT) die(`the reason is ${because.length} characters; the limit is ${REASON_LIMIT}. Shorten it: the developer reads it in one line.`);
     writerOnly();
-    writeSpool('writer-close', { ...base, input, because: v.because });
+    writeSpool('writer-close', { ...base, input, because });
     process.stdout.write(`${input}: closed on Callboard's next pass, with your reason for the developer. Now update your notes, then end your turn.\n`);
     return;
   }
