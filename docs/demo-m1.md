@@ -430,7 +430,7 @@ codex-advisor-3 (advisor-orchard-3.advisor): L24 confirmed, …; on standby: its
 codex-advisor-3 (advisor-orchard-3.advisor): L24 confirmed, …; serving the briefing on demo-a.2; …
 ```
 
-**Assigned advisor** — follow your case prompt. N4 lets you skip backoff basics. Write only what the developer needs beyond the PR and review. Use `## Where I disagree` or `## The bigger picture` or both, once each as warranted, with no preamble or placeholders. Stay within 250 words including headings. Use PR-safe wording. For example, if the two examples share a budget, write this to the briefing path.
+**Assigned advisor** — follow your case prompt. N4 lets you skip backoff basics. Write only what the developer needs beyond the PR and review. Use `## Where I disagree` or `## The bigger picture` or both, once each as warranted, with no preamble or placeholders. Under `## Where I disagree`, write one list item per point, starting each with a dash and a space. Stay within 250 words including headings. Use PR-safe wording. For example, if the two examples share a budget, write this to the briefing path.
 
 ```md
 ## The bigger picture
@@ -609,3 +609,5 @@ The advisor checks cover these observations in Demo 5:
 | `test/advisor-depth.test.ts`, “a briefing is stored with what it says”, “the note for the docs comes after the briefing”, “at close, the note for the docs” and “the evidence per workspace” | Content, words and the separate docs proposal can be traced through close. |
 
 Operator decisions · [callboard@fe26427:src/core/advisor.ts:160](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L160) · [callboard@fe26427:src/core/advisor.ts:258](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L258) · [callboard@fe26427:src/advisor.ts:1829](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L1829) · [callboard@fe26427:src/advisor.ts:2869](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L2869) · [callboard@fe26427:src/advisor.ts:2620](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L2620) · [callboard@fe26427:src/route.ts:44](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/route.ts#L44) · [callboard@fe26427:src/engine.ts:72](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/engine.ts#L72) · [callboard@fe26427:test/advisor-depth.test.ts:11](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/test/advisor-depth.test.ts#L11)
+
+[callboard@fe26427:src/core/advisor.ts:182](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L182)

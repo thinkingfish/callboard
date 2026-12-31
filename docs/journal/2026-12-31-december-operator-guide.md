@@ -44,6 +44,15 @@ both named siblings and retained the early merge case. The sandbox run had
 28 passes and a clean leftovers check, though the shell exited 143.
 The recorded check accompanies the submission.
 
+## What readers needed in review
+
+The first trials exposed guesses about which commits to replay, who
+pushes a rewritten branch and what happens to live work on abandon or
+restart. The guides now separate those decisions by role and show how
+to check the destination before confirming a remote. The pinned parser
+accepted all four answer forms. The briefing validator rejected prose
+under the disagreement heading and accepted the same point as a list.
+
 ## Skill Feedback
 
 ### sharable-artifact (beta)
@@ -58,3 +67,4 @@ publication follows the branch's review and merge.
 - `dataflow-diagram` for the review flow in Markdown and HTML.
 - `sharable-artifact` (beta) for the design page and theme checks.
 - `engineering-journal` for this record.
+- `review-exchange` for checking and answering the editor’s findings.
