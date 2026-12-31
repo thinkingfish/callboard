@@ -541,6 +541,7 @@ CREATE TABLE IF NOT EXISTS private_checks (
   hits_json    TEXT NOT NULL,        -- [{place, name}]
   checked_at   TEXT NOT NULL,
   dismissed_at TEXT,                 -- the developer said it is fine to publish
+  read_from    TEXT,                 -- the commit it read from, which origin's base held; '' when it read every commit; NULL in a check from before this was kept
   PRIMARY KEY (task_id, commit_sha)
 );
 
@@ -1795,6 +1796,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'delegate_notes', 'good_until', 'TEXT');
   addColumn(db, 'writer_inputs', 'start_failures', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'writer_inputs', 'retry_at', 'TEXT');
+  // Which commits a check for private names read: one from before is made again (checkCommit in src/privacy.ts).
+  addColumn(db, 'private_checks', 'read_from', 'TEXT');
   // Briefings read before reads were counted were read once.
   if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
     addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');

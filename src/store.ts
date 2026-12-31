@@ -391,6 +391,8 @@ export interface PrivateCheckRow {
   hits_json: string;
   checked_at: string;
   dismissed_at: string | null;
+  /** The commit it read from; '' for every commit, null for a check from before this was kept. */
+  read_from: string | null;
 }
 
 export interface PredictionRow {

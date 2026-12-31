@@ -15,10 +15,6 @@ export interface Known {
 
 export const KNOWN: Known[] = [
   {
-    id: 'I399', inv: 'publish', match: /which brings commits of the local main that origin did not have, and they hold a name marked private/,
-    what: 'the scan for private names leaves out commits the local base holds and origin does not, which the push publishes',
-  },
-  {
     id: 'I400', inv: 'close', match: /An exited leftover is cleaned up: L\d+'s session, which ended before a reopen, is recorded as ended again after it, with no session left to end/,
     what: 'closing a reopened task that was not started again records its old sessions as ended again',
   },

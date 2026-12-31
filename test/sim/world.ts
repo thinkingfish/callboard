@@ -194,6 +194,8 @@ export function makePaths(): Paths {
   // Callboard's pushes go to a bare repository; origin still reads as GitHub's.
   git(dir, ['init', '-q', '--bare', join(dir, 'origin.git')]);
   git(p.repo, ['config', `url.${join(dir, 'origin.git')}.pushInsteadOf`, 'https://github.com/acme/demo.git']);
+  // Published, as a branch's base is where a PR can be opened: main moves here alone from then on.
+  git(p.repo, ['push', '-q', 'origin', 'main']);
   return p;
 }
 

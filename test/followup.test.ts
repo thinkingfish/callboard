@@ -165,8 +165,11 @@ test('with drafts on, the author is told that Callboard publishes at convergence
 test('the private-name prompt rewrites from the commit where the branch forked, never from a base ref that may have moved on (review round 3, finding 1)', () => {
   const fork = 'f'.repeat(40);
   const text = convergedPrompt({ ...t, baseRef: 'origin/main' }, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'private', places: ['a commit message'], fork });
-  assert.match(text, new RegExp(`for older ones, git reset --soft ${fork} \\(where the branch forked\\) and commit again`));
+  assert.match(text, new RegExp(`for older ones, git reset --soft ${fork} \\(where the branch left what origin has of main\\) and commit again`));
   assert.doesNotMatch(text, /reset --soft (origin\/)?main/);
+  // Not known here: the local base may hold the name too, so origin's is fetched first.
+  const unknown = convergedPrompt(t, { id: 9, round: 4, commit: 'c0ffee', reviewer: 'r', stage: 'private', places: ['a commit message'] });
+  assert.ok(unknown.includes('for older ones, git fetch origin main, then git reset --soft $(git merge-base origin/main HEAD) (where the branch left what origin has of main) and commit again'), unknown);
 });
 
 test('the approved PR body\'s answer says a conflict with the PR\'s base is reported, whatever base it is retargeted to, not that a rebase is needed (I106; review round 7)', () => {
