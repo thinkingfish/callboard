@@ -370,7 +370,9 @@ text. Change it here, not in a harness-specific copy.
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
   passes, and the watcher lock, which keeps one watcher at a time. Its
   holder reports each step it starts (`progress`), which tells a slow holder
-  from a stuck one.
+  from a stuck one. `callboard start` takes neither lock: its launch records
+  its process (`processMark`), and a pass leaves a requested launch alone
+  while that process runs (`launcherRuns` in `src/launch.ts`).
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`). Each reason a launch waits is a shortage
@@ -619,6 +621,19 @@ text. Change it here, not in a harness-specific copy.
   abandoned, or rethought (`[stack]`). `test/stack.ts` and
   `test/stack-three.ts` set a stack up for the tests
   (`test/cli-stack-*.test.ts`).
+- `src/rename.ts` is `callboard workspace rename`: what refuses it, and the
+  one transaction that changes every row. `src/core/rename.ts` lists the
+  columns that hold a workspace's name, an ID made from it, or a path under
+  its folders. A new text column goes there or in the list of columns that
+  hold none in `test/workspace-rename.test.ts`, which fails until it does.
+  So does an attention item's key made from a task's or participant's ID: its
+  kind goes in `KEY_FIELDS`. A command that writes a row naming a workspace no
+  foreign key checks does it in `inWorkspace` (`src/renamemoves.ts`), since a
+  rename may have come between.
+  `src/renamemoves.ts` moves the folders after the commit (a pass or the next
+  command finishes what a crash left), holds the workspace until they have
+  moved (attention's `[rename]` item), and resolves former names
+  (`former_workspaces`), which `--workspace` still takes.
 - `src/tasks.ts` holds what `task add` defaults to (repository, branch,
   ID) and the changes to a task before it starts (brief, title, hold,
   discard), and to an initiative's name and goal;

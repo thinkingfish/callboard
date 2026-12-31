@@ -104,10 +104,16 @@
         "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
       ],
       "tests": [
-        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-outage.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
+        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-outage.test.ts", "test/cli-outage-left.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
         "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts", "test/ghwrites.test.ts",
         "test/e2e-publish.test.ts", "test/publish-decision.test.ts", "test/publish-pass.test.ts", "test/publish-sequences.test.ts"
       ]
+    },
+    {
+      "name": "renaming",
+      "about": "a workspace's name: changing it, its former names, and what a rename has left to move",
+      "source": ["src/core/rename.ts", "src/rename.ts", "src/renamemoves.ts"],
+      "tests": ["test/cli-workspace-rename.test.ts", "test/e2e-workspace-rename.test.ts", "test/workspace-rename.test.ts"]
     },
     {
       "name": "preferences",

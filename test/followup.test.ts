@@ -48,6 +48,7 @@ test('privacy.names takes a comma or line separated list, belongs to the global 
   assert.equal(maskedValue('notes', 'hi'), 'hi');
   const db = openDb(':memory:');
   assert.throws(() => setPref(db, { layer: 'repo', scope: '/r' }, 'privacy.names', 'Zanzibar'), /set only on a global or workspace layer/);
+  db.exec("INSERT INTO clients (name) VALUES ('iop')");
   setPref(db, { layer: 'client', scope: 'iop' }, 'privacy.names', 'Zanzibar');
   const events = all<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'pref-set'");
   assert.doesNotMatch(events.map((e) => e.detail).join('\n'), /Zanzibar/);

@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS clients (
   color          TEXT              -- the console's color picked for it, kept (src/colors.ts); workspace.color goes before it
 );
 
+-- The names a workspace had before callboard workspace rename: each still
+-- names it, until callboard workspace forget frees the name.
+CREATE TABLE IF NOT EXISTS former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS initiatives (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,
@@ -302,7 +310,8 @@ CREATE TABLE IF NOT EXISTS launches (
   requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
-  resolved_at     TEXT
+  resolved_at     TEXT,
+  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
 );
 
 CREATE TABLE IF NOT EXISTS submissions (
@@ -1598,6 +1607,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'submissions', 'carry_note', 'TEXT');
   addColumn(db, 'launches', 'prefs', 'TEXT');
   addColumn(db, 'launches', 'temp_dir', 'TEXT');
+  addColumn(db, 'launches', 'launcher', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
   addColumn(db, 'launch_waits', 'short_since', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');

@@ -251,6 +251,11 @@ class SimGh {
     return this.pr?.state === 'OPEN' ? this.pr : null;
   }
 
+  /** Whether the PR merged and no poll saw it yet: the next may be due minutes later. */
+  mergeUnseen(): boolean {
+    return this.pr?.state === 'MERGED' && !one(this.w.db, "SELECT 1 FROM prs WHERE task_id = ? AND state = 'MERGED'", this.w.taskId);
+  }
+
   /** Whether the open PR is a draft, which GitHub does not merge. */
   draft(): boolean {
     const f = join(this.w.paths.ghDir, `text-${this.pr?.n}.json`);
@@ -820,7 +825,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const fp = w.fingerprint();
           quiet = fp === last ? quiet + 1 : 0;
           last = fp;
-          if (quiet >= 12) break;
+          if (quiet >= 12 && !w.gh.mergeUnseen()) break;
         }
       }
       if (ok && w.closing) {

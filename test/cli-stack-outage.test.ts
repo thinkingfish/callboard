@@ -3,7 +3,9 @@
 // stack up).
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { onTwo, promptsOf, runOnTwo, stack, type Stack, type Two } from './stack.ts';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { merge, onTwo, promptsOf, runOnTwo, stack, type Stack, type Two } from './stack.ts';
 import { advance } from './helpers.ts';
 
 const DOWN = 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com';
@@ -72,6 +74,62 @@ onTwo('once GitHub answers, a push that then waits for something else no longer 
   advance(s.e, 65_000);
   ticks(s);
   assert.match(s.e.cb('log', 'demo.2'), /feat\/two is not published yet/);
+  assert.equal(items(s, 'github'), '');
+});
+
+onTwo('attention asks GitHub nothing about a push that waits for it, and drops one that a new submission replaced', (s) => {
+  s.gh.fail(DOWN);
+  next(s);
+  ticks(s);
+  const calls = s.gh.calls().length;
+  assert.match(items(s, 'github'), /demo\.2, PR #8: push/);
+  assert.equal(s.gh.calls().length, calls);
+  s.b.commit('two.md', '2 once more\n');
+  s.b.submit();
+  ticks(s, 1);
+  assert.doesNotMatch(items(s, 'github'), /push/);
+  s.b.review('converged');
+  ticks(s, 1);
+  assert.match(items(s, 'github'), /demo\.2, PR #8: push/, 'the new one waits now');
+});
+
+onTwo('a push that waits for GitHub leaves [github] once its author owes a rebase first', (s) => {
+  s.gh.fail(DOWN);
+  next(s);
+  ticks(s);
+  assert.match(items(s, 'github'), /demo\.2, PR #8: push/);
+  s.e.git('-C', s.a.worktree, 'commit', '-q', '--amend', '-m', 'One, again');
+  s.a.submit();
+  s.a.review('converged');
+  ticks(s);
+  assert.doesNotMatch(items(s, 'github'), /demo\.2, PR #8: push/);
+});
+
+onTwo('a push whose own connection was lost leaves [github] too, once GitHub says the branch below is not there, and goes when it is', (s) => {
+  const hook = join(s.gh.remote, 'hooks', 'pre-receive');
+  writeFileSync(hook, "#!/bin/sh\necho 'ssh: connect to host github.com port 22: Connection timed out' >&2\nexit 1\n", { mode: 0o755 });
+  const commit = next(s);
+  ticks(s);
+  assert.match(items(s, 'github'), /demo\.2, PR #8: push/);
+  rmSync(hook);
+  const below = s.there('feat/demo')!;
+  s.e.git('--git-dir', s.gh.remote, 'update-ref', '-d', 'refs/heads/feat/demo');
+  advance(s.e, 65_000);
+  ticks(s);
+  assert.match(s.e.cb('log', 'demo.2'), /feat\/two is not published yet/);
+  assert.equal(items(s, 'github'), '');
+  s.e.git('--git-dir', s.gh.remote, 'update-ref', 'refs/heads/feat/demo', below);
+  ticks(s);
+  assert.equal(s.there('feat/two'), commit);
+});
+
+onTwo('a new base for a PR leaves [github] once that PR is closed', (s) => {
+  s.gh.failEdit(DOWN);
+  merge(s, 7, 'feat/demo');
+  ticks(s);
+  assert.match(items(s, 'github'), /demo\.2, PR #8: set the branch PR #8 merges into/);
+  s.gh.set(8, { state: 'CLOSED' });
+  ticks(s);
   assert.equal(items(s, 'github'), '');
 });
 
