@@ -13,6 +13,9 @@ export const MANY_ROUNDS = 3;
 /** One skipped change in this many is read anyway, to show what the rules miss. */
 export const SAMPLE_EVERY = 5;
 
+/** How many of them a workspace's sample has: then it ends, and the digest gives what it showed, for the developer to decide. */
+export const SAMPLE_SIZE = 20;
+
 export interface RouteFacts {
   /** The advisor preference. */
   setting: AdvisorSetting;
@@ -61,10 +64,10 @@ export function sampled(taskId: string): boolean {
   return ((h ^ (h >>> 16)) >>> 0) % SAMPLE_EVERY === 0;
 }
 
-/** The route with the sample drawn: a skipped change picked for it is read. */
-export function settledRoute(f: RouteFacts, taskId: string): Route & { sampled: boolean } {
+/** The route with the sample drawn: a skipped change picked for it is read, while the sample is open. */
+export function settledRoute(f: RouteFacts, taskId: string, open: boolean): Route & { sampled: boolean } {
   const r = routeOf(f);
-  if (r.go !== 'skip' || !sampled(taskId)) return { ...r, sampled: false };
+  if (r.go !== 'skip' || !open || !sampled(taskId)) return { ...r, sampled: false };
   return { go: 'read', why: `one skipped change in five is read anyway; otherwise skipped, since ${r.why}`, sampled: true };
 }
 

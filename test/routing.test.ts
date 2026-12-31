@@ -95,14 +95,16 @@ test('one skipped change in five is read anyway, the same ones each time', () =>
   const skip: RouteFacts = { setting: 'on', readPath: null, linked: null, shared: null, rounds: 0, docs: true, onlySkipped: null, reviewer: null };
   const yes = ids.find(sampled)!;
   const no = ids.find((x) => !sampled(x))!;
-  assert.deepEqual(settledRoute(skip, no), { ...routeOf(skip), sampled: false });
-  const r = settledRoute(skip, yes);
+  assert.deepEqual(settledRoute(skip, no, true), { ...routeOf(skip), sampled: false });
+  const r = settledRoute(skip, yes, true);
   assert.equal(r.go, 'read');
   assert.equal(r.sampled, true);
   assert.match(r.why, /one skipped change in five.*docs/);
   // Only a skip is drawn: a change read by a rule, or off, is not a sample.
-  assert.equal(settledRoute({ ...skip, linked: 'demo.7' }, yes).sampled, false);
-  assert.equal(settledRoute({ ...skip, setting: 'off' }, yes).go, 'off');
+  assert.equal(settledRoute({ ...skip, linked: 'demo.7' }, yes, true).sampled, false);
+  assert.equal(settledRoute({ ...skip, setting: 'off' }, yes, true).go, 'off');
+  // Once the sample is full, a skipped change stays skipped, for its own reason.
+  assert.deepEqual(settledRoute(skip, yes, false), { ...routeOf(skip), sampled: false });
 });
 
 test('the reviewer\'s second opinion is one line of the round', () => {

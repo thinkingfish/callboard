@@ -82,6 +82,20 @@ test('a skipped change picked as the sample is read, and says so', async (t) => 
     assert.equal(decideRoute(db, task, at).go, 'skip');
     const r = decideRoute(db, { ...task, id }, at);
     assert.deepEqual([r.go, r.sampled], ['read', true]);
+    // The sample ends at 20 of the workspace: read, or on their way, so that it never reads more. One that failed takes no place, nor does an earlier round of this very task.
+    const route = () => decideRoute(db, { ...task, id }, at);
+    const others = (n: number, status: string) => {
+      const t = `demo.${1000 + n}`;
+      w.sql("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES (?, 'demo', ?, ?, '', '2026-12-01T09:00:00.000Z')", t, w.e.repo, `feat/${n}`);
+      w.sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, sampled) VALUES (?, 1, 'c', 'acme', ?, '2026-12-01T09:00:00.000Z', 1)", t, status);
+    };
+    for (let n = 0; n < 18; n++) others(n, 'written');
+    others(18, 'queued');
+    others(19, 'failed');
+    assert.equal(route().sampled, true, '19 so far');
+    others(20, 'briefing');
+    assert.deepEqual([route().go, route().sampled, route().why], ['skip', false, 'it changes only docs']);
+    assert.equal(decideRoute(db, { ...task, id: 'demo.1000' }, at).sampled, sampled('demo.1000'), 'its own place is not taken by itself');
   } finally {
     db.close();
   }

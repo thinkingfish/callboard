@@ -408,6 +408,12 @@ export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
     AND NOT EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') ORDER BY k.id`, qn.task_id, qn.id);
 }
 
+/** Whether the author changed the code for one of the task's points. */
+export function codeChanged(db: DB, taskId: string): boolean {
+  const qn = questionBeside(db, taskId);
+  return pointsOf(db, taskId).some((p) => p.fix_commit && isFixed(db, p, qn));
+}
+
 /** The looks whose findings are among the task's points. */
 export const pointLooks = (db: DB, taskId: string): number[] =>
   [...new Set(pointsOf(db, taskId).map((p) => /^K(\d+)\./.exec(p.name)?.[1]).filter((x) => x !== undefined).map(Number))];

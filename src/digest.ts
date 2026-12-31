@@ -22,7 +22,7 @@ import { DOCS_LABEL } from './core/advisor.ts';
 import { inputId } from './core/writer.ts';
 import { isDocsTask, lastChecked, readOf, readersOf, recordRead } from './docs.ts';
 import { writerOn, type InputRow } from './writer.ts';
-import { briefingKind, type BriefingRow, sampleShowed } from './advisor.ts';
+import { briefingKind, type BriefingRow, sampleResult, sampleShowed } from './advisor.ts';
 import { pointsOf } from './points.ts';
 import type { Ctx } from './engine.ts';
 
@@ -107,7 +107,10 @@ function collect(db: DB, client: string, since: string, until: string, open: Inp
      WHERE i.client = ? AND ${inWindow('i.created_at')} ORDER BY i.id`, DOCS_LABEL, client, since, until)
     .map((i) => ({ id: i.id, title: i.title, by: i.proposed_by ? `proposed by ${i.proposed_by}` : null }));
   const writerWait = open.map((i) => `${inputId(i.id)} (${i.kind}), ${i.status} since ${i.started_at ?? i.created_at}`);
-  return { tasks, drift, ideas, writerWait };
+  // Told once: a digest that has it is the record.
+  const told = one(db, "SELECT 1 FROM digests WHERE client = ? AND json_extract(body, '$.sample') IS NOT NULL", client);
+  const sample = told ? null : sampleResult(db, client, until);
+  return { tasks, drift, ideas, writerWait, ...(sample ? { sample } : {}) };
 }
 
 /**

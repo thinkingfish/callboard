@@ -2,6 +2,7 @@
 // digest.at, the briefing in brief, what a briefing left for the developer,
 // the digest's contents, and how it reads in the terminal. src/digest.ts
 // settles each day's cut and keeps the digests.
+import { SAMPLE_EVERY } from './routing.ts';
 import { parseDailyTime, type Cadence } from './schedule.ts';
 import { sectionText, type BriefingKind } from './advisor.ts';
 import { prTldr } from './prtext.ts';
@@ -101,11 +102,20 @@ export interface DigestBody {
   ideas: DigestIdea[];
   /** The writer's inputs still open when the digest was written anyway, after WRITER_WAIT_MS. */
   writerWait: string[];
+  /** What the sample of the changes the advisor's rules skip showed, in the first digest after it ended; left out of every other. */
+  sample?: SampleResult;
+}
+
+/** A workspace's whole sample of skipped changes: how many were read, on which the advisor held something, with what became of it, and on how many the author changed code for that. */
+export interface SampleResult {
+  read: number;
+  held: { task: string; what: string }[];
+  code: number;
 }
 
 /** Nothing to report: the cut is settled with no digest. */
 export function quiet(b: DigestBody): boolean {
-  return !b.tasks.length && !b.drift.length && !b.ideas.length;
+  return !b.tasks.length && !b.drift.length && !b.ideas.length && !b.sample;
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -118,6 +128,7 @@ export function digestSummary(b: DigestBody): string {
     flags ? `${plural(flags, 'briefing')} with something for your judgment` : '',
     b.ideas.length ? `${plural(b.ideas.length, 'docs proposal')}` : '',
     b.drift.length ? `${plural(b.drift.length, 'drift change')}` : '',
+    b.sample ? "the advisor's sample ended: yours to decide what next" : '',
   ].filter(Boolean).join(', ');
 }
 
@@ -155,6 +166,20 @@ function flagLines(task: string, flagged: string): string[] {
   })];
 }
 
+/** What the sample showed, and what the developer may do about the rules. */
+function sampleLines(x: SampleResult, client: string): string[] {
+  const many = Math.floor(x.read / 5);
+  return [
+    "The advisor's sample of skipped changes has ended:",
+    `  It read ${x.read} changes that its rules skip, one in ${SAMPLE_EVERY}. From now on it reads none of them.`,
+    `  It held something against ${x.held.length} of the ${x.read}, and the author changed code for it in ${x.code}. ${x.code > many ? `More than ${many}, 1 in 5, means that the rules miss something.` : `Up to ${many}, 1 in 5, the rules hold.`}`,
+    ...x.held.map((h) => `  ${h.task}: ${h.what}`),
+    '  To leave the rules as they are, do nothing.',
+    '  To have more kinds of change read, change the advisor part of the repository\'s check-scope.json.',
+    `  To have every change read: callboard pref set --workspace ${client} advisor every`,
+  ];
+}
+
 /**
  * The digest as the terminal shows it. reads: each docs task's read already
  * recorded, by task. The docs line ends with the one command that records
@@ -173,6 +198,7 @@ export function renderDigest(d: { id: number; client: string; day: string; since
   const [skipped, sampled] = [b.tasks.filter((t) => t.skipped), b.tasks.filter((t) => t.sampled)];
   if (skipped.length || sampled.length) out.push('', `The advisor did not read ${plural(skipped.length, 'change')}, by its rules${sampled.length ? `, and read ${sampled.length} more that they skip, as a sample` : ''}:`,
     ...skipped.map((t) => `  ${t.id}: ${t.skipped}`), ...sampled.map((t) => `  ${t.id}, read anyway: ${t.sampled}`));
+  if (b.sample) out.push('', ...sampleLines(b.sample, d.client));
   const flagged = b.tasks.filter((t) => t.briefing?.flagged);
   if (flagged.length) out.push('', 'Left for your judgment:');
   for (const t of flagged) out.push(...flagLines(t.id, t.briefing!.flagged!));

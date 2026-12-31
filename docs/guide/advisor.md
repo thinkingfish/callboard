@@ -66,7 +66,7 @@ The first rule that holds decides.
 
 - **To have every change read**, run `callboard pref set --workspace orchard advisor every`, or give `--initiative harvest` for one initiative.
 - **To have one skipped change read**, run `callboard briefing ask harvest.1`. The question beside it says **No briefing**, with the reason.
-- **One skipped change in five is read anyway**, to see what the rules miss. The digest and `callboard advisor briefings` say what those reads showed.
+- **One skipped change in five is read anyway**, to see what the rules miss. The digest and `callboard advisor briefings` say what those reads showed. A workspace’s sample ends at 20 such reads. The next digest says that it ended, what the 20 showed and how to change the rules. After that, skipped changes stay unread unless you ask.
 - **A skipped change that grows is judged again** at each convergence, until the first read. A skipped change whose PR text gives a figure with a unit, such as 40%, gets a check of that text alone.
 
 **To name classes for your repository**, add `advisor` to `check-scope.json` at its root. Callboard reads the copy at the merge base, so a change can’t exempt itself.

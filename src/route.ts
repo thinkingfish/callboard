@@ -10,7 +10,7 @@ import { isDocsTask } from './docs.ts';
 import { prefsForTask } from './prefs.ts';
 import { type AdvisorSetting, valueOf } from './core/prefs.ts';
 import { type AdvisorPaths, matches } from './core/scope.ts';
-import { pathFacts, type Route, secondOpinion, settledRoute } from './core/routing.ts';
+import { pathFacts, type Route, SAMPLE_SIZE, secondOpinion, settledRoute } from './core/routing.ts';
 
 /** The converged change the rules judge: its commit, how many review rounds had findings on the implementation, and the converging round's text. */
 export interface ChangeAt {
@@ -31,13 +31,18 @@ export function decideRoute(db: DB, task: TaskRow, at: ChangeAt): Route & { samp
     setting, ...pathFacts(files, paths),
     linked: linkedTo(db, task), shared: sharedWith(db, task, files, paths),
     rounds: at.findings, docs: isDocsTask(db, task), reviewer: secondOpinion(at.round),
-  }, task.id);
+  }, task.id, sampleOpen(db, task));
 }
 
 /** The files a task's own commits change up to a commit, and where they start. */
 function changeOf(db: DB, task: TaskRow, commit: string): { files: string[]; fork: string | null } {
   const fork = forkPoint(task.repo, measuredFrom(db, task, commit), commit);
   return { fork, files: fork ? changedBetween(task.repo, fork, commit) ?? [] : [] };
+}
+
+/** Whether the workspace's sample has a place for this task: one on its way holds its own, and one that failed gives it back. */
+function sampleOpen(db: DB, task: TaskRow): boolean {
+  return all(db, "SELECT DISTINCT task_id FROM briefings WHERE client = ? AND sampled = 1 AND status IN ('queued', 'briefing', 'written') AND task_id != ?", workspaceOf(db, task) ?? '', task.id).length < SAMPLE_SIZE;
 }
 
 const workspaceOf = (db: DB, t: TaskRow) => q.initiative(db, t.initiative_id)?.client;

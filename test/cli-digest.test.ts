@@ -158,3 +158,41 @@ test('the digest counts the changes the advisor did not read, each with why, and
   assert.match(shown, /The advisor did not read 1 change, by its rules, and read 1 more that they skip, as a sample:\n {2}demo\.2: it changes only docs\n {2}demo\.3, read anyway: it disagreed\n/);
   assert.doesNotMatch(shown, /demo\.4: |demo\.4, read anyway/);
 });
+
+test('once 20 skipped changes were read as the sample, one digest says that it ended, what they showed, and what to decide', (t) => {
+  const e = setup(t);
+  beforeCut(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const add = (n: number) => {
+    const db = new DatabaseSync(join(e.home, 'callboard.db'));
+    const [id, at] = [`demo.${n + 100}`, new Date(clockNow(e)).toISOString()];
+    db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES (?, 'demo', ?, ?, 'A task', ?)").run(id, e.repo, `feat/${id}`, at);
+    db.prepare("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees, bigger) VALUES (?, 1, 'c1', 'acme', 'written', ?, ?, 1, ?, 0)").run(id, at, at, Number(n < 2));
+    // The author fixed the point of the first, and kept that of the second; the third had only a finding on its text, not answered.
+    if (n < 3) {
+      const q = db.prepare("INSERT INTO questions (task_id, client, kind, text, status, created_at) VALUES (?, 'acme', 'pr-body', 'Approve?', 'open', ?)").run(id, at).lastInsertRowid;
+      db.prepare("INSERT INTO advisor_points (name, task_id, question_id, commit_sha, text, sent_at, kept, fix_commit, answer, fixed_at) VALUES (?, ?, ?, 'c1', 'A point.', ?, ?, ?, 'so', ?)")
+        .run(`${n < 2 ? 'B' : 'K'}${n + 900}.1`, id, q, at, [0, 1, null][n]!, n ? null : 'c2', n ? null : at);
+    }
+    db.close();
+  };
+  const cut = () => {
+    advance(e, 24 * HOUR);
+    e.cb('tick');
+    return rows<{ id: number }>(e, 'SELECT id FROM digests ORDER BY id').length;
+  };
+  for (let n = 0; n < 19; n++) add(n);
+  assert.equal(cut(), 0, '19 are not enough, and nothing else happened');
+  add(19);
+  assert.equal(cut(), 1);
+  assert.match(e.cb('attention'), /the advisor's sample ended/);
+  const shown = e.cb('digest', 'show', 'D1');
+  assert.match(shown, /The advisor's sample of skipped changes has ended:\n {2}It read 20 changes that its rules skip, one in 5\. From now on it reads none of them\.\n/);
+  assert.match(shown, /It held something against 3 of the 20, and the author changed code for it in 1\. Up to 4, 1 in 5, the rules hold\.\n {2}demo\.100: it disagreed; the author fixed 1 and kept 0\n {2}demo\.101: it disagreed; the author fixed 0 and kept 1\n {2}demo\.102: it held something against the PR's text; 1 not answered\n/);
+  assert.match(shown, /callboard pref set --workspace acme advisor every/);
+  assert.match(shown, /check-scope\.json/);
+  assert.match(e.cb('advisor', 'briefings'), /20 changes that the rules skip were read as a sample, one in 5\. The sample has ended/);
+  add(20);
+  assert.equal(cut(), 1, 'told once');
+});
