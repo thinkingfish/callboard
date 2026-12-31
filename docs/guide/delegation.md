@@ -2,7 +2,7 @@
 id: "delegation"
 kind: "extension"
 requires: ["first-pair"]
-teaches: ["delegate add", "delegate list", "delegated", "note", "delegated take", "delegate rm", "instruction list", "worknote list", "worknote done", "delegate handoff", "instruction change", "instruction end", "ready", "converged", "own-holds", "park", "cleanup", "tests", "plan", "start", "retry", "launch abandon", "ack", "close", "say", "typing", "release", "resume", "cleanup temp", "tests first", "status", "agents", "probe", "log", "attention", "gc", "usage", "usage export", "idea list", "idea show", "schedule list", "schedule show", "workspace list"]
+teaches: ["delegate add", "delegate list", "delegated", "note", "delegated take", "delegate rm", "instruction list", "worknote list", "worknote done", "delegate handoff", "instruction change", "instruction end", "ready", "converged", "own-holds", "park", "cleanup", "tests", "messages", "plan", "start", "retry", "launch abandon", "ack", "close", "say", "typing", "release", "resume", "cleanup temp", "tests first", "message deliver", "message decline", "status", "agents", "probe", "log", "attention", "gc", "usage", "usage export", "idea list", "idea show", "schedule list", "schedule show", "workspace list"]
 for: ["operator"]
 ---
 
@@ -75,6 +75,9 @@ for: ["operator"]
 | park | `park` or `resume` a covered task without `--force`. For example, `callboard resume harvest.1 --as orchard-lead` restarts a parked task’s sessions. [Check whether shutdown is still underway](waiting.md#steps) (step 5) before repeating a park or resuming. [Check the original server](attention.md#check-the-tmux-session-list) if unreachable. |
 | cleanup | `close` an ended task’s idle sessions. Only a workspace-wide grant allows `cleanup temp PATH` for listed session files in that workspace. |
 | tests | Move a covered task’s waiting or next run to the front with `tests first` or undo the request with `--undo` (see [Waiting](waiting.md)). |
+| messages | `message deliver X1` or `message decline X1` for a [message between two tasks](attention.md#let-a-lead-pass-messages-on) when one grant covers both. `--file PATH` delivers an edited copy, marked as the delegate’s words. No delegate can act on a message sent under its own agent name, or withdraw one you approved. |
+
+A delegate can’t be named `developer`, the name Callboard records you by.
 
 Workspace bindings, changes to Callboard settings with `pref set`, answers, verdicts and grants of command authority with `delegate add` require the developer.
 
