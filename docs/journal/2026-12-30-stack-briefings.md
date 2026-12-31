@@ -1,14 +1,15 @@
 ---
 status: open
 opened: 2026-12-30
-updated: 2026-12-30
+updated: 2026-12-31
 prs: []
 ---
 
 # The advisor explains the whole stack, and each PR keeps its own question
 
 Callboard task `callboard.239`. Single-PR lifecycle: the branch
-`stack-briefings` merges it. The plan below is reviewed before any code.
+`stack-briefings` merges it. The plan below is built. [Outcome](#outcome) says
+where the code differs from it.
 
 ## Goal
 
@@ -488,8 +489,71 @@ The guide's pages change with it (`advisor.md`, `publication.md`,
 
 ## Outcome
 
-Open: the plan is under review. Nothing is implemented, and no code starts before
-`callboard.258` is on main.
+Built as planned, on `callboard.258` as it merged (#237), with the differences
+below. The full check has not run on it: CI runs that once the review converges.
+
+### Where the code differs from the plan
+
+- **What a member changed is told by a hash of its diff's text**, with the index
+  lines and hunk line numbers left out, and not by `git patch-id`. A clean rebase
+  gives the same hash, so it makes no update due.
+- **`advisor_points` has no new column.** The tag at the start of the point says
+  that it is about the stack, wherever it is read.
+- **Readings are stored for work on an overview only.** A briefing's session gets
+  the same files, but hands in nothing that a reading would settle.
+- **An answer first brings the members up to date**, so a link made since the last
+  pass counts as changed when the answer is judged.
+- **An overview gives its session up** when the pool is full and a briefing, a
+  question, or a check waits. The plan put it behind them in the queue only,
+  which would have left a question waiting for a page that nothing waits for.
+- **A briefing is refused when a public part names a member that has no PR**, by
+  ID, branch, or title. The plan left that to the developer's eye (Risks). The
+  refusal tells the advisor to put it in a `[stack]` point.
+- **`callboard stack read`** exists as well, for the console to record a read.
+- **The end-to-end test** covers a session started for the overview, one taken
+  from standby, and a second look on request. The check after a briefing is
+  tested in the CLI file, where the session's steps are set by hand.
+
+### The criteria
+
+| Criterion | Held by |
+| --- | --- |
+| 1. Place and overview in the question, draft kept | `test/console-page.test.ts`, "the PR text's question says its place in the stack…" |
+| 2. Nothing of it on GitHub | `test/cli-overview-briefing.test.ts`: points alone, beside others, after the 15 minutes, after the approval, and from the second read |
+| 3. 24 KiB for any length | `test/overview.test.ts`, "the index of 100 members…" |
+| 4. No session for a rebase, a poll, or a briefing whose session is there | `test/cli-overview.test.ts`, "no session starts for a rebase…" and "after a briefing of a member…" |
+| 5. A task in no stack is unchanged | "a task in no stack…" in three files. Two lines of one existing test changed, in `test/cli-lanes.test.ts`: the list of items an advisor may name, which now has overviews |
+| 6. Nothing waits for it | No start, question, approval, or close reads whether one is written; "a question or a briefing takes the session…" |
+| 7. One line, and 250 words as before | `test/overview.test.ts`, "the line is one line of at most 240 characters…"; the limit in `src/core/advisor.ts` is unchanged |
+
+### Failing first
+
+| Tests | Before the code | After |
+| --- | --- | --- |
+| `test/overview.test.ts` | 2 passed, 21 failed | 25 pass |
+| `test/cli-overview.test.ts` | 2 passed, 18 failed ("no such table: overviews") | 20 pass |
+| `test/cli-overview-briefing.test.ts` | 0 passed, 7 failed | 8 pass |
+| The first eight page tests, and the place line | 7 failed. The one that passed says that a task in no stack has nothing | pass |
+| `s` on a task; the place in the briefing pane | each failed | pass |
+
+Four were not seen to fail. Two core tests, for the page rebuilt by member and
+for a line that names no overview, were written together with their code.
+`test/cli-overview-console.test.ts` and `test/e2e-overview.test.ts` were written
+after theirs.
+
+### The hostile SVG, in the console itself
+
+`node test/layout.chromium.ts` puts the SVG of Evidence in the console's own
+page, stored without the check of `stack submit`. It was drawn, ran nothing, and
+requested nothing. Opened by itself, the same file made nine requests, so the
+trial could have seen one.
+
+`timg` was tested with a stand-in program only. It is still not installed here.
+
+### Left open
+
+- What an overview costs, and whether it is there at the first question, is known
+  only after the first stacks (Decision Criteria).
 
 ## Appendix: Skills Invoked
 
@@ -499,3 +563,5 @@ Open: the plan is under review. Nothing is implemented, and no code starts befor
   developer's answers.
 - `engineering-journal`: this entry.
 - `technical-prose`: the wording of this entry.
+- `superpowers:test-driven-development`: the implementation. "Failing first" says
+  where it was not followed.

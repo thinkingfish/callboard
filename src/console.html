@@ -5495,7 +5495,8 @@ function openBriefing(id) {
     for (const u of keepUnread(earlier, b)) reads(...u);
     for (const k of pointLooks((b && b.points) || [])) reads(null, k);
     ask.hidden = !!b && !b.askable;
-    meta.replaceChildren(...(b ? briefingMeta(id, b) : []));
+    const { stack } = task(id) || t;
+    meta.replaceChildren(...(stack ? [h('div', { class: 'detail stack-line' }, stack.place)] : []), ...(b ? briefingMeta(id, b) : []));
     body.replaceChildren(
       b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
       ...(look ? lookFound(look) : []),
@@ -5506,6 +5507,7 @@ function openBriefing(id) {
   d.refreshAdvice = draw;
   d.keys = (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    if (e.key === 's' && (task(id) || t).stack) { e.preventDefault(); closeDialog(); openStack(id); return true; }
     return false;
   };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Briefing on ${id}`, tabindex: '-1' },
@@ -6393,6 +6395,7 @@ function key(k) {
   else if (k === ' ' && inSearch) toggleMark();
   else if (k === 'n') newTaskHere();
   else if (k === 'b') askHere();
+  else if (k === 's') runCommand(':stack');
   else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (k === 'j' || k === 'ArrowDown') moveRow(1);
@@ -6441,7 +6444,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (t && t.closest && t.closest('.notice') && noticeKey(e, t)) return;
-  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
+  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoains1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
   // Shift+Tab arrives as Tab; it goes to the previous view.
   key(e.key === 'Tab' && e.shiftKey ? 'S-Tab' : e.key);
@@ -7346,7 +7349,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
-      <tr><td>:stack [TASK]</td><td>The overview of the stack a task is in, which the advisor writes and keeps up to date: what the stack is for, what each PR adds, the finished design, and the order of the PRs as they stand. After a change it opens with what changed since you read it. The advisor is beside it for your questions, and Ask for an update has it gone over now. In a PR body's approval dialog, s shows it in place of the body.</td></tr>
+      <tr><td>:stack [TASK]</td><td>The overview of the stack a task is in (s on a task or its item), which the advisor writes and keeps up to date: what the stack is for, what each PR adds, the finished design, and the order of the PRs as they stand. After a change it opens with what changed since you read it. The advisor is beside it for your questions, and Ask for an update has it gone over now. In a PR body's approval dialog, s shows it in place of the body.</td></tr>
       <tr><td>:briefing [TASK]</td><td>What the advisor says of a converged task: where it disagrees, and the bigger picture; and what it found in the PR's text. The advisor is beside it for your questions (b), with a briefing or without one, and Ask for a briefing asks for one when none is on its way. Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts on the PR only the briefing your approval showed and named.</td></tr>
       <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists, or with its number any digest of this console's, read or not: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>

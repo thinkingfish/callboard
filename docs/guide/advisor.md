@@ -2,7 +2,7 @@
 id: "advisor"
 kind: "extension"
 requires: ["attention"]
-teaches: ["pref set", "briefing show", "briefing ask", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
+teaches: ["pref set", "briefing show", "briefing ask", "briefing skip", "stack show", "stack ask", "stack skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
 for: ["operator"]
 ---
 
@@ -19,6 +19,8 @@ for: ["operator"]
 
    - **Where I disagree** has a doubt about the change or its review, each with its evidence.
    - **The bigger picture** says what the change means for other open tasks or an earlier decision of yours.
+
+   In a stack, a disagreement that starts with `[stack]` says the PR no longer matches the stack’s overview, limits a later PR, or counts on code of a PR beside it. It stays here, never on the PR. See [a stack’s overview](#read-a-stacks-overview).
 
    Often the advisor has nothing to add, and says so in one line. Ask for more whenever you want it.
 
@@ -87,6 +89,23 @@ The first rule that holds decides.
 3. **A check of the fixes**, when there are any, for at most 15 minutes more. What it finds comes to you. Nothing goes back to the author a second time. A finding that came too late for the author stays with you too: if another text replaces the one it was about, the approval still shows it until you read it.
 
 The task’s **[converged]** item says what the question waits for. It opens without the answers if the author’s session ends, the task is parked or delivery is off. A point then shows as open, even one the author said they fixed, until the question carries the fix. What the advisor says after its 15 minutes comes to you beside the question.
+
+### Read a stack’s overview
+
+When tasks wait for one another, the advisor writes one page about all of them: what the stack is for, what each PR adds, and the finished design with a diagram. The question about a PR’s text has one line on where that PR stands in the stack.
+
+- **In the console**, press `s` in the question. The overview takes the place of the text, and your edits are kept. Press `s` again to go back. On a task, `s` or `:stack` opens it with the advisor beside it, for your questions.
+- **In a terminal**, run `callboard stack show harvest.3`. For a diagram drawn as an image, it prints the path of an SVG file. If you have installed [timg](https://github.com/hzeller/timg), it draws the image in the terminal too. In tmux small text may be unreadable, so open the console or the file.
+
+**The order at the top is always current.** Callboard draws it from the links and each task’s state: merged, open, in progress or not started. An entry marked **as planned** describes the task’s brief or plan. No advisor has checked it against the task’s present change.
+
+**When it’s written.** If no task of the stack has started, the advisor writes it once your links and briefs have been still for ten minutes, or after an hour if they never are. If one has started, it writes it right away. It goes over the page again after each briefing in the stack, and after a changed link, brief or plan, at most once an hour. Nothing waits for it.
+
+**When it changes after you read it**, the line in the question says so, and the page opens with what changed and why. To see the changes again, run `callboard stack show harvest.3 --since 1`.
+
+- **To have it gone over now**, run `callboard stack ask harvest.3`, or choose **Ask for an update**. Use it when an entry or the diagram looks out of date.
+- **To call off an update**, run `callboard stack skip harvest.3`.
+- **To have none**, set the `advisor` preference to `off` for the tasks. One overview covers one workspace only, and its text is deleted when the stack’s last task closes.
 
 ### Advisor startup
 

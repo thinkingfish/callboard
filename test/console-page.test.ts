@@ -6805,6 +6805,29 @@ test(':stack opens the overview on its own with the advisor beside it, asks for 
   assert.equal(dialog(p).hidden, true);
 });
 
+test("s on a task, or on an item of one, opens its stack's overview, and says so where there is none", async () => {
+  const p = stacked();
+  p.run("key('s');");
+  await settle();
+  assert.match(stackEl(p).text, /Work starts early\./);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O1');
+  const none = withQuestions();
+  none.run("key('s');");
+  assert.equal(dialog(none).hidden, true);
+  assert.match(none.run('S.msg') as string, /^demo\.\d+ is in no stack: /);
+});
+
+test("the briefing pane says the task's place in its stack, with a briefing or without one, and s opens the overview", async () => {
+  const p = stacked();
+  p.run("runCommand(':briefing demo.1');");
+  assert.match(dialog(p).text, /In the stack, 1 of 2: adds "queue"; later "branch" \(not started\)\. Overview: s/);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /Work starts early\./);
+  p.run("closeDialog(); runCommand(':briefing demo.3');");
+  assert.doesNotMatch(dialog(p).text, /In the stack/);
+});
+
 test('a task in no stack has no line, no button, and no key for one in its question', () => {
   const p = withQuestions();
   p.run("key('a');");

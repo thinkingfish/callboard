@@ -41,4 +41,6 @@ Say `harvest.3` waits for `harvest.2`, in the same repository and with the same 
 - **To link a task that is already running**, use the same `callboard task after` command. Its author is asked to rebase onto the lower branch. If its PR is already marked ready, Callboard refuses the link and gives the `gh pr ready --undo` command to run first.
 - **To test an upper PR on the base branch as it is now**, run `callboard ci run harvest.3 --after harvest.2`. The result is for information. You can’t merge on it. Where CI runs the full check, Callboard also tests a PR again by itself when the base branch moves, but an upper one only once its PR goes into that branch and its author has rebased it.
 
+**To see what the whole stack is for**, run `callboard stack show harvest.3`, or press `s` on the task in the console. The advisor keeps [one overview for the stack](advisor.md#read-a-stacks-overview).
+
 Keep the tasks of a stack to different files where you can. If a lower task edits code that an upper one moves, every rebase needs a review.
