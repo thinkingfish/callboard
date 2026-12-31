@@ -473,6 +473,25 @@ test('no stopped item for a resumed author whose question from before the resume
   assert.match(stopped(w)[0]?.text ?? '', new RegExp(`after Callboard's prompt H${h.id} \\(answer\\)`), 'the usual rule applies again');
 });
 
+test('an author that stops on the prompt to renew a PR text is listed, though the question it renews still waits; one that waits on another question is not (I402)', (t) => {
+  const w = world(t);
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  const asked = new Date(nowMs()).toISOString();
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at, kind) VALUES (3, 'demo.1', 'demo.1.author', 'PR body ready', 'waiting', ?, 'pr-body')", asked);
+  minutes(w, 1);
+  const at = new Date(nowMs()).toISOString();
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, sending_at, sent_at, launch_id) VALUES (9, 'demo.1', 'converged:1:text:Q3:abcdef0123', 'pr-body', 'demo.1.author', 'feat/demo', 1, 'Renew it', 'sent', ?, ?, ?, 1)", at, at, at);
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('delivered-H9', ?, 1, 'demo.1.author', 'callboard', 'delivered', '{\"nonces\":[\"[callboard handoff H9]\"]}')", at);
+  turnEnds(['[callboard handoff H9]\nYour review converged ...']);
+  tick(w.c);
+  minutes(w, 5);
+  atRest(w);
+  assert.match(stopped(w)[0]?.text ?? '', /after Callboard's prompt H9 \(pr-body\)/);
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (4, 'demo.1', 'demo.1.author', 'Which number?', 'open', ?)", asked);
+  assert.deepEqual(stopped(w), []);
+});
+
 test('no stopped item after an answer to a question whose work a later round already did (I169)', (t) => {
   const w = world(t);
   turnEnds([BRIEFING]);

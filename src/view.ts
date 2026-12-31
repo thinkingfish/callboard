@@ -54,6 +54,7 @@ import { placeOf } from './repository.ts';
 import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { numbersText, taskName, titleBeyond } from './core/names.ts';
 import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection } from './core/attention.ts';
+import { ageLine } from './documents.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -1028,6 +1029,8 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
+      // A text written for an earlier commit says so.
+      const written = doc ? ageLine(t, qn) : null;
       // Where the advisor stands on it, and what of it the approval may put on the PR.
       const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
       const b = doc ? offeredBriefing(c.db, t.id) : null;
@@ -1037,7 +1040,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${written ? ` ${written}` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
           ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'

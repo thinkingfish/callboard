@@ -33,7 +33,15 @@ for: ["operator"]
    **If a private name holds the comment**, `briefing show` gives its location in the header (including the advisor’s name) or briefing text. The hold uses no attempt and never expires. If the name must stay private, leave it listed. **On PR** shows `not posted` while the hold lasts. While the task is open, Callboard can post on the next pass after the name leaves both the global and workspace `privacy.names` lists.
 
    **If the task is open and the post failed**, `briefing show` gives the error and retry time. Callboard retries 5 minutes after the first failure, 30 minutes after the second and 2 hours after the third. After a fourth failure, only the developer can request another attempt with `callboard pr retry harvest.1`.
-3. **If the draft returns after more review**, press `d` to inspect the diff. Check that the draft describes the latest reviewed change. Press `i` to edit or comment for a replacement.
+3. **If the change moved on after the author asked**, Callboard sends the text back to them first. They bring it up to date with the new commit, or confirm it, and ask again. You get the new question once they do. Until then `callboard answer Q2 --approve` says which commit the text was written for, and which files of the change differ since.
+
+   Three cases bring the same question back to you instead, with a second push if you set `notify-command`:
+
+   - Only the journal or the base changed.
+   - Delivery is off, or the task is parked, so nobody would prompt the author.
+   - Someone other than the author asked.
+
+   The item and the dialog then say which commit the text was written for, which one it would now describe, and what differs. Press `d` to inspect the diff. Press `i` to edit or comment for a replacement.
 
    **If the author asks again (Q9 replaces Q7)**, the open Q7 dialog names Q9 even while Q9 awaits review. Copy needed body edits before leaving Q7. They don’t move to Q9. Choose **Open Q9** once available. If Q9 has no comment of its own, your draft comment from Q7 moves to Q9, marked as from Q7 and still unsent. Review Q9’s diff and reapply only relevant edits. If you tried to answer Q7 and the send failed or was superseded, the edits can also appear in a **[not recorded]** pane in [Attention](attention.md).
 

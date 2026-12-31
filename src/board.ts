@@ -44,6 +44,7 @@ import { offeredBriefing, saysNothing } from './briefingpost.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
 import { taskName } from './core/names.ts';
 import { digestView, type DigestView } from './digest.ts';
+import { ageLine } from './documents.ts';
 
 /** How a renderer colours a piece of text: go, hold (needs a look), bad, dim, or plain. */
 export type Tone = 'go' | 'hold' | 'bad' | 'dim' | '';
@@ -289,6 +290,8 @@ export interface QuestionView {
   asker: string | null;
   /** The copy of the document the developer reviews: Callboard's, fixed when the question was raised. */
   doc: { path: string; source: string | null; text: string } | null;
+  /** For a pr-body question whose text was written for an earlier commit: which, the one it would now describe, and what differs (ageLine). */
+  written?: string | null;
   /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
   pr: ReturnType<typeof questionPr>;
   /** For a pr-body question, where the advisor stands on the change (advisorLine); null when it has not been asked. */
@@ -876,7 +879,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, asker: asker?.id ?? null,
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? ageLine(q.task(c.db, qn.task_id)!, qn) : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }

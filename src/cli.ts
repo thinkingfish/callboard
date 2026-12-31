@@ -4168,7 +4168,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
-      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!)}.`);
+      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!, qn)}.`);
       if (qn.status === 'withdrawn') {
         const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
         die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);

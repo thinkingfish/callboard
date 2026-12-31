@@ -1,0 +1,94 @@
+---
+status: open
+opened: 2026-12-30
+updated: 2026-12-31
+prs: []
+---
+
+# Tell an author, a reviewer, and the developer what changed since they were last asked
+
+Callboard task `callboard.261`, from ideas I402, I152, I485, I406, I407,
+I408, I240, I425, and I357. Single-PR lifecycle: the branch `stale-texts`
+merges this entry.
+
+## Goal
+
+A PR text, a review request, or a question says what holds now. When it no
+longer does, whoever can correct it hears first.
+
+## Decision Criteria
+
+- Every idea is reproduced by a test that fails before its fix, or left out.
+- A PR text whose change moved on reaches the developer only after its author
+  saw it again, wherever Callboard can prompt that author.
+- A review costs one more round only for something the reviewer was not sent.
+- Nothing here changes what becomes public, a setting, or what a delegate may
+  do.
+
+## What changed
+
+All nine problems still existed on main at `9d1f6d3`. None is left out.
+
+| Idea | Before | Now |
+| --- | --- | --- |
+| I402 | An old PR text came back for approval as if new | Its author is asked to renew or confirm it. Where nobody would prompt them, the developer is told its age |
+| I152 | A question that came back was never pushed again | It is, when it comes back for another commit |
+| I485 | `[ci]` counted from the PR's opening | From the push, and never before the convergence |
+| I406 | A note sent after the request was lost if the reviewer converged | One more request carries it |
+| I407 | "answered in round 0" | "submitted a revision ... for review" |
+| I408 | Only the submission under review said it was a rebase | Every rebase the request covers is named, in catch-ups too |
+| I240 | The launch prompt left out `--note` | It names it, and what a first submission says there |
+| I425 | An author could wait in its chat unnoticed | Each message says where work and questions go, and `[stopped]` names a draft in Claude Code's plan folder |
+| I357 | A settled question still needed an answer | `callboard ask --withdraw` |
+
+## Decisions
+
+**Ask the author first (I402).** The idea offered two ways: tell the developer
+the text's age, or ask the author. On 2026-12-30 four texts came back with old
+wording in one evening, and the lead asked the author each time. The author
+confirms by asking again with the same text, so there is no new command.
+
+**What counts as a change.** Callboard compares what the branch itself changes
+at the two commits, not the two trees. A merge of main or a clean rebase then
+costs no prompt. Such a text can still name an old commit or check result, so
+the developer is told its age.
+
+**A late note costs a review round; late inputs do not (I406).** The first
+version also asked again for inputs. The simulator's saved history
+`prediction-history-seed10.json` objected: an author who signs a round and then
+submits the same commit with its files would get a second review each time.
+Inputs name files of a commit the reviewer read anyway.
+
+**A withdrawal is logged, not announced (I357).** The question leaves
+Attention. The reason is in the task's log, and a late answer is refused with
+it. A PR body is replaced by asking again, never withdrawn.
+
+**Plan drafts elsewhere (I425).** Codex 0.179.0 has no plan folder on this
+machine, so there is no file to name. Antigravity serves only as an advisor
+and authors nothing. A draft that Claude Code writes through a shell command is
+not seen: the hook reads the path of its file tools alone.
+
+## Next to callboard.258
+
+That task's plan (at `334f4dd`) withdraws a waiting question when the author's
+fix of an advisor's point changes the code, and asks for a new text after the
+review converges. It leaves other cases to this task. Here the old question
+waits until the new one replaces it. The two meet in `settleQuestions` and
+`ensureFollowUps`, and each adds a schema fixture, so whichever merges second
+settles both.
+
+## Results
+
+- Each fix has a test that failed first; the submission quotes the failures.
+- One schema column, `questions.text_commit`, with its fixture. It replaces
+  `94-83c097e.sql`, whose upgrade steps the others take.
+
+## Outcome
+
+Open: the change is under review.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: each test was run before its fix. For
+  two rules the first test passed without the fix, or the failure hid behind an
+  earlier one, so the rule was taken out again to see the test fail.

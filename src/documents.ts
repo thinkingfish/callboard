@@ -7,9 +7,10 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { callboardHome } from './paths.ts';
-import { type DocumentRow, type QuestionRow, q, run } from './store.ts';
+import { type DocumentRow, type QuestionRow, type TaskRow, q, run } from './store.ts';
 import { diffSummary, docAnswer } from './core/document.ts';
 import { requestReady } from './publish.ts';
+import { changedSince } from './followup.ts';
 
 export function documentDir(questionId: number): string {
   return join(callboardHome(), 'documents', `Q${questionId}`);
@@ -29,6 +30,38 @@ export function storeVersion(db: DB, questionId: number, by: 'agent' | 'develope
   const r = run(db, 'INSERT INTO documents (question_id, version, by, source, path, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     questionId, version, by, source, path, text, at);
   return { id: r.lastId, question_id: questionId, version, by, source, path, text, created_at: at };
+}
+
+/** A PR body whose text was written for an earlier commit than the one it would now describe. */
+export interface TextAge {
+  written: string;
+  now: string;
+  /** The files, journal entries aside, in which the change differs between the two; null when git cannot say. */
+  files: string[] | null;
+}
+
+/** How a PR body's text stands to the commit it would now describe: null when it was written for that one, or Callboard did not record which. */
+export function textAge(task: TaskRow, qn: QuestionRow, commit: string | null = qn.commit_sha): TextAge | null {
+  const written = qn.text_commit ?? qn.commit_sha;
+  if (qn.kind !== 'pr-body' || !written || !commit || written === commit) return null;
+  return { written, now: commit, files: changedSince(task.repo, task.base, written, commit) };
+}
+
+/** Whether the change moved on under the text, so that its author has to look at it again. */
+export const outdated = (a: TextAge | null): a is TextAge => a !== null && (a.files === null || a.files.length > 0);
+
+/** What of the change differs since the text was written, in words: "and 2 files of the change differ since (a.ts and b.ts)". */
+export function ageWords(a: TextAge): string {
+  if (!a.files) return 'and Callboard cannot tell from git what changed since';
+  const n = a.files.length;
+  if (!n) return 'where only the journal or the base changed';
+  return `and ${n} file${n === 1 ? '' : 's'} of the change differ${n === 1 ? 's' : ''} since (${a.files.slice(0, 5).join(', ')}${n > 5 ? `, and ${n - 5} more` : ''})`;
+}
+
+/** What the developer is told beside a PR body written for an earlier commit, or null. */
+export function ageLine(task: TaskRow, qn: QuestionRow): string | null {
+  const a = textAge(task, qn);
+  return a && `Its text was written for commit ${a.written.slice(0, 10)}. It would now describe ${a.now.slice(0, 10)}, ${ageWords(a)}.`;
 }
 
 export interface DocReply {

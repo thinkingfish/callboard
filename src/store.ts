@@ -219,6 +219,8 @@ export interface QuestionRow {
   kind: string | null;
   /** For a pr-body question, the task's converged commit when it was asked; null for one asked before Callboard recorded it. */
   commit_sha: string | null;
+  /** For a pr-body question, the commit its text was written for: the one converged, or under review, when it was asked. Null for one asked before it was recorded. */
+  text_commit: string | null;
   /** For a pr-body question, the PR's title as the asker gave it. */
   title: string | null;
   /** For an approved pr-body question, the document version the developer approved. */

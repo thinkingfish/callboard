@@ -27,7 +27,7 @@ import { fetchBase, startWaiting } from './launch.ts';
 import { baseTip, commitAt, tryMerge } from './conflicts.ts';
 import type { Clash } from './core/conflicts.ts';
 import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
-import { storeVersion } from './documents.ts';
+import { ageWords, outdated, storeVersion, type TextAge, textAge } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
 import { claimOf, endClaims, releaseCommand } from './delegate.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
@@ -52,7 +52,7 @@ import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
-import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
+import { ciHold, ciPassFor, delivers, failedChecks, noteCiTasks } from './cigate.ts';
 import { watchRuns } from './cirun.ts';
 import { retestPass } from './retest.ts';
 import { collectUsage } from './agents.ts';
@@ -971,8 +971,8 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       : [];
     const r = run(
       c.db,
-      'INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, title,
+      'INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, text_commit, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, asked?.written ?? null, title,
     );
     for (const x of replaced) {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", x.id);
@@ -1052,12 +1052,14 @@ const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${ta
  * latest submission's review has converged, else the task's latest converged
  * commit, else none; and where the question stands (bodyState). A thread that
  * cannot be read records none; a pair task's question then waits, for the
- * pass that reads the thread to raise it, and another's is open.
+ * pass that reads the thread to raise it, and another's is open. written:
+ * the commit its text is for, the one under review where one is.
  */
-function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty'; ci?: boolean } {
+function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; written?: string | null; state: 'open' | 'waiting' | 'empty'; ci?: boolean } {
   try {
     const snap = taskSnapshot(c, task);
-    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(c, task, snap), ci: snap.converged !== null };
+    const commit = snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null;
+    return { commit, written: snap.converged ? commit : snap.submissions.at(-1)?.commit ?? commit, state: bodyState(c, task, snap), ci: snap.converged !== null };
   } catch {
     return { commit: null, state: reviewed(q.participantsOf(c.db, task.id)) ? 'waiting' : 'open' };
   }
@@ -1067,16 +1069,41 @@ function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'op
 const CI_WAIT = (commit: string) => `CI has not passed on ${commit.slice(0, 10)}, the converged commit; it is raised to you once it does`;
 
 /** Why a waiting PR-body question is not before the developer yet, and when it comes back. */
-export function bodyWait(c: Ctx, task: TaskRow): string {
+export function bodyWait(c: Ctx, task: TaskRow, qn: QuestionRow): string {
   const { converged } = taskSnapshot(c, task);
+  const age = converged && !ciHold(c.db, task, converged) ? textToRenew(c, task, qn, converged) : null;
+  if (age) {
+    return `its text was written for commit ${age.written.slice(0, 10)}, ${ageWords(age)}. Callboard asked its author to bring it up to date with ${age.now.slice(0, 10)}, and the new text comes to you as a question of its own`;
+  }
   return converged && ciHold(c.db, task, converged)
     ? `CI has not passed on ${converged.commit.slice(0, 10)}, the converged commit, so its PR body is not before you yet. It comes back once CI passes, or once a full check of that commit is recorded here`
     : `the review of ${task.id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges`;
 }
 
 /**
+ * A waiting PR body whose change moved on since its text was written, which
+ * its author brings up to date before the developer reads it: they ask again,
+ * with the new text or the same one, and that question replaces this one.
+ * Null when the change is as it was, and when nobody would prompt the author
+ * (delivery is off, the task is parked, or the text is not the author's): the
+ * developer then gets it as it is, and is told its age (ageLine).
+ */
+function textToRenew(c: Ctx, task: TaskRow, qn: QuestionRow, converged: Convergence): TextAge | null {
+  if (qn.status !== 'waiting' || !delivers(c.db, task) || deferring(task)) return null;
+  if (!qn.raised_by || q.participant(c.db, qn.raised_by)?.role !== 'author' || !seenFresh(c.db, task, converged.round.n)) return null;
+  const age = textAge(task, qn, converged.commit);
+  return outdated(age) ? age : null;
+}
+
+/** Whether Callboard sends the author what follows a converged round: one it saw before it sent these was followed up by hand. */
+function seenFresh(db: DB, task: TaskRow, round: number): boolean {
+  const seen = one<{ seen_at: string }>(db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, round)?.seen_at;
+  return !!seen && seen >= followUpsSince(db);
+}
+
+/**
  * Keeps each unanswered PR-body question where bodyState puts it: one that
- * waits is raised when the review converges, for its commit; one still
+ * waits is raised when the review converges, for its commit, unless its author has to renew its text first (textToRenew); one still
  * unanswered goes back to waiting when a newer revision is submitted, so it
  * never holds that review; and at a convergence with no commits beyond the
  * base, or once the PR merged with no approved text, it is withdrawn. A no-pr decision that no longer fits the task (a
@@ -1097,6 +1124,9 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
       logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id });
       c.out(`question Q${qn.id} withdrawn on ${task.id}`);
     } else if (state === 'open' && qn.status === 'waiting') {
+      if (converged && textToRenew(c, task, qn, converged)) continue;
+      // Back for another commit than it was last raised for: that is news, so it is pushed again (src/notify.ts).
+      if (converged && qn.commit_sha !== converged.commit) run(c.db, 'DELETE FROM notified WHERE key = ?', `decision:Q${qn.id}`);
       run(c.db, "UPDATE questions SET status = 'open', commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
       logEvent(c.db, 'question-raised', converged
         ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})${ciDecides(c.db, task) ? ', and nothing waits on CI' : ''}`
@@ -2077,6 +2107,12 @@ function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; ur
  */
 const FOLLOW_UPS = new Set(['submit', 'journal', 'pr-body', 'push', 'private', 'rebase', 'checks', 'pr-merged']);
 
+/** In the key of the prompt that has an author renew a PR body's text: the question it is for. */
+const renewKey = (question: number) => `text:Q${question}`;
+
+/** The question whose text a follow-up has its author renew, or null for any other. */
+export const renewedQuestion = (key: string): number | null => Number(/^converged:\d+:text:Q(\d+):/.exec(key)?.[1] ?? 0) || null;
+
 function createFollowUp(c: Ctx, task: TaskRow, ctx: () => P.TaskCtx, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (t: P.TaskCtx, id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
   if (existing) {
@@ -2141,8 +2177,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (p.next !== 'converged') return current;
   const round = p.round;
   // A convergence seen before Callboard sent these was followed up by hand; its PR's events still are Callboard's.
-  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, round.n)?.seen_at;
-  const fresh = !!seen && seen >= followUpsSince(c.db);
+  const fresh = seenFresh(c.db, task, round.n);
   // The commit the convergence stands on now: the round's, or one Callboard checked itself since (src/carry.ts).
   const commit = p.commit;
   const base = { id: 0, round: round.n, commit, reviewer: round.agent };
@@ -2164,6 +2199,20 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (fresh) current.add(key);
   // A draft whose text the developer has not approved: its body is still to be asked for, and what follows an approval waits.
   const placeholder = !!pr && unapproved(c.db, pr);
+  // A text that waits, written before the change moved on: its author brings it up to date, and asks again, whether or not an earlier one was approved.
+  if (bodyState(c, task, snap) === 'open') {
+    for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting' ORDER BY id", task.id)) {
+      const age = textToRenew(c, task, qn, p);
+      if (!age) continue;
+      const k = `${key}:${renewKey(qn.id)}:${commit.slice(0, 10)}`;
+      current.add(k);
+      createFollowUp(c, task, ctx, k, 'pr-body', author, n, commit, (t, id) => P.convergedPrompt(t, {
+        ...base, id, stage: 'pr-body', journal: journalState(task.repo, task.base, commit).kind, bodyFile: prBodyPath(author.worktree, task.branch),
+        pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0, approved: !placeholder }, drafting: !pr && mayDraft(c.db, task, round.n),
+        renew: { question: qn.id, words: `was written for commit ${age.written.slice(0, 10)}, ${ageWords(age)}`, copy: q.documents(c.db, qn.id).at(-1)?.path ?? null },
+      }));
+    }
+  }
   if (pr) {
     // The journal entry is closed once the PR is open with its approved text, so that its close names the PR and merges with the change.
     const journal = fresh && !placeholder ? journalState(task.repo, task.base, commit, pr.number) : null;

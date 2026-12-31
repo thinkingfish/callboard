@@ -13,7 +13,7 @@
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, all, one, q, run } from './store.ts';
-import { type Ctx, eventState, ownThread, ownThreadOf, signalSince, stateOfEvent, taskSnapshot, turnBegan, TURN_FAILED, typedHold } from './engine.ts';
+import { type Ctx, eventState, ownThread, ownThreadOf, renewedQuestion, signalSince, stateOfEvent, taskSnapshot, turnBegan, TURN_FAILED, typedHold } from './engine.ts';
 import { isTurn } from './core/predict.ts';
 import { readSpool } from './spool.ts';
 import { NOT_ANSWERING, composerDraft, unlessStuck } from './adapters/tmux.ts';
@@ -279,7 +279,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const turn = turnOf(c, p);
   // Its own turn, which no pass has seen begin: Callboard has not prompted it for that turn yet.
   if (turn.who === 'other' || (turn.who === 'own' && !turn.began)) return null;
-  if (turn.who === 'nobody' && awaitsAnswer(c.db, p)) return null;
+  if (turn.who === 'nobody' && awaitsAnswer(c.db, p, renewing(c.db, owed.speaker))) return null;
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
@@ -319,11 +319,18 @@ function turnOf(c: Ctx, p: ParticipantRow): { who: 'other' | 'nobody' } | { who:
   }
 }
 
-/** Whether a question the session asked is still open, or answered through Callboard with the answer not yet delivered to it. */
-function awaitsAnswer(db: DB, p: ParticipantRow): boolean {
-  return !!one(db, `SELECT 1 FROM questions x WHERE x.raised_by = ? AND x.task_id = ? AND (x.status IN ('open', 'waiting')
+/** The question whose PR text a Callboard prompt has the author renew, which waits on that author and not on the developer; null for any other prompt. */
+function renewing(db: DB, s: Speaker): number | null {
+  if (s.who !== 'callboard' || s.kind !== 'handoff') return null;
+  const h = one<{ trigger_key: string }>(db, 'SELECT trigger_key FROM handoffs WHERE id = ?', s.id);
+  return h ? renewedQuestion(h.trigger_key) : null;
+}
+
+/** Whether a question the session asked is still open, or answered through Callboard with the answer not yet delivered to it; but: one that waits on the session itself. */
+function awaitsAnswer(db: DB, p: ParticipantRow, but: number | null): boolean {
+  return !!one(db, `SELECT 1 FROM questions x WHERE x.raised_by = ? AND x.task_id = ? AND x.id IS NOT ? AND (x.status IN ('open', 'waiting')
     OR (x.status = 'answered' AND x.answered_via = 'callboard' AND NOT EXISTS
-      (SELECT 1 FROM handoffs h WHERE h.task_id = x.task_id AND h.trigger_key = 'answer:Q' || x.id AND h.status IN ('sent', 'cancelled'))))`, p.id, p.task_id);
+      (SELECT 1 FROM handoffs h WHERE h.task_id = x.task_id AND h.trigger_key = 'answer:Q' || x.id AND h.status IN ('sent', 'cancelled'))))`, p.id, p.task_id, but);
 }
 
 /** Whether a Callboard prompt is a message between tasks, its outcome, or a refused signal's notice (ASIDE_KINDS), which owes no signal. */

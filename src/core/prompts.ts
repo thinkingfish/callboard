@@ -817,7 +817,9 @@ export interface ConvergedArgs {
   /** pr-body: where the journal stands; its entry is closed once the PR is open. */
   journal?: 'open' | 'closed' | 'no-entry' | 'none';
   /** journal: the open PR, whose number the entry's close names. pr-body: the draft that is open with placeholder text. */
-  pr?: { number: number; url: string; ready?: boolean };
+  pr?: { number: number; url: string; ready?: boolean; /** It carries a text the developer approved. */ approved?: boolean };
+  /** pr-body: a text asked about before the change moved on, which the author brings up to date: its question, what it was written for and what differs since, and Callboard's copy. */
+  renew?: { question: number; words: string; copy: string | null };
   /** pr-body: no PR is open yet, and Callboard opens a draft for this round. */
   drafting?: boolean;
   /** private: where a private name is, never the name. */
@@ -901,17 +903,21 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
   const later = a.journal === 'open' ? ` Leave the journal entry open: once the PR is open${a.pr || a.drafting ? ' with the approved text' : ''}, Callboard tells you to set its status, updated, and prs, and nothing else.` : '';
   // Published before the approval: the branch is on GitHub, so its commits are not rewritten.
   const onPr = !!a.pr || !!a.drafting;
-  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS}`
+  const state = a.pr ? ` PR #${a.pr.number} (${a.pr.url}) is open ${a.pr.approved ? 'with a title and body the developer approved earlier' : a.pr.ready ? 'with a title and body the developer has not approved' : 'as a draft with placeholder text'}: Callboard pushed the reviewed commits to it. ${ADD_COMMITS}`
     : a.drafting ? ` Callboard pushes the reviewed commits and opens a draft PR with placeholder text. ${ADD_COMMITS}`
     : ` No PR is open yet${why}.`;
   return (
     `${head}${state}\n` +
     (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Neither of you waits for the other.\n` : '') +
-    `\nNext: draft the PR body and ask the developer to approve it.\n` +
+    (a.renew ? `Your PR body (Q${a.renew.question}) ${a.renew.words}. The developer has not been asked to approve it since.\n` +
+      `\nNext: bring its text up to date with commit ${a.commit}, and ask again. The new question replaces Q${a.renew.question}.\n`
+      : `\nNext: draft the PR body and ask the developer to approve it.\n`) +
     (a.notes ? `Before that, you may take notes of round ${a.round} that give exact text. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: ` +
       `callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Callboard checks that commit itself, and the convergence stands. Anything else in it sends it to the ${roleName(t.docs?.labels, 'reviewer')}. Leaving every note is fine too.\n` : '') +
-    `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep it outside the repository, so it is not committed. ${PR_TEXT_RULE}` +
+    (a.renew ? `1. Read ${a.renew.copy ? `Callboard's copy: ${a.renew.copy}` : 'the text you asked about'}. Check each statement against that commit: what the change does, the commits, links, and numbers it names, and the results it gives. ` +
+      `Correct what no longer holds with the ${skill} skill, and write the text to ${file}; if all of it still holds, ask again with it as it is. Keep`
+      : `1. Draft the PR body with the ${skill} skill, and write it to ${file}. Keep`) + ` it outside the repository, so it is not committed. ${PR_TEXT_RULE}` +
     (checkedAgainstLine(t) ? ` ${checkedAgainstLine(t)}` : '\n') +
     `2. Check the body, the diff, and the commit messages for names the developer marked private: ${PRIVATE_CHECK(t, file)}. Fix whatever it reports. ${NO_WORKSPACE_NAMES}\n` +
     `3. Ask the developer to approve it, with the PR's title (a subject in the imperative mood):\n` +
