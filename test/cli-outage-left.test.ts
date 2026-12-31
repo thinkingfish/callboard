@@ -272,6 +272,20 @@ test('a publish GitHub refused leaves [publish] once pr retry would do nothing, 
       assert.equal(publish(e), '', 'what converged then is pushed');
       assert.equal(e.git('--git-dir', gh.remote, 'rev-parse', 'refs/heads/feat/demo'), e.git('rev-parse', 'feat/demo'));
     }],
+    ['open', 'an edit stays through a new submission that reopened the review, since it waits for no convergence', () => {
+      gh.failEdit(REFUSED);
+      approve(e, s.askPrBody(B).id);
+      ticks(e);
+      s.commit('draft.md', 'draft v2\n');
+      s.submit();
+      ticks(e);
+      assert.match(publish(e), /could not set the body/);
+      gh.failEdit(null);
+      e.cb('pr', 'retry', task);
+      ticks(e);
+      assert.equal(gh.view(7).body, B, 'and pr retry sets it');
+      assert.equal(publish(e), '');
+    }],
     ['open', 'an edit refused behind a push that is refused too: the push comes first, and the edit after it', () => {
       gh.failEdit(REFUSED);
       approve(e, s.askPrBody(B).id);

@@ -3215,7 +3215,9 @@ case:
   work is done by hand: `origin/<branch>` at the commit, or a PR recorded
   with `callboard pr --task T --url <url>`; when a newer approval
   replaces it, or a later push of Callboard's succeeded; when the PR closed or
-  merged; and when a new submission reopened the review. Origin moving
+  merged; and, for a step that needs a converged review (a push, an open, a
+  ready), when a new submission reopened it. An edit of the text needs none,
+  so a refused one stays while the PR is open. Origin moving
   ahead of a failed push does not clear it: that is someone else's
   commit, not the converged one. Each operation (a push of one commit, opening
   the PR or setting a body for one question) is judged by its own latest
