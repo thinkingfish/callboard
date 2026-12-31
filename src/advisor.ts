@@ -48,6 +48,7 @@ import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
+import { dropStaleNotices, noticeWaits } from './rejected.ts';
 import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
@@ -765,6 +766,7 @@ function busyReason(c: Ctx, p: ParticipantRow): string | null {
   const k = one<{ id: number; question_id: number; purpose: string }>(db, "SELECT id, question_id, purpose FROM advisor_checks WHERE advisor = ? AND status = 'waiting' ORDER BY id LIMIT 1", p.id);
   if (k?.purpose === 'look') return `it is checking the PR's text for Q${k.question_id} (K${k.id})`;
   if (k) return `it is checking your PR body for Q${k.question_id} (K${k.id})`;
+  if (noticeWaits(db, p)) return 'it is about to be told of a signal Callboard refused';
   if (waitOf(db, p.id)) return 'its launch waits for memory';
   const held = typedHold(db, p);
   if (held) return `you typed into it at ${held.at}; release it to hand it back: callboard release ${p.id}`;
@@ -1316,6 +1318,7 @@ function deliverOwn(c: Ctx, client: string): void {
     const task = q.task(db, p.task_id);
     if (!task) continue;
     settleHandoffs(c, task);
+    dropStaleNotices(db, p);
     for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) sendHandoff(c, task, h);
   }
 }

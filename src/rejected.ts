@@ -6,7 +6,7 @@
 // ended; its task is closed; delivery is off; or it was told once and sent
 // the same again. Each row names its workspace and its task, so the item is
 // listed under them.
-import { type DB, now, tx } from './db.ts';
+import { type DB, logEvent, now, tx } from './db.ts';
 import { all, one, q, run, type ParticipantRow } from './store.ts';
 import { SIGNAL_REJECTED, SIGNAL_WORDS, signalRejectedPrompt } from './core/prompts.ts';
 import { addHandoff } from './message.ts';
@@ -20,8 +20,32 @@ export class SignalRefused extends Error {
   }
 }
 
-/** The roles told of a refusal: a task's own sessions. The memory-maker is told with its next batch (nextBatch), and an advisor's or the writer's refusal is the developer's. */
-const TOLD_ROLES = new Set(['author', 'reviewer', 'worker']);
+/** The roles told of a refusal: a task's own sessions, the advisors, and the writer. The memory-maker is told with its next batch (nextBatch). */
+const TOLD_ROLES = new Set(['author', 'reviewer', 'worker', 'advisor', 'writer']);
+
+/** Of those, the roles whose next session takes up other work: only the session that sent the signal can act on its notice. */
+const STANDING_ROLES = new Set(['advisor', 'writer']);
+
+/**
+ * Whether the launch a signal names is its sender's current one. A signal
+ * that names none, as from a shell, is nobody's in particular.
+ */
+const fromCurrent = (db: DB, p: ParticipantRow, launch: unknown): boolean =>
+  launch !== null && launch !== undefined && launch !== '' && q.latestLaunch(db, p.id)?.id === Number(launch) && p.status === 'running';
+
+/** A refused signal's notice that has not been typed to an advisor or the writer yet: its session stays until it is. */
+export const noticeWaits = (db: DB, p: ParticipantRow): boolean =>
+  one(db, `SELECT 1 FROM handoffs WHERE to_participant = ? AND kind = '${SIGNAL_REJECTED}' AND status IN ('pending', 'sending')`, p.id) !== undefined;
+
+/** Cancels the notices for an advisor or the writer whose session has been replaced or ended since: the refusal is then the developer's to see. */
+export function dropStaleNotices(db: DB, p: ParticipantRow): void {
+  for (const h of all<{ id: number; launch: string | number | null }>(db, `SELECT h.id, json_extract(r.payload, '$.launch') AS launch FROM handoffs h JOIN rejected_signals r ON r.id = (SELECT MIN(id) FROM rejected_signals WHERE handoff_id = h.id)
+      WHERE h.to_participant = ? AND h.kind = '${SIGNAL_REJECTED}' AND h.status = 'pending'`, p.id)) {
+    if (fromCurrent(db, p, h.launch)) continue;
+    run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the session that sent the signal has ended' WHERE id = ?", h.id);
+    logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: the session that sent the refused signal has ended`, { task: p.task_id, participant: p.id });
+  }
+}
 
 /** A session that a prompt still reaches: it runs, or is to start, or was lost and starts again (callboard resume). Not one planned, ended, failed, or external. */
 export const REACHABLE: readonly string[] = ['launching', 'running', 'offline'];
@@ -87,12 +111,13 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
     if (!words || !p || !TOLD_ROLES.has(p.role) || !REACHABLE.includes(p.status)) return;
     const task = q.task(db, p.task_id)!;
     const ini = q.initiative(db, task.initiative_id);
-    if (task.closed_at || ini?.lifecycle !== 'active' || !ini.delivery) return;
+    const standing = STANDING_ROLES.has(p.role);
+    if (standing ? !fromCurrent(db, p, d['launch']) : task.closed_at || ini?.lifecycle !== 'active' || !ini.delivery) return;
     // The same refusal, not typed yet, is told once.
     const queued = one<{ handoff_id: number }>(db, `SELECT r.handoff_id FROM rejected_signals r JOIN handoffs h ON h.id = r.handoff_id
       WHERE r.participant_id = ? AND r.reason = ? AND h.status = 'pending' LIMIT 1`, p.id, reason)?.handoff_id;
     const h = queued ?? addHandoff(db, task, `${SIGNAL_REJECTED}:${id}`, SIGNAL_REJECTED, p.id, (hid) => signalRejectedPrompt({
-      id: hid, task: task.id, what: words.what, to: d['kind'] === 'message' && typeof d['to'] === 'string' ? d['to'] : null, command: words.command, reason: told ?? reason,
+      id: hid, task: p.role === 'advisor' ? null : task.id, what: words.what, to: d['kind'] === 'message' && typeof d['to'] === 'string' ? d['to'] : null, command: words.command, reason: told ?? reason,
     }));
     run(db, 'UPDATE rejected_signals SET handoff_id = ? WHERE id = ?', h, id);
   });

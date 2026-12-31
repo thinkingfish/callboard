@@ -1743,8 +1743,8 @@ carries what they would read instead:
   --nothing`). `briefing submit` checks this before it spools, and ingest
   checks it again (`briefingProblems` in `src/core/advisor.ts`). If it
   refuses the briefing, nothing was queued: correct the file and repeat
-  the command. If the watcher refuses it, the developer gets
-  `[signal-rejected]` and must relay the reason to the advisor.
+  the command. If the watcher refuses it, the session that sent it is told
+  why once its turn ends (see "Refused signals").
 
   What a PR changes is in the PR's own text, which opens with a TL;DR of
   at most three sentences and 75 words, then what the developer must
@@ -2494,8 +2494,14 @@ kept in `rejected_signals` with its workspace, its task, and its sender.
 - **The developer sees only what no session will act on.** `[signal-rejected]`
   is listed when the sender is unknown, external, or ended, when its task is
   closed, when delivery is off, and when a session that had been told sent
-  the same again. So are a handoff note's refusal, since the park that asked
-  for the note ends its session, and an advisor's or the writer's.
+  the same again. So is a handoff note's refusal, since the park that asked
+  for the note ends its session.
+- **An advisor and the writer are told too,** but only the session that sent
+  the signal, by the launch it named: a later session of theirs is on other
+  work. While the notice waits, that session is not replaced or given other
+  work. Once the session is gone, the notice is cancelled and the item is the
+  developer's (`dropStaleNotices`). The memory-maker is told with its next
+  batch.
 - **It is listed under its task,** and in a view narrowed to its workspace.
   A signal from a lane is that lane's workspace's, whatever it names.
 - **A workspace never reads what another holds.** A lane's signal that names

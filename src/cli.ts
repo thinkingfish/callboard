@@ -2518,7 +2518,7 @@ function advisorSignal(argv: string[]): void {
     }
     if (more) die(`${words}: ${more}`);
   };
-  const base = { participant, as: v.as ?? null, at: now() };
+  const base = { participant, launch: process.env['CALLBOARD_LAUNCH'] || null, as: v.as ?? null, at: now() };
   if (cmd === 'briefing') {
     if (sub === 'docs') {
       if (!v.task || v.file === undefined) die('usage: briefing docs --task T --file F');

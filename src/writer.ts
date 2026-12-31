@@ -37,7 +37,8 @@ import { parseTrack } from './core/docs.ts';
 import { getIdea, insertProposal, labelsOf, localTime } from './ideas.ts';
 import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
-import { conflictWith } from './rejected.ts';
+import { conflictWith, dropStaleNotices, noticeWaits } from './rejected.ts';
+import { SIGNAL_REJECTED } from './core/prompts.ts';
 import { branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
@@ -777,6 +778,7 @@ function deliverAnswers(c: Ctx, client: string): void {
   if (!p || !task) return;
   ensureAnswerHandoffs(c, task, []);
   settleHandoffs(c, task);
+  dropStaleNotices(c.db, p);
   const live = liveLaunch(c.db, p);
   const served = live ? inputOfLaunch(c.db, live.id) : null;
   for (const h of all<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE task_id = ? AND status = 'pending' ORDER BY id", task.id)) {
@@ -836,6 +838,8 @@ export function driveWriter(c: Ctx, client: string): void {
       if (next.reason !== why) run(db, 'UPDATE writer_inputs SET reason = ? WHERE id = ?', why, next.id);
       return;
     }
+    // Nor is one replaced that is still to be told of a refused signal, or works on that: only it can send it again.
+    if (p && liveLaunch(db, p) && (noticeWaits(db, p) || tellsRefusal(db, p))) return;
     startFor(c, client, next);
     return;
   }
@@ -846,6 +850,12 @@ export function driveWriter(c: Ctx, client: string): void {
   if (one(db, "SELECT 1 FROM handoffs WHERE task_id = ? AND (status IN ('pending', 'sending', 'uncertain') OR (status = 'sent' AND received_at IS NULL))", p.task_id)) return;
   if (eventState(db, p).state !== 'idle') return;
   endSession(c, p, live, 'idle: no input waits');
+}
+
+/** Whether the last prompt the writer's session got is a refused signal's notice, and its turn on it goes on. */
+function tellsRefusal(db: DB, p: ParticipantRow): boolean {
+  const last = one<{ kind: string }>(db, "SELECT kind FROM handoffs WHERE to_participant = ? AND status IN ('sent', 'uncertain') AND launch_id = ? ORDER BY sending_at DESC, id DESC LIMIT 1", p.id, q.latestLaunch(db, p.id)?.id ?? 0);
+  return last?.kind === SIGNAL_REJECTED && eventState(db, p).state !== 'idle';
 }
 
 /** Every workspace with a writer on, or with writer work still to finish: the watcher moves each one along. */
