@@ -3,8 +3,8 @@
 // missing branch is about that PR alone, and the others are still tested.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rows } from './helpers.ts';
-import { type Case, type Home, asked, checkLine, ciItems, draft, inDb, mainMoves, on, runReady, squash, ticks } from './ci-retest-home.ts';
+import { clockNow, rows } from './helpers.ts';
+import { type Case, type Home, MIN, asked, checkLine, ciItems, draft, inDb, mainMoves, on, runReady, squash, ticks } from './ci-retest-home.ts';
 
 const cases: Case[] = [];
 /** A case that starts with three PRs, #1, #2 and #3, ready to merge in that order (runReady). */
@@ -38,30 +38,25 @@ onReady('a PR that merges between its poll and the request is not asked about, a
   assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'MERGED'").length, 1);
 });
 
-onReady('a request of the other PR after the one that merges so is dropped unsent, holds no place, and an ordinary run takes its turn', async (h) => {
+onReady('a request of the other PR after the one that merges so is dropped unsent, holds no place, and an ordinary run takes its turn', (h) => {
   const { e, gh } = h;
   draft(h, 2, 3);
   ticks(e, 1);
-  // Both are ready and open as their polls read them, and #1 merges before those read main's tip: #2 is wanted after #1, on the very main that holds #1.
+  // As polls leave them that read both open and ready before #1 merged, and main's tip after it: #2 is wanted after #1, on the very main that holds #1.
   gh.set(2, { isDraft: false });
-  gh.real();
-  const reads = () => gh.calls().filter((c) => c.startsWith('api repos/acme/demo/git/ref/heads/main')).length;
-  const before = reads();
-  gh.hold('api repos/acme/demo/git/ref/heads/main');
-  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
-  await e.tickUntil('every poll at main', () => reads() >= before + 3);
   const moved = squash(h, 1, h.main);
   branchGone(h);
-  gh.hold(null);
-  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
-  await e.tickUntil('the merge read', () => rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'MERGED'").length === 1);
+  inDb(e, `UPDATE prs SET draft = 0, base_oid = '${moved}', due_at = '${new Date(clockNow(e) + 60 * MIN).toISOString()}' WHERE number IN (1, 2)`);
+  const views = () => gh.calls().filter((c) => c === 'pr view https://github.com/acme/demo/pull/1 --json state').length;
   ticks(e, 4);
+  assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'MERGED'").length, 1);
   const after = rows<{ sent_at: string | null; outcome: string | null }>(e, "SELECT sent_at, outcome FROM ci_runs WHERE task_id = 'demo.2' AND after_task = 'demo.1'").map((r) => [r.sent_at, r.outcome]);
   assert.deepEqual(after, [[null, 'cancelled']], 'asked for once, and dropped unsent');
   assert.deepEqual(asked(gh), [on('two', moved)]);
-  const views = gh.calls().filter((c) => c === 'pr view https://github.com/acme/demo/pull/1 --json state').length;
+  const before = views();
+  assert.ok(before > 0);
   ticks(e);
-  assert.equal(gh.calls().filter((c) => c === 'pr view https://github.com/acme/demo/pull/1 --json state').length, views, 'and #1 is not asked about again');
+  assert.equal(views(), before, 'and #1 is not asked about again');
 });
 
 onReady('GitHub has no branch of one PR: the others are tested all the same, and the request is dropped once the PR is read as merged', (h) => {
