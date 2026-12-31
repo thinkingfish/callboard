@@ -100,6 +100,14 @@ prompt to go on after a connection error. `sendHandoff` now types nothing into a
 advisor's session until the reset. A turn in progress may finish. Work handed out
 but not typed yet is in the workspace's one item.
 
+## After the rebase
+
+`test/cli-outage-left.test.ts` and `test/cli-stack-outage.test.ts` failed, and had
+since the first commit (I495): the pick had left both out. They faked a dead
+network with a hook on the remote, whose words git prints after `remote: `. Such a
+line is the server's answer, so it no longer counts as an outage. The fixtures now
+fail before the push reaches the remote, as a dead network does.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.
