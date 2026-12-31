@@ -79,6 +79,24 @@ onReady('GitHub has no branch of one PR: the others are tested all the same, and
   assert.equal(rows(e, "SELECT 1 FROM ci_runs WHERE task_id = 'demo.1' AND outcome IS NULL").length, 0);
 });
 
+onReady('a request whose PR GitHub is slow to show waits for a later pass, and is sent once', async (h) => {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  ticks(e, 1);
+  const moved = mainMoves(h);
+  inDb(e, `UPDATE prs SET base_oid = '${moved}', due_at = '${new Date(clockNow(e) + 60 * MIN).toISOString()}'`);
+  gh.hold('pr view https://github.com/acme/demo/pull/1 --json state');
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '50';
+  ticks(e);
+  assert.deepEqual(rows<{ sent_at: string | null; outcome: string | null }>(e, 'SELECT sent_at, outcome FROM ci_runs').map((r) => [r.sent_at, r.outcome]), [[null, null]], 'it stays, and is asked for once');
+  assert.equal(dispatches(h, 'feat/demo'), 0);
+  gh.hold(null);
+  await e.tickUntil('the run', () => rows(e, 'SELECT 1 FROM ci_runs WHERE run IS NOT NULL').length === 1);
+  ticks(e);
+  assert.equal(dispatches(h, 'feat/demo'), 1);
+  assert.deepEqual(asked(gh), [on('demo', moved)]);
+});
+
 onReady('a repository stopped by such a refusal before goes on by itself', (h) => {
   const { e, gh } = h;
   draft(h, 1, 3);

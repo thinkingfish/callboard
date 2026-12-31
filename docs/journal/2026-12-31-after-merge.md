@@ -78,6 +78,16 @@ repository's two places. It is now dropped once the first PR is read as merged.
 One already sent goes on, since its result may count. A fourth case in
 `test/cli-ci-retest-merged.test.ts` failed first: the request had no outcome.
 
+## What CI found
+
+Two cases of `test/cli-ci-retest-slow.test.ts` failed on GitHub's runner. The
+fault was in the test. Its setup expected one pass, which waits 300 ms for GitHub
+there, to send a request, but asking whether the PRs are open now comes first and
+took longer. With each call to the fake `gh` slowed by 400 ms, all eight cases on
+that setup failed the same way. The setup now waits for the request to be sent, and
+keeps the other one back until then. The product was right: such a request goes in
+a later pass, once, which a new case in `test/cli-ci-retest-merged.test.ts` holds.
+
 ## Outcome
 
 It merges from the branch `after-merge`. The full check is CI's.

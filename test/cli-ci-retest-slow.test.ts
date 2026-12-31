@@ -65,9 +65,14 @@ async function oneWaits(h: Home, n: 1 | 2, change: () => void): Promise<string> 
   gh.set(2, { isDraft: false });
   inDb(e, `UPDATE prs SET due_at = '${new Date(clockNow(e) + 60 * MIN).toISOString()}'; UPDATE prs SET draft = 0 WHERE number = 2`);
   gh.hold('api repos/acme/demo/actions/workflows');
-  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '0';
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM ci_runs').length, 2);
+  // Before one is sent, GitHub is asked whether its PRs are open. That can take longer than a pass waits, and either may be answered first: the ordinary one is out of the way until the stacked one is sent.
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  inDb(e, "UPDATE ci_runs SET outcome = 'lost' WHERE after_commit IS NULL");
+  await e.tickUntil('the stacked one on its way', () => rows(e, 'SELECT 1 FROM ci_runs WHERE after_commit IS NOT NULL AND sent_at IS NOT NULL').length === 1);
+  inDb(e, 'UPDATE ci_runs SET outcome = NULL WHERE after_commit IS NULL');
   assert.deepEqual(unsent(h).map((r) => r.after), [null]);
   if (n === 1) {
     // The other way round: the ordinary one is on its way, and the stacked one waits.
