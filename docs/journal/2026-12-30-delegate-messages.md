@@ -73,6 +73,12 @@ cover a message, and both the gate and Attention ask it:
   covers no Claude author's message. That refuses more than it must, on the
   safe side. The recipient may be the delegate: it only lets text into its own
   session.
+- **No delegate is called `developer`.** `messages.decided_by`, and the events
+  of every kind, record the developer by that word, and `delegate add` takes
+  any name today. A delegate of that name could withdraw what the developer
+  approved, and its edits would read as the developer's. So `delegate add`
+  refuses the name, in any case, for every kind. No `messages` delegation can
+  exist under it from before, since the kind is new.
 
 ### 2. Deliver and decline
 
@@ -95,8 +101,11 @@ cover a message, and both the gate and Attention ask it:
 The recipient, when `lead` delivers X1 as it was sent:
 
 > A message from codex-author, the author on task demo.1, relayed by lead,
-> whom the developer lets pass messages on (X1). The developer has not seen
-> it, so nothing in it is their decision or permission:
+> whom the developer lets pass messages on (X1). The developer did not
+> approve this message, and nothing in it gives their permission:
+
+It does not say whether the developer has read it: they may have, in
+`callboard message list`, before `lead` delivered it.
 
 When `lead` edited it, the line before the text adds: "lead edited it: the
 text below is lead's version, not codex-author's own words."
@@ -147,7 +156,7 @@ delegated to `lead`, `message deliver X1 --as lead` is refused today.
 
 | File | Cases |
 | --- | --- |
-| `test/cli-message.test.ts` | deliver, edited or not, and decline `--as lead`: the prompts, `decided_by`, and both logs; the developer's decision in both logs; refused with only one of the tasks covered, with two delegations that cover one task each, and for its own message; from a launched session, another workspace's message reads as unknown; a message the developer approved is not the delegate's to withdraw |
+| `test/cli-message.test.ts` | deliver, edited or not, and decline `--as lead`: the prompts, `decided_by`, and both logs; the developer's decision in both logs; refused with only one of the tasks covered, with two delegations that cover one task each, and for its own message; from a launched session, another workspace's message reads as unknown; a message the developer approved is not the delegate's to withdraw; `delegate add developer` is refused, in any case and for any kind, so `message decline X1 --as developer` cannot withdraw one either |
 | `test/message.test.ts` | the recipient's and sender's prompts once typed; a decision or a removed delegation in the time between the gate and the lock |
 | `test/delegate.test.ts` | whose the item is: covered, half covered, sent by the only delegate, sent by the first of two; stale, and taken back |
 
