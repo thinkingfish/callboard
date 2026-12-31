@@ -50,8 +50,10 @@ command: `read`, `list_files`, or `search`. It gives a longer one, such as
 - A command that names a `SKILL.md` counts as a read, kept in `skill_uses` as
   `read`, when its output shows the file: the whole front matter with the skill's
   `name:`, then at least five lines of text with a heading in them, before the next
-  front matter. A listing or a search shows less, and so does a look over the skills'
-  descriptions, in a loop or with `head`.
+  front matter. A listing shows less, and so does a look over the skills'
+  descriptions, in a loop or with `head`. A search shows less too, unless it prints
+  that much around its matches (`grep -C 99`), and then it counts.
+- A skill's file quoted in a code block of another's is an example, and no read.
 - Measured on the 47 skill files installed here: each file shown whole gives its own
   skill and no other, but for one that has no heading, which is not counted. All 47
   front matters shown together give none. Before round 7 of the review they gave 46.

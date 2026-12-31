@@ -193,13 +193,20 @@ const TEXT_LINES = 5;
  * The skills whose files a command's output shows: a whole front matter with
  * a skill's name in it, and its text after that, a heading in it. The front
  * matter alone is what a look over the skills shows, with perhaps a line of
- * the command's own between two; and a search shows less.
+ * the command's own between two; and a search shows less, unless it shows as
+ * much around what it found.
  */
 function skillsShown(output: string): string[] {
   // nl and cat -n number the lines.
   const lines = output.split('\n').map((l) => l.replace(/^\s*\d+\t/, '').trimEnd());
   // Where a front matter opens: a key follows, as it does not follow a rule in a text; one in a code block is an example.
-  const opens = lines.flatMap((l, i) => (l === '---' && /^[\w-]+:/.test(lines[i + 1] ?? '') && !lines[i - 1]?.trim().startsWith('```') ? [i] : []));
+  let fence: string | null = null; // the code block the line is in, by what opened it
+  const opens = lines.flatMap((l, i) => {
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(l);
+    if (mark && fence === null) fence = mark[1]!;
+    else if (mark && mark[1]!.startsWith(fence!) && !mark[2]) fence = null;
+    return fence === null && l === '---' && /^[\w-]+:/.test(lines[i + 1] ?? '') ? [i] : [];
+  });
   const out = opens.flatMap((from, n) => {
     const all = lines.slice(from + 1, opens[n + 1]);
     const end = all.indexOf('---');

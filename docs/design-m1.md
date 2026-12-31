@@ -4656,8 +4656,8 @@ the queries in `src/usage.ts`.
   the watcher with the token counts. A Codex session that reads a skill's
   `SKILL.md` with a shell command (a `CommandExecution` whose output shows
   the file's front matter and text after it) used it too, kept
-  as `read`, and coverage says how many of its hits are only that; one that
-  lists or searches the file did not. A skills server's tools named as a
+  as `read`, and coverage says how many of its hits are only that. A
+  listing, or a search that shows less than that, is no read. A skills server's tools named as a
   skill is (kebab-case) count; its catalog and vault tools do not. The
   record's source is the hook event or the call's ID, so nothing counts
   twice. The skill dimension of a call is each skill invoked in its turn,

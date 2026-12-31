@@ -105,6 +105,11 @@ test('a Codex session whose command showed a skill\'s SKILL.md used it, marked a
     ['for f in /s/*/SKILL.md; do sed -n 1,99p $f; done', head('x') + pg, ['pr-guide']],
     // A skill that quotes a skill's file in its own text.
     ['cat /s/pr-guide/SKILL.md', `${pg}\n\`\`\`markdown\n${file('an-example')}\`\`\`\n`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md # a blank line first', `${pg}\n\`\`\`markdown\n\n${file('an-example')}\`\`\`\n`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md # a block in the example', `${pg}\n\`\`\`\`markdown\n\`\`\`sh\nls\n\`\`\`\n\n${file('an-example')}\`\`\`\`\n`, ['pr-guide']],
+    ['cat /s/pr-guide/SKILL.md /s/x/SKILL.md # after a closed block', `${pg}\n~~~\nls\n~~~\n${file('x')}`, ['pr-guide', 'x']],
+    // A search with enough around what it found shows the file as cat does.
+    ["grep -C 99 '^name:' /s/pr-guide/SKILL.md", pg, ['pr-guide']],
   ];
   for (const [cmd, output, want, more] of read) assert.deepEqual(names(ran(cmd, output, more)), want, cmd);
 });
