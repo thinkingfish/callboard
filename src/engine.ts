@@ -1,6 +1,7 @@
 // One reconciliation pass: ingest signals and hook events, reconcile launches
 // and interrupted deliveries, read every task's thread, predict whose turn it
 // is, and (only for initiatives with delivery on) deliver handoffs.
+import { pauseStart } from './startagain.ts';
 import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -1358,6 +1359,7 @@ function setLaunch(c: Ctx, launch: LaunchRow, p: ParticipantRow, status: string,
     run(c.db, 'UPDATE launches SET status = ?, cause = ? WHERE id = ?', status, cause, launch.id);
     run(c.db, 'UPDATE participants SET status = ?, verified = 0 WHERE id = ?', participantStatus, p.id);
     logEvent(c.db, `launch-${status}`, `L${launch.id} ${p.role} ${p.harness}: ${cause}`, { task: p.task_id, participant: p.id });
+    if (status === 'failed') pauseStart(c.db, launch.id);
   });
   c.out(`launch L${launch.id} ${status}: ${cause}`);
 }

@@ -374,6 +374,11 @@ text. Change it here, not in a harness-specific copy.
   from a stuck one. `callboard start` takes neither lock: its launch records
   its process (`processMark`), and a pass leaves a requested launch alone
   while that process runs (`launcherRuns` in `src/launch.ts`).
+- `src/core/again.ts` is the one rule for when Callboard tries something
+  again by itself: a call that did not reach GitHub, for as long as it does
+  not; anything else three times more, then whoever sees to it is asked.
+  `src/startagain.ts` starts a session that failed to start again by it: a
+  waiting launch with a time before which it does not start.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`). Each reason a launch waits is a shortage

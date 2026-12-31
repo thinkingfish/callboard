@@ -18,7 +18,8 @@ import { exchangeRounds, isNotStarted, isTurn, unconvergedReviewerRounds, carrie
 import { chainForTask, ciChoice, ciDecides, draftAtConvergence, heldText, maxRoundsCommand, roundCapSource, rowsFor, type RoundCap } from './prefs.ts';
 import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyItem, standOf } from './queue.ts';
 import { type Round, readPosition } from './core/thread.ts';
-import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
+import { MOST_STARTS } from './startagain.ts';
+import { pausing, waitOf, forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
 import { baseOf, belowBranch, goingInto, mergedAway, moveOf, stackHold } from './stackwork.ts';
 import { ownFilesChanged } from './carry.ts';
@@ -176,6 +177,7 @@ export function sessionLine(db: DB, part: ParticipantRow, bg: Background | null 
   const typed = held ? ` · ${holdWords(db, held, part)}, held until: ${releaseCommand(db, part)}` : '';
   const h = heldLaunch(db, part.id);
   const waiting = !h ? ''
+    : pausing(h.w) ? ` · starts again by itself at ${clock(h.w.not_before!)} (try ${h.w.failures + 1} of ${MOST_STARTS}), or now with: callboard retry ${part.id}`
     : parkState(h.task) ? ` · waiting to start since ${clock(h.w.since)}; the task is parked, so it starts once it is resumed (callboard resume ${h.task.id}) and there is room`
       : ` · waiting to start since ${clock(h.w.since)}: ${waitText([h])}; starts by itself once ${startsOnce(h)}${h.until ? '' : `, or now with: ${forceCommand(part)}`}`;
   return `${part.agent_name} · ${part.harness}${part.model ? ` ${part.model}` : ''} · ${seen}${launchLine(db, part)}${typed}${waiting}`;
@@ -1138,8 +1140,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         }
       }
       if (!l) continue;
-      if (l.status === 'failed' && part.status === 'failed') {
-        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} failed: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
+      // Not while Callboard starts it again by itself: status says when.
+      if (l.status === 'failed' && part.status === 'failed' && !waitOf(c.db, part.id)?.failures) {
+        items.push({ key: `launch-failed:L${l.id}`, kind: 'launch-failed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} failed${l.start_failures ? `, as the ${l.start_failures} before it did, which Callboard tried again by itself` : ''}: ${l.cause ?? 'unknown cause'}`, action: `callboard retry ${part.id}` });
       } else if (l.status === 'unconfirmed') {
         items.push({ key: `launch-unconfirmed:L${l.id}`, kind: 'launch-unconfirmed', initiative: t.ini_name, task: t.id, at: l.requested_at, participant: part.id, text: `${who} launch L${l.id} unconfirmed: ${l.cause}`, action: `inspect: ${c.adapter.attachCommand(l.adapter_ref)}; Callboard keeps reconciling. To give up: callboard launch abandon L${l.id}, then callboard retry ${part.id}` });
       } else if (l.status === 'ambiguous') {

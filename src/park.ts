@@ -177,6 +177,8 @@ export function parkTask(c: Ctx, t: TaskRow, o: ParkOpts = {}): string[] {
   const at = now();
   const reason = o.reason?.trim() || null;
   run(c.db, 'UPDATE tasks SET park_requested_at = ?, park_reason = ?, park_by = ?, parked_at = NULL, parked_how = NULL WHERE id = ?', at, reason, by, t.id);
+  // A role in its pause after a failed start waits for the resume, which starts it at once.
+  run(c.db, 'DELETE FROM launch_waits WHERE failures > 0 AND participant_id IN (SELECT id FROM participants WHERE task_id = ?)', t.id);
   logEvent(c.db, 'park', `park asked by ${who}${reason ? `: ${reason}` : ''}${o.now ? '; ending the sessions at once, without notes' : ''}`, { task: t.id });
   const fresh = q.task(c.db, t.id)!;
   const live = launched(c.db, fresh).filter(({ p }) => isLive(p));

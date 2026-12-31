@@ -17,7 +17,7 @@
       "about": "starting sessions: launch plans, lanes, the harness and tmux adapters, switches",
       "source": [
         "src/adapters/harness.ts", "src/adapters/tmux.ts", "src/adapters/types.ts", "src/copies.cjs", "src/copies-preload.cjs", "src/copies.ts",
-        "src/core/lanes.ts", "src/core/switches.ts", "src/faults.ts", "src/lanes.ts", "src/launch.ts", "src/spawn.ts", "src/stdio.cjs", "src/stdio.ts", "bin/**", "test/fake-agent.ts", "test/tmux-server.ts",
+        "src/core/lanes.ts", "src/core/switches.ts", "src/faults.ts", "src/lanes.ts", "src/launch.ts", "src/spawn.ts", "src/startagain.ts", "src/stdio.cjs", "src/stdio.ts", "bin/**", "test/fake-agent.ts", "test/tmux-server.ts",
         "test/fixtures/*.txt"
       ],
       "tests": [
@@ -25,7 +25,7 @@
         "test/cli-switches.test.ts", "test/e2e-accounts.test.ts", "test/e2e-agy.test.ts", "test/e2e-lanes.test.ts", "test/e2e-launch.test.ts",
         "test/e2e-long-briefs.test.ts", "test/e2e-namespace.test.ts", "test/e2e-restart.test.ts", "test/e2e-tags.test.ts",
         "test/e2e-tmux-stuck.test.ts", "test/faults.test.ts", "test/handoff-revive.test.ts", "test/harness.test.ts", "test/namespace.test.ts",
-        "test/sandbox-io.test.ts", "test/switches.test.ts", "test/tag-claims.test.ts", "test/tmux-server.test.ts", "test/tmux-timeout.test.ts",
+        "test/sandbox-io.test.ts", "test/start-again.test.ts", "test/switches.test.ts", "test/tag-claims.test.ts", "test/tmux-server.test.ts", "test/tmux-timeout.test.ts",
         "test/tmux-unreachable.test.ts"
       ]
     },

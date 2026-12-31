@@ -3677,9 +3677,9 @@ At turn end, check with
 
 A launch that fails to start leaves the prompts pending and the note unused.
 The next launch gets both because Callboard looks back to the last session
-that ran. Use `callboard retry <task>.<role>` after a failed launch. The
-watcher starts the retry only if it had to wait for memory or a free
-session slot. Only a note written for the park that ended
+that ran. Callboard starts it again by itself after 5 minutes, 30 minutes,
+and 2 hours (`src/startagain.ts`); `callboard retry <task>.<role>` starts it
+now. Only a note written for the park that ended
 the session counts: one written for a park that was called off is not a
 handoff, and sessions lost without park have none.
 
@@ -5873,7 +5873,7 @@ turn it on: `callboard pref set --workspace W writer on`.
 - **When it goes wrong.** A session that failed to start (its launch failed
   before it took a prompt, as when the network is down) decided nothing, so
   Callboard starts the input again by itself after 5 minutes, 30 minutes,
-  and 2 hours. The input waits meanwhile, saying why and until when, and
+  and 2 hours, the rule for every such start (`src/core/again.ts`). The input waits meanwhile, saying why and until when, and
   the queue waits behind it, since the next start would fail the same way.
   `writer retry W<n>` resets its count and queues it by number for
   the next pass. `writer restart` ends the workspace session, requeues

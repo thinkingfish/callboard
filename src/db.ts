@@ -313,7 +313,8 @@ CREATE TABLE IF NOT EXISTS launches (
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
   resolved_at     TEXT,
-  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
+  launcher        TEXT,            -- the process asking for its session, while requested (src/ticklock.ts, processMark)
+  start_failures  INTEGER NOT NULL DEFAULT 0 -- how many starts in a row failed before it, which Callboard followed by itself (src/startagain.ts); 0 for one asked for
 );
 
 CREATE TABLE IF NOT EXISTS submissions (
@@ -643,7 +644,8 @@ CREATE TABLE IF NOT EXISTS repo_folders (
 -- A launch held because the machine is short of memory (or at the session
 -- limit). The participant keeps its status; the watcher starts the oldest
 -- waiting launch once the thresholds are met, and start --force starts it
--- at once. Closing the task drops the row.
+-- at once. Closing the task drops the row. Or one whose session failed to
+-- start, which is started again after a pause (src/startagain.ts).
 CREATE TABLE IF NOT EXISTS launch_waits (
   participant_id TEXT PRIMARY KEY REFERENCES participants(id),
   since          TEXT NOT NULL,
@@ -652,7 +654,9 @@ CREATE TABLE IF NOT EXISTS launch_waits (
   requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
   checked_at     TEXT NOT NULL,
-  short_since    TEXT               -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
+  short_since    TEXT,              -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
+  not_before     TEXT,              -- when the pause after a failed start is over; NULL for any other wait
+  failures       INTEGER NOT NULL DEFAULT 0 -- how many starts in a row failed before it
 );
 
 -- What the watcher's sweep found that Callboard does not track: tmux
@@ -1616,6 +1620,9 @@ export function setUp(db: DB): void {
   addColumn(db, 'launches', 'launcher', 'TEXT');
   for (const t of ['launches', 'launch_waits']) for (const col of ['requested_by', 'requested_agent']) addColumn(db, t, col, 'TEXT');
   addColumn(db, 'launch_waits', 'short_since', 'TEXT');
+  addColumn(db, 'launch_waits', 'not_before', 'TEXT');
+  addColumn(db, 'launch_waits', 'failures', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'launches', 'start_failures', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   // Workspaces from before they had colors get one each, the oldest first.
   addColumn(db, 'clients', 'color', 'TEXT');

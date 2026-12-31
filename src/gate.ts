@@ -225,15 +225,18 @@ export const FETCH_WAIT = 'fetching origin/';
 /** How the reason of a launch that waits for tmux begins: while it cannot be asked, the role's last session may still run. */
 export const TMUX_WAIT = 'no answer to go by from tmux: ';
 
+/** Whether a launch's session failed to start, and its pause before the next try is not over (src/startagain.ts). */
+export const pausing = (w: Pick<WaitRow, 'not_before'>): boolean => w.not_before !== null && Date.parse(w.not_before) > nowMs();
+
 /** What starts a waiting launch by itself, for a view; null when the gate holds it (a shortage or a policy), which the developer can overrule. */
-export function waitsUntil(w: Pick<WaitRow, 'reason'>): string | null {
-  return w.reason.startsWith(FETCH_WAIT) ? 'the fetch ends' : w.reason.startsWith(TMUX_WAIT) ? 'tmux answers' : null;
+export function waitsUntil(w: Pick<WaitRow, 'reason' | 'not_before'>): string | null {
+  return pausing(w) ? 'the pause is over' : w.reason.startsWith(FETCH_WAIT) ? 'the fetch ends' : w.reason.startsWith(TMUX_WAIT) ? 'tmux answers' : null;
 }
 
 export function holdLaunch(db: DB, p: ParticipantRow, via: string, reasons: readonly string[], by: Requester): WaitRow {
   const reason = reasons.join('; ');
   run(db, `INSERT INTO launch_waits (participant_id, since, via, reason, checked_at, requested_by, requested_agent) VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at`,
+           ON CONFLICT(participant_id) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at, not_before = NULL`,
     p.id, now(), via, reason, now(), by.by, by.by === 'delegate' ? by.agent : null);
   return waitOf(db, p.id)!;
 }
@@ -256,7 +259,7 @@ export interface HeldLaunch {
   gate: Gate;
   /** What it waits for beside the gate: a fetch, or tmux (waitsUntil); null when the gate decides. */
   until: string | null;
-  /** Its place among its workspace's waiting launches; null for a parked task's, and a standing session's, which the session limit does not hold. */
+  /** Its place among its workspace's waiting launches; null for a parked task's, one's in its pause after a failed start, and a standing session's, which the session limit does not hold. */
   place: number | null;
   /** Whether a launch ahead of it goes first. */
   behind: boolean;
@@ -267,7 +270,7 @@ export interface HeldLaunch {
  * (startWaiting): oldest first. A shortage holds every workspace's launches,
  * since the machine is one; a session limit holds only the launches it
  * counts, those of its own workspace. A parked task's keep their place in
- * the table but hold nobody up.
+ * the table but hold nobody up, nor does one in its pause after a failed start.
  */
 export function heldLaunches(db: DB, mem: Memory = readMemory()): HeldLaunch[] {
   const line = new Map<string, number>();
@@ -281,7 +284,7 @@ export function heldLaunches(db: DB, mem: Memory = readMemory()): HeldLaunch[] {
     const gate = launchGate(db, task, mem);
     const until = waitsUntil(w);
     const held = { w, p, task, client, gate, until };
-    if (deferring(task)) return { ...held, place: null, behind: false };
+    if (deferring(task) || pausing(w)) return { ...held, place: null, behind: false };
     const counted = !isStanding(db, task);
     const place = counted ? (line.get(client) ?? 0) + 1 : null;
     if (place !== null) line.set(client, place);
