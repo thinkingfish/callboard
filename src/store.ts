@@ -125,6 +125,8 @@ export interface LaunchRow {
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;
+  /** How many starts in a row failed before it, each followed by Callboard itself. */
+  start_failures: number;
 }
 
 /**
@@ -155,6 +157,10 @@ export interface WaitRow {
   requested_agent: string | null;
   /** Since when a shortage has held it; null while none does. */
   short_since: string | null;
+  /** When the pause after a failed start is over (src/startagain.ts); null for any other wait. */
+  not_before: string | null;
+  /** How many starts in a row failed before it. */
+  failures: number;
 }
 
 export interface FindingRow {

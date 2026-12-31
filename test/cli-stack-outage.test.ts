@@ -106,12 +106,13 @@ onTwo('a push that waits for GitHub leaves [github] once its author owes a rebas
 });
 
 onTwo('a push whose own connection was lost leaves [github] too, once GitHub says the branch below is not there, and goes when it is', (s) => {
-  const hook = join(s.gh.remote, 'hooks', 'pre-receive');
-  writeFileSync(hook, "#!/bin/sh\necho 'ssh: connect to host github.com port 22: Connection timed out' >&2\nexit 1\n", { mode: 0o755 });
+  // Before the push reaches origin: what origin itself says, git marks as the remote's.
+  const git = join(s.e.dir, 'gh-bin', 'git');
+  writeFileSync(git, `#!/bin/sh\nPATH="\${PATH#*:}"\nfor a in "$@"; do [ "$a" = push ] && { echo 'ssh: connect to host github.com port 22: Connection timed out' >&2; exit 128; }; done\nexec git "$@"\n`, { mode: 0o755 });
   const commit = next(s);
   ticks(s);
   assert.match(items(s, 'github'), /demo\.2, PR #8: push/);
-  rmSync(hook);
+  rmSync(git);
   const below = s.there('feat/demo')!;
   s.e.git('--git-dir', s.gh.remote, 'update-ref', '-d', 'refs/heads/feat/demo');
   advance(s.e, 65_000);

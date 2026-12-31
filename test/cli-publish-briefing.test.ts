@@ -189,6 +189,45 @@ from('asked', 'a failed post is tried again after 5 minutes, 30 minutes, and 2 h
   assert.ok(briefingRow(e, task).posted_url);
 });
 
+from('asked', 'a post that cannot reach GitHub keeps trying, at most half an hour apart, and is in the one [github] item; it goes by itself, once', async ({ e, task, gh, qn }) => {
+  gh.failComment('Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout');
+  await approve(e, qn);
+  await e.tickUntil('the first post failed', () => briefingRow(e, task).post_attempts === 1);
+  for (const [wait, n] of [[1, 2], [2, 3], [4, 4], [8, 5], [16, 6], [30, 7], [30, 8]] as const) {
+    advance(e, wait * 60_000 + 1000);
+    e.cb('tick');
+    assert.equal(posts(gh), n, `tried again after ${wait} minutes`);
+  }
+  assert.match(e.cb('attention'), /\[github\][^\n]*\n[^\n]*demo\.1, PR #7: post briefing B1 on it/);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'briefing-post-failed'").length, 1, 'logged once');
+  // GitHub took the last one, and the connection broke before it said so.
+  gh.failComment('Post "https://api.github.com/graphql": unexpected EOF', { after: true });
+  e.cb('pr', 'retry', task);
+  e.cb('tick');
+  assert.equal(gh.comments(7).length, 1);
+  gh.failComment(null);
+  advance(e, 31 * 60_000);
+  e.cb('tick');
+  assert.equal(gh.comments(7).length, 1, 'found by its marker');
+  assert.ok(briefingRow(e, task).posted_url);
+  assert.doesNotMatch(e.cb('attention'), /\[github\]/);
+});
+
+from('asked', 'what an outage cost a post leaves its tries after a refusal whole', async ({ e, task, gh, qn }) => {
+  gh.failComment('error connecting to api.github.com');
+  await approve(e, qn);
+  await e.tickUntil('the first post failed', () => briefingRow(e, task).post_attempts === 1);
+  for (let i = 0; i < 5; i++) {
+    advance(e, 31 * 60_000);
+    e.cb('tick');
+  }
+  gh.failComment('HTTP 502: Bad Gateway');
+  advance(e, 31 * 60_000);
+  e.cb('tick');
+  assert.equal(briefingRow(e, task).post_attempts, 1);
+  assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /not posted on PR #7 yet: HTTP 502: Bad Gateway; Callboard tries again at/);
+});
+
 from('asked', "a private name in the comment's own first lines, not the briefing, keeps it off the PR too", async ({ e, task, gh, qn }) => {
   // The comment's header says the depth the advisor wrote at; the briefing's text never says "normal".
   e.cb('pref', 'set', 'privacy.names', 'normal');

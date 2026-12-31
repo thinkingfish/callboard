@@ -6,6 +6,7 @@
 // session runs: the task converges seeded, with fake gh and a bare origin.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { run } from '../src/store.ts';
@@ -245,6 +246,112 @@ on('asked', "an open under a new approval is guarded by what an earlier approval
   await e.tickUntil('the second attempt', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'open'").length === 2);
   assert.equal(calls(gh, 'pr create'), 1);
   assert.match(item(e, 'publish'), /an earlier attempt may have opened one.*#7/);
+});
+
+const DROPPED = 'Post "https://api.github.com/graphql": unexpected EOF';
+
+/** From here on each git push gets through to origin, and git then loses the answer and says so; null: it gives it. */
+function losePush(e: Env, said: string | null): void {
+  const path = join(e.dir, 'gh-bin', 'git');
+  if (said === null) return rmSync(path);
+  writeFileSync(path, `#!/bin/sh\nPATH="\${PATH#*:}"\nfor a in "$@"; do [ "$a" = push ] && lost=1; done\ngit "$@"; s=$?\n[ -z "$lost" ] && exit $s\necho "${said}" >&2\nexit 128\n`, { mode: 0o755 });
+}
+
+on('asked', 'a push GitHub took before the connection broke is done, and one that cannot be checked is tried again by itself', async ({ e, gh, s }) => {
+  approve(e, 1);
+  await e.tickUntil('the PR', () => opened(e));
+  losePush(e, 'fatal: the remote end hung up unexpectedly');
+  // Its first try finds the commit on GitHub, and is done; the next one cannot ask.
+  const first = s.commit('more.md', 'v2\n');
+  s.submit();
+  s.review('converged');
+  ticks(e);
+  assert.deepEqual(rows<{ status: string }>(e, "SELECT status FROM publishes WHERE step = 'push' AND commit_sha = ?", first).map((r) => r.status), ['done']);
+  const next = s.commit('more.md', 'v3\n');
+  s.submit();
+  gh.failRef(DROPPED);
+  s.review('converged');
+  ticks(e);
+  assert.equal(count(e, 'publish'), 0);
+  assert.match(item(e, 'github'), /push/);
+  losePush(e, null);
+  gh.failRef(null);
+  advance(e, 65_000);
+  // Pushed again, or seen as the PR's head: either way nothing waits on it.
+  await e.tickUntil('nothing waiting', () => count(e, 'github') === 0);
+  assert.equal(e.git('--git-dir', gh.remote, 'rev-parse', 'refs/heads/feat/demo'), next);
+  ticks(e);
+  assert.equal(count(e, 'github') + count(e, 'publish'), 0);
+});
+
+on('asked', 'an open whose connection broke after GitHub took it is found, and no second PR is opened', async ({ e, gh }) => {
+  gh.failAfter('create', DROPPED);
+  gh.failList('headRefOid', DROPPED);
+  approve(e, 1);
+  ticks(e, 3);
+  assert.equal(count(e, 'publish'), 0);
+  assert.match(item(e, 'github'), /open the PR/);
+  gh.failAfter('create', null);
+  gh.failList(null);
+  advance(e, 65_000);
+  await e.tickUntil('the PR', () => opened(e));
+  assert.equal(calls(gh, 'pr create'), 1);
+});
+
+on('open', 'an edit whose connection broke after GitHub took it is found on the PR, and not made twice', async ({ e, gh, s }) => {
+  gh.failAfter('edit', DROPPED);
+  gh.failView(null);
+  const q = s.askPrBody(B);
+  e.cb('config', 'set', 'pr-poll', '86400');
+  approve(e, q.id);
+  await e.tickUntil('the text on record', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'body' AND status = 'done' AND question_id = ?", q.id).length === 1);
+  assert.equal(gh.view(7).body, B);
+  assert.equal(calls(gh, 'pr edit'), 1);
+  assert.equal(count(e, 'github') + count(e, 'publish'), 0);
+});
+
+on('open', 'an edit that did not get through before the connection broke goes by itself', async ({ e, gh, s }) => {
+  gh.failEdit(DROPPED);
+  approve(e, s.askPrBody(B).id);
+  ticks(e, 3);
+  assert.equal(count(e, 'publish'), 0);
+  assert.match(item(e, 'github'), /set the body you approved/);
+  gh.failEdit(null);
+  advance(e, 65_000);
+  await e.tickUntil('the text', () => gh.view(7).body === B);
+});
+
+on('asked', 'a ready whose connection broke after GitHub took it counts once the PR can be read', async ({ e, gh, s }) => {
+  e.cb('answer', 'Q1', '--approve', '--draft');
+  await e.tickUntil('the draft', () => opened(e));
+  e.cb('config', 'set', 'pr-poll', '86400');
+  ticks(e);
+  gh.failAfter('ready', DROPPED);
+  e.cb('pr', 'ready', s.task);
+  await e.tickUntil('the ready on record', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'ready' AND status = 'done'").length === 1);
+  assert.equal(calls(gh, 'pr ready'), 1);
+  assert.equal(count(e, 'github') + count(e, 'publish'), 0);
+});
+
+on('asked', 'a ready that did not get through before the connection broke goes by itself', async ({ e, gh, s }) => {
+  e.cb('answer', 'Q1', '--approve', '--draft');
+  await e.tickUntil('the draft', () => opened(e));
+  ticks(e);
+  gh.failReady(DROPPED);
+  e.cb('pr', 'ready', s.task);
+  ticks(e, 3);
+  assert.equal(count(e, 'publish'), 0);
+  assert.match(item(e, 'github'), /ready/);
+  gh.failReady(null);
+  advance(e, 65_000);
+  await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+});
+
+on('open', 'a read whose connection broke is in the one [github] item, not [pr-watch]', ({ e, gh }) => {
+  gh.fail(DROPPED);
+  ticks(e);
+  assert.match(item(e, 'github'), /demo\.1, PR #7: read it/);
+  assert.equal(count(e, 'pr-watch'), 0);
 });
 
 test('when GitHub cannot be reached', async (t) => {

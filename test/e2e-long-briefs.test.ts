@@ -66,8 +66,8 @@ test('a delegate retries and abandons launches it started, and is refused for th
   assert.match(e.cb('log', 'demo.2'), new RegExp(`launch-requested\\s+L${first!.id} reviewer fake .*requested by claude-lead under delegation \\(ready\\)`));
   await e.tickUntil('the delegate\'s reviewer launch failed', () => status(e, 'demo.2.reviewer') === 'failed');
   assert.match(e.cb('status'), new RegExp(`L${first!.id} failed \\(.*\\), started by claude-lead under delegation \\(ready\\)`));
-  // The failed launch is the delegate's to retry, so attention lists it as delegated, with the command.
-  assert.match(e.cb('delegated'), /\[launch-failed\] Initiative demo · demo\.2[\s\S]*callboard retry demo\.2\.reviewer --as claude-lead/);
+  // Callboard tries it again by itself first, so it is no item yet; the delegate may retry it now all the same.
+  assert.doesNotMatch(e.cb('delegated'), /launch-failed/);
   assert.match(e.cbRaw({}, 'retry', 'demo.2.reviewer', '--force', '--as', 'claude-lead').out, /retry --force: starting past the memory gate stays the developer's/);
 
   rmSync(join(prof, 'reviewer.fail'));
