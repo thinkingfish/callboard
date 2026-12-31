@@ -161,24 +161,37 @@ otherwise, as for a design with several layers or crossing lines.
   `viewBox` and a background of its own, so it reads in every theme.
 - *In the console,* an SVG shows as an image, which opens at full size.
 - *In a terminal,* `callboard stack show` writes the SVG to a file and prints its
-  path. If `timg` is installed and the output is a terminal, it also draws the
-  image there, with whatever settings `timg` has. `timg` is never required, and
-  the order above always shows as text.
+  path, and the console's address where one runs. If `timg` is installed and the
+  output is a terminal, it also draws the image there, with whatever settings
+  `timg` has. In tmux it says that small text may not be readable and points to
+  the console. `timg` is never required, and the order above always shows as
+  text.
 - `stack submit` refuses an SVG with a script, a style that imports, an embedded
   image or foreign object, a document type, or a link to anything but a part of
-  itself. The console does not need that. A program such as `timg` might.
+  itself. The console does not rely on that: it only ever puts the SVG in an
+  `img` element, as a `data:` address, which its policy already allows, so the
+  policy does not change. The check is for programs such as `timg`.
 
 ### 3. When it is written
 
-- **First:** once a stack has two open tasks and its links have not changed for
-  ten minutes. So the overview comes to be the way its stack does:
-  - *Planned:* it starts beside the plan, from the briefs, before any task has.
-    It changes as tasks are added, under the hourly limit below.
-  - *Grown:* the link that makes a single task into a stack makes it due. It
-    catches up at once with what exists: the first task's plan, change, and PR.
+- **First:** once a stack has two open tasks, and in step with how it came to
+  be. Callboard tells the two ways apart by one fact, whether a member has
+  started:
+  - *None has: a planned stack.* The overview is written beside the plan, from
+    the briefs, before any task starts. It is due once the plan has been still
+    for ten minutes, or an hour after the second task was linked if it never is.
+  - *One has: a grown stack.* The link that joins the second task makes it due in
+    the next pass, with no wait, since a question may be near. It catches up with
+    what exists: the first task's plan, change, and PR.
 
-  If a question comes before it is written, the question says so.
-
+  A planned stack whose first task starts before the overview is written is due
+  at once too. If a question comes first, the question says that the overview is
+  not written yet.
+- **A queue still being arranged starts no session for each change.** What
+  resets the ten minutes is a link made or cleared, a task added to the stack or
+  dropped, and an edited brief. Moving the stack in the queue changes nothing
+  in it, so it does not count. However many changes there are, one stack gets at
+  most one session an hour for them.
 - **After each briefing of a member**, the session that wrote it gets one more
   prompt: check the overview against that change. It hands in a new version, or
   says that the present one still holds. The prompt goes out only once the batch
@@ -187,11 +200,11 @@ otherwise, as for a design with several layers or crossing lines.
   the kind below.
 - **Not for a change the rules skip.** Its entry stays marked (section 5) until
   the next session that works on the overview takes it in.
-- **On its own**, when members or links change, when the brief of a member
-  that has not started changes, or when a member's plan converges, since that
-  decides the design. Callboard waits until nothing has changed for ten
-  minutes, and writes at most one such update an hour. While a briefing of a
-  member is due or in progress, the check after it does this instead.
+- **On its own**, when members, links, or the brief of a member that has not
+  started change, or when a member's plan converges, since that decides the
+  design. This is under the limits above: ten quiet minutes, and one an hour.
+  While a briefing of a member is due or in progress, the check after it does
+  this instead.
 - **When asked:** `callboard stack ask <task>`, or the button in the console.
 
 It goes through the advisor's pool like a briefing, behind any briefing,
@@ -424,8 +437,8 @@ implementation.
   index's size in bytes with 100 members, with an overview that alone passes the
   limit, and with a diagram of three-byte characters, each naming the full file.
 - **CLI**, `test/cli-overview.test.ts`: each trigger, with a planned stack before
-  any start and a grown one; no session for a rebase or a poll, or while links
-  still change; an SVG accepted, refused for each reason, and shown with a fake
+  any start and a grown one; ten links in ten minutes, which start one session,
+  and a queue move, which starts none; no session for a rebase or a poll; an SVG accepted, refused for each reason, and shown with a fake
   `timg`, with none, and with output that is no terminal; the check after a briefing, sent only once the batch closed,
   with its session there and gone; a skipped change; the hourly limit; the
   readings: with the overview's version unchanged, a member's new commit, brief,
@@ -440,7 +453,11 @@ implementation.
   overview before either task starts, and the first briefing's session
   hands in the second version.
 - **Page tests**: the line, the view with a draft kept, the changes, and an SVG
-  shown as an image and never put in the page itself.
+  shown in an `img` and never put in the page itself. A hostile SVG (a script, an
+  `onload`, an outside image, a style that imports) is stored without the check
+  of `stack submit`, and its text must appear only in the `data:` address.
+  Those tests start no browser, so I also open that SVG once in a real one, with
+  a local server that must get no request, and record the result here.
 
 The test files are named again when the code starts, if `callboard.258` has moved
 what they cover. The change touches the schema and the engine's pass, so its
