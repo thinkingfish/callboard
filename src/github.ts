@@ -439,11 +439,14 @@ function readNow(c: Command & { limitMs?: number }): string {
   const given = answering?.(c);
   if (given?.status === 0) return given.out;
   if (given) throw new Error(firstLine(given.err) ?? `Command failed: ${[c.file, ...c.args].join(' ')}`);
+  const limitMs = c.limitMs ?? 20_000;
   try {
-    return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: c.limitMs ?? 20_000 });
+    return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limitMs });
   } catch (e) {
     const err = e as { code?: string; stderr?: string; message: string };
     if (err.code === 'ENOENT') throw new Error(`${c.file} is not installed or not on PATH`);
+    // Whatever it printed until then is no answer (gotNoAnswer).
+    if (err.code === 'ETIMEDOUT') throw new Error(limitText(c.file, limitMs));
     throw new Error(firstLine(err.stderr ?? '') ?? err.message.split('\n')[0] ?? `${c.file} failed`);
   }
 }

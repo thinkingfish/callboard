@@ -99,6 +99,10 @@ not be reached (the request is now spooled, and the pass waits); and a publish
 that got through after an outage left the others to wait out their pauses when no
 read had failed.
 
+Review round 4 found that a command's own read of origin that ran out of time in
+silence was not known as unanswered, so the writer was not told that its request
+waits. A read that times out outside a pass now says so as one in a pass does.
+
 ## Outcome
 
 It merges from the branch `no-lost-work`. The full check is CI's.
