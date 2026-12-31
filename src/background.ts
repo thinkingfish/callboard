@@ -3,7 +3,8 @@
 // a test slot. Seen in the session's process tree, the same tree callboard
 // resources measures for memory; the harness's screen is never the signal.
 //
-// The pane's process is the harness (tmux runs it in place of a shell), and
+// The pane's process is the harness (tmux runs it in place of a shell), or in
+// a lane the shell and bwrap around it, which are not its work (harnessIn);
 // each command an agent runs is a direct child of it. A child is a command
 // when it is a shell running a script (`<shell> -c <script>`: Claude Code
 // 2.1.332 wraps every command so), or when its standard input is a terminal
@@ -145,10 +146,35 @@ export function isPolling(t: ProcTable, pid: number): boolean {
   });
 }
 
-/** The background commands under a harness process. */
-export function commandsOf(t: ProcTable, harnessPid: number): Command[] {
+/** Whether a process is the bwrap a lane's shell starts (laneArgv in src/core/lanes.ts): its monitor, or its copy that is the lane's process 1. */
+function isLaneBwrap(t: ProcTable, pid: number): boolean {
+  const args = cmdline(t, pid);
+  return !!args && basename(args[0] ?? '') === 'bwrap' && args.slice(1, 4).join(' ') === '--args 3 --';
+}
+
+/**
+ * The harness of a pane: the pane's process, or in a lane the process inside
+ * it. The shell that starts a keyring's proxy stays above bwrap, and bwrap
+ * runs twice, outside the lane and as its process 1. That one also takes in
+ * what a command in the lane left behind: the harness is its first child.
+ */
+function harnessIn(t: ProcTable, panePid: number): number {
+  const kids = (pid: number) => t.children.get(pid) ?? [];
+  let pid = panePid;
+  if (shellScript(cmdline(t, pid) ?? []) !== null) pid = kids(pid).find((k) => isLaneBwrap(t, k)) ?? pid;
+  while (isLaneBwrap(t, pid)) {
+    const inner = kids(pid);
+    if (!inner.length) break; // still starting
+    const startOf = (k: number) => processTimes(t, k)?.start ?? Infinity;
+    pid = inner.reduce((a, b) => (startOf(b) < startOf(a) ? b : a));
+  }
+  return pid;
+}
+
+/** The background commands of a session, given its pane's process. */
+export function commandsOf(t: ProcTable, panePid: number): Command[] {
   const found: Command[] = [];
-  for (const child of t.children.get(harnessPid) ?? []) {
+  for (const child of t.children.get(harnessIn(t, panePid)) ?? []) {
     const args = cmdline(t, child);
     if (!args) continue;
     const script = shellScript(args);
@@ -162,9 +188,9 @@ export function commandsOf(t: ProcTable, harnessPid: number): Command[] {
   return found;
 }
 
-/** The background commands under a harness process, longest-running first. */
-export function backgroundOf(t: ProcTable, harnessPid: number): Background | null {
-  return summarize(commandsOf(t, harnessPid).map((c) => ({ ...c, stale: false, quietS: null })));
+/** The background commands of a session, given its pane's process, longest-running first. */
+export function backgroundOf(t: ProcTable, panePid: number): Background | null {
+  return summarize(commandsOf(t, panePid).map((c) => ({ ...c, stale: false, quietS: null })));
 }
 
 interface Piece {

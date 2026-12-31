@@ -226,3 +226,23 @@ test('an advisor launch that gives no sign it runs is given up after ten minutes
   assert.match(events(e, 'launch-failed')[0]!, /it did not start: no sign that it runs 1\dm after it was launched/);
   assert.equal(advisorLaunches(e).length, 2);
 });
+
+test("a memory-maker whose first turn ends in agy's survey: the survey is skipped and the proposal settled; while it stays, status and attention say what holds the proposal", { skip: cannot }, async (t) => {
+  const { e, prof } = await agyBriefs(t, { 'memory-maker.survey': 'stays' });
+  await e.tickUntil('the survey over its input box', () => agentDid(prof, 'survey', { role: 'memory-maker' }) === 1);
+  const mm = 'advisor-acme-memory.advisor';
+  await e.tickUntil('Skip pressed', () => events(e, 'survey-skipped', mm).length === 1);
+  for (let i = 0; i < 3; i++) e.cb('tick');
+  assert.equal(events(e, 'survey-skipped', mm).length, 1, 'not on every pass');
+  assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind = 'memory-proposals'").length, 0);
+  assert.match(e.cb('advisor', 'status', '--workspace', 'acme'), /1 proposal waits: .*agy's survey covers its input box/);
+  assert.doesNotMatch(e.cb('agents'), /bwrap|xdg-dbus-proxy/, "the lane's own processes are not its background work");
+  assert.doesNotMatch(e.cb('attention'), /advisor's memory/);
+  advance(e, 2 * 3_600_000 + 60_000);
+  assert.match(e.cb('attention'), /\[advisor-waiting\] Advisor for acme[^\n]*\n {3}1 proposal for the advisor's memory waits, the oldest for 2h.*agy's survey covers its input box/);
+  // One that a key ends, as agy's does: the next press is due by now.
+  writeFileSync(join(prof, 'memory-maker.survey'), '');
+  await e.tickUntil('the memory update', () => rows(e, 'SELECT 1 FROM advisor_memory_log').length === 1);
+  assert.equal(agentDid(prof, 'survey-skipped', { role: 'memory-maker' }), 1);
+  assert.doesNotMatch(e.cb('attention'), /advisor's memory/);
+});

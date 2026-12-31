@@ -11,11 +11,12 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
+  advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, proposalsHeld, statusLines,
 } from '../src/advisor.ts';
 import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
+import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { tempDir } from './helpers.ts';
 
 const T0 = '2026-12-01T09:00:00.000Z';
@@ -335,4 +336,100 @@ test("the agents view's pane for each advisor session: one serving a task or ite
   run(db, "UPDATE participants SET status = 'offline', state = 'exited' WHERE id = ?", A1);
   assert.equal(advisorStanding(c, p(A1)), null);
   assert.equal(advisorLabel(db, p(A1)), 'advisor');
+});
+
+const RULE = '─'.repeat(40);
+const EMPTY_BOX = `${RULE}\n>\n${RULE}\n? for shortcuts`;
+const SURVEY = " How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n\n? for shortcuts";
+
+/** acme's memory-maker as a session on agy whose turn is over, its screen what the test says; the keys pressed there are kept. */
+function memoryMakerOnAgy(db: DB, c: Ctx, first: string): { screen: string; pressed: string[] } {
+  run(db, "UPDATE participants SET harness = 'agy', verified = 1, harness_session = 's3', adapter_ref = 'r3', adapter_tag = 't3', state = 'idle' WHERE id = ?", MM);
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h3', '2026-12-01T10:10:00.000Z', 3, ?, 'agy', 'Stop', 's3', '{}')", MM);
+  const pane = { screen: first, pressed: [] as string[] };
+  const info = () => ({ tag: 't3', launchId: 3, alive: true, exitStatus: null, screen: pane.screen, rawScreen: pane.screen, pace: { pasteMs: 0, settleMs: 1 } });
+  c.adapter = Object.assign(new TmuxAdapter(), {
+    status: info, inspect: info, sessions: () => new Map(),
+    press: (_: string, keys: string) => {
+      pane.pressed.push(keys);
+      return { accepted: true, detail: 'typed' };
+    },
+  }) as unknown as Ctx['adapter'];
+  return pane;
+}
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+const batches = (db: DB) => db.prepare("SELECT id FROM handoffs WHERE kind = 'memory-proposals'").all().length;
+
+test("agy's survey over the memory-maker's input box is skipped, once in ten minutes, and the proposals then go to it", (t) => {
+  const { db, c } = pool(t);
+  const pane = memoryMakerOnAgy(db, c, SURVEY);
+  propose(c, A1, { text: 'Asks about limits.' });
+  driveAdvisor(c, 'acme');
+  assert.deepEqual(pane.pressed, ['0'], 'Skip, and no rating');
+  assert.equal(batches(db), 0);
+  driveAdvisor(c, 'acme');
+  assert.deepEqual(pane.pressed, ['0'], 'a survey that stays is not pressed on every pass');
+  pane.screen = EMPTY_BOX;
+  driveAdvisor(c, 'acme');
+  assert.equal(batches(db), 1, 'given its proposals');
+  assert.deepEqual(pane.pressed, ['0']);
+});
+
+test('no key is pressed in a session the developer typed into, one at work, or one whose screen is anything but the survey', (t) => {
+  for (const [what, sql, screen] of [
+    ['typed into', "UPDATE participants SET typed_at = '2026-12-01T10:09:00.000Z', typed_hook = 'h3' WHERE id = ?", SURVEY],
+    ['at work', "UPDATE hook_events SET event = 'UserPromptSubmit' WHERE participant_id = ?", SURVEY],
+    ['quoting it', 'SELECT ?', `${SURVEY}\n${EMPTY_BOX}`],
+    ['another harness', "UPDATE participants SET harness = 'codex' WHERE id = ?", SURVEY],
+  ] as const) {
+    const { db, c } = pool(t);
+    const pane = memoryMakerOnAgy(db, c, screen);
+    db.prepare(sql).run(MM);
+    if (what !== 'quoting it') propose(c, A1, { text: 'Asks about limits.' });
+    try {
+      driveAdvisor(c, 'acme');
+    } catch { /* ending the session of an idle memory-maker needs a real tmux */ }
+    assert.deepEqual(pane.pressed, [], what);
+  }
+});
+
+test('proposals that wait over two hours beside an idle memory-maker are told to the developer, with why and what to do', (t) => {
+  const { db, c } = pool(t);
+  const pane = memoryMakerOnAgy(db, c, SURVEY);
+  assert.deepEqual(proposalsHeld(c), [], 'none wait');
+  propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(1) });
+  assert.deepEqual(proposalsHeld(c), [], 'not for long');
+  run(db, 'UPDATE advisor_proposals SET proposed_at = ?', hoursAgo(5));
+  propose(c, A1, { text: 'Asks about retries.', at: hoursAgo(1) });
+  const [item, ...more] = proposalsHeld(c, 'acme');
+  assert.equal(more.length, 0);
+  assert.match(item!.text, /^2 proposals for the advisor's memory wait, the oldest for 5h.*: fake-advisor-acme-memory is idle, and Callboard cannot type into it \(agy's survey covers its input box\)$/);
+  assert.match(item!.action, /^clear what is on its screen: tmux .*attach -t '=r3'; or start fresh sessions, the whole advisor pool's too: callboard advisor restart --workspace acme$/);
+  assert.equal(item!.participant, MM);
+  assert.deepEqual(proposalsHeld(c, 'beta'), [], "another workspace's is not shown");
+  assert.match(statusLines(c, 'acme').join('\n'), /2 proposals wait: .*agy's survey covers its input box/);
+
+  // Its last turn ended a moment ago: not idle for hours, whatever the proposals' age.
+  run(db, 'UPDATE hook_events SET at = ?', hoursAgo(0.1));
+  assert.deepEqual(proposalsHeld(c), []);
+  run(db, 'UPDATE hook_events SET at = ?', hoursAgo(4));
+  // Working on them is not waiting.
+  run(db, "UPDATE hook_events SET event = 'UserPromptSubmit'");
+  assert.deepEqual(proposalsHeld(c), []);
+  run(db, "UPDATE hook_events SET event = 'Stop'");
+
+  // Given to it, and left unsettled as its turn ended: they wait for the next proposal.
+  pane.screen = EMPTY_BOX;
+  give(db);
+  run(db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES ('advisor-acme-memory', 'memory:L3', 'memory-proposals', ?, '', 0, '', 'sent', ?)", MM, hoursAgo(4.5));
+  assert.match(proposalsHeld(c)[0]!.text, /it ended its turn without settling them/);
+
+  // Typed into: the way out is to release it.
+  run(db, "UPDATE participants SET typed_at = ?, typed_hook = 'h3' WHERE id = ?", hoursAgo(4), MM);
+  assert.match(proposalsHeld(c)[0]!.action, /callboard release advisor-acme-memory\.advisor/);
+
+  // No session at all, and none coming.
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 3");
+  run(db, "INSERT INTO settings (key, value) VALUES ('memory_maker_problem:acme', 'the memory-maker cannot start: no profile')");
+  assert.match(proposalsHeld(c)[0]!.text, /: the memory-maker cannot start: no profile$/);
 });
