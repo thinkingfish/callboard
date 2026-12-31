@@ -1,0 +1,190 @@
+---
+status: open
+opened: 2026-12-31
+updated: 2026-12-31
+prs: []
+---
+
+# Change a schedule in place, and give a run its whole last report
+
+Callboard task `callboard.266`, idea I449. Single-PR lifecycle: the branch
+`schedule-edit` merges it. This revision is the plan; no code is written yet.
+
+## Goal
+
+A nightly run can build on the one before it. The developer can change a
+schedule's brief or time without losing its history, and a run can read all
+of its last report.
+
+## Decision Criteria
+
+1. After `schedule edit`, the runs, the window, and `{{previous}}` are what
+   they were. A run already queued keeps its brief.
+2. A changed time neither drops a run nor makes two within half a period.
+3. Only the developer can edit. A delegate or a session is refused.
+4. A session, in a lane or not, on Claude Code or Codex, can read a last
+   report of any length `callboard done` accepts, without a prompt for
+   permission. The brief says where it is, and that what it shows is a part.
+
+## Evidence
+
+Both problems exist at `fe26427`, the tip of main on 2026-12-31. A throwaway
+CLI test (a daily schedule, a first run that reported 6,009 characters, a
+second run) showed:
+
+- `schedule edit` prints the usage. `schedule add`, `list`, `show`, `pause`,
+  `resume`, and `rm` are all there is.
+- The second run's brief ends with `[… cut at 4096 characters]`, without the
+  report's last words.
+
+The pointer to `callboard report show` did not serve for two reasons:
+
+- **The run never sees it.** It is only in the comment above
+  `PREVIOUS_REPORT_MAX` in `src/schedule.ts`. The text a run gets says that
+  the report was cut, and not where the rest is.
+- **The command is refused.** `report show` is the developer's in `LANES`
+  (`src/cli.ts`). Run as the second run's session, it answered "this is the
+  developer's action". The rule is the same in a lane, where Callboard's
+  database is not bound either (`laneFor` in `src/lanes.ts`).
+
+So a better sentence alone would not do.
+
+How the next due time is found today (`dueStep` and `nextDue`): the first
+time of the cadence after the last run's due time, or after `counts_from`
+(when the schedule was added or resumed) if that is later. With a changed
+time, that doubles runs. A daily run at 02:00 has run on the 31st. At 10:00
+its time becomes 06:00. The first 06:00 after the last due time is that same
+day's, already past, so a second run would be queued at once.
+
+## Design
+
+### `callboard schedule edit <name> [--workspace W]`
+
+| Option | Changes |
+|---|---|
+| `--brief-file F` | the brief (`-` reads stdin), with the checks `add` makes |
+| `--every`, `--on`, `--after`, `--tz` | when it runs; what is not given stays |
+| `--title`, `--model` or `--no-model`, `--start` or `--no-start`, `--catch-up` | what later runs get; `--no-model` returns to the template's model |
+
+At least one is required. All given are checked first and saved in one
+update, so an edit that is refused changes nothing. `--on` with a daily
+cadence is refused, as in `add`. A daily schedule made weekly without `--on`
+runs on Sundays, as in `add`.
+
+The output says what changed, when the next run is due and from when it
+covers, and, if a run is open, that it keeps the brief it has. An edit that
+changes nothing says so.
+
+Not offered, and refused by name with the reason:
+
+- `--pr` and `--template`: Callboard reads both from the schedule while a run
+  is open (`mergeStand`, `scheduledCtx`). An edit would change how an open
+  run's PR merges, against what its session was told.
+- `--initiative`, `--repo`, `--base`, `--branch-prefix`, `--reader`, `--from`:
+  where the work goes, or where the history starts. That is another schedule.
+
+The entry in `LANES` already makes any `schedule` subcommand but `list` and
+`show` the developer's, and no delegation covers it. A test holds that.
+
+### The next due time after a change
+
+One rule, in the pure core, used by `dueStep` and `nextDue` alike: after a
+run, the next due time is the first one **more than half a period after the
+last run's due time** (12 hours for daily, 3.5 days for weekly).
+`counts_from` still applies when it is later.
+
+For an unchanged cadence this gives the due times of today, since the next
+one is a whole period away (an hour more or less when clocks change). For a
+changed one, daily, with the last run due on the 31st at 02:00:
+
+| Changed at | New time | Next due | After the last |
+|---|---|---|---|
+| 31st 10:00 | 06:00 | 1st 06:00 | 28 h |
+| 31st 10:00 | 20:00 | 31st 20:00 | 18 h |
+| 31st 10:00 | 01:00 | 1st 01:00 | 23 h |
+| 1st 01:00 | 00:30 | 1st 00:30, already past: queued on the next pass | 22.5 h |
+
+- Runs around a change of time are half to one and a half periods apart. None
+  is dropped, and the window has no gap in any case, since it starts where
+  the last successful run stopped.
+- Nothing is stored, so several edits in a row give what the last one alone
+  would, and pausing and resuming after an edit cannot double a run.
+- With no run yet, the first due time after `counts_from` stands. If the new
+  time has passed since then, the first run is due at once.
+- **Weekly to daily** needs one more step. The days since the last weekly run
+  would each count as missed. The edit therefore sets `counts_from` to now,
+  or to 12 hours before the pending weekly due time if that is earlier. So
+  daily runs start at the next daily time, and a weekly run that is owed
+  still happens. `counts_from` never moves back.
+- Daily to weekly needs nothing: the first such day 3.5 to 10.5 days after the
+  last run.
+
+Rejected: *one run per calendar date*, since 23:00 changed to 01:00 would run
+two hours after the last one; and *count from the edit*, since the last row of
+the table would lose the run of the 1st.
+
+A pass that is queueing a run while the edit is saved queues it with the
+brief it read, as if it had come just before the edit. `pause` has the same
+order today.
+
+### When the brief last changed
+
+A new column `schedules.brief_changed_at`, empty until an edit changes the
+text. `schedule show` heads the brief with "last changed <time>", or "as saved
+when the schedule was added, <time>". It comes with an upgrade step and a
+schema fixture. Old briefs are not kept: each run's task has the one it ran
+with.
+
+### The whole last report, in a file
+
+- A report over 4,096 characters is still shown up to there in
+  `{{previous}}`. The cut line becomes: "[… the first 4096 of 6009 characters.
+  The whole report is in <path>. Read that whole file before you start.]"
+- The path is `<home>/previous-reports/<task>.md`, named for the run that
+  reads it, so it is known when the brief is filled, before any launch.
+- Each launch of the run's sessions writes the file from the database before
+  the session starts, as the briefing file is written. A relaunch or a reopen
+  writes it again. Closing the task removes it.
+- The session may read that one file: a `Read(...)` rule for Claude Code, a
+  read-only bind of the file in a lane. Codex reads outside its worktree
+  already. The directory is not opened, so no run sees another's.
+- A report that fits is shown whole, with no file.
+
+Rejected: letting sessions run `report show`, which would open the reports of
+other tasks and has no database to read in a lane; and raising the limit,
+which lengthens every prompt (the section on the schedule repeats
+`{{previous}}`).
+
+## Tests
+
+Each is written first and shown failing, unless marked as a guard.
+
+- `test/schedule.test.ts`: the due-time rule over the table above, weekly
+  cases, zone changes, and clock changes; that an unchanged cadence keeps its
+  due times (guard); the merge of given and kept cadence options.
+- `test/cli-schedule.test.ts`: an edit keeps history, window, and
+  `{{previous}}`; an open run keeps its brief; `show` gives the time of the
+  change; no second run after a change, and none lost, with `--catch-up all`
+  too; weekly to daily; pause, edit, resume; refusals change nothing; a
+  session is refused (guard).
+- The cut line and its path; the file written at launch, whole, and removed
+  at close; Claude Code's rule in `test/harness.test.ts`; the lane's bind,
+  with a session that reads the file inside a real lane, in the end-to-end
+  lane file.
+- `test/migration.test.ts` with the new fixture.
+
+The change touches the schema, so its scope is the full check, which CI runs.
+
+## Docs
+
+`docs/guide/schedules.md` (editing, and the whole last report), the CLI help,
+the console's line that names the schedule commands, and `docs/design-m1.md`
+where it describes schedules.
+
+## Outcome
+
+Open: the plan is under review.
+
+## Appendix: Skills Invoked
+
+- `engineering-journal`: this entry.
