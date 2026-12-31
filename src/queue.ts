@@ -17,7 +17,7 @@ import { isNotStarted, type Prediction } from './core/predict.ts';
 import { type Group, type Link, type Member, type Where, groupsOf, later, move, ordinal, queueOrder, stackText, undrawn } from './core/stacks.ts';
 import { taskName } from './core/names.ts';
 import { type Ctx, hasStarted, taskSnapshot } from './engine.ts';
-import { buildsOnText, outText, standing } from './stackwork.ts';
+import { buildsOnText, linkRunning, outText, standing } from './stackwork.ts';
 import type { AttentionItem } from './view.ts';
 
 /** The origin a schedule's run records on its task: "schedule <name>". */
@@ -187,9 +187,10 @@ export function addAfter(db: DB, taskId: string, other: string): string {
   if (other === taskId) throw new Error(`${taskId} cannot wait for itself`);
   if (reaches(db, other, taskId)) throw new Error(`${other} already waits for ${taskId}, so ${taskId} waiting for ${other} would leave both waiting forever`);
   if (afterOf(db, taskId).includes(other)) return `${taskId} already waits for ${other}`;
+  const moves = linkRunning(db, q.task(db, taskId)!, q.task(db, other)!);
   run(db, 'INSERT INTO task_after (task_id, after, at) VALUES (?, ?, ?)', taskId, other, now());
   logEvent(db, 'after', `${taskId} waits for ${other}`, { task: taskId });
-  return `${taskId} waits for ${other}`;
+  return `${taskId} waits for ${other}${moves ? `; it is running, so Callboard asks its author to rebase onto ${other}'s branch once ${outText(db, other).replace(/ to (open|converge)$/, (_, w) => ` ${w}s`)}` : ''}`;
 }
 
 /** Stops a task waiting for another, or for every task when other is null. */

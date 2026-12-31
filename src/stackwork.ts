@@ -17,7 +17,7 @@ import { isAncestor } from './followup.ts';
 import { baseRefFor } from './privacy.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { execFileSync } from './spawn.ts';
-import { all, one, q, run, submissionRefs, withVerdicts, type TaskRow } from './store.ts';
+import { all, one, q, run, submissionRefs, withVerdicts, type PrRow, type TaskRow } from './store.ts';
 
 /** One change of what a task stands on. */
 export interface MoveRow {
@@ -41,8 +41,10 @@ function movesOf(db: DB, taskId: string): MoveRow[] {
 /** The latest move: where the task is to stand. Undefined for a task never stacked. */
 export const moveOf = (db: DB, taskId: string): MoveRow | undefined => one<MoveRow>(db, 'SELECT * FROM stack_moves WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
 
-export function addMove(db: DB, taskId: string, on: string | null, target: string): void {
-  run(db, 'INSERT INTO stack_moves (task_id, on_task, target, at) VALUES (?, ?, ?, ?)', taskId, on, target, now());
+/** Records a move. there: GitHub has nothing older, as when the branch is where it always was. */
+export function addMove(db: DB, taskId: string, on: string | null, target: string, there = false): void {
+  const at = now();
+  run(db, 'INSERT INTO stack_moves (task_id, on_task, target, at, settled_at) VALUES (?, ?, ?, ?, ?)', taskId, on, target, at, there ? at : null);
   logEvent(db, 'stack', `${taskId} is to stand on ${on ? `${on}'s branch` : 'its own base'} at ${target.slice(0, 10)}`, { task: taskId });
 }
 
@@ -63,7 +65,7 @@ function belowOf(db: DB, m: MoveRow | undefined): { below: Below; task: TaskRow 
   if (!task) return { below: 'none', task };
   const pr = q.pr(db, task.id);
   // Merged into another branch than its base, as by hand into one below it, its work is not where this one is to go.
-  if (pr?.state === 'MERGED' && (pr.base_ref ?? task.base) === task.base) return { below: 'merged', task };
+  if (pr?.state === 'MERGED' && !mergedAway(db, task, pr)) return { below: 'merged', task };
   return { below: task.closed_at ? 'closed' : 'open', task };
 }
 
@@ -77,8 +79,7 @@ export function standing(db: DB, task: TaskRow, waits: readonly { id: string; do
   return buildsOn(waits.map((w): Dep => {
     const t = q.task(db, w.id);
     if (!t || w.done) return { id: w.id, done: true, branch: false, out: false };
-    const branch = t.repo === task.repo && t.base === task.base && clientOf(db, t) === clientOf(db, task)
-      && !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", t.id);
+    const branch = canHold(db, task, t);
     return { id: w.id, done: false, branch, out: branch && isOut(db, t) };
   }), holdsBranch(db));
 }
@@ -104,11 +105,79 @@ export function buildsOnText(db: DB, on: string): string {
 /** What must happen on a task below before another can start from its branch. */
 export const outText = (db: DB, on: string): string => `${on}'s ${drafts(db, q.task(db, on)!) ? 'draft PR to open' : 'review to converge'}`;
 
+/** The tasks a task depends on, and which of them closed or merged. */
+function linksOf(db: DB, taskId: string): { id: string; done: boolean }[] {
+  return all<{ after: string }>(db, 'SELECT after FROM task_after WHERE task_id = ? ORDER BY at, after', taskId).map(({ after }) => {
+    const t = q.task(db, after);
+    const pr = q.pr(db, after);
+    return { id: after, done: !t || !!t.closed_at || (pr?.state === 'MERGED' && !mergedAway(db, t, pr)) };
+  });
+}
+
+/** Whether a pair task depends on one that is neither closed nor merged. */
+export const waitsOpen = (db: DB, task: TaskRow): boolean => hasAuthor(db, task.id) && linksOf(db, task.id).some((l) => !l.done);
+
+/** Whether a stacked task's PR was merged into another branch than the task's base, so its work is not there. */
+export function mergedAway(db: DB, task: TaskRow, pr: PrRow | undefined): boolean {
+  return pr?.state === 'MERGED' && !!pr.base_ref && pr.base_ref !== task.base && moveOf(db, task.id) !== undefined;
+}
+
+/**
+ * Prepares a task that is running for a link to another: from then on it may
+ * be moved onto that one's branch. Returns whether it will be. Throws when
+ * its PR could be merged into the branch below at once.
+ */
+export function linkRunning(db: DB, task: TaskRow, other: TaskRow): boolean {
+  const tip = task.closed_at || !hasAuthor(db, task.id) ? null : gitAt(task.repo, `refs/heads/${task.branch}`);
+  if (!tip || !one(db, 'SELECT 1 FROM submissions WHERE task_id = ? UNION SELECT 1 FROM launches l JOIN participants p ON p.id = l.participant_id WHERE p.task_id = ?', task.id, task.id)) return false;
+  if (!canHold(db, task, other)) return false;
+  const pr = q.pr(db, task.id);
+  if (pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && pr.draft === 0) {
+    throw new Error(`PR #${pr.number} of ${task.id} is ready for review, so once it goes into ${other.branch} it could be merged there. Make it a draft first: gh pr ready --undo ${pr.url}; after the next poll, link it again. Once ${other.id} has merged and ${task.id} is rebased, mark it ready: callboard pr ready ${task.id}`);
+  }
+  if (!moveOf(db, task.id)) {
+    const from = cutAmong(task.repo, task.base, [], tip);
+    if (!from) return false;
+    addMove(db, task.id, null, from, true);
+  }
+  return true;
+}
+
+const gitAt = (repo: string, ref: string): string | null => {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch {
+    return null;
+  }
+};
+
+/** Whether a task can build on another's branch: a pair task's, in the same repository and workspace, with the same base. */
+const canHold = (db: DB, task: TaskRow, below: TaskRow): boolean =>
+  below.repo === task.repo && below.base === task.base && clientOf(db, below) === clientOf(db, task) && hasAuthor(db, below.id);
+
+const hasAuthor = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
+
+/**
+ * Why a task's PR is not to be merged yet because of its place in a stack,
+ * as "it waits for PR #7 (demo.1), below it"; null when it may be.
+ */
+export function stackHold(db: DB, task: TaskRow): string | null {
+  const waits = linksOf(db, task.id).filter((l) => !l.done).map(({ id }) => {
+    const pr = q.pr(db, id);
+    return pr && pr.state !== 'MERGED' ? `PR #${pr.number} (${id})` : id;
+  });
+  if (waits.length) return `it waits for ${waits.join(' and ')}, below it`;
+  if (atBottom(db, task.id)) return null;
+  const m = moveOf(db, task.id)!;
+  const { below, task: on } = belowOf(db, m);
+  if (below === 'closed') return `it builds on the branch of ${on!.id}, which closed without a merge`;
+  const tip = gitAt(task.repo, `refs/heads/${task.branch}`);
+  return m.on_task || !tip || rebaseOwed(db, task, tip) ? `it is to be rebased onto ${task.base}` : `it was rebased onto ${task.base}, and GitHub does not show that yet`;
+}
+
 /** Where a new branch of the task starts when it builds on another's; null when it starts from its own base. */
 export function startPoint(db: DB, task: TaskRow): { on: string; commit: string; text: string } | null {
-  const waits = all<{ after: string }>(db, 'SELECT after FROM task_after WHERE task_id = ? ORDER BY at, after', task.id)
-    .map((r) => ({ id: r.after, done: !!q.task(db, r.after)?.closed_at || q.pr(db, r.after)?.state === 'MERGED' }));
-  const s = standing(db, task, waits);
+  const s = standing(db, task, linksOf(db, task.id));
   if (!s.on || s.waits.length) return null;
   const below = q.task(db, s.on)!;
   const commit = lastConverged(db, below)!;
@@ -174,6 +243,20 @@ export function baseOf(db: DB, task: TaskRow): { want: string; leaving: string[]
   return { want, leaving: [...new Set([...branches, task.base])].filter((b) => b !== want) };
 }
 
+/**
+ * Whether a commit stands where a move asks: it contains that commit, and its
+ * own changes start there, or at a newer commit of the same branch. A commit
+ * that merely contains it may also hold work that is no longer below: a task
+ * whose link was cleared, or a commit taken back.
+ */
+function standsOn(db: DB, task: TaskRow, m: MoveRow, commit: string): boolean {
+  if (!holds(task.repo, m.target, commit)) return false;
+  const cut = cutOf(db, task, commit);
+  if (!cut || cut === m.target) return true;
+  const tip = m.on_task ? gitAt(task.repo, `refs/heads/${q.task(db, m.on_task)!.branch}`) : baseTip(task.repo, task.base)?.commit;
+  return !tip || holds(task.repo, cut, tip);
+}
+
 /** Whether a converged commit must be rebased before it goes anywhere. */
 export function rebaseOwed(db: DB, task: TaskRow, commit: string): boolean {
   const m = moveOf(db, task.id);
@@ -181,7 +264,7 @@ export function rebaseOwed(db: DB, task: TaskRow, commit: string): boolean {
   const { below } = belowOf(db, m);
   // Its base has the merge, and the move there is recorded once that is fetched.
   if (below === 'merged') return true;
-  return owed({ below, target: m.target, standsOnTarget: holds(task.repo, m.target, commit), onlyChecked: false });
+  return owed({ below, target: m.target, standsOnTarget: standsOn(db, task, m, commit), onlyChecked: false });
 }
 
 const LISTED_COMMITS = 20;
@@ -259,19 +342,25 @@ function checkedOnly(db: DB, below: TaskRow, from: string, to: string): boolean 
  */
 export function restand(db: DB, task: TaskRow, fetch: () => void): void {
   const m = moveOf(db, task.id);
-  if (!m || !m.on_task) return;
+  if (!m) return;
   const { below, task: on } = belowOf(db, m);
-  const linked = one(db, 'SELECT 1 FROM task_after WHERE task_id = ? AND after = ?', task.id, m.on_task);
-  if (below === 'merged' || !linked) {
+  const links = linksOf(db, task.id);
+  if (on && (below === 'merged' || !links.some((l) => l.id === on.id))) {
     fetch();
     const tip = baseTip(task.repo, task.base);
-    const merge = below === 'merged' ? q.pr(db, m.on_task)!.merge_commit : null;
+    const merge = below === 'merged' ? q.pr(db, on.id)!.merge_commit : null;
     if (tip && (!merge || holds(task.repo, merge, tip.commit))) addMove(db, task.id, null, tip.commit);
     return;
   }
-  if (below !== 'open') return;
-  const target = lastConverged(db, on!);
-  if (!target || target === m.target || checkedOnly(db, on!, m.target, target)) return;
+  if (below === 'closed') return;
+  // A task linked while this one runs: it builds on that one's branch once that is out, unless it stands on another already that the new one does not hold.
+  const next = standing(db, task, links);
+  if (next.on && next.on !== m.on_task && !next.waits.includes(next.on) && (!on || holdsBranch(db)(next.on, on.id))) {
+    return addMove(db, task.id, next.on, lastConverged(db, q.task(db, next.on)!)!);
+  }
+  if (!on) return;
+  const target = lastConverged(db, on);
+  if (!target || target === m.target || checkedOnly(db, on, m.target, target)) return;
   addMove(db, task.id, m.on_task, target);
 }
 
@@ -282,7 +371,7 @@ export function restand(db: DB, task: TaskRow, fetch: () => void): void {
  */
 export function settleMove(db: DB, task: TaskRow, commit: string, headThere: () => string | null): void {
   const m = moveOf(db, task.id);
-  if (!m || m.settled_at || rebaseOwed(db, task, commit) || !holds(task.repo, m.target, commit)) return;
+  if (!m || m.settled_at || rebaseOwed(db, task, commit) || !standsOn(db, task, m, commit)) return;
   const pr = q.pr(db, task.id);
   if (pr) {
     if (pr.state !== 'OPEN' || !pr.polled_at || pr.polled_at < m.at || pr.head_oid !== commit || pr.base_ref !== baseOf(db, task).want) return;

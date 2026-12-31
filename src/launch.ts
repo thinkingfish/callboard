@@ -1,5 +1,5 @@
 // Launch plans, the explicit Start, and single-role retry.
-import { addMove, startPoint } from './stackwork.ts';
+import { addMove, startPoint, waitsOpen } from './stackwork.ts';
 import { deferring, markResumed, owedOnRelaunch, requeueOwed, resumeFor } from './park.ts';
 import { clearDeadPane } from './close.ts';
 import { execFileSync } from './spawn.ts';
@@ -564,7 +564,9 @@ export function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetche
     else {
       const at = start();
       git(task.repo, ['worktree', 'add', '-b', task.branch, p.worktree, at.commit]);
+      // One that starts before a task it is to build on moves onto its branch later.
       if (below) addMove(db, task.id, below.on, below.commit);
+      else if (waitsOpen(db, task)) addMove(db, task.id, null, at.commit, true);
       note = `branch ${task.branch} started from ${at.text}`;
       logEvent(db, 'branch-started', `${task.branch} started from ${at.text}`, { task: task.id, participant: p.id });
     }

@@ -20,6 +20,8 @@ import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyIt
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
+import { belowBranch, mergedAway, stackHold } from './stackwork.ts';
+import { stackItems } from './stacktrouble.ts';
 import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
 import { short } from './core/docs.ts';
@@ -270,7 +272,9 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (waits) out.push(`    Start   ${waits.start}`);
       const stand = standOf(c.db, iq, t.id, next, opts.client);
       if (stand.place) out.push(`    Queue   ${stand.place}`);
-      if (stand.stack && only) out.push(`    Stack   ${stand.stack}`);
+      const on = belowBranch(c.db, t);
+      const stack = [only && stand.stack, on && `builds on ${on.id}'s branch, ${on.branch}`].filter(Boolean).join('; ');
+      if (stack) out.push(`    Stack   ${stack}`);
       if (stand.needs) out.push(`    Needs   ${stand.needs}`);
       const coming = pr ? null : draftComing(c.db, t);
       if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
@@ -281,7 +285,8 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const checked = (snap.solo && !open?.asked.any) || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
       const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
-      const hold = open && prHold(c.db, pr!);
+      const below = open && stackHold(c.db, t);
+      const hold = [below, open && prHold(c.db, pr!)].filter(Boolean).join('; and ');
       // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
       const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
       if (checked || hold || beside) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && beside ? '.' : ''}`, beside].filter(Boolean).join(' ')}`);
@@ -619,9 +624,11 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   // The advisor's briefing on this convergence, once one is due: nothing waits on reading it here.
   const b = briefingOf(c.db, t.id, round.n);
   const briefed = b ? ` ${briefingLine(c.db, b)[0]!.toUpperCase()}${briefingLine(c.db, b).slice(1)}.` : '';
+  const pr = q.pr(c.db, t.id);
+  const waits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(c.db, t) : null;
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${against}${ask}${briefed}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${against}${ask}${briefed}`,
     action: `callboard ack ${t.id}`,
   };
 }
@@ -662,7 +669,7 @@ export function mergeWait(db: DB, taskId: string, commit: string): string | unde
   if (!pr || pr.state !== 'OPEN' || pr.head_oid !== commit) return undefined;
   if (pr.mergeable === 'CONFLICTING' || pr.checks === 'failing' || pr.error) return undefined;
   if (pr.review_at && pr.review_at > (pr.seen_at ?? '')) return undefined;
-  if (unapproved(db, pr)) return undefined;
+  if (unapproved(db, pr) || stackHold(db, q.task(db, taskId)!)) return undefined;
   if (pr.draft) return `PR #${pr.number}, a draft, to be marked ready (${readyWanted(db, taskId) ? 'by Callboard, as you asked' : readyCommand(db, pr)}), then your merge of it`;
   return pr.checks === 'pending' ? `its checks, then your merge of PR #${pr.number}` : `your merge of PR #${pr.number}`;
 }
@@ -816,7 +823,9 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     });
   }
   const seen = pr.seen_at ?? '';
-  if (pr.state === 'MERGED') {
+  if (mergedAway(c.db, t, pr)) {
+    // [stack] says so.
+  } else if (pr.state === 'MERGED') {
     // What the watcher's close still waits on, each named once and only while it does.
     const waits = mergedCloseWaits(c, t);
     const close = `callboard close ${t.id}`;
@@ -1116,6 +1125,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       });
     }
   }
+  items.push(...stackItems(c.db, client));
   // A closed task is hidden, except for a session its close left running, in any initiative.
   const leftover = leftoverSessions(c);
   for (const x of leftover) {

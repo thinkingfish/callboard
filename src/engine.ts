@@ -36,7 +36,7 @@ import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
 import { blocks, checkCommit, forkPoint, githubHead, githubSlug, hitsOf } from './privacy.ts';
-import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, moveOf, noteStacks, owedRebase, restand, settleMove, stackRange } from './stackwork.ts';
+import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteStacks, owedRebase, restand, settleMove, stackRange } from './stackwork.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
@@ -52,6 +52,7 @@ import { progress } from './ticklock.ts';
 import { settleDigests } from './digest.ts';
 import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
+import { noteTrouble } from './stacktrouble.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
 import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
 import { watchRuns } from './cirun.ts';
@@ -1947,6 +1948,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   // The highest round number signed, each follow-up's base_round.
   const n = lastRoundNumber(snap.rounds);
   const pr = q.pr(c.db, task.id);
+  if (mergedAway(c.db, task, pr)) return current; // The developer decides; [stack] tells them.
   if (pr?.state === 'MERGED') {
     const key = `pr-merged:${pr.number}`;
     current.add(key);
@@ -2253,7 +2255,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     // A pending review handoff that the thread has moved past is obsolete.
     const current = isTurn(p) ? p.trigger : null;
     // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them. Nor is a refused signal's notice.
-    if (ADVISOR_KINDS.has(h.kind) || h.kind === P.SIGNAL_REJECTED ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
+    if (ADVISOR_KINDS.has(h.kind) || h.kind === P.SIGNAL_REJECTED || h.kind === P.STACK_NOTE ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
         setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
         continue;
@@ -2341,6 +2343,7 @@ export function settleHandoffs(c: Ctx, task: TaskRow): void {
 /** Records what a stacked task is to stand on now, and that GitHub shows it once it does. */
 function restack(c: Ctx, task: TaskRow, converged: string | null): void {
   if (!moveOf(c.db, task.id)) return;
+  noteTrouble(c.db, task);
   restand(c.db, task, () => void fetchBase(task.repo, task.base));
   const slug = githubSlug(remoteOf(task.repo));
   if (converged) settleMove(c.db, task, converged, () => (slug && !writeOf(c.db, task.id) ? githubHead(slug, task.branch, task.repo) : slug ? '' : null));

@@ -123,3 +123,13 @@ export const runOnTwo = () => test('with two drafts open', async (t) => {
     });
   }
 });
+
+/** Changes a row as Callboard would, where the command that does it needs a session. */
+export function exec(e: Env, sql: string): void {
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
+}

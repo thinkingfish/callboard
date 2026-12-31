@@ -105,4 +105,23 @@ onTwo('after the task below merged, the author is asked to rebase onto the base,
   assert.match(logOf(s.e, 'demo.2'), /stands on its own base/);
 });
 
+onTwo('a commit the task below took back is taken out of the branch above too', (s) => {
+  const more = s.a.commit('more.md', 'more\n');
+  s.a.submit();
+  s.a.review('converged');
+  s.e.cb('tick');
+  rebase(s, s.b, more, s.cut);
+  s.e.cb('tick');
+  s.e.cb('tick');
+  const old = s.a.commit('one.md', '1 again\n');
+  s.e.git('-C', s.a.worktree, 'reset', '-q', '--hard', s.cut);
+  assert.notEqual(old, s.cut);
+  s.a.submit({ rebaseOf: more });
+  s.a.review('converged');
+  s.e.cb('tick');
+  // The branch above contains the commit asked for, with the one taken back on top of it.
+  const { prompt } = promptsOf(s.e, 'demo.2', 'restack').at(-1)!;
+  assert.ok(prompt.includes(`git rebase --onto ${s.cut} ${more}\n`), prompt);
+});
+
 runOnTwo();

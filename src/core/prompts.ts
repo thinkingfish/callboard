@@ -634,8 +634,21 @@ export const MESSAGE_KINDS: ReadonlySet<string> = new Set(['message', 'message-o
 /** The handoff kind that tells a session Callboard refused a signal it sent (src/rejected.ts). */
 export const SIGNAL_REJECTED = 'signal-rejected';
 
+/** The handoff kind that tells a stacked task's author of trouble in the task below (src/stacktrouble.ts). */
+export const STACK_NOTE = 'stack-note';
+
 /** The handoff kinds that are no turn of the review and ask for no signal of their own: what the session owed before them it still owes. */
-export const ASIDE_KINDS: ReadonlySet<string> = new Set([...MESSAGE_KINDS, SIGNAL_REJECTED]);
+export const ASIDE_KINDS: ReadonlySet<string> = new Set([...MESSAGE_KINDS, SIGNAL_REJECTED, STACK_NOTE]);
+
+/** To the author of a stacked task whose lower neighbor will not merge as planned: news, and nothing to do. */
+export function stackNotePrompt(a: { id: number; below: string; branch: string; what: string }): string {
+  const which = `${a.below}, which ${a.branch} builds on,`;
+  return (
+    `${handoffNonce(a.id)}\n` +
+    `${a.what.startsWith(`${a.below} `) ? a.what.replace(a.below, which) : `${a.what} (${which.replace(/,$/, '')})`}.\n` +
+    `Go on with your work. Nothing is asked of you yet: the developer decides what becomes of it, and if your branch has to stand on something else, Callboard asks you to rebase, with the commands.`
+  );
+}
 
 /**
  * The signals whose refusal is told to the session that sent them: each in
