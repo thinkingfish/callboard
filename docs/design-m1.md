@@ -2027,6 +2027,7 @@ Each kind names the items it covers and the actions it allows:
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
 | `park` | `[parked]` and `[session-ended]` | `park <task>` and `resume <task>` without `--force` |
 | `tests` | no attention item | `tests first <task>\|<pid> [--undo]` for a test run of a task the delegation covers: a waiting run of the task, by pid (started from one of its sessions, or testing a worktree it owns), or the task's next run. A run of no task stays the developer's to move (see "Test queue view") |
+| `messages` | `[message]` | `message deliver X<n> [--file F]` and `message decline X<n>` when one delegation covers both the sender's task and the target's, and the delegate did not send it (see "Messages between tasks' sessions") |
 
 A launch the developer started, or one from before Callboard recorded
 who started it, stays the developer's to retry and to abandon: `retry:
@@ -2489,9 +2490,22 @@ only its own marker (the harness reporting `[callboard handoff H<n>]`, or
 the marker in its transcript) or `handoff resolve` counts as its receipt;
 a round, read, or signal of the recipient's own work never does. Neither
 owes a signal: `[stopped]` reads the session's obligation from the
-Callboard prompt before them. Approval by a delegate, or messages let
-through without approval, are left for later; `decided_by` already
-records who approved each one.
+Callboard prompt before them. Messages let through without approval are
+left for later.
+
+**A delegate may decide** (callboard.243), under the delegation kind
+`messages`. One delegation must cover both tasks: two that cover one each do
+not say the two may talk. A delegate never decides on a message sent under
+its own agent name; the item then goes to the next covering delegate, else
+the developer. It may edit, and withdraws only what it approved itself.
+`messageRefusal` (`src/delegate.ts`) holds the rule on scope and sender, and
+is asked again under the tick lock, since the developer may have removed the
+delegation while the command waited. Both prompts name the delegate, mark an
+edited text as the delegate's version, and tell the recipient that the
+developer did not approve the message and that it gives no permission of
+theirs. The decision is logged on both tasks, whoever made it. `decided_by`
+holds the delegate's name or `developer`, so `delegate add` refuses a
+delegate called `developer`.
 
 ## Refused signals (callboard.221)
 

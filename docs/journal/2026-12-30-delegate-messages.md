@@ -7,7 +7,8 @@ updated: 2026-12-30
 # Let a delegate deliver messages between tasks
 
 Callboard task `callboard.243`. Single-PR lifecycle: the branch
-`delegate-messages` merges it. The plan below is reviewed before any code.
+`delegate-messages` merges it. The plan below was reviewed, and converged,
+before any code; all six parts are in.
 
 ## Goal
 
@@ -56,7 +57,7 @@ repository, as the other kinds. `callboard delegate add lead --what messages
 --workspace W` lets `lead` run `message deliver` and `message decline` with
 `--as lead`, or, from a session Callboard launched, under its own agent name.
 
-One function in `src/message.ts` or `src/delegate.ts` says which delegations
+One function, `coveringMessage` in `src/delegate.ts`, says which delegations
 cover a message, and both the gate and Attention ask it:
 
 - **Both tasks, one delegation.** The same delegation must cover the sender's
@@ -151,14 +152,12 @@ There is no schema change, only comments in `src/db.ts`.
 
 ### Tests
 
-The first one is written, and shown failing, before any code: with `messages`
-delegated to `lead`, `message deliver X1 --as lead` is refused today.
+All were written, and failed, before the code (see Outcome).
 
 | File | Cases |
 | --- | --- |
 | `test/cli-message.test.ts` | deliver, edited or not, and decline `--as lead`: the prompts, `decided_by`, and both logs; the developer's decision in both logs; refused with only one of the tasks covered, with two delegations that cover one task each, and for its own message; from a launched session, another workspace's message reads as unknown; a message the developer approved is not the delegate's to withdraw; `delegate add developer` is refused, in any case and for any kind, so `message decline X1 --as developer` cannot withdraw one either |
-| `test/message.test.ts` | the recipient's and sender's prompts once typed; a decision or a removed delegation in the time between the gate and the lock |
-| `test/delegate.test.ts` | whose the item is: covered, half covered, sent by the only delegate, sent by the first of two; stale, and taken back |
+| `test/message.test.ts` | the sender's prompt once the message is typed, with the delegate's edit; a decision or a removed delegation in the time between the gate and the lock; whose the item is: not covered, sent by the only delegate, sent by the first of two; stale, and taken back |
 
 No end-to-end test: how a message is typed does not change.
 
@@ -176,10 +175,25 @@ name it. A developer who does not want that does not give the grant.
 
 ## Outcome
 
-Open: the plan is in review, and nothing is implemented.
+All five criteria hold.
+
+- **Before the code**, `npm test -- test/cli-message.test.ts
+  test/message.test.ts` failed the nine new tests and the one whose text for
+  `message send` changed. The CLI ones stopped at `unknown kind messages; the
+  kinds are converged, ready, own-holds, cleanup, park, tests`. The one for
+  the lock found that a delegate whose delegation was gone still delivered.
+  With the code, both files pass.
+- The tests of whose the item is went to `test/message.test.ts`, whose home
+  has two tasks with sessions, not `test/delegate.test.ts`, which has one.
+- The console needed no change: its Delegated view shows the item with the
+  delegate's command, and the developer's dialog works as before.
+- Nothing reads the decision's event by task, so writing it on both changes
+  only what `callboard log` shows.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `review-exchange`: the answer to the plan's review.
+- `superpowers:test-driven-development`: the failing tests first.
 - `superpowers:brainstorming`: loaded, then left for the brief's own steps,
   which settle the design in a reviewed plan.

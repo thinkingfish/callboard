@@ -15,7 +15,8 @@ import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
 import { writeSpool } from '../src/spool.ts';
 import { attention } from '../src/view.ts';
-import { deliverMessage } from '../src/message.ts';
+import { declineMessage, deliverMessage } from '../src/message.ts';
+import { addDelegation, addNote, isHeld, removeDelegation, takeBack } from '../src/delegate.ts';
 import { frozenClock, tempDir, type Cleanup } from './helpers.ts';
 import { runInProcess } from './inprocess.ts';
 
@@ -343,4 +344,69 @@ test('a refused signal asks nothing by itself: the prompt before it still owes w
   tick(w.c);
   sleepSync(5 * 60_000);
   assert.equal(attention(w.c).filter((i) => i.kind === 'stopped' && i.task === 'demo.1').length, 1, 'its briefing still owes one');
+});
+
+/** Workspace acme's messages, delegated to an agent. */
+const ACME = { layer: 'client', scope: 'acme', client: 'acme' } as const;
+const grant = (w: World, agent: string) => addDelegation(w.db, agent, ['messages'], ACME);
+const messageItem = (w: World) => attention(w.c).find((i) => i.kind === 'message')!;
+
+test('a delegated message is judged again when it is acted on: a delegation removed, or a decision the developer made, since the gate', (t) => {
+  const w = world(t);
+  sentX1(w);
+  grant(w, 'lead');
+  removeDelegation(w.db, 'lead', null, null);
+  for (const r of [deliverMessage(w.c, 1, 'lead', null), declineMessage(w.c, 1, 'lead', null)]) {
+    assert.match((r as { refuse: string }).refuse, /no one delegation of lead's covers both demo\.1 and demo\.2/);
+  }
+  assert.equal(message(w.db).status, 'open');
+  grant(w, 'lead');
+  grant(w, 'other-lead');
+  // Approved, and waiting for the parked target: whoever approved it withdraws it, or the developer.
+  run(w.db, "UPDATE tasks SET parked_at = ?, parked_how = 'park', park_by = 'developer' WHERE id = 'demo.2'", new Date(nowMs()).toISOString());
+  deliverMessage(w.c, 1, 'developer', null);
+  assert.match((declineMessage(w.c, 1, 'lead', null) as { refuse: string }).refuse, /X1 was approved by the developer, so only the developer can withdraw it/);
+  assert.equal(message(w.db).status, 'delivering');
+  writeSpool('message', { task: 'demo.1', participant: 'demo.1.author', launch: '1', to: 'demo.2.author', text: 'One more thing.' });
+  tick(w.c);
+  deliverMessage(w.c, 2, 'lead', null);
+  assert.match((declineMessage(w.c, 2, 'other-lead', null) as { refuse: string }).refuse, /X2 was approved by lead, so only lead or the developer can withdraw it/);
+  assert.ok('told' in declineMessage(w.c, 2, 'lead', null));
+  assert.equal(message(w.db, 2).status, 'declined');
+});
+
+test("the sender is told which delegate delivered its message, with the delegate's edit", (t) => {
+  const w = world(t);
+  sentX1(w);
+  grant(w, 'lead');
+  assert.ok('handoff' in deliverMessage(w.c, 1, 'lead', 'Rebase feat/d2.'));
+  assert.equal(message(w.db).status, 'delivered');
+  assert.match(outcomes(w.db)[0]!.prompt, /\nlead, whom the developer lets pass messages on, delivered your message X1 to demo\.2\.author \(codex-author2\)\.\nlead edited it; the text that went:\n\nRebase feat\/d2\.\n/);
+});
+
+test('a [message] goes to the first covering delegate that did not send it, and comes back once stale, taken back, or no longer covered', (t) => {
+  const w = world(t);
+  sentX1(w);
+  assert.equal(messageItem(w).delegated, undefined);
+  // The sender's own name covers nothing: the item stays the developer's until another delegate can act.
+  grant(w, 'codex-author1');
+  assert.equal(messageItem(w).delegated, undefined);
+  grant(w, 'lead');
+  assert.equal(messageItem(w).delegated?.agent, 'lead');
+  assert.ok(isHeld(messageItem(w)));
+
+  sleepSync(31 * 60_000);
+  assert.equal(messageItem(w).delegated?.stale, true);
+  addNote(w.db, 'demo.1', 'lead', 'Checking the branch first');
+  assert.ok(isHeld(messageItem(w)));
+  sleepSync(1000);
+  assert.ok(takeBack(w.db, attention(w.c), 'message:X1').ok);
+  assert.equal(messageItem(w).takenBack?.agent, 'lead');
+  removeDelegation(w.db, 'lead', null, null);
+  assert.equal(messageItem(w).takenBack, undefined);
+
+  // The recipient's task closed: only decline is left, for a delegate too.
+  grant(w, 'late-lead');
+  run(w.db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'demo.2'", new Date(nowMs()).toISOString());
+  assert.match(messageItem(w).delegated!.command, /^callboard message decline X1 --as late-lead/);
 });
