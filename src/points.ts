@@ -417,12 +417,13 @@ export function adviceWait(db: DB, qn: QuestionRow): string {
   return `${open ? `the author has ${plural(open, 'point')} of the advisor's to answer` : `the author said that they fixed ${owed.map((p) => p.name).join(', ')}, and the commit or the text that does is still to come`}${now}`;
 }
 
-/** The task's points as the developer reads them: each with what became of it beside the question it stands beside. */
-export function pointViews(db: DB, taskId: string): { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open' }[] {
+/** The task's points as the developer reads them: each with what became of it beside the question it stands beside, and for one still open from before that question, what it was made on. */
+export function pointViews(db: DB, taskId: string): { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open'; on: string | null }[] {
   const qn = questionBeside(db, taskId);
   return pointsOf(db, taskId).map((p) => {
     const { fixed, words } = standsAs(db, p, qn);
-    return { name: p.name, text: p.text ?? '', words, standing: fixed ? 'fixed' : p.kept ? 'kept' : 'open' };
+    const standing = fixed ? 'fixed' : p.kept ? 'kept' : 'open';
+    return { name: p.name, text: p.text ?? '', words, standing, on: standing === 'open' ? madeBefore(db, p, qn) : null };
   });
 }
 
@@ -440,12 +441,24 @@ export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
     .filter((k) => openFindings(db, k).length);
 }
 
+/** How many commits came after the one a point was made on, as of a question, in words. */
+function cameAfter(db: DB, taskId: string, made: string, qn: QuestionRow): string {
+  const n = made && qn.commit_sha ? since(commitsSince, q.task(db, taskId)!.repo, made, qn.commit_sha) : null;
+  return n === null ? 'the change may have moved on' : n ? `${plural(n, 'commit')} came after it` : 'no commit came after it';
+}
+
+/** What a point still open was made on, for one from before the question it stands beside: the text and commit, or for a briefing's the change's commit, and what came after. Null where nothing replaced it, and for one that is settled. */
+function madeBefore(db: DB, p: PointRow, qn: QuestionRow | undefined): string | null {
+  if (!qn || qn.id <= p.question_id) return null;
+  const at = p.commit_sha ? ` at commit ${p.commit_sha.slice(0, 10)}` : '';
+  return `${p.name[0] === 'K' ? `on the text of Q${p.question_id}${at}, which Q${qn.id} replaced` : `on the change${at}`}; ${cameAfter(db, p.task_id, p.commit_sha, qn)}`;
+}
+
 /** Where a look's findings stand, for one at a text that another replaced: the text and commit it was made on, and what came after, as of a question: the one the points stand beside, unless given. Null for a look at that question's own text. */
 export function passedText(db: DB, k: CheckRow, qn: QuestionRow | undefined = questionBeside(db, k.task_id)): { on: string; by: number; since: string } | null {
   if (!qn || qn.id <= k.question_id) return null;
   const made = madeOn(db, k);
-  const n = made && qn.commit_sha ? since(commitsSince, q.task(db, k.task_id)!.repo, made, qn.commit_sha) : null;
-  const came = n === null ? 'the change may have moved on' : n ? `${plural(n, 'commit')} came after it` : 'no commit came after it';
+  const came = cameAfter(db, k.task_id, made, qn);
   const open = openFindings(db, k).length;
   return { on: `the text of Q${k.question_id}${made ? ` at commit ${made.slice(0, 10)}` : ''}`, by: qn.id, since: `${came}${open ? `, and the author has not answered ${(k.count ?? open) > 1 ? 'them' : 'it'}` : ''}` };
 }
@@ -524,6 +537,8 @@ export function adviceStands(db: DB, qn: QuestionRow): string[] {
   const n = (s: string) => views.filter((v) => v.standing === s).length;
   if (views.length) {
     out.push(`The author answered its ${plural(views.length, 'point')} first: ${n('fixed')} fixed, ${n('kept')} kept, ${n('open')} open.`);
+    // The advisor did not read this text for them.
+    out.push(...views.filter((v) => v.on).map((v) => `${v.name} is ${v.on}.`));
     if (n('fixed')) {
       const k = lookOfTask(db, qn.task_id!, 1);
       // Its one check is of the fixes that stood when it was asked for.

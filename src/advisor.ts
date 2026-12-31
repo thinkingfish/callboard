@@ -2708,7 +2708,7 @@ export function forDocsLine(b: BriefingRow): string {
   return `For the docs: nothing; ${b.docs_none}.`;
 }
 
-const pointLines = (views: ReturnType<typeof pointViews>): string[] => views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`);
+const pointLines = (views: ReturnType<typeof pointViews>): string[] => views.map((v) => `- ${v.name}${v.on ? ` (${v.on})` : ''} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`);
 
 /** Each point the author was sent or answered that is still open. */
 function openLines(db: DB, taskId: string): string[] {

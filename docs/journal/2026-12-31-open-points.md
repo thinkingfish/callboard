@@ -30,6 +30,8 @@ beside each later text with no word of what had changed. K44 was such a check.
 - **On a text that another replaced, it says so first**: which question, the
   commit, how many commits came after, and that nobody answered. Reading it no
   longer takes it off the question's page, or "0 open" could be false.
+- **A point the author says is fixed, by what has not come, keeps that notice.**
+  The advisor's briefing on this change (B487) found that the answer took it away.
 - **The author is given open findings** with the request to renew a text, and
   with the developer's comment that sends one back.
 - **The page starts with how much is open.** What is open follows, then the
@@ -55,7 +57,8 @@ question for a check of up to 15 minutes, or for a text still to come.
 `advisorStopped` ended every item with "No PR waits for the advisor." An
 approval with an edited body does wait. The item now names it, with the command
 that sends it without the check: `--anyway`, on the copy Callboard saved, with
-the comment and the briefing the approval named (review round 1).
+the comment and the briefing the approval named (review round 1). A briefing that
+may no longer be posted is left out, or the whole approval would be refused.
 
 A second silent wait turned up. While Callboard still tries to start sessions,
 for about two and a half hours, the workspace has no item, and the check's own

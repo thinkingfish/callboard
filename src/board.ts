@@ -242,8 +242,8 @@ export interface BriefingView {
   offered: boolean;
   /** The comment that naming it posts, when it is not the briefing as shown: points the author fixed are left out of it, or settled ones out of what is shown; null when it is. */
   comment: string | null;
-  /** What became of each point the author was asked to answer before the developer. */
-  points: { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open' }[];
+  /** What became of each point the author was asked to answer before the developer; on: what one still open was made on, where another text replaced that. */
+  points: { name: string; text: string; words: string; standing: 'fixed' | 'kept' | 'open'; on: string | null }[];
   /** What its look at the PR's text found, beside it: K<n>, the Markdown of those that are not among the points, whether the developer read them, and whether it was the check of the author's fixes; null with none. */
   look: { id: number; question: number; findings: string; read: boolean; second: boolean } | null;
   /** Whether the developer may ask for one now: none came, or a later round converged since. */

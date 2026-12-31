@@ -3906,14 +3906,14 @@ for (const where of ['the PR-body dialog', 'the briefing pane']) {
     const p = loadPage();
     const points = [
       { name: 'B3.1', text: 'Three tries is too few.', words: 'fixed in abcdef1234: five now', standing: 'fixed' },
-      { name: 'K6.1', text: '[wrong] The old limit.', words: 'open: the author says it is fixed, but not in this text: renamed', standing: 'open' },
+      { name: 'K6.1', text: '[wrong] The old limit.', words: 'open: the author says it is fixed, but not in this text: renamed', standing: 'open', on: 'on the text of Q5 at commit 1234567890, which Q7 replaced; 1 commit came after it' },
     ];
     const unread = [{ ref: 'K7', title: 'what it found on the text of Q5 at commit abcdef1234, which Q7 replaced; 2 commits came after it, and the author has not answered it (K7)', text: '- K7.1 [not fixed] "fully tested"' }];
     const stand = { open: 2, top: 'Of what the advisor said, 2 open, 1 settled.', settled: '1 settled (1 fixed, 0 kept), 2 open' };
     const b = briefed({ points, unread, stand, left: '## The bigger picture\n\nA budget per operation comes next.', comment: 'A budget per operation comes next.' });
     p.run(`B = ${approval(b, 'x')}; ${where === 'the briefing pane' ? "runCommand(':briefing demo.1');" : "runCommand(':attention'); S.focus = 1; render(); key('a');"}`);
     const text = dialog(p).text;
-    const at = ['Of what the advisor said, 2 open', 'A budget per operation', '[wrong] The old limit.', 'what it found on the text of Q5 at commit abcdef1234', '1 settled (1 fixed, 0 kept), 2 open', 'Three tries is too few.'].map((x) => text.indexOf(x));
+    const at = ['Of what the advisor said, 2 open', 'A budget per operation', 'on the text of Q5 at commit 1234567890', '[wrong] The old limit.', 'what it found on the text of Q5 at commit abcdef1234', '1 settled (1 fixed, 0 kept), 2 open', 'Three tries is too few.'].map((x) => text.indexOf(x));
     assert.ok(at.every((x, i) => x >= 0 && (!i || x > at[i - 1]!)), `${at.join(' ')}\n${text}`);
     assert.equal(text.split('Three tries is too few').length, 2, 'once, among the settled ones');
     const fold = () => dialog(p).all().find((e) => e.className === 'settled')! as El & { open?: boolean };

@@ -130,6 +130,7 @@ it('one point needs code and one needs wording: the new text alone does not do, 
   assert.equal(w.question(q2).status, 'open', 'its author can bring nothing more');
   const shown = w.e.cb('briefing', 'show', w.task);
   assert.match(shown, new RegExp(`B${b}\\.1[\\s\\S]*the author says it is fixed, but not in this commit`));
+  assert.match(shown, new RegExp(`B${b}\\.1 \\(on the change at commit \\w{10}; no commit came after it\\) Three tries`), 'a point on the change names no text');
   assert.match(shown, new RegExp(`K${k}\\.1[\\s\\S]*fixed in the text`));
   // Open for the comment too.
   assert.match(w.offer(q2)!, /Three tries is too few/);
@@ -666,6 +667,11 @@ it('with no point in time for the author, an answer to a later finding holds no 
   const same = w.ask(w.body);
   assert.equal(w.question(same).status, 'open', 'nor the text that is still to come');
   assert.match(showsPage(w), /but not in this text: it says one test now/);
+  // Still open, so it still says which text the advisor read, and before what it found.
+  const was = w.e.git('rev-parse', w.s.branch).slice(0, 10);
+  const on = `on the text of Q${w.qn} at commit ${was}, which Q${same} replaced; no commit came after it`;
+  assert.ok(flat(showsPage(w)).includes(`- K${k}.1 (${on}) [overstated]`), showsPage(w));
+  assert.ok(flat(w.e.cb('attention')).includes(`1 open. K${k}.1 is ${on}.`), w.e.cb('attention'));
 });
 
 it('a later finding answered with the points that were sent holds nothing: only those do', (w) => {

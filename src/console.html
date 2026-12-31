@@ -5494,7 +5494,7 @@ const pointLooks = (points) => [...new Set(points.map((p) => /^K(\d+)\./.exec(p.
 
 /** Points of the advisor's, each with what became of it. */
 const pointList = (points) => h('div', { class: 'points' }, points.map((p) => h('div', { class: 'point' },
-  h('b', null, p.name), ' ', MD.render(p.text), h('div', { class: p.standing === 'open' ? 'hold' : 'dim' }, p.words))));
+  h('b', null, p.name), ' ', p.on ? h('div', { class: 'hold' }, p.on) : '', MD.render(p.text), h('div', { class: p.standing === 'open' ? 'hold' : 'dim' }, p.words))));
 
 /** How much of what the advisor said is open, for the top of what it says. */
 const standLine = (b) => (b && b.stand ? [h('div', { class: `detail ${b.stand.open ? 'hold' : ''}` }, b.stand.top)] : []);
