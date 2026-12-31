@@ -272,7 +272,8 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
 - **Which PRs.** One is ready when its task is open, not parked, and
   delivered, its review stands converged on the PR's head, the PR carries
   its approved text, is no draft, merges into the task's own base without a
-  conflict, its own run has ended, and no newer read of it is under way. A request
+  conflict, its own run has ended, its journal entry, if any, is closed, and
+  no newer read of it is under way. A request
   that waits to be sent waits for such a read too, and is dropped when a PR it
   names is no longer read, or, if stacked, when the base moves. A PR into another PR's branch is not.
 - **Which runs.** For each base branch, with the ready PRs in the order of
@@ -285,13 +286,14 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
   asked what a tip is once, or three times while it does not say
   (`base_commits`). With no match, an ordinary run starts.
 - **What comes of each.** A pass counts for the merge, as the PR's own run
-  does. A failure goes to the author once, with the base named, and is
+  does. A failure goes to the author once for each run, with the base named, and is
   withdrawn if the base moves first. A run that was cancelled, lost,
   unreadable, or that goes on too long is a `[ci]` item with the command to
   try again.
 - **A refusal** stops automatic requests in the repository, those not sent
-  yet too, until one on demand starts, with one `[ci]` item for each workspace there. After that,
-  each PR whose request was refused has an item of its own.
+  yet too, until one on demand starts, with one `[ci]` item for each workspace there, on its
+  ready PRs. Any other PR whose request was refused has an item of its own,
+  as each has after the stop.
 - **Automatic merges** wait for the retest. They ask the developer only when
   none is coming: delivery is off, the task is parked, or GitHub refused.
 

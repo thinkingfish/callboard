@@ -212,4 +212,53 @@ onReady('with delivery off, a conflict that a failed run met shows as [ci], sinc
   assert.match(ciItems(e).join('\n'), /PR #1 conflicts with main, which its run of CI there failed on\. Delivery is off for demo[\s\S]*callboard delivery on demo/);
 });
 
+onReady('a PR whose journal entry is still open is not tested, nor is another after it, until the close is on GitHub', async (h) => {
+  const { e, gh, heads } = h;
+  draft(h, 3);
+  const s = h.s[0]!;
+  const entry = 'docs/journal/2026-12-30-demo.md';
+  const push = async (status: string, message: string, run: number) => {
+    heads[1] = s.commit(entry, `---\nstatus: ${status}\n---\n# Demo\n`, message);
+    s.submit();
+    // Callboard checks the close itself; what opens the entry is reviewed.
+    if (status === 'open') s.review('converged');
+    await e.tickUntil('the push', () => e.git('--git-dir', gh.remote, 'rev-parse', 'refs/heads/feat/demo') === heads[1]);
+    own(h, 1, { run });
+  };
+  const first = heads[1]!;
+  try {
+    await push('open', 'Open the journal entry', 11);
+    ticks(e, 2);
+    const moved = mainMoves(h);
+    ticks(e);
+    assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE task_id = 'demo.1' AND kind = 'journal'").length, 1, 'its author is asked to close it');
+    assert.ok(!gh.asked().some((a) => a.ref === 'feat/demo' || a.inputs['after']), `neither on its own nor under another: ${asked(gh).join(', ')}`);
+    assert.equal(asked(gh).at(-1), on('two', moved), 'the other goes on without it');
+    assert.match(checkLine(e, 1), /Callboard asks CI to test it on main at [0-9a-f]{12} by itself, once its journal entry is closed\./);
+    await push('shipped\nprs: [1]', 'Close the journal entry', 12);
+    ticks(e);
+    assert.ok(asked(gh).includes(on('demo', moved)), asked(gh).join(', '));
+  } finally {
+    heads[1] = first;
+  }
+});
+
+onReady('a retry that fails again on the same commits is told to the author again', (h) => {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  mainMoves(h);
+  ticks(e, 2);
+  end(h, 0, 'failed');
+  ticks(e, 4);
+  assert.equal(prompts(e).length, 1);
+  e.cb('ci', 'run', 'demo.1');
+  ticks(e, 2);
+  assert.equal(gh.asked().length, 2);
+  end(h, 1, 'failed');
+  ticks(e, 4);
+  assert.equal(prompts(e).length, 2);
+  assert.match(prompts(e)[1]!.prompt, /gh run view 9502 --repo acme\/demo --log-failed/);
+  assert.deepEqual(ciItems(e), [], 'the author has it');
+});
+
 test('where CI runs the full check and main moves', (t) => runReady(t, cases));

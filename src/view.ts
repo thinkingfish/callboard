@@ -28,7 +28,7 @@ import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciPassFor, ciTrouble } from './cigate.ts';
-import { refusedItem, retestLine } from './retest.ts';
+import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, publishProblem } from './publish.ts';
@@ -767,9 +767,10 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
-  const ci = ciItem(c, t);
-  if (ci) items.push({ ...base, kind: 'ci', ...ci });
   const polled = q.pr(c.db, t.id);
+  const ci = ciItem(c, t);
+  // A refusal is told once: by the repository's item where that names this PR, else by the PR's own.
+  if (ci && !(ci.refused && polled && inRefusedItem(c, t, polled))) items.push({ ...base, kind: 'ci', key: ci.key, at: ci.at, text: ci.text, action: ci.action });
   const refused = polled && refusedItem(c, t, polled);
   if (refused) items.push({ ...base, kind: 'ci', ...refused });
   const unsure = unsureWrite(c.db, t.id);

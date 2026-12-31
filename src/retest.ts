@@ -10,6 +10,7 @@ import { appliesAsked, delivers } from './cigate.ts';
 import { ask, askedFor, BY_CALLBOARD, type CiRunRow, readTip, refusal, tipIs, unmade } from './cirun.ts';
 import { type DB, logEvent } from './db.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
+import { journalState } from './followup.ts';
 import { GithubPending } from './github.ts';
 import { deferring } from './park.ts';
 import { ciDecides, chainForTask } from './prefs.ts';
@@ -74,6 +75,8 @@ function notReady(c: Ctx, task: TaskRow, pr: Row, tip: string): string | null {
   if (pr.mergeable !== 'MERGEABLE') return 'GitHub has said whether it can merge';
   const v = ciVerdict(ciJobs(pr), pr.head_oid);
   if (v.kind === 'none' || v.kind === 'running') return OWN_RUNS;
+  // Its author is asked for that commit, which replaces this head: a run on it, or of another PR after it, would be cancelled. Read last, as it asks git.
+  if (journalState(task.repo, task.base, converged, pr.number).kind === 'open') return 'its journal entry is closed';
   return null;
 }
 
@@ -139,22 +142,30 @@ export function retestLine(c: Ctx, task: TaskRow, pr: PrRow): string | null {
   return `Callboard asks CI to test it on ${pr.base_ref} at ${pr.base_oid.slice(0, 12)} by itself, ${w === null ? 'on its next pass' : `once ${w}`}.`;
 }
 
+/** The PRs the item of refusedItem is about, for the workspace of the task: those ready and without a result. */
+function heldByRefusal(c: Ctx, task: TaskRow, pr: PrRow): RetestPr[] {
+  const { db } = c;
+  if (!refusal(db, pr.repo) || pr.state !== 'OPEN' || !ciDecides(db, task)) return [];
+  const repo = pr.repo.toLowerCase();
+  const client = chainForTask(db, task).client;
+  const mine = (openPrs(db).get(repo) ?? []).filter((p) => chainForTask(db, q.task(db, p.task_id)!).client === client);
+  return standing(c, repo, mine).prs.filter((p) => p.wait === null && (p.result === null || p.result === 'refused'));
+}
+
+/** Whether the repository's item names the task's PR, so that its own refused request needs none. */
+export const inRefusedItem = (c: Ctx, task: TaskRow, pr: PrRow): boolean => heldByRefusal(c, task, pr).some((p) => p.task === task.id);
+
 /**
  * Attention's [ci] item for a repository in which GitHub refused to start a
  * run, while Callboard asks for none there by itself: one for each
  * workspace, on the first of its PRs that are ready and have no result.
  */
 export function refusedItem(c: Ctx, task: TaskRow, pr: PrRow): { key: string; at: string; text: string; action: string } | null {
-  const { db } = c;
-  const no = refusal(db, pr.repo);
-  if (!no || pr.state !== 'OPEN' || !ciDecides(db, task)) return null;
-  const repo = pr.repo.toLowerCase();
-  const client = chainForTask(db, task).client;
-  const mine = (openPrs(db).get(repo) ?? []).filter((p) => chainForTask(db, q.task(db, p.task_id)!).client === client);
-  const without = standing(c, repo, mine).prs.filter((p) => p.wait === null && (p.result === null || p.result === 'refused'));
-  if (without[0]?.task !== task.id) return null;
+  const no = refusal(c.db, pr.repo);
+  const without = no ? heldByRefusal(c, task, pr) : [];
+  if (!no || without[0]?.task !== task.id) return null;
   return {
-    key: `ci:refused:${repo}:${no.id}`, at: no.at,
+    key: `ci:refused:${pr.repo.toLowerCase()}:${no.id}`, at: no.at,
     text: `GitHub refused to start a run of CI in ${pr.repo}: ${no.why.replace(/\.$/, '')}. Callboard asks for none there by itself until one you ask for starts, and these are not tested on their base as it is now: ${without.map((p) => `PR #${p.number}`).join(', ')}.`,
     action: `fix what GitHub names (the check workflow on the default branch must take workflow_dispatch), then ask for one: callboard ci run ${task.id}`,
   };

@@ -160,6 +160,29 @@ onReady('a request refused beside one that started keeps an item of its own unti
   assert.deepEqual(ciItems(e), []);
 });
 
+onReady('a refused run on a PR that is not ready shows as [ci] while requests are stopped, beside the item for those that are', (h) => {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  gh.failDispatch('gh: Not Found (HTTP 404)');
+  mainMoves(h);
+  ticks(e);
+  assert.equal(ciItems(e).length, 1);
+  assert.match(ciItems(e)[0]!, /refused to start a run of CI in acme\/demo/);
+  e.cb('delivery', 'off', 'demo');
+  ticks(e, 2);
+  assert.equal(ciItems(e).length, 1, 'still one, though Callboard asks for none for it');
+  assert.match(ciItems(e)[0]!, /GitHub refused to start the run of CI on PR #1[\s\S]*HTTP 404[\s\S]*callboard ci run demo\.1/);
+  // One asked for by hand while delivery is off is refused too: the same.
+  e.cb('ci', 'run', 'demo.1');
+  ticks(e, 2);
+  assert.equal(ciItems(e).length, 1);
+  assert.match(ciItems(e)[0]!, /GitHub refused to start the run of CI on PR #1[\s\S]*callboard ci run demo\.1/);
+  e.cb('delivery', 'on', 'demo');
+  ticks(e, 2);
+  assert.equal(ciItems(e).length, 1, 'never both for one PR');
+  assert.match(ciItems(e)[0]!, /refused to start a run of CI in acme\/demo[\s\S]*PR #1/);
+});
+
 onReady('with check.full unset, GitHub is asked for nothing more than before, and nothing is said', (h) => {
   const { e, gh } = h;
   e.cb('pref', 'unset', '--repo', e.repo, 'check.full');

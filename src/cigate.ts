@@ -135,8 +135,8 @@ export interface FailedChecks {
  * the full check its verdict decides, not the PR's own list, which can lack
  * a failed job; its failure is told once its run is over, and again when it
  * is run again and fails again. A failure of a run asked for on the PR's
- * base as polled is told once for each head and base, unless the PR
- * conflicts with that base, which its own prompt tells; a pass there
+ * base as polled is told once too, and again when another one asked for on
+ * the same commits fails, unless the PR conflicts with that base, which its own prompt tells; a pass there
  * outweighs what the PR's own run said. Another workflow's failure is told as
  * it is anywhere else.
  */
@@ -152,7 +152,7 @@ export function failedChecks(db: DB, task: TaskRow, pr: PrRow): FailedChecks | n
     // Until GitHub says the PR merges cleanly, the failure may be the conflict's.
     if (pr.mergeable === 'MERGEABLE') {
       const failed = asked.jobs.filter((j) => j.result === 'failed').map((j: CiJob) => ({ name: j.name, run: j.run, errors: j.errors ?? [] }));
-      return { key: `${key}:${pr.base_oid}`, failing: [...failed, ...others], base: { ref: pr.base_ref!, commit: pr.base_oid! } };
+      return { key: `${key}:${pr.base_oid}:${asked.run}`, failing: [...failed, ...others], base: { ref: pr.base_ref!, commit: pr.base_oid! } };
     }
   }
   const v = ciVerdict(jobs, pr.head_oid!);
@@ -188,9 +188,9 @@ const hasRun = (began: string, usual: number | null) => `has run for ${duration(
  * whose head is the converged commit, for attention's [ci] item: one that
  * ended with neither a pass nor a failure, that GitHub refused, or that goes
  * on far too long. undefined where none was asked for on its base as polled,
- * and what the PR's own run says stands. A refusal is told once for the
- * repository while Callboard asks for nothing there (refusedItem in
- * src/retest.ts), and a failure goes to the author.
+ * and what the PR's own run says stands. A refusal is marked, since
+ * the repository's item (refusedItem in src/retest.ts) may tell it already,
+ * and a failure goes to the author.
  */
 function askedTrouble(db: DB, task: TaskRow, on: Convergence, pr: PrRow): Trouble | null | undefined {
   if (pr.state !== 'OPEN' || pr.head_oid !== on.commit || !appliesAsked(db, task, pr)) return undefined;
@@ -221,12 +221,12 @@ function askedTrouble(db: DB, task: TaskRow, on: Convergence, pr: PrRow): Troubl
     if (delivers(db, task)) return null;
     return item(r, 'failed', r.askedAt, `CI's run ${r.run} failed on ${at}. Delivery is off for ${task.initiative_id}, so Callboard does not prompt the author to fix it`, `turn it on: callboard delivery on ${task.initiative_id}; or, once it is fixed, ${again}`);
   }
-  if (r.outcome === 'refused') return refusal(db, pr.repo) ? null : item(r, 'refused', r.askedAt, `GitHub refused to start the run of CI on ${at}: ${r.why?.replace(/\.$/, '')}`, again);
+  if (r.outcome === 'refused') return { ...item(r, 'refused', r.askedAt, `GitHub refused to start the run of CI on ${at}: ${r.why?.replace(/\.$/, '')}`, again), refused: true };
   return item(r, r.outcome, r.askedAt, `The run of CI asked for on ${at}${r.run ? ` (run ${r.run})` : ''} ${r.why}`, `${r.run ? look(r.run) : ''}${again}`);
 }
 
-/** An item of attention's, without its kind. */
-type Trouble = { key: string; at: string; text: string; action: string };
+/** An item of attention's, without its kind; refused: it tells of a request GitHub refused. */
+type Trouble = { key: string; at: string; text: string; action: string; refused?: true };
 
 /**
  * What the developer must see to while a converged commit waits on CI, for
