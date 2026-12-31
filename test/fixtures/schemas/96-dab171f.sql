@@ -926,6 +926,7 @@ CREATE TABLE schedule_runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   schedule_id INTEGER NOT NULL REFERENCES schedules(id),
   due_at      TEXT NOT NULL,
+  tz          TEXT,                  -- the schedule's zone then, which its due date is read in; NULL: the schedule's now
   since       TEXT NOT NULL,         -- the window it covers, or would have
   until       TEXT NOT NULL,
   missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran (a skip: skipped with it)
@@ -937,6 +938,8 @@ CREATE TABLE schedule_runs (
   merged_at   TEXT,                  -- when Callboard merged the run's PR
   bare_head   TEXT,                  -- a PR head no check had reported on, and since when: Callboard waits before it merges one
   bare_since  TEXT,
+  previous    TEXT,                  -- queued: what {{previous}} was filled with ('' for no earlier success); NULL: queued before it was kept
+  previous_report INTEGER REFERENCES reports(id), -- the report that text is from, whatever became of its task since
   at          TEXT NOT NULL,
   settled_at  TEXT,
   UNIQUE (schedule_id, due_at)
@@ -948,6 +951,7 @@ CREATE TABLE schedules (
   name          TEXT NOT NULL,
   title         TEXT NOT NULL,       -- each run's task title, before its due date
   brief         TEXT NOT NULL,       -- with {{since}}, {{until}}, and {{previous}}, filled for each run
+  brief_changed_at TEXT,             -- when schedule edit last changed it; NULL: as added
   every         TEXT NOT NULL,       -- day | week
   on_day        INTEGER,             -- week: 0 (Sunday) to 6
   at_min        INTEGER NOT NULL,    -- the time of day, in minutes after midnight in tz
@@ -962,7 +966,8 @@ CREATE TABLE schedules (
   catch_up      TEXT NOT NULL DEFAULT 'latest', -- latest | all
   readers_json  TEXT NOT NULL DEFAULT '[]', -- a docs template's readers, given to each run
   since         TEXT NOT NULL,       -- the first run's {{since}}
-  counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed
+  counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed, or made daily
+  owed_json     TEXT NOT NULL DEFAULT '[]', -- due times ({ at, tz }) that had come when schedule edit changed the cadence, and no pass had acted on
   paused_at     TEXT,
   removed_at    TEXT,
   created_at    TEXT NOT NULL

@@ -5,7 +5,7 @@ import { clearDeadPane } from './close.ts';
 import { execFileSync } from './spawn.ts';
 import { GithubPending, githubRead, letPending } from './github.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type WaitRow, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
@@ -18,6 +18,7 @@ import { type CodexSkillServer, codexServersProblem, harnessSwitchProblem, needs
 import { checkSkills, DOCS_CHARTER, DOCS_SKILLS, type SkillEntry } from './core/docs.ts';
 import { docsPreview, missingReaders, pinTracked, prepareTracked } from './docs.ts';
 import { partCtx, taskCtx } from './engine.ts';
+import { previousReport } from './schedule.ts';
 import { briefingFile, callboardBin, callboardHome, expandHome } from './paths.ts';
 import { checksDirFor } from './check.ts';
 import { crashPoint, pausePoint } from './faults.ts';
@@ -838,6 +839,8 @@ function launchIn(
   const tmp = tmpdir();
   const text = advisor ? advisorLaunchText(db, p) : writer ? writerLaunchText(db, p) : briefing({ ...tctx, lane: laned ? { client } : null }, partCtx(p), resume?.ctx);
   const root = advisor || writer ? advisorRoot(p) : repoRoot(task.repo);
+  // A scheduled run whose brief shows only the start of the last run's report reads the whole of it in a file.
+  const previous = previousReport(db, task.id);
   // Asked before the transaction that records the launch, which then judges the switches it reads against the answer.
   const servers = codexServersFor(p, parseSwitches(task), root);
   // A briefing too long for the command line goes in a file the first prompt names.
@@ -867,19 +870,20 @@ function launchIn(
       const checks = advisor || writer ? null : checksDirFor(root);
       const writableDirs = advisor ? advisorDirs(db, p) : checks ? [checks] : [];
       const readableDirs = writer ? writerReadDirs(db, p) : [];
+      const readableFiles = previous ? [previous.file] : [];
       // In a lane, the advisor's directory or checkout and its case are bound like a worktree; its home is no repository.
       const extra = advisor
         ? { worktrees: [p.worktree], writable: writableDirs, repos: root === p.worktree ? [] : [root], session: ref }
         // The writer writes only its directory: the workspace's repositories and worktrees, and their git metadata, are read-only.
         : writer ? { worktrees: [p.worktree], repos: readableDirs, readOnly: true, session: ref }
-        : { repos: [root], session: ref };
+        : { repos: [root], session: ref, readableFiles };
       // A laned session's /tmp and home: a directory of its own on disk, removed when the session ends.
       const scratch = laned ? scratchDir(db, client, ref) : null;
       const build = (f: string | null) => {
         const c = buildLaunch({
           launchId: r.lastId, participantId: p.id, taskId: p.task_id, harness: p.harness, model: p.model, permissionMode: p.permission_mode,
           worktree: p.worktree, repoRoot: root, profile: p.profile, sessionId,
-          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmp, lane: laned, writableDirs, readableDirs,
+          briefing: text, briefingFile: f, callboardBin: callboardBin(), callboardHome: callboardHome(), homeId: homeId(db), tmpDir: tmp, lane: laned, writableDirs, readableDirs, readableFiles,
           ...(advisor || writer ? {} : { checkBase: task.base }), switches, codexServers: Array.isArray(servers) ? servers : [],
         });
         if (!laned) return c;
@@ -926,7 +930,7 @@ function launchIn(
   }
   launching.add(made.launchId);
   try {
-    return askForSession(db, adapter, p, text, made);
+    return askForSession(db, adapter, p, text, made, previous);
   } finally {
     launching.delete(made.launchId);
   }
@@ -946,8 +950,21 @@ export function launcherRuns(l: LaunchRow): boolean {
   return parseInt(l.launcher, 10) === process.pid ? launching.has(l.id) : processRuns(l.launcher, Date.parse(l.requested_at));
 }
 
+/** Puts a whole new file in the place of one that another session of the task may be reading, which keeps the one it opened. */
+function replaceFile(file: string, text: string, launchId: number): void {
+  const tmp = `${file}.L${launchId}.tmp`;
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 /** Asks the adapter for a recorded launch's session, and records how that went. */
-function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: string, made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null }): StartResult {
+function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: string, made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null }, previous: { file: string; text: string } | null): StartResult {
   const { launchId, cmd, file, scratch } = made;
   const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
   let tag: string;
@@ -957,6 +974,7 @@ function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: st
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
     }
+    if (previous) replaceFile(previous.file, previous.text, launchId);
     if (scratch) makeScratch(cmd as LaneCommand);
     tag = adapter.launch(launch.adapter_ref, launchId, cmd);
   } catch (e) {

@@ -598,6 +598,8 @@ function defaultProfiles(home: string): { path: string; harness: string }[] {
 export interface LaneExtra {
   /** A launch's briefing file, which its session reads. */
   briefingFile?: string | null;
+  /** Other single files its session reads: the whole report of a scheduled run's last run. */
+  readableFiles?: string[];
   /** Repositories to bind besides the workspace's recorded ones: the one being launched, resolved to its root. */
   repos?: string[];
   /** Worktrees to bind besides the workspace's recorded ones: the advisor's directory or checkout. */
@@ -699,7 +701,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   binds.push({ path: laneStatusDir(client, cbHome), at: join(cbHome, 'status'), mode: 'rw', source: 'status' });
   const cache = laneCacheDir(client, cbHome);
   binds.push({ path: cache, mode: 'rw', source: 'cache' });
-  if (extra.briefingFile) binds.push({ path: resolve(extra.briefingFile), mode: 'ro', source: 'briefing' });
+  for (const f of [...(extra.briefingFile ? [extra.briefingFile] : []), ...(extra.readableFiles ?? [])]) binds.push({ path: resolve(f), mode: 'ro', source: 'briefing' });
   const clock = testClock();
   if (clock) binds.push({ path: clock, mode: 'ro', source: 'clock' });
 

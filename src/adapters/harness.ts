@@ -97,6 +97,8 @@ export interface LaunchSpec {
    * rules for them; Codex reads outside its workspace already.
    */
   readableDirs?: string[];
+  /** Single files outside the worktree the session reads without asking, as the briefing file: the whole report of a scheduled run's last run. */
+  readableFiles?: string[];
   /** The skills and plugins the task turns off for its sessions (src/core/switches.ts); none when absent. */
   switches?: Switches;
   /** Codex's skills servers, as askCodexSkillServers reported them, where a skill off is one a server serves. */
@@ -206,10 +208,10 @@ export function buildLaunch(spec: LaunchSpec): LaunchCommand {
     // profile's own status line, so the screen shows what it showed before.
     const statusLine = { type: 'command', command: [spec.callboardBin, 'statusline', '--launch', String(spec.launchId)].map(shq).join(' ') };
     // A briefing file is outside the worktree, where Claude Code asks before
-    // reading; this launch may read that one file, and nothing else, without asking.
+    // reading; this launch may read that one file, and any other it names, without asking.
     // (// starts an absolute path in a permission rule.)
     const allow = [
-      ...(spec.briefingFile ? [`Read(/${resolve(spec.briefingFile)})`] : []),
+      ...[...(spec.briefingFile ? [spec.briefingFile] : []), ...(spec.readableFiles ?? [])].map((f) => `Read(/${resolve(f)})`),
       ...(spec.writableDirs ?? []).flatMap((d) => [`Read(/${resolve(d)}/**)`, `Edit(/${resolve(d)}/**)`]),
       ...(spec.readableDirs ?? []).map((d) => `Read(/${resolve(d)}/**)`),
     ];

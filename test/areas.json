@@ -171,7 +171,7 @@
         "src/core/digest.ts", "src/core/schedule.ts", "src/digest.ts", "src/schedule.ts"
       ],
       "tests": [
-        "test/cli-digest.test.ts", "test/cli-schedule.test.ts", "test/digest.test.ts", "test/e2e-schedule.test.ts", "test/schedule.test.ts"
+        "test/cli-digest.test.ts", "test/cli-schedule.test.ts", "test/cli-schedule-edit.test.ts", "test/cli-schedule-report.test.ts", "test/digest.test.ts", "test/e2e-schedule.test.ts", "test/schedule.test.ts"
       ]
     },
     {
