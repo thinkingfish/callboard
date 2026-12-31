@@ -18,6 +18,7 @@ import { q, run, type HandoffRow } from '../src/store.ts';
 import { eventState, sendHandoff, type Ctx } from '../src/engine.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention } from '../src/view.ts';
+import { noteStartFailed } from '../src/advisordown.ts';
 import { tempDir } from './helpers.ts';
 
 const T0 = '2026-12-01T09:00:00.000Z';
@@ -538,26 +539,19 @@ test('a memory-maker that never gets to its first turn is told: one that fails t
   assert.match(ambiguous!.action, /^look in its session: tmux .*'=r8'; then callboard launch abandon L8, and a fresh one starts on the next pass$/);
 });
 
-test('between two tries to start the memory-maker, status and attention both give the failure and when the next try comes', (t) => {
+test('between two tries to start the memory-maker, status gives the failure and when the next try comes, and attention asks nothing', (t) => {
   const { db, c } = pool(t);
   memoryMakerOnAgy(db, c, EMPTY_BOX);
   propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(5) });
-  const failed = (cause: string, minutes: number) => {
-    run(db, "UPDATE launches SET status = 'failed', cause = ?, requested_at = ? WHERE id = 3", cause, hoursAgo(minutes / 60));
-    run(db, "UPDATE participants SET status = 'failed' WHERE id = ?", MM);
-    return [proposalsHeld(c)[0]!.text, statusLines(c, 'acme').join('\n')];
-  };
+  run(db, "UPDATE launches SET status = 'failed', cause = 'it did not start: agy says no models are available' WHERE id = 3");
+  run(db, "UPDATE participants SET status = 'failed' WHERE id = ?", MM);
+  setPref(db, { layer: 'client', scope: 'acme' }, 'advisor.harness', 'agy');
+  noteStartFailed(db, q.participant(db, MM)!, q.latestLaunch(db, MM)!, 'agy says no models are available');
   const launches = () => db.prepare('SELECT COUNT(*) AS n FROM launches WHERE participant_id = ?').get(MM)!['n'];
-  for (const said of failed('it did not start: agy says no models are available', 6.5)) {
-    assert.match(said, /the memory-maker's session did not start \(L3: agy says no models are available\); Callboard tries again in about 4m/);
-    assert.doesNotMatch(said, /next pass/);
-  }
+  assert.match(statusLines(c, 'acme').join('\n'), /memory-maker: the advisor's sessions do not start \(L3: agy says no models are available\); Callboard tries again at \d{4}-/);
+  assert.deepEqual(proposalsHeld(c), []);
   driveAdvisor(c, 'acme');
   assert.equal(launches(), 1, 'and it is not tried before then');
-  // The wait is over, or the failure is one that is not waited on.
-  for (const [cause, minutes] of [['it did not start: agy says no models are available', 11], ['harness exited with status 1: no', 1]] as const) {
-    for (const said of failed(cause, minutes)) assert.match(said, /did not start \(L3: .*\); Callboard tries again on its next pass/);
-  }
 });
 
 test('a memory-maker that exited and cannot be replaced is told, though its launch stays confirmed', (t) => {

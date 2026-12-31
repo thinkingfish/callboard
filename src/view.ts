@@ -44,7 +44,7 @@ import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
+import { advisorStopped, advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
 import { adviceWait, heldByAdvice } from './points.ts';
 import { writerItems } from './writer.ts';
@@ -1312,6 +1312,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
   items.push(...priceItems(c.db, client));
   // Policies to look at again: due, or something they rest on clearly changed.
   items.push(...policyItems(c.db, client));
+  // No session of a workspace's advisor can work: one item, in place of one for each thing that waits.
+  for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
+    const s = advisorStopped(c.db, cl.name);
+    if (s) items.push({ key: `advisor-waiting:down:${cl.name}`, kind: 'advisor-waiting', initiative: `Advisor for ${cl.name}`, task: '-', at: s.at, text: s.text, action: s.action });
+  }
   // Every advisor session of a workspace is busy and work waits for one: said at once, so you can free one or allow more.
   for (const cl of all<{ name: string }>(c.db, 'SELECT name FROM clients ORDER BY name').filter((x) => !client || x.name === client)) {
     const f = advisorsFull(c.db, cl.name);

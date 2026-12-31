@@ -2,6 +2,7 @@
 // and interrupted deliveries, read every task's thread, predict whose turn it
 // is, and (only for initiatives with delivery on) deliver handoffs.
 import { pauseStart } from './startagain.ts';
+import { noteStarted } from './advisordown.ts';
 import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -1312,6 +1313,7 @@ function confirm(c: Ctx, launch: LaunchRow, p: ParticipantRow, sessionId: string
     );
     logEvent(c.db, 'launch-confirmed', `L${launch.id} ${p.role} ${p.harness} session ${sessionId}: ${how}`, { task: p.task_id, participant: p.id });
     otherThreadHold(c, launch, p, sessionId);
+    if (p.role === 'advisor') noteStarted(c.db, p);
   });
   c.out(`launch L${launch.id} confirmed (${p.id})`);
 }

@@ -2,11 +2,12 @@
 // during a network outage, when Codex exits at once. Its pause is a waiting
 // launch (launch_waits) with a time before which it does not start; after
 // it, the launch waits its turn like any other (startWaiting). The advisor's
-// and the writer's sessions follow the same rule for the work they were for
-// (src/advisor.ts, src/writer.ts).
+// sessions wait together (src/advisordown.ts), and the writer's with the
+// input each was for (src/writer.ts), by the same rule.
 import { logEvent, now, type DB } from './db.ts';
 import { one, q, requesterOf, run, type LaunchRow } from './store.ts';
-import { tookPrompt } from './engine.ts';
+import { NOT_STARTED, tookPrompt } from './engine.ts';
+import { noteStartFailed } from './advisordown.ts';
 import { deferring } from './park.ts';
 import { againAt } from './outage.ts';
 import { localTime } from './ideas.ts';
@@ -29,7 +30,8 @@ export function pauseStart(db: DB, launchId: number): void {
   const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
   const p = q.participant(db, launch.participant_id)!;
   const task = q.task(db, p.task_id)!;
-  if (p.role === 'advisor' || p.role === 'writer' || task.closed_at || deferring(task) || !failedToStart(db, launch)) return;
+  if (p.role === 'writer' || task.closed_at || deferring(task) || !failedToStart(db, launch)) return;
+  if (p.role === 'advisor') return noteStartFailed(db, p, launch, (launch.cause ?? 'no cause recorded').replace(NOT_STARTED, ''));
   const failures = launch.start_failures + 1;
   const at = againAt('other', failures);
   if (!at) return;

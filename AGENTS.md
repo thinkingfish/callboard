@@ -562,6 +562,11 @@ text. Change it here, not in a harness-specific copy.
   it, are here too. `src/core/advisor.ts` holds its prompt text (the
   memory-maker's too), the briefing's sections, the items and the check's
   findings, and how memory and proposals read.
+- `src/advisordown.ts` holds why none of a workspace's advisor sessions can
+  work now (they do not start) and until when, for its briefings, questions,
+  checks, standby, and memory-maker alike. No session starts meanwhile, no PR
+  waits for the advisor, and `advisorStopped` in `src/advisor.ts` is the
+  workspace's one item once Callboard no longer tries by itself.
 - `src/route.ts` gathers what decides whether the advisor reads a converged
   change: its files, against the `advisor` part of `check-scope.json` at the
   merge base, the tasks beside it, and its review. `src/core/routing.ts` holds

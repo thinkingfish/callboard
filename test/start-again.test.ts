@@ -3,85 +3,37 @@
 // harness exits at startup while the network is down.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from '../src/spawn.ts';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openDb, type DB } from '../src/db.ts';
 import { all, one, q, run, type LaunchRow } from '../src/store.ts';
-import { reconcileLaunches, type Ctx } from '../src/engine.ts';
-import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { reconcileLaunches } from '../src/engine.ts';
 import { attention, delegatedText, statusText } from '../src/view.ts';
 import { retryParticipant, startTask, startWaiting } from '../src/launch.ts';
 import { closeTask } from '../src/close.ts';
 import { parkTask, resumeTask } from '../src/park.ts';
 import { waitOf } from '../src/gate.ts';
 import { checkDelegated } from '../src/delegate.ts';
-import { frozenClock, meminfo, pressureFile, tempDir, type Cleanup } from './helpers.ts';
+import type { Cleanup } from './helpers.ts';
+import { stubWorld } from './stub-sessions.ts';
 
 const MIN = 60_000;
-const ERROR = 'Error: account/read failed: account/read failed: workspace routing discovery timed out (code -32603)';
 const WHO = 'demo.1.worker';
 
-interface World {
-  c: Ctx; db: DB;
-  /** Whether a harness that starts exits at once, as Codex does with no network. */
-  net: { down: boolean };
-  /** The sessions there are, by name: their launch, and whether the harness still runs. */
-  panes: Map<string, { launchId: number; alive: boolean }>;
-  advance: (ms: number) => void;
-  /** A watcher pass, as far as launches go. */
-  pass: () => void;
-  launches: () => LaunchRow[];
-  failedItems: () => ReturnType<typeof attention>;
-  memory: (available: number) => void;
-}
-
-function world(t: Cleanup): World {
-  const home = tempDir(t);
-  const { advance } = frozenClock(t, home);
-  const set = { CALLBOARD_HOME: home, TMPDIR: home, CALLBOARD_MEMINFO: join(home, 'meminfo'), CALLBOARD_PRESSURE: join(home, 'pressure'), CALLBOARD_MOUNTS: join(home, 'mounts'), CALLBOARD_PARTICIPANT: undefined };
-  const before = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]));
-  const apply = (env: Record<string, string | undefined>) => Object.entries(env).forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v)));
-  apply(set);
-  t.after(() => apply(before));
-  writeFileSync(join(home, 'mounts'), '');
-  writeFileSync(join(home, 'pressure'), pressureFile(0));
-  const memory = (available: number) => writeFileSync(join(home, 'meminfo'), meminfo({ available, total: 96 }));
-  memory(64);
-  const repo = join(home, 'repo');
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
-  const profile = join(home, 'profile');
-  mkdirSync(profile);
-  const db = openDb(join(home, 'callboard.db'));
-  const at = new Date(0).toISOString();
-  run(db, "INSERT INTO clients (name, fake_profile) VALUES ('acme', ?)", profile);
-  run(db, "INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES ('demo', 'Demo', 'acme', 1, ?)", at);
-  run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/one', 'A chore', ?)", repo, at);
-  run(db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, 'demo.1', 'worker', 'fake', ?, 'fake-worker', ?, 'planned')`,
-    WHO, join(repo, '.callboard-worktrees', 'worker'), profile);
-  const net = { down: true };
-  const panes: World['panes'] = new Map();
-  const info = (ref: string) => {
-    const s = panes.get(ref);
-    return s ? { tag: 'tag', launchId: s.launchId, alive: s.alive, exitStatus: s.alive ? null : 1, screen: s.alive ? '❯' : ERROR, rawScreen: '' } : null;
-  };
-  const adapter = {
-    name: 'tmux', server: 'cb-test-stub', timeouts: 0, inspect: info, status: info,
-    sessions: () => new Map([...panes].map(([ref, s]) => [ref, { ...s, pid: undefined }])),
-    absent: (ref: string) => !panes.has(ref), kill: (ref: string) => void panes.delete(ref),
-    launch: (ref: string, launchId: number) => { panes.set(ref, { launchId, alive: !net.down }); return 'tag'; },
-    commandProblem: () => null, screenLooksIdle: () => ({ idle: true, why: 'idle' }), settledIdle: () => ({ idle: true, why: 'idle', info: null }),
-    attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, readCommand: (ref: string) => `tmux capture-pane -t '=${ref}'`,
-  } as unknown as TmuxAdapter;
-  const c: Ctx = { db, adapter, out: () => {} };
+/** The stub world with one solo task, planned. */
+function world(t: Cleanup) {
+  const w = stubWorld(t);
+  run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at) VALUES ('demo.1', 'demo', ?, 'feat/one', 'A chore', ?)", w.repo, new Date(0).toISOString());
+  run(w.db, `INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, status) VALUES (?, 'demo.1', 'worker', 'fake', ?, 'fake-worker', ?, 'planned')`,
+    WHO, join(w.repo, '.callboard-worktrees', 'worker'), w.profile);
+  w.net.down = true;
   return {
-    c, db, net, panes, advance, memory,
-    pass: () => { reconcileLaunches(c); startWaiting(c); },
-    launches: () => all<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? ORDER BY id', WHO),
-    failedItems: () => attention(c).filter((i) => i.kind === 'launch-failed'),
+    ...w,
+    /** A watcher pass, as far as launches go. */
+    pass: () => { reconcileLaunches(w.c); startWaiting(w.c); },
+    launches: () => all<LaunchRow>(w.db, 'SELECT * FROM launches WHERE participant_id = ? ORDER BY id', WHO),
+    failedItems: () => attention(w.c).filter((i) => i.kind === 'launch-failed'),
   };
 }
+type World = ReturnType<typeof world>;
 
 const statuses = (w: World) => w.launches().map((l) => l.status);
 

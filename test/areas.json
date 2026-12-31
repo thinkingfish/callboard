@@ -17,7 +17,7 @@
       "about": "starting sessions: launch plans, lanes, the harness and tmux adapters, switches",
       "source": [
         "src/adapters/harness.ts", "src/adapters/tmux.ts", "src/adapters/types.ts", "src/copies.cjs", "src/copies-preload.cjs", "src/copies.ts",
-        "src/core/lanes.ts", "src/core/switches.ts", "src/faults.ts", "src/lanes.ts", "src/launch.ts", "src/spawn.ts", "src/startagain.ts", "src/stdio.cjs", "src/stdio.ts", "bin/**", "test/fake-agent.ts", "test/tmux-server.ts",
+        "src/core/lanes.ts", "src/core/switches.ts", "src/faults.ts", "src/lanes.ts", "src/launch.ts", "src/spawn.ts", "src/startagain.ts", "src/stdio.cjs", "src/stdio.ts", "bin/**", "test/fake-agent.ts", "test/stub-sessions.ts", "test/tmux-server.ts",
         "test/fixtures/*.txt"
       ],
       "tests": [
@@ -143,12 +143,12 @@
       "name": "advisor",
       "about": "the advisor",
       "source": [
-        "src/advisor.ts", "src/core/advisor.ts", "src/core/points.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/routing.ts", "src/core/sections.ts", "src/points.ts",
+        "src/advisor.ts", "src/advisordown.ts", "src/core/advisor.ts", "src/core/points.ts", "src/core/prose.ts", "src/core/prtext.ts", "src/core/routing.ts", "src/core/sections.ts", "src/points.ts",
         "src/route.ts", "test/advice.ts", "test/briefing-fixtures.ts"
       ],
       "tests": [
-        "test/advisor-depth.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
-        "test/cli-advice.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts",
+        "test/advisor-depth.test.ts", "test/advisor-down.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts",
+        "test/cli-advice.test.ts", "test/cli-advisor-lock.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts",
         "test/points.test.ts", "test/routing.test.ts"
       ]
     },

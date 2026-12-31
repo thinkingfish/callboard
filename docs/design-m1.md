@@ -709,6 +709,13 @@ for the first idle event after that prompt.
   found on that pass still confirms it. Separately, agy’s
   `failed to construct executor` warning without a matching transcript
   can trigger immediate failure. See [advisor startup](guide/advisor.md#advisor-startup).
+  An advisor session that fails to start holds the whole workspace's
+  advisor back, since its sessions share an account (`src/advisordown.ts`):
+  none starts before the pause of the shared rule is over
+  (`src/core/again.ts`: 5 minutes, 30 minutes, 2 hours), its work goes back
+  to the queue, and after the fourth failure in a row one
+  `[advisor-waiting]` item asks the developer. `advisor free` and
+  `advisor restart` take the tick lock, so no pass fills the slot they free.
 - **Reproducing interruptions.** `CALLBOARD_CRASH_AT=after-launch|before-send|after-send`,
   optionally with `CALLBOARD_CRASH_ROLE`, makes Callboard exit with status
   70 at that point.
