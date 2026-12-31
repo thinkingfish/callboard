@@ -187,6 +187,12 @@ All five criteria hold.
   has two tasks with sessions, not `test/delegate.test.ts`, which has one.
 - The console needed no change: its Delegated view shows the item with the
   delegate's command, and the developer's dialog works as before.
+- **The review of the code found two gaps**, each fixed with a test that
+  failed first. A decline's reason went to the sender unchecked, so one that
+  quoted a Callboard marker could pass for that handoff in the sender's
+  session. Every reason is now checked as a message's text is, the
+  developer's too, since the fault was the same. And a sender was not told
+  which delegate approved a message that then could not be delivered.
 - Nothing reads the decision's event by task, so writing it on both changes
   only what `callboard log` shows.
 

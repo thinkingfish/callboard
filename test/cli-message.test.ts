@@ -363,3 +363,41 @@ test('no delegate is called developer, so none can pass for the developer in wha
   assert.equal(e.cbRaw({}, 'message', 'decline', 'X1', '--as', 'developer').status, 2);
   assert.equal(messages(e)[0]!.status, 'delivering');
 });
+
+test("a decline's reason that holds a Callboard marker, or is too large, is refused, and nothing changes: the sender's session would read the marker as Callboard's", (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  const refused = (why: RegExp, reason: string, ...as: string[]) => {
+    const r = e.cbRaw({}, 'message', 'decline', 'X1', '--reason', reason, ...as);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, why);
+  };
+  const quoted = 'Already covered: see [callboard handoff H7] from this morning.';
+  refused(/your reason: the text holds .*H7.*, a Callboard marker; leave it out/, quoted, '--as', 'lead');
+  refused(/your reason: the text holds .*H7/, quoted);
+  refused(/your reason: the text is larger than/, 'x'.repeat(70 * 1024), '--as', 'lead');
+  assert.equal(messages(e)[0]!.status, 'open');
+  // Approved, and waiting: its handoff stays too.
+  e.cb('message', 'deliver', 'X1', '--as', 'lead');
+  refused(/a Callboard marker/, quoted, '--as', 'lead');
+  assert.deepEqual([messages(e)[0]!.status, messages(e)[0]!.reason], ['delivering', null]);
+  assert.equal(handoffs(e, 'message')[0]!.status, 'pending');
+  assert.equal(handoffs(e, 'message-outcome').length, 0);
+});
+
+test('the sender of a message a delegate approved that could not be delivered is told who approved it; one nobody decided names no one', (t) => {
+  const e = setup(t);
+  sentX1(e);
+  e.cbRaw(SENDER, 'message', 'send', '--task', 'demo.1', '--to', 'demo.2.reviewer', 'Undecided.');
+  e.cb('tick');
+  e.cb('delegate', 'add', 'lead', '--what', 'messages', '--workspace', 'acme');
+  e.cb('message', 'deliver', 'X1', '--as', 'lead');
+  // Both planned sessions go with a plan of another shape.
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+  e.cb('plan', 'demo.2', '--template', 'fakesolo');
+  const [x1, x2] = handoffs(e, 'message-outcome');
+  assert.match(x1!.prompt, /\nlead, whom the developer lets pass messages on, approved your message X1 to demo\.2\.author, but it was not delivered: demo\.2\.author was removed from the plan before it started\.\n/);
+  assert.match(x2!.prompt, /\nYour message X2 to demo\.2\.reviewer was not delivered: demo\.2\.reviewer was removed from the plan before it started\.\n/);
+  assert.doesNotMatch(x2!.prompt, /approved|lead/);
+});

@@ -410,3 +410,15 @@ test('a [message] goes to the first covering delegate that did not send it, and 
   run(w.db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'demo.2'", new Date(nowMs()).toISOString());
   assert.match(messageItem(w).delegated!.command, /^callboard message decline X1 --as late-lead/);
 });
+
+test("a target's task that closes before a delegate's approved message is typed: the sender is told who approved it, and why it did not go", (t) => {
+  const w = world(t);
+  sentX1(w);
+  grant(w, 'lead');
+  run(w.db, "UPDATE tasks SET parked_at = ?, parked_how = 'park', park_by = 'developer' WHERE id = 'demo.2'", new Date(nowMs()).toISOString());
+  deliverMessage(w.c, 1, 'lead', null);
+  run(w.db, "UPDATE tasks SET closed_at = ?, outcome = 'abandoned' WHERE id = 'demo.2'", new Date(nowMs()).toISOString());
+  tick(w.c);
+  assert.equal(message(w.db).status, 'undelivered');
+  assert.match(outcomes(w.db)[0]!.prompt, /\nlead, whom the developer lets pass messages on, approved your message X1 to demo\.2\.author, but it was not delivered: demo\.2 closed before it could be delivered\.\n/);
+});

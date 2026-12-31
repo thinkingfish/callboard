@@ -190,7 +190,7 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
    Press `a` in the console to read the message. Edit it if needed and choose **Deliver**, or choose **Decline** with an optional reason. To hand these decisions to a lead, see [Let a lead pass messages on](#let-a-lead-pass-messages-on).
 
-   In a terminal, read the text with `callboard message list`. Run `callboard message deliver X1` to approve it. Add `--file PATH` or `--file -` (standard input) to replace the entire text with your copy. To decline, run `callboard message decline X1` and optionally add `--reason "Already rebased"`.
+   In a terminal, read the text with `callboard message list`. Run `callboard message deliver X1` to approve it. Add `--file PATH` or `--file -` (standard input) to replace the entire text with your copy. To decline, run `callboard message decline X1` and optionally add `--reason "Already rebased"`. A reason that quotes a Callboard marker, such as `[callboard handoff H7]`, is refused. Name it as H7 instead.
 
    Approval queues a handoff, the prompt Callboard types into the other session. If Callboard types it at once, the command prints the handoff’s H number. Otherwise it says why X1 waits, and `callboard handoff list harvest.2` shows the waiting handoff with its H number. [Track or withdraw the message](#track-or-withdraw-a-message).
 6. **If a prompt waits on an answer**, run `callboard handoff list harvest.1`. Each handoff has a row with any hold reason indented below it. `callboard status` can show one reason per session. Suppose review converged while the author’s Q3 was open. H7 is your answer. The pending `pr-body` row for the same author and task says `waiting: the answer to Q3 (H7) goes first`.
@@ -285,7 +285,7 @@ A covered **[message]** then appears under **Delegated**. It returns to your lis
 - `callboard message deliver X1 --as orchard-lead --file PATH` sends your edited copy in its place.
 - `callboard message decline X1 --as orchard-lead --reason "Already rebased"` turns it down.
 
-The recipient is told that orchard-lead passed the message on, that you didn’t approve it, and that nothing in it gives your permission. An edited copy is marked as the lead’s version. The sender is told who decided, and gets any edited text or reason. A sender who still needs a declined message passed on can use `callboard ask`, which reaches you.
+The recipient is told that orchard-lead passed the message on, that you didn’t approve it, and that nothing in it gives your permission. An edited copy is marked as the lead’s version. The sender is told who decided, and gets any edited text or reason, or why an approved message couldn’t be delivered. A sender who still needs a declined message passed on can use `callboard ask`, which reaches you.
 
 **If the lead is refused**, check these causes.
 

@@ -245,6 +245,9 @@ export function declineMessage(c: Ctx, id: number, by: string, reason: string | 
     }
   }
   const why = reason?.trim() || null;
+  // The reason goes into the sender's session, whose hook would read a marker it quotes as Callboard's.
+  const bad = why && markerRefusal(why, 'Callboard quotes it to the sender');
+  if (bad) return { refuse: `your reason: ${bad}` };
   const ok = tx(c.db, () => {
     // Only a handoff not typed yet is called off: one sending or sent may have reached the session.
     if (m.handoff_id !== null && !run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ? AND status = 'pending'", `declined by ${by}`, m.handoff_id).changes) return null;

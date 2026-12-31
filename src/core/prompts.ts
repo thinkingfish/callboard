@@ -705,7 +705,7 @@ export interface OutcomeArgs {
   reason: string | null;
   /** The text that went, when it went edited. */
   edited: string | null;
-  /** The delegate that delivered or declined it, or null for the developer. */
+  /** The delegate that approved or declined it, or null for the developer, or when nobody decided. */
   by: string | null;
 }
 
@@ -723,7 +723,9 @@ export function messageOutcomePrompt(a: OutcomeArgs): string {
       (a.reason ? `Their reason: ${a.reason}\n` : 'They gave no reason.\n') +
       `It was not delivered. If it still matters, raise it with callboard ask rather than sending it again. ${tail}`;
   }
-  return head + `Your message X${a.message} to ${a.to} was not delivered: ${a.reason ?? 'it could not reach that session'}.\n${tail}`;
+  // A delegate may have approved it before it could not go; one nobody decided names no one.
+  const what = a.by === null ? `Your message X${a.message} to ${a.to} was not delivered` : `${who} approved your message X${a.message} to ${a.to}, but it was not delivered`;
+  return head + `${what}: ${a.reason ?? 'it could not reach that session'}.\n${tail}`;
 }
 
 export interface DerivedFrom {
