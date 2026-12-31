@@ -710,7 +710,8 @@ function endAtLimit(c: Ctx, client: string): void {
       if (info?.alive && info.tag === p.adapter_tag && info.launchId === launch.id) says = agyQuotaLimit(info.screen);
     }
     if (!says) continue;
-    noteLimit(db, client, p, says, e?.of === 'limit' ? e.at : now());
+    // The menu stays on the screen of a session that is not ended: noted once.
+    if (e?.of === 'limit' || advisorDown(db, client)?.why !== says) noteLimit(db, client, p, says, e?.of === 'limit' ? e.at : now());
     if (!typedHold(db, p)) endAdvisorSession(c, p, launch, `its account is at a usage limit: ${says}`);
   }
 }

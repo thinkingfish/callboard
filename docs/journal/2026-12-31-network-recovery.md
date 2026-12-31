@@ -70,7 +70,7 @@ Each left work waiting for the developer that could have gone on by itself.
   Work whose task closes first drops out. Sessions of a task stay open and are
   asked to go on at the reset, since their context is worth keeping.
 - **No PR waits for an advisor that cannot work.** The 15 minutes a PR text waits
-  apply only to a read that can come. This changed two lines in `src/points.ts`,
+  apply only to a read that can come. This changed three lines in `src/points.ts`,
   which is callboard.258's.
 - **An error Callboard does not know is not tried again.** Codex gives no class,
   so its words decide; a content refusal stays the developer's.

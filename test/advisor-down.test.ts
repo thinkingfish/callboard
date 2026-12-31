@@ -261,3 +261,20 @@ test("agy's recovery menu at a quota limit counts as one, and a transcript that 
   assert.equal(w.briefing('demo.1').status, 'queued');
   assert.match(w.items()[0]!.text, shown);
 });
+
+test('a session at its quota menu that the developer typed into stays theirs, and the limit is noted once', (t) => {
+  const w = world(t, 'demo.1');
+  w.pass();
+  const l = w.launches()[0]!;
+  run(w.db, "UPDATE launches SET status = 'confirmed' WHERE id = ?", l.id);
+  run(w.db, "UPDATE participants SET status = 'running', state = 'working', harness = 'agy', adapter_ref = ?, adapter_tag = 'tag', typed_at = ?, typed_hook = 'x' WHERE id = ?", l.adapter_ref, iso(), l.participant_id);
+  w.pref('advisor.harness', 'agy');
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES ('x', ?, ?, ?, 'agy', 'UserPromptSubmit', '{\"typed\":true}')", iso(), l.id, l.participant_id);
+  w.panes.get(l.adapter_ref)!.screen = `Quota limit reached\n\n> 1. Wait until quota resets ${resetIn(70).said}\n  2. Exit\n`;
+  for (let i = 0; i < 3; i++) {
+    w.advance(3000);
+    w.pass();
+  }
+  assert.equal(w.panes.size, 1);
+  assert.equal(all(w.db, "SELECT 1 FROM events WHERE kind = 'advisor-down'").length, 1);
+});
