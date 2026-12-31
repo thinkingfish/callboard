@@ -643,8 +643,11 @@ export function scheduleShowText(db: DB, s: ScheduleRow): string {
   return out.join('\n');
 }
 
-/** What keeps Callboard from merging an auto-merge run's PR, or from closing its task; null when the next pass does it. */
+/** What keeps Callboard from merging an auto-merge run's PR, or from closing its task; null when it is only to be closed, which the next pass does. */
 function unmergedLine(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): string | null {
+  // As mergeStep does: while a write of the task's is under way, nothing else decides.
+  const write = writeOf(c.db, t.id);
+  if (write) return `not merged yet: ${write.what}, begun at ${write.started_at}, is not settled yet`;
   let st: MergeStand;
   try {
     st = mergeStand(c, s, r, t);
@@ -654,7 +657,9 @@ function unmergedLine(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): string | n
   }
   if (st.act === 'wait') return `not merged yet: ${st.why}`;
   if (st.act === 'hold') return `not merged by itself: ${st.why}`;
-  return st.act === 'close' ? r.merge_error : null;
+  // It may still wait there for GitHub to say whether the base moved (baseMoved).
+  if (st.act === 'merge') return `not merged yet: nothing is known to hold PR #${st.pr.number}; Callboard's next pass takes it up`;
+  return r.merge_error;
 }
 
 /**

@@ -71,7 +71,11 @@ no delegation.
 - **A scheduled merge.** `status` on an auto-merge run's task has a `Schedule`
   line with the reason: `not merged yet: <why>`, or `not merged by itself:
   <why>` where it needs the developer. The words are the ones the merge itself
-  decides by (`mergeStand`), so the two cannot disagree.
+  decides by (`mergeStand`), so the two cannot disagree. A write to GitHub under
+  way comes first, as it does for the merge: `merging PR #11 of ops.1, begun at
+  <time>, is not settled yet`. The first version said nothing then, or when
+  nothing held the PR and a pass had still to take it up; review round 1 found
+  the former.
 - **An unanswered PR read.** It was said only on the `Check` line, which a solo
   task does not have. Without that line, the `PR` line says it. Only a
   scheduled run's solo task can have a PR.
@@ -121,6 +125,10 @@ after it:
 The closed-output tests give the command a pipe with no reader from the first
 byte, so they do not depend on how fast `head` exits.
 
+The failures were taken with each test file run on its own, on the source at
+`9dc8472`: `node --disable-warning=ExperimentalWarning --test
+--test-reporter=spec [--test-name-pattern='<title>'] test/<name>.test.ts`.
+
 ## Deferred
 
 Proposed as ideas:
@@ -135,3 +143,4 @@ Proposed as ideas:
 - `superpowers:test-driven-development` — failing tests before each fix.
 - `superpowers:systematic-debugging` — reproducing each report first.
 - `engineering-journal` — this entry.
+- `review-exchange` and `superpowers:receiving-code-review` — answering round 1.

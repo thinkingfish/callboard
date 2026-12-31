@@ -680,6 +680,7 @@ for (const [how, lost] of [['its answer comes in a later pass', false], ['its pr
     // Held, so that it cannot end in the pass that starts it.
     gh.hold('pr merge');
     e.cb('tick');
+    assert.match(e.cb('status', id), /^ {4}Schedule not merged yet: merging PR #11 of ops\.1, begun at \S+Z, is not settled yet$/m);
     gh.hold(null);
     await waitFor('GitHub to merge it', () => gh.view(11)['state'] === 'MERGED', { env: e });
     const call = rows<{ id: number }>(e, "SELECT id FROM github_calls WHERE step = 'merge'")[0]!.id;
@@ -765,6 +766,7 @@ test('where CI runs the full check, a pair run under auto-merge merges only on C
   const later = e.git('commit-tree', '-p', moved, '-m', 'main moves again', 'main^{tree}');
   e.git('push', '-q', 'origin', `${later}:refs/heads/main`);
   e.cb('answer', rows<{ id: number }>(e, "SELECT id FROM questions WHERE task_id = ? AND kind IS NULL", id).map((x) => `Q${x.id}`)[0]!, 'the first');
+  assert.match(e.cb('status', id), new RegExp(`^ {4}Schedule not merged yet: nothing is known to hold PR #${n}; Callboard's next pass takes it up$`, 'm'));
   ticks(1);
   assert.deepEqual(merges(), [], 'not on a base that moved since the poll');
   e.cb('config', 'set', 'pr-poll', '0');
