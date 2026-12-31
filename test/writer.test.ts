@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { addIdea, dropIdea, editIdea, labelIdea } from '../src/ideas.ts';
@@ -23,7 +23,7 @@ import {
 import { nowIso, nowMs, useClockSource } from '../src/clock.ts';
 import { citeNeedles, isDocPath, writerBriefing, type WriterCtx } from '../src/core/writer.ts';
 import { branchFor } from '../src/tasks.ts';
-import { tempDir, waitFor } from './helpers.ts';
+import { removeHomeDir, tempDir, waitFor } from './helpers.ts';
 import { owedOnRelaunch } from '../src/park.ts';
 
 const AT = '2026-12-01T09:00:00.000Z';
@@ -55,7 +55,11 @@ function commit(path: string, files: Record<string, string>, message: string): s
 }
 
 function world(t: { after: (fn: () => void) => void }): World {
-  const dir = tempDir(t);
+  // A read of origin runs in a process of its own, which may still write its end into the home: it goes first.
+  const dir: string = tempDir({ after: (clean) => t.after(() => {
+    if (existsSync(join(dir, 'home', 'github'))) removeHomeDir(dir, join(dir, 'home'));
+    clean();
+  }) });
   const saved = process.env['CALLBOARD_HOME'];
   process.env['CALLBOARD_HOME'] = join(dir, 'home');
   const db = openDb(join(dir, 'callboard.db'));
