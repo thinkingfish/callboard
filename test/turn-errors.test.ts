@@ -168,6 +168,63 @@ test('a turn that ends at a usage limit waits for the reset it names, and [stopp
   assert.equal(w.typed.length, 1);
 });
 
+/** What a session does that hands its turn over, or leaves the answer to the developer. */
+const SIGNALS: Record<string, (w: World) => void> = {
+  'a submission': (w) => run(w.db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, by_participant, created_at) VALUES ('demo.1', 'HEAD', ?, '[]', 0, 'demo.1.worker', ?)", 'a'.repeat(40), iso()),
+  'a round': (w) => run(w.db, "INSERT INTO rounds (task_id, n, agent, role, commit_sha, hash, seen_at) VALUES ('demo.1', 1, 'fake-worker', 'author', ?, 'h', ?)", 'a'.repeat(40), iso()),
+  'an open question': (w) => run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (3, 'demo.1', 'demo.1.worker', 'Which base?', 'open', ?)", iso()),
+};
+const goOns = (w: World) => w.typed.filter((x) => /ended on an error|usage limit/.test(x.text)).length;
+
+for (const [what, signal] of Object.entries(SIGNALS)) test(`a session that sent ${what} before its turn broke off owes nothing, so it is not asked to go on`, (t) => {
+  for (const [text, error] of [[LOST, undefined], ["You've hit your session limit · resets 3am", 'rate_limit']] as const) {
+    const w = world(t);
+    w.advance(1000);
+    signal(w);
+    w.fails(text, error);
+    w.pass();
+    assert.doesNotMatch(statusText(w.c), /asks it to go on/);
+    w.advance(25 * 60 * MIN);
+    tick(w.c);
+    assert.equal(goOns(w), 0);
+    assert.deepEqual(w.stopped(), []);
+  }
+});
+
+test('a session a delegate gave work is asked to go on once the delegate lets go of it, whatever it had signalled before, but not once it answered', (t) => {
+  for (const answered of [false, true]) {
+    const w = world(t);
+    w.advance(1000);
+    SIGNALS['an open question']!(w);
+    run(w.db, "INSERT INTO says (id, participant_id, launch_id, agent, text, at) VALUES (1, 'demo.1.worker', 1, 'lead', 'Fix the title too.', ?)", iso());
+    w.hook('UserPromptSubmit', { nonces: ['[callboard say M1]'], typed: false });
+    if (answered) { w.advance(1000); SIGNALS['a submission']!(w); }
+    w.fails();
+    w.pass();
+    run(w.db, "UPDATE participants SET typed_at = ?, typed_hook = (SELECT spool_name FROM hook_events WHERE payload LIKE '%say M1%') WHERE id = 'demo.1.worker'", iso());
+    w.advance(10 * MIN);
+    goOnPass(w.c);
+    assert.equal(goOns(w), 0, 'not while the delegate holds it');
+    run(w.db, "UPDATE participants SET typed_at = NULL, typed_hook = NULL WHERE id = 'demo.1.worker'");
+    goOnPass(w.c);
+    assert.equal(goOns(w), answered ? 0 : 1);
+  }
+});
+
+// The memory-maker is a participant of the advisor's initiative with the advisor's role.
+test("the advisor's, the memory-maker's, and the writer's sessions go on, though their briefing asks for no signal", (t) => {
+  for (const [lifecycle, role] of [['advisor', 'advisor'], ['writer', 'writer']] as const) {
+    const w = world(t);
+    w.fails();
+    w.pass();
+    run(w.db, 'UPDATE initiatives SET lifecycle = ?', lifecycle);
+    run(w.db, 'UPDATE participants SET role = ?', role);
+    w.advance(5 * MIN);
+    goOnPass(w.c);
+    assert.equal(goOns(w), 1, role);
+  }
+});
+
 test('a usage limit with no reset time asks the developer at once', (t) => {
   const w = world(t);
   w.fails("You've hit your usage limit.", 'rate_limit');

@@ -581,6 +581,10 @@ without triggering `[stopped]`. If the developer typed last or has a
 typing hold on the session, Callboard leaves it to the developer.
 A delegate’s typing hold alone doesn’t suppress `[stopped]`.
 
+The same test decides whether a task’s session whose turn ended on an
+error is asked to go on (`leftUndone` in `src/speakers.ts`), with one
+addition: a delegate’s message the session has not answered is work too.
+
 To find the obligation, look back past a delegate’s prompts, messages
 between tasks and their outcomes. None asks for a signal or cancels an
 earlier obligation. Use the latest remaining Callboard prompt.

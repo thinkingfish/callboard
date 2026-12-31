@@ -74,8 +74,9 @@ Each left work waiting for the developer that could have gone on by itself.
   which is callboard.258's.
 - **An error Callboard does not know is not tried again.** Codex gives no class,
   so its words decide; a content refusal stays the developer's.
-- **Nothing is typed** where delivery is off, into a parked task, or after the
-  developer or a delegate typed last.
+- **Nothing is typed** where delivery is off, into a parked task, after the
+  developer typed last, while a delegate holds the session, or where the session
+  has nothing left to do (see the advisor's briefing, below).
 
 ## What review round 1 found
 
@@ -125,14 +126,28 @@ the same failure locally, and so did hiding bubblewrap. Which one CI's runner
 lacked, if either, is not confirmed. The test now supplies its own lane
 prerequisites and agy profile, which it had read from the home of whoever ran it.
 
+## What the advisor's briefing found
+
+**A session with nothing left to do was asked to go on**, when its connection
+broke in its closing words: its submission was in, or its question was open. An
+author could then have edited what was under review. A task's session is now asked
+only while it owes a signal, by the test `[stopped]` uses (`owes` in
+`src/speakers.ts`, shared by both), or when a delegate gave it its last work and it
+has sent nothing since. A delegate's message counts because it is most often why
+the session works, even with a question open. The advisor's, the memory-maker's,
+and the writer's sessions go on as before: settling the memory is no signal.
+
+**The texts said a delegate's message stops it.** Only its hold does.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.
   `agyQuotaLimit` takes the title at the left edge, the option that names the
   reset, and no input box below. If the menu is drawn otherwise, the limit goes
   unseen, as before.
-- **Claude Code's usage-limit line.** Its class and wording are from its
-  documentation.
+- **Claude Code's usage-limit line.** Its class (`rate_limit`) and wording are
+  from its documentation. The class decides that it is a limit. Other wording
+  would lose only the reset time, and the developer is asked.
 
 ## Outcome
 

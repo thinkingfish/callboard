@@ -98,7 +98,8 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
 }
 
 /** What one participant is doing or waiting for, in words. */
-export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
+export function waitingFor(c: Ctx, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
+  const db = c.db;
   const task = q.task(db, part.task_id);
   const park = task ? parkState(task) : null;
   if (park?.kind === 'parked' && ['launching', 'running', 'unconfirmed', 'ambiguous'].includes(part.status)) {
@@ -117,7 +118,7 @@ export function waitingFor(db: DB, part: ParticipantRow, p: Prediction, pending:
     if (ask) return `asked for its handoff note (H${ask.id}): ${ask.hold_reason ?? 'ready to send'}`;
   }
   if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
-  const again = part.status === 'running' && part.state === 'idle' ? goesOnAt(db, part) : null;
+  const again = part.status === 'running' && part.state === 'idle' ? goesOnAt(c, part) : null;
   if (again && !mine) return `its turn ended on ${again.e.of === 'limit' ? 'a usage limit' : 'an error'} ("${again.e.error}"); Callboard asks it to go on at ${clock(again.at)}`;
   if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
@@ -324,7 +325,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       out.push(...docsStatusLines(c.db, t, snap.rounds, snap.prediction.next === 'converged' ? snap.prediction.round.n : null));
       for (const part of snap.parts) {
         out.push(`    ${labelOf(c.db, t, part.role).padEnd(8)} ${sessionLine(c.db, part, idleBackground(procs, part))}`);
-        out.push(`             ${waitingFor(c.db, part, snap.prediction, pending, questions)}`);
+        out.push(`             ${waitingFor(c, part, snap.prediction, pending, questions)}`);
       }
       for (const w of waiting.filter((x) => x.task === t.id)) {
         out.push(`    Waiting ${w.who}, idle on its turn since ${clock(w.since)}, is ${w.text}. Not an idle turn while that work makes progress, for up to ${waitingAfterMinutes(c.db)} min (waiting-after).`);
@@ -1015,7 +1016,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   // Without tmux, what a session waits on in the background cannot be seen, so none is called stopped.
   if (!stop || procsUnknown(c, procs) || nowMs() - Date.parse(stop.at) < stoppedAfterMinutes(c.db) * 60_000) return null;
   // Callboard asks it to go on by itself. A usage limit is said meanwhile: it may take days.
-  if (stop.error && stop.error.of !== 'limit' && goesOnAt(c.db, part)) return null;
+  if (stop.error && stop.error.of !== 'limit' && goesOnAt(c, part)) return null;
   const who = sessionName(c.db, part);
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
@@ -1024,7 +1025,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
-        ? errorText(c.db, part, stop.error)
+        ? errorText(c, part, stop.error)
         : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
       (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
@@ -1035,8 +1036,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
 }
 
 /** What [stopped] says of a session whose turn ended on an error. */
-function errorText(db: DB, part: ParticipantRow, e: TurnError): string {
-  const again = goesOnAt(db, part);
+function errorText(c: Ctx, part: ParticipantRow, e: TurnError): string {
+  const again = goesOnAt(c, part);
   const why = e.of === 'limit' ? 'Its account is at a usage limit' : `Its turn ended on an error from its provider${e.n > 1 ? `, ${e.n} times in a row` : ''}`;
   return `${why}, so it did not finish what was asked: "${e.error}"${/[.!?…]$/.test(e.error) ? '' : '.'} ` +
     (again ? `Callboard asks it to go on once the limit resets, at ${localTime(again.at)}.` : 'Typing into the session has it try again.');

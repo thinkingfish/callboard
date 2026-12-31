@@ -2648,7 +2648,7 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
     return false;
   }
   // It may have waited days, and the session gone on since: goOnPass cancels it.
-  if (h.kind === P.GO_ON && !goOnStands(c.db, h)) return false;
+  if (h.kind === P.GO_ON && !goOnStands(c, h)) return false;
   // A preference set since the session last heard from Callboard reaches it here, and only here.
   // deliverable() checked that the latest launch is the confirmed one we type into.
   // The advisor and the writer work for the developer across the workspace's tasks: no task's preferences reach them.

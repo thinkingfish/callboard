@@ -9,7 +9,7 @@ import { nowMs } from './clock.ts';
 import { type Ctx, deliverable, ownThread, sendHandoff, stateOfEvent, TURN_FAILED, typedHold } from './engine.ts';
 import { addHandoff } from './message.ts';
 import { deferring } from './park.ts';
-import { promptsOf } from './speakers.ts';
+import { leftUndone, promptsOf } from './speakers.ts';
 import { pauseMs } from './core/again.ts';
 import { idleBackground, lazyProcs } from './background.ts';
 import { GO_ON, goOnPrompt } from './core/prompts.ts';
@@ -75,18 +75,26 @@ function delivers(db: DB, task: TaskRow): boolean {
   return !task.closed_at && !deferring(task) && (ini.lifecycle === 'active' ? ini.delivery === 1 : ['advisor', 'writer'].includes(ini.lifecycle));
 }
 
-/** When Callboard asks the session to go on by itself after the error its turn ended on; null when it does not, or the session is another's: the developer or a delegate typed into it. */
-export function goesOnAt(db: DB, p: ParticipantRow): { e: TurnError; at: string } | null {
+/**
+ * When Callboard asks the session to go on by itself after the error its turn
+ * ended on; null when it does not, when the developer typed into it last or
+ * anyone holds it, or when a task's session has nothing left to do
+ * (leftUndone). The advisor's, the memory-maker's, and the writer's sessions
+ * always go on: not all they do is a signal, and they change no task's branch.
+ */
+export function goesOnAt(c: Ctx, p: ParticipantRow): { e: TurnError; at: string } | null {
+  const db = c.db;
   const e = turnError(db, p);
   const at = e && dueAt(e);
   const task = q.task(db, p.task_id);
   if (!at || !task || !delivers(db, task) || typedHold(db, p) || promptsOf(db, p)[0]?.speaker.who === 'developer') return null;
+  if (q.initiative(db, task.initiative_id)!.lifecycle === 'active' && !leftUndone(c, p)) return null;
   return { e: e!, at };
 }
 
 /** Whether a prompt to go on is still for the error its session's last turn ended on: not once the session has gone on. */
-export function goOnStands(db: DB, h: HandoffRow): boolean {
-  return h.trigger_key === `${GO_ON}:${goesOnAt(db, q.participant(db, h.to_participant)!)?.e.spool}`;
+export function goOnStands(c: Ctx, h: HandoffRow): boolean {
+  return h.trigger_key === `${GO_ON}:${goesOnAt(c, q.participant(c.db, h.to_participant)!)?.e.spool}`;
 }
 
 /** Asks each session whose turn ended on an error to go on, once its pause is over. */
@@ -95,13 +103,13 @@ export function goOnPass(c: Ctx): void {
   const procs = lazyProcs(c);
   // One not typed yet that something else has overtaken.
   for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE kind = ? AND status = 'pending'", GO_ON)) {
-    if (goOnStands(db, h)) continue;
+    if (goOnStands(c, h)) continue;
     run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the session has gone on' WHERE id = ?", h.id);
     logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: the session has gone on`, { task: h.task_id, participant: h.to_participant });
   }
   for (const p of all<ParticipantRow>(db, `SELECT * FROM participants WHERE status = 'running' AND state = 'idle'
       AND EXISTS (SELECT 1 FROM hook_events h WHERE h.participant_id = participants.id AND h.event = '${TURN_FAILED}') ORDER BY id`)) {
-    const due = goesOnAt(db, p);
+    const due = goesOnAt(c, p);
     if (!due || Date.parse(due.at) > nowMs() || !deliverable(c, p).ok) continue;
     // Its harness wakes it when that work ends.
     const bg = idleBackground(procs, p);

@@ -251,6 +251,39 @@ export interface Stop {
 }
 
 /**
+ * The Callboard prompt whose signal a session still owes, and who holds the
+ * turn; null when it owes none: it sent one since, the turn is another's or
+ * has not been seen to begin, or, with nobody on turn, a question of its own
+ * waits on the developer.
+ */
+function owes(c: Ctx, p: ParticipantRow, launch: LaunchRow, prompts: Prompt[]): { owed: Prompt; turn: ReturnType<typeof turnOf> } | null {
+  // A relayed message, its outcome, or a refused signal's notice asks for nothing: the obligation is the Callboard prompt before them.
+  const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isAside(c.db, x.speaker));
+  if (!owed || !owesSignal(c.db, p, owed.speaker) || signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
+  const turn = turnOf(c, p);
+  // Its own turn, which no pass has seen begin: Callboard has not prompted it for that turn yet.
+  if (turn.who === 'other' || (turn.who === 'own' && !turn.began)) return null;
+  if (turn.who === 'nobody' && awaitsAnswer(c.db, p, renewing(c.db, owed.speaker))) return null;
+  return { owed, turn };
+}
+
+/**
+ * Whether a task's session whose turn broke off has work to go on with: it
+ * owes a signal, or a delegate gave it its last work and it has sent nothing
+ * since. With neither, going on could have an author change what is under
+ * review.
+ */
+export function leftUndone(c: Ctx, p: ParticipantRow): boolean {
+  const launch = q.latestLaunch(c.db, p.id);
+  const prompts = promptsOf(c.db, p);
+  // Callboard's own asides, a prompt to go on among them, change nothing about who gave the work.
+  const last = prompts.find((x) => !isAside(c.db, x.speaker));
+  if (!launch || !last) return false;
+  if (last.speaker.who === 'delegate' && !signalled(c.db, p, promptStart(c.db, p, launch, last))) return true;
+  return owes(c, p, launch, prompts) !== null;
+}
+
+/**
  * A launched session that stopped on its turn without a signal: idle after
  * the last prompt, which Callboard or a delegate gave it, with no signal
  * since the Callboard prompt that asked for one. Only on its own turn, or
@@ -272,15 +305,10 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const last = prompts[0];
   if (!last || last.speaker.who === 'developer') return null;
   if (typedHold(c.db, p) && !holdCausedBy(c.db, p)) return null;
-  // A relayed message, its outcome, or a refused signal's notice asks for nothing: the obligation is the Callboard prompt before them.
-  const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isAside(c.db, x.speaker));
-  if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
+  const due = owes(c, p, launch, prompts);
+  if (!due) return null;
+  const { owed, turn } = due;
   const rests = mayRest(c.db, owed.speaker) && atRest(c, p);
-  if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
-  const turn = turnOf(c, p);
-  // Its own turn, which no pass has seen begin: Callboard has not prompted it for that turn yet.
-  if (turn.who === 'other' || (turn.who === 'own' && !turn.began)) return null;
-  if (turn.who === 'nobody' && awaitsAnswer(c.db, p, renewing(c.db, owed.speaker))) return null;
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).
