@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-31
 updated: 2026-12-31
-prs: []
+prs: [239]
 ---
 
 # Recover from a bad network, and from an advisor out of quota
