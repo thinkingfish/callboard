@@ -7,7 +7,9 @@ updated: 2026-12-30
 # Tasks of a stack build on each other's branches
 
 Callboard task `callboard.238`. Single-PR lifecycle: the branch `stack-work`
-merges it. This is the plan, for review before any code.
+merges it. The plan was reviewed before any code (five rounds, converged on
+7db92fc); it is kept below as agreed, and [Results](#results) says what came
+of it and where the code differs.
 
 ## Goal
 
@@ -545,11 +547,74 @@ developer says otherwise. Choice 6 needs a yes.
    section 1 says. The other way is that only the drawn neighbor does, and the
    second waits for the merge.
 
+## Results
+
+Against the criteria. The tests are CLI tests with real git and a fake `gh`,
+unless another kind is named.
+
+| # | Held? | What shows it |
+| --- | --- | --- |
+| 1 | Yes | `test/stack-three.ts` takes a stack of three through a change below, a conflict, and three merges, in four orders, and compares each open PR's file list with its task's own file after every step (`cli-stack-order`, `cli-stack-conflict`) |
+| 2 | Yes | The same runs count converged rounds for each task: only the changed task and the one with a conflict have a second. `test/carry.test.ts` refuses a changed line, message, mode, or cut |
+| 3 | Yes | `cli-stack-work` and `cli-stack-writes`: someone else's commit stays, also when it is the same commit Callboard was about to push, until the developer names it. `publish-decision` checks every combination of the facts |
+| 4 | Yes | A private name holds the push of the task below, and nothing of the one above reaches GitHub |
+| 5 | Mostly | See below |
+| 6 | Yes | `test/migration.test.ts` upgrades every fixture with a linked task and an old push: no move, and no right to replace a commit |
+
+**Criterion 5.** Existing tests changed in these ways. A task with no link
+gives the same prompts and pushes. The start line of a *linked* task now
+names what it waits for, so `cli-lanes` expects other words. `[stack]` is a new
+kind that `attention-sections` has to place. `conflicts` compares a result that
+gained a field. A push row says where it went.
+
+**What the tests found while it was built.** Each has its test:
+
+- A branch can contain the commit asked for and still hold work the task below
+  took back. So "stands on" compares the cut, not only the ancestry.
+- A private name found in an upper branch was answered with
+  `git reset --soft main`, which would have squashed the tasks below into it.
+- A base change whose answer was lost before GitHub had it waited for the
+  developer. It only repeats a write guarded by the base it leaves, so it is
+  now made again, as an interrupted push is.
+- `callboard journal` gave an entry of the task below the number of the PR
+  above.
+
+**Where the code differs from the plan.** The function is `measuredFrom`, with
+`cutOf` and `baseOf` beside it, not one `standsOn`. The notes about trouble
+below have a file of their own, `src/stacktrouble.ts`. Tests are split over
+several `test/cli-stack-*.test.ts` files, to stay within the CPU limit of a
+file.
+
+**Not tested.** GitHub itself: see choice 6. No test kills Callboard between
+two writes of a rebase. Each command and each pass in the tests is a new run on
+the stored state, which is what a restart leaves.
+
+**Failing first.** The tests that drove each part were run before its code and
+failed for the missing behavior. In one group (`cli-stack-merge`) three of five
+first failed on mistakes in the tests. They were run again, corrected, on the
+commit before that code, and all five failed on what was missing.
+
+Others were written once the parts existed, to try them together, and passed
+when first run: the four orders of a stack of three, both tests of
+`cli-stack-behind`, the end-to-end test, and in `cli-stack-writes` all but the
+interrupted base change, the private name, and the approved text. They show that
+the parts fit, not that each would catch its bug. For four of the conditions on
+a push, a run with the condition taken out failed the test meant for it.
+
 ## Outcome
 
-Open: the plan is under review, and nothing is built.
+Built as planned, on `stack-work`. A task starts at the draft of the one it
+depends on, its PR shows its own changes, a clean rebase keeps its review, and
+PRs merge from the bottom up. The developer's choices stand as recommended
+until they say otherwise. A simulator with several tasks is proposed as an idea
+of its own.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
 - `technical-prose`: the wording of this entry.
+- `review-exchange`: the rounds on the plan.
+- `superpowers:receiving-code-review`: checking each finding on the plan against
+  the code before answering it.
+- `superpowers:test-driven-development`: each slice. Its rule to look at *why* a
+  test fails caught the three tests above that failed on their own mistakes.
