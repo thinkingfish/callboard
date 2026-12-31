@@ -67,7 +67,7 @@
 // -f inputs[<k>]=<v>... starts a run: it writes run-<id>.json, in progress with no
 // job yet, adds {id, ref, inputs, headers} to asked.json, and answers the run's id as
 // GitHub's API version 2026-03-10 does, or nothing for another version, as
-// earlier ones. With the file fail-dispatch it fails with its text and starts none;
+// earlier ones; or 422 for a branch it does not have. With the file fail-dispatch it fails with its text and starts none;
 // with fail-dispatch-after it starts one, then fails. gh api
 // repos/<o>/<r>/actions/workflows/check.yml/runs?event=...&branch=<b>&per_page=<n>... lists those of
 // the branch, the newest first, n a page (all pages with --paginate --slurp), titled as .github/workflows/check.yml titles them (fail-runs: it
@@ -242,6 +242,10 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     failIf('fail-dispatch');
     const fields = Object.fromEntries(args.flatMap((x, i) => (args[i - 1] === '-f' ? [[x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]] : []))) as Record<string, string>;
     const inputs = Object.fromEntries(Object.entries(fields).flatMap(([k, v]) => (/^inputs\[\w+\]$/.test(k) ? [[k.slice(7, -1), v]] : [])));
+    if (!onGithub(fields['ref'] ?? '')) {
+      complain(`gh: No ref found for: ${fields['ref']} (HTTP 422)\n`);
+      exit(1);
+    }
     const had = asked();
     const id = 9501 + had.length;
     writeFileSync(join(dir, `run-${id}.json`), JSON.stringify({ id, run_attempt: 1, status: 'in_progress', conclusion: null, jobs: [] }));

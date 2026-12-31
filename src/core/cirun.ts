@@ -80,6 +80,13 @@ export function dispatchAnswer(end: CallEnd): { kind: 'run'; run: string } | { k
   return { kind: 'lost' };
 }
 
+/**
+ * Whether a refusal is about the PR's branch alone, which GitHub does not
+ * have, as once the PR merged and its branch was deleted: it says nothing of
+ * the workflow or the repository.
+ */
+export const noBranch = (why: string | null): boolean => /\bNo ref found for: /.test(why ?? '');
+
 /** The run whose title holds the request's ID, in the pages of GitHub's list of runs; null when none does. Throws for an answer that is no such list, or not all of it, which cannot say there is none. */
 export function runTitled(pages: unknown, request: string): string | null {
   const list = (Array.isArray(pages) ? pages : []) as ({ total_count?: unknown; workflow_runs?: unknown } | null)[];
