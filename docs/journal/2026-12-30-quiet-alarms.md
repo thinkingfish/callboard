@@ -101,7 +101,13 @@ converged one, a turn of its own, a provider error.
 
 - **The kind is `own-holds`**, since its `say` is how a delegate answers a
   session. A delegate without it cannot answer, so the item stays the
-  developer's. With several, the one whose message was last goes first.
+  developer's.
+- **Which delegate.** While a delegate's typing holds the session, only that
+  delegate can `say` into it or release it. So the item is theirs if their
+  `own-holds` still covers the task, and otherwise the developer's until
+  the hold is released, never another delegate's. The developer's text then
+  names the release. With no hold, it goes to the covering delegate whose
+  message was last, or else to the first.
 - **What the delegate runs:** the item's `tmux capture-pane` command to read
   the reply, then `callboard say`, or `callboard note` when the session
   waits on purpose. It can run all three today.
@@ -118,6 +124,10 @@ converged one, a turn of its own, a provider error.
   does not cover. So there is no new command or table.
 - The text names what each reader can do: the delegate's line gives
   `say` and `note`, the developer's gives typing into the session.
+
+Tests, besides the plain case: A says something, the session stops, and the
+developer removes A's grant while B keeps `own-holds`. The item is the
+developer's while the hold stands, and B's once it is released.
 
 `src/launchwaits.ts` reads whose the item is, so a stopped session of a
 delegate no longer counts as waiting on the developer. That matches its rule
@@ -165,9 +175,19 @@ listed after it.
 - With no record yet, the hold is placed as today, and a later pass lifts
   it once the record is there. What held before is put back, so a hold of
   the developer's from earlier typing is never lost.
-- `callboard log` records the message and the sender's name. The session
-  counts as working, and the message as its last prompt, so `[stopped]`
-  counts from it. It owes nothing itself.
+- `callboard log` records the message and the sender's name, and the session
+  counts as working.
+- **A peer message is activity, not a speaker.** `[stopped]` keeps two facts
+  apart. Who spoke last, for the developer's exception, and what is owed are
+  read as if the message had not come. Only the time of the stop counts from
+  it. So it neither creates an obligation, nor ends one, nor brings back one
+  that the developer's typing had set aside.
+- Tests: the author owes a submission, the developer types and releases, a
+  peer message comes, and the session goes idle: no item. The same without
+  the developer's typing: the item, dated from the stop after the message.
+  Evidence that comes late, with the developer typing or releasing between
+  the message and the pass that finds it: their hold, or their release,
+  stands.
 - First a probe: a throwaway session with a logging hook, sent a message
   while idle. If its shape differs, that shape is added with the evidence
   in `docs/agent-harnesses.md`. If it cannot be told apart, it holds.
@@ -179,7 +199,8 @@ listed after it.
 The refused signal's notice goes to them as to an author, tied to the launch
 that sent the signal. It is typed only while that launch is the session's
 latest. Otherwise it is cancelled, and the refusal is the developer's item
-as today. Their signals carry the launch where they do not yet.
+as today. Their signals carry the launch where they do not yet. A test covers
+an advisor whose turn ends while its notice is still pending.
 
 This one may prove larger: an advisor's session is judged finished, or given
 its next work, by its turns ending, and a notice adds a turn. If keeping
@@ -198,3 +219,4 @@ database schema is expected.
 - `superpowers:using-superpowers`: loaded at the session's start.
 - `superpowers:systematic-debugging`: root cause of each case before a fix.
 - `engineering-journal`: this entry.
+- `review-exchange` and `superpowers:receiving-code-review`: the review rounds.
