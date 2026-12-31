@@ -149,6 +149,8 @@ for other delegated items, and gets a test.
   another workspace, or an initiative, task, or session of one. The lane
   table says what each read's arguments name, and a test lists the reads
   whose arguments name none of these, so a new read has to say.
+  The check that refuses passes on every name it judged, so the record
+  cannot read the arguments differently.
 - `pref list` becomes another name for `pref show`, and `initiative` alone
   for `initiative list`. Both already have a scope for a session: its own
   workspace. A refusal of `pref` names `pref show --for <task>`.

@@ -206,15 +206,15 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   }
 }
 
-/** Whether a refused read named another workspace, or an initiative, a task, or a session of one: each name as what its argument stands for (namesIn in src/cli.ts). */
+/** Whether a refused read named another workspace, or an initiative, a task, or a session of one: each name as what its argument stands for (namesIn in src/cli.ts). One query, however many it named. */
 function namesOutside(db: DB, p: ParticipantRow, names: unknown): boolean {
-  const own = workspaceOfTask(db, p.task_id) ?? null;
-  return Array.isArray(names) && names.some((n: { kind?: unknown; name?: unknown } | null) => typeof n?.name === 'string' && one(db, n.kind === 'workspace'
-    ? 'SELECT 1 FROM clients WHERE name = ?1 AND name IS NOT ?2'
-    : `SELECT 1 FROM (SELECT client FROM initiatives WHERE id = ?1
-      UNION ALL SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?1
-      UNION ALL SELECT i.client FROM participants x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE x.id = ?1)
-    WHERE client IS NOT ?2`, n.name, own) !== undefined);
+  if (!Array.isArray(names)) return false;
+  return one(db, `WITH named AS (SELECT value ->> '$.kind' AS kind, value ->> '$.name' AS name FROM json_each(?1) WHERE type = 'object')
+    SELECT 1 FROM clients c JOIN named n ON n.name = c.name WHERE n.kind = 'workspace' AND c.name IS NOT ?2
+    UNION ALL SELECT 1 FROM named n JOIN initiatives i ON i.id = n.name WHERE n.kind = 'id' AND i.client IS NOT ?2
+    UNION ALL SELECT 1 FROM named n JOIN tasks t ON t.id = n.name JOIN initiatives i ON i.id = t.initiative_id WHERE n.kind = 'id' AND i.client IS NOT ?2
+    UNION ALL SELECT 1 FROM named n JOIN participants x ON x.id = n.name JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE n.kind = 'id' AND i.client IS NOT ?2
+    LIMIT 1`, JSON.stringify(names), workspaceOfTask(db, p.task_id) ?? null) !== undefined;
 }
 
 /** Refusals from one session before the developer is told. */

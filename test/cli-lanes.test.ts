@@ -438,6 +438,31 @@ test('a refused read of its own workspace, or a general one, is logged and raise
   assert.match(e.cb('attention'), /was refused 2 commands that a session cannot run: callboard tick, callboard config set\./);
 });
 
+test('a refused read counts by every name its refusal judged, however many and behind whatever flag, and the session sees the same for a name nobody has (I466)', (t) => {
+  const { e } = twoWorkspaces(t);
+  const own = Array.from({ length: 20 }, (_, i) => `iopwork.${i + 1}`);
+  const ways = (task: string) => [
+    ['status', ...own, task], ['status', '-n', task], ['status', '--repo', task], ['status', '--as', task],
+    ['park', 'show', '--as', task], ['docs', 'show', '--repo', task], ['advisor', 'item', '-n', `brief:${task}`], ['report', 'show', '-n', task],
+  ];
+  const nobody = ways('nosuch.1');
+  for (const [i, r] of ways('custwork.1').entries()) {
+    const see = (argv: string[]) => {
+      const out = [1, 2].map(() => e.cbRaw(IOP, ...argv)).map((x) => [x.status, x.out]);
+      e.cb('tick');
+      return { out, own: e.cbRaw(IOP, 'attention').out.replace(/\d+[smh] ago/g, 'ago'), dev: /was refused 2 commands[^]*?callboard signal dismiss (\d+)/.exec(e.cb('attention'))?.[1] };
+    };
+    const unknown = see(nobody[i]!);
+    assert.equal(unknown.dev, undefined, nobody[i]!.join(' '));
+    const outside = see(r);
+    assert.ok(outside.dev, r.join(' '));
+    assert.equal(outside.out[0]![0], 2);
+    assert.deepEqual([outside.out, outside.own], [unknown.out, unknown.own], r.join(' '));
+    e.cb('signal', 'dismiss', outside.dev);
+    advance(e, 1000);
+  }
+});
+
 test('every read says what its argument names, or is listed here as naming no workspace, initiative, task, session, or item (I466)', () => {
   const unnamed: string[] = [];
   for (const [cmd, entry] of Object.entries(LANES)) {

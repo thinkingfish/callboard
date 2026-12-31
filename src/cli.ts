@@ -1165,15 +1165,27 @@ export type Caller =
   | { kind: 'developer' }
   | (Agent & { kind: 'agent'; initiative?: string; client?: string; problem?: string });
 
-/** How a read is limited to the agent's workspace: its arguments as they run, or a refusal. */
-type Scope = (args: string[], who: Agent & { client: string }, db: DB) => string[] | { refuse: string };
+/** What a refused read named: a workspace, or the ID of an initiative, a task, or a session. */
+interface Named {
+  kind: 'workspace' | 'id';
+  name: string;
+}
+
+/**
+ * How a read is limited to the agent's workspace: its arguments as they run,
+ * or a refusal. A scope that refuses for an argument gives each one it
+ * judged as names, for the refusal's record: a second reading of the
+ * arguments could take another one for it. It gives them all, never which
+ * ones exist, since that is not the session's to learn.
+ */
+type Scope = (args: string[], who: Agent & { client: string }, db: DB) => string[] | { refuse: string; names?: Named[] };
 
 export interface LaneSpec {
   lane: Lane;
   /** A developer command that only reads: refused to a session all the same, but its refusal is logged and never counts toward an attention item. */
   reads?: true;
-  /** For a read: what its first argument names, a workspace, an item (brief:<task>), or the ID of a task, session, or initiative ('ids': every argument); left out when it names none of these. */
-  names?: 'id' | 'ids' | 'workspace' | 'item';
+  /** For a read: what its first argument names, a workspace, an item (brief:<task>), or the ID of a task, session, or initiative; left out when it names none of these. */
+  names?: 'id' | 'workspace' | 'item';
   /**
    * For a read. Left out, which is the default: the command runs with
    * --workspace <the agent's workspace>, and a --workspace naming another is refused,
@@ -1245,7 +1257,7 @@ export const LANES: Record<string, LaneEntry> = {
   'handoff-note': SIGNAL,
   handoff: { subs: { show: DEV_READ, list: { ...DEV_READ, names: 'id' } }, other: DEV },
   signal: DEV,
-  status: { lane: 'read', scope: statusScope, names: 'ids' },
+  status: { lane: 'read', scope: statusScope, names: 'id' },
   agents: READ,
   usage: READ,
   console: DEV,
@@ -1371,23 +1383,30 @@ function onlyReads(argv: string[]): boolean {
   return laneOf(argv)?.spec.reads === true || (argv.length === 1 && !ACTS_ALONE.has(argv[0]!));
 }
 
-/** The flags a refused read may carry that take a value; of these, the ones that name something. */
+/** The flags of a read that name something. */
 const NAMING_FLAGS = { workspace: 'workspace', initiative: 'id', for: 'id', task: 'id' } as const;
-const READ_FLAGS = { ...Object.fromEntries(Object.keys(NAMING_FLAGS).map((f) => [f, { type: 'string', multiple: true }])), as: { type: 'string' }, repo: { type: 'string' }, n: { type: 'string', short: 'n' } } as NonNullable<ParseArgsConfig['options']>;
 
-/** What a refused read named, by its arguments: workspaces, and the IDs of initiatives, tasks, or sessions. */
-function namesIn(argv: string[]): { kind: 'workspace' | 'id'; name: string }[] {
+/** What an argument names, by what it stands for; an item other than a briefing or a brief names none of these. */
+function named(kind: NonNullable<LaneSpec['names']>, arg: string | undefined): Named[] {
+  if (!arg) return [];
+  if (kind !== 'item') return [{ kind, name: arg }];
+  const item = parseItem(arg);
+  return item?.kind === 'brief' || item?.kind === 'briefing' ? [{ kind: 'id', name: item.id }] : [];
+}
+
+/** What a refused read named, by its flags and its first argument. */
+function namesIn(argv: string[]): Named[] {
   const found = laneOf(argv);
   if (!found) return [];
-  const a = parseArgs({ args: argv.slice(found.words), options: READ_FLAGS, allowPositionals: true, strict: false });
-  const out: { kind: 'workspace' | 'id'; name: unknown }[] = Object.entries(NAMING_FLAGS).flatMap(([f, kind]) => [a.values[f] ?? []].flat().map((name) => ({ kind, name })));
-  const names = found.spec.names;
-  if (names === 'item') {
-    const item = parseItem(a.positionals[0] ?? '');
-    if (item?.kind === 'brief' || item?.kind === 'briefing') out.push({ kind: 'id', name: item.id });
-  } else if (names === 'ids') out.push(...a.positionals.map((name) => ({ kind: 'id' as const, name })));
-  else if (names) out.push({ kind: names, name: a.positionals[0] });
-  return out.filter((x): x is { kind: 'workspace' | 'id'; name: string } => typeof x.name === 'string' && x.name !== '').slice(0, 20);
+  const text = { type: 'string', multiple: true } as const;
+  // Every other flag that takes a value, for the command that has it: elsewhere what follows it is an argument.
+  const options: NonNullable<ParseArgsConfig['options']> = {
+    workspace: text, initiative: text, for: text, task: text, as: text,
+    ...(argv[0] === 'log' ? { n: { ...text, short: 'n' } } : {}), ...(argv[0] === 'pref' ? { repo: text } : {}),
+  };
+  const a = parseArgs({ args: argv.slice(found.words), options, allowPositionals: true, strict: false });
+  const flags = Object.entries(NAMING_FLAGS).flatMap(([f, kind]) => [a.values[f] ?? []].flat().flatMap((v) => (typeof v === 'string' ? named(kind, v) : [])));
+  return found.spec.names ? [...flags, ...named(found.spec.names, a.positionals[0])] : flags;
 }
 
 /** The command as a refusal names it: the command, and its subcommand when the next word is one. */
@@ -1449,18 +1468,18 @@ const workspaceScope: Scope = (args, who) => {
 };
 
 /** status: the agent's workspace, and a task only when it is that workspace's; another's is refused just as one that does not exist. */
-function statusScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function statusScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const scoped = workspaceScope(args, who, db);
   if ('refuse' in scoped) return scoped;
   const tasks = parseArgs({ args, options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
   if (tasks.some((t) => taskScope(db, t)?.client !== who.client)) {
-    return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}` };
+    return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}`, names: tasks.flatMap((t) => named('id', t)) };
   }
   return scoped;
 }
 
 /** gc --dry-run: the agent's workspace. --as adds nothing for a session, whose name Callboard knows, so it may name only that. */
-function gcScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function gcScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   let as: string[] | undefined;
   try {
     as = parseArgs({ args, options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
@@ -1476,7 +1495,7 @@ function gcScope(args: string[], who: Agent & { client: string }, db: DB): strin
 }
 
 /** pref show: the agent's workspace, initiative, or task; never another workspace's, and no repository layer. */
-function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function prefShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const mine = { refuse: `you can read only your own workspace's preferences; for those in effect for your task, run: callboard pref show --for ${who.task}` };
   if (flagValues(args, 'repo').length) return mine;
   if (flagValues(args, 'workspace').some((c) => c !== who.client)) return mine;
@@ -1496,29 +1515,29 @@ function prefShowScope(args: string[], who: Agent & { client: string }, db: DB):
  * task is refused just as one that does not exist, so the refusal says
  * nothing about it, its tracked repositories included.
  */
-function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function ownTaskScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
-  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard docs show ${who.task}` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard docs show ${who.task}`, names: named('id', task) };
   return args;
 }
 
 /** park show <task>: only a task of the agent's own workspace. */
-function parkShowScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function parkShowScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const task = args.find((a) => !a.startsWith('-'));
   const client = task ? one<{ client: string }>(db, 'SELECT i.client FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?', task)?.client : undefined;
-  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard park show ${who.task}` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard park show ${who.task}`, names: named('id', task) };
   return args;
 }
 
 /** idea show I<n>: only an idea of the agent's own workspace; another workspace's is refused as one that does not exist. */
-function ownIdeaScope(args: string[], who: Agent & { client: string }): string[] | { refuse: string } {
+function ownIdeaScope(args: string[], who: Agent & { client: string }): ReturnType<Scope> {
   if (flagValues(args, 'workspace').some((c) => c !== who.client)) return { refuse: `you can read only your own workspace's ideas (workspace ${who.client}); leave out --workspace` };
   return [...args, '--workspace', who.client];
 }
 
 /** advisor item <kind:id>: only an item of the agent's own workspace; another workspace's is refused as one that does not exist. */
-function itemScope(args: string[], who: Agent & { client: string }, db: DB): string[] | { refuse: string } {
+function itemScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const ref = args.find((a) => !a.startsWith('-')) ?? '';
   let client: string | null = null;
   try {
@@ -1527,7 +1546,7 @@ function itemScope(args: string[], who: Agent & { client: string }, db: DB): str
     client = null;
   }
   // Not echoed: what the agent named may be another workspace's identifier.
-  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas` };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas`, names: named('item', ref) };
   return args;
 }
 
@@ -1541,15 +1560,16 @@ function ownViewScope(args: string[]): string[] {
  * refusal in the spool, which a sandboxed agent can write: the next pass logs
  * it, and repeated refusals from one session raise an attention item. A
  * command that only reads goes as a read whoever it belongs to, with the
- * names it gave: only one that names another workspace's work counts.
+ * names it gave, and those its scope judged: only one that names another
+ * workspace's work counts.
  */
-function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string): never {
+function refuseAgent(who: Agent, argv: string[], lane: Lane, reason: string, judged: Named[] = []): never {
   const read = lane === 'read' || (lane === 'developer' && onlyReads(argv));
   try {
     writeSpool('refused', {
       participant: who.participant, task: who.task, launch: who.launch, lane: read ? 'read' : lane,
       // The command words only, never the text an agent passed with them; of a read, also what it named.
-      command: commandWords(argv).slice(0, 80), reason, ...(read ? { names: namesIn(argv) } : {}),
+      command: commandWords(argv).slice(0, 80), reason, ...(read ? { names: [...namesIn(argv), ...judged] } : {}),
     });
   } catch {
     /* The refusal stands even when it cannot be recorded. */
@@ -1625,7 +1645,7 @@ export function laneGate(argv: string[]): string[] {
   if (who.kind !== 'agent') return argv;
   if (who.problem || !who.client) refuseAgent(who, argv, 'read', `${shown}: ${who.problem}`);
   const scoped = (spec.scope ?? workspaceScope)(argv.slice(words), { ...who, client: who.client }, db);
-  if ('refuse' in scoped) refuseAgent(who, argv, 'read', `${shown}: ${scoped.refuse}`);
+  if ('refuse' in scoped) refuseAgent(who, argv, 'read', `${shown}: ${scoped.refuse}`, scoped.names);
   return [...argv.slice(0, words), ...scoped];
 }
 
