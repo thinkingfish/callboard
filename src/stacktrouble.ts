@@ -8,7 +8,8 @@ import { run, all, one, q, type PrRow, type TaskRow } from './store.ts';
 import { STACK_NOTE, stackNotePrompt } from './core/prompts.ts';
 import { addHandoff } from './message.ts';
 import { parkState } from './park.ts';
-import { belowBranch, mergedAway, waitingFor } from './stackwork.ts';
+import { unreadSinceClose } from './prwatch.ts';
+import { belowBranch, mergedAway, mergedText, waitingFor } from './stackwork.ts';
 import type { AttentionItem } from './view.ts';
 
 interface Trouble {
@@ -24,6 +25,8 @@ interface Trouble {
 /** Why the task below may not merge as planned; null while it goes on. */
 function troubleOf(db: DB, t: TaskRow): Trouble | null {
   const pr = q.pr(db, t.id);
+  // Closed around its merge, it is no trouble; and none is told of while a read is to say whether it merged.
+  if (t.closed_at && (mergedText(db, t) || unreadSinceClose(db, t.id))) return null;
   if (t.closed_at) return { key: `closed:${t.closed_at}`, at: t.closed_at, what: `${t.id} was ${t.outcome === 'abandoned' ? 'abandoned' : `closed as ${t.outcome ?? 'done'}, and its work is not in ${t.base} as Callboard sees it`}`, decide: `callboard reopen ${t.id}` };
   if (mergedAway(db, t, pr)) return null; // Told as its own item.
   if (pr?.state === 'CLOSED') return { key: `pr-closed:${pr.state_at}`, at: pr.state_at ?? '', what: `PR #${pr.number} of ${t.id} was closed without merging`, decide: `gh pr reopen ${pr.url}` };

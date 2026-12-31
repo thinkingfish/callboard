@@ -53,12 +53,13 @@ export interface ListedPr extends PrText {
   number: number;
   url: string;
   headRefOid: string;
+  isDraft?: boolean;
   author: { login?: string } | null;
   headRepository: { name?: string } | null;
   headRepositoryOwner: { login?: string } | null;
 }
 
-export const LISTED_FIELDS = 'number,url,title,body,headRefOid,author,headRepository,headRepositoryOwner';
+export const LISTED_FIELDS = 'number,url,title,body,headRefOid,isDraft,author,headRepository,headRepositoryOwner';
 
 /** Whether a PR is the one a create of Callboard's asked for: the same repository, commit, account, title, and body. */
 export function ownPr(p: ListedPr, o: { slug: string; commit: string; login: string | null } & PrText): boolean {
@@ -82,13 +83,18 @@ export const openedSince = (listed: readonly ListedPr[], newest: number): Listed
  * among those opened since; null when none is, or when more than one was
  * opened, since Callboard cannot tell then. draft: it carries the placeholder
  * text, from an attempt before the approval (drafted: there was one), so the
- * approved text is still to go on it.
+ * approved text is still to go on it. earlier: the texts approved for the task
+ * before this one, any of which an attempt then may have opened it with; the
+ * one it has is given back as text.
  */
-export function lostOpen(since: readonly ListedPr[], o: { slug: string; branch: string; commit: string; login: string | null; step: 'draft' | 'open'; drafted: boolean } & PrText): { pr: ListedPr; draft: boolean } | null {
+export function lostOpen<T extends PrText>(since: readonly ListedPr[], o: { slug: string; branch: string; commit: string; login: string | null; step: 'draft' | 'open'; drafted: boolean; earlier: readonly T[] } & PrText): { pr: ListedPr; draft: boolean; text?: T } | null {
   const [pr, ...others] = since;
   if (!pr || others.length) return null;
   const { slug, commit, login, title, body } = o;
   if (ownPr(pr, { slug, commit, login, title, body })) return { pr, draft: o.step === 'draft' };
+  // The latest first: the same text may have been approved twice.
+  const text = o.earlier.findLast((t) => ownPr(pr, { slug, commit, login, title: t.title, body: t.body }));
+  if (text) return { pr, draft: false, text };
   return o.drafted && ownPr(pr, { slug, commit, login, ...draftText(o.branch) }) ? { pr, draft: true } : null;
 }
 
@@ -126,8 +132,8 @@ export interface WriteRead {
 
 /**
  * What gh, git, ssh, and Callboard's own time limits say when GitHub was not
- * reached, or the connection broke off before its answer came: never what
- * GitHub itself answered. Of a write that broke off, GitHub may have done it,
+ * reached, or the connection broke off before its answer came, or a gateway
+ * answered in its place: never what GitHub itself answered. Of a write that broke off, GitHub may have done it,
  * so whatever tries again reads what GitHub has first. The wordings are those
  * in gh 2.98 (Go's net/http), curl 8, git 2.53, and OpenSSH.
  */
@@ -141,6 +147,9 @@ const UNREACHABLE = [
   // git, through curl.
   /\bin the HTTP\/?2 framing layer\b/i, /\bHTTP\/2 stream \d+ was not closed cleanly\b/, /\bEmpty reply from server\b/, /\bSSL_ERROR_SYSCALL\b/, /\bconnection timeout\b/i, /\bconnection was non-properly terminated\b/,
   /\bFailure when receiving data from the peer\b/, /\btransfer closed with\b/,
+  // Answered on the way there, and not by GitHub: 499, the request was closed before its answer came, or a gateway's own error, with no message of GitHub's.
+  // gh's GraphQL writes print the body; its other calls the status line in place of a message, or nothing; git no body.
+  /\bnon-200 OK status code: (499|50[234])\b[^"]*body: "(?!.*\\"message\\"\s*:)/, /\bHTTP (499|50[234])(: \1\b[^()]*)? \(https?:/, /^gh: HTTP (499|50[234])$/, /\breturned error: (499|50[234])\b/,
   // ssh.
   /\bconnection (to \S+ )?closed by\b/i, /\bTimeout, server \S+ not responding\b/,
 ];

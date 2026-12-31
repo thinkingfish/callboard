@@ -18,6 +18,7 @@ import { shapeOf, templateOrNull } from './launch.ts';
 import { mergedInto } from './merged.ts';
 import { baseRefFor } from './privacy.ts';
 import { draftAtConvergence } from './prefs.ts';
+import { unreadSinceClose } from './prwatch.ts';
 import { execFileSync } from './spawn.ts';
 import { all, one, q, run, submissionRefs, withVerdicts, type PrRow, type TaskRow } from './store.ts';
 
@@ -127,7 +128,7 @@ export function outText(db: DB, on: string): string {
  * GitHub says, or its commits are there, as git does. A PR merged into another
  * branch, as by hand into one below it, does not count by itself.
  */
-function mergedText(db: DB, t: TaskRow): string | null {
+export function mergedText(db: DB, t: TaskRow): string | null {
   const pr = mergedPr(db, t);
   if (pr) return `merged into ${t.base} as PR #${pr.number}`;
   // Merged elsewhere, it waits for noteInBase: what git shows here may be an old copy of the base.
@@ -250,7 +251,10 @@ export function stackHold(db: DB, task: TaskRow): string | null {
   if (atBottom(db, task.id)) return null;
   const m = moveOf(db, task.id)!;
   const { below, task: on } = belowOf(db, m);
-  if (below === 'closed') return `it builds on the branch of ${on!.id}, which closed without a merge`;
+  if (below === 'closed') {
+    const unread = unreadSinceClose(db, on!.id);
+    return `it builds on the branch of ${on!.id}, which closed${unread ? `, and GitHub has not said yet whether PR #${unread.number} merged` : ' without a merge'}`;
+  }
   const tip = gitAt(task.repo, `refs/heads/${task.branch}`);
   return m.on_task || !tip || rebaseOwed(db, task, tip) ? `it is to be rebased onto ${task.base}` : `it was rebased onto ${task.base}, and GitHub does not show that yet`;
 }

@@ -25,7 +25,7 @@ import { type CallRow, githubStep, GithubPending, letPending, settleWrites, star
 import { gh, githubHead } from './privacy.ts';
 import { progress } from './ticklock.ts';
 import { attemptIn, type CiJob, type CiPass, errorsOf, ownRun, readEndedRun, runEndedIn } from './core/ci.ts';
-import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
+import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, noBranch, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
 import { type BaseCommit, RUNS_AT_ONCE, stackedOn, type Tip } from './core/retest.ts';
 import { ciDecides } from './prefs.ts';
 import { ciJobs, isWatched, pollAgain, prInterval, readingDue } from './prwatch.ts';
@@ -218,6 +218,8 @@ function mootBy(db: DB, r: CiRunRow): string | null {
   }
   const first = r.after_task === null ? null : polled(r.after_task);
   if (first && first.state === 'CLOSED') return `PR #${first.number} is closed`;
+  // One already sent may count for the base that holds the merge (stackedOn); one not sent would test that PR merged twice.
+  if (first && first.state === 'MERGED' && r.asked_by === BY_CALLBOARD && !r.sent_at) return `PR #${first.number} is merged`;
   if (first && first.head_oid !== (r.after_head ?? r.after_commit)) return `${first.head_ref} moved`;
   return null;
 }
@@ -259,6 +261,7 @@ export function readTip(db: DB, repo: string, commit: string, task: string): voi
 function send(c: Ctx, r: CiRunRow): void {
   const { n } = one<{ n: number }>(c.db, 'SELECT COUNT(*) AS n FROM ci_runs WHERE outcome IS NULL AND sent_at IS NOT NULL AND repo = ? COLLATE NOCASE', r.repo)!;
   if (n >= RUNS_AT_ONCE || writeOf(c.db, r.task_id)) return;
+  if (r.asked_by === BY_CALLBOARD && !stillOpen(c, r)) return;
   // On file first: a pass that dies before the call starts leaves a request whose answer is lost, which is looked for and made again.
   run(c.db, 'UPDATE ci_runs SET sent_at = ? WHERE id = ?', now(), r.id);
   const inputs = { base: r.base, ...(r.after_commit && !r.after_head ? { after: r.after_commit } : {}), request: r.request };
@@ -268,6 +271,25 @@ function send(c: Ctx, r: CiRunRow): void {
       '-f', `ref=${r.branch}`, ...Object.entries(inputs).flatMap(([k, v]) => ['-f', `inputs[${k}]=${v}`])] }),
   });
   settleRequests(c, r.task_id);
+}
+
+/**
+ * Whether the PRs a request of Callboard's own names are open, asked just
+ * before it is sent: a base that moved may be one of them merging, and a poll
+ * can see the base after that and the PR before it. One that is not open, or
+ * that GitHub does not show, is polled again, which drops the request.
+ */
+function stillOpen(c: Ctx, r: CiRunRow): boolean {
+  const prs = [r.task_id, r.after_task].filter((t) => t !== null).map((t) => q.pr(c.db, t)!);
+  return githubStep(`ci-open:${r.id}`, { what: `reading whether the PR of ${r.task_id} is open`, task: r.task_id }, () => prs.every((pr) => {
+    try {
+      if ((JSON.parse(gh(['pr', 'view', pr.url, '--json', 'state'])) as { state?: string }).state === 'OPEN') return true;
+    } catch (e) {
+      letPending(e);
+    }
+    pollAgain(c.db, 'task_id = ?', pr.task_id);
+    return false;
+  }));
 }
 
 /** Cancels the run of a request nobody needs, once: what became of it is read from the run, as for any other. */
@@ -296,7 +318,11 @@ function settleRequests(c: Ctx, taskId: string | null = null): void {
     const a = dispatchAnswer(end);
     done(() => {
       if (a.kind === 'run') matched(c, r, a.run);
-      else if (a.kind === 'refused') finish(c, r, 'refused', a.why);
+      else if (a.kind === 'refused') {
+        finish(c, r, 'refused', a.why);
+        // The PR merged or closed since it was read, most likely: nothing is made of the request then.
+        if (noBranch(a.why)) pollAgain(c.db, 'task_id = ?', r.task_id);
+      }
       else logEvent(c.db, 'ci-run', `whether GitHub started the run of CI asked for on ${tests(r)} is not known${end.code === 0 ? '' : ` (${writeError('gh', end)})`}; Callboard looks for it by its ID, ${r.request}`, { task: r.task_id });
     });
   });
@@ -444,9 +470,9 @@ export function askedPass(db: DB, pr: PrRow): CiPass | null {
   return hit ? { head: hit.r.head, base: hit.base, run: hit.r.run! } : null;
 }
 
-/** The last request GitHub refused in a repository, while no run that someone asked for was sent after it and started: Callboard asks for none there by itself meanwhile. One it sent itself beside the refused one ends nothing. */
+/** The last request GitHub refused in a repository, but for one about a PR's missing branch alone (noBranch), while no run that someone asked for was sent after it and started: Callboard asks for none there by itself meanwhile. One it sent itself beside the refused one ends nothing. */
 export function refusal(db: DB, repo: string): { id: number; why: string; at: string } | null {
-  const r = one<CiRunRow>(db, "SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE AND outcome = 'refused' ORDER BY sent_at DESC, id DESC LIMIT 1", repo);
+  const r = all<CiRunRow>(db, "SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE AND outcome = 'refused' ORDER BY sent_at DESC, id DESC", repo).find((x) => !noBranch(x.why));
   if (!r || one(db, 'SELECT 1 FROM ci_runs WHERE repo = ? COLLATE NOCASE AND asked_by != ? AND run IS NOT NULL AND (sent_at > ? OR (sent_at = ? AND id > ?))', repo, BY_CALLBOARD, r.sent_at, r.sent_at, r.id)) return null;
   return { id: r.id, why: r.why ?? '', at: r.ended_at ?? r.asked_at };
 }

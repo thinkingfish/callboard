@@ -12,8 +12,7 @@
 // one refuses while the first is open: here only Callboard keeps from it.
 //
 // The developer may approve a second text at any time. A PR that an open lost
-// under the first text made is then not known for Callboard's own by its
-// text: it is not opened again, and the developer records it.
+// under the first text made is still known for Callboard's own, by that text.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -198,7 +197,7 @@ function settle(s: State, lists: boolean, parts: Parts): State {
   if (x.url) return opened(Number(x.url.split('/').at(-1)), x.step === 'draft');
   if (newest === null || !lists) return fail();
   const since = rules.openedSince(listed(s), newest);
-  const own = parts.lostOpen(since, { slug: SLUG, branch: BRANCH, commit: x.commit, login: 'callboard', step: x.step, drafted: x.drafted, ...textOf(x.step, x.approval) });
+  const own = parts.lostOpen(since, { slug: SLUG, branch: BRANCH, commit: x.commit, login: 'callboard', step: x.step, drafted: x.drafted, earlier: APPROVED.slice(0, Math.max(0, x.approval - 1)), ...textOf(x.step, x.approval) });
   return own ? opened(own.pr.number, own.draft) : fail();
 }
 
@@ -228,9 +227,8 @@ function explore(t: TestContext, broken: Partial<Parts> = {}): { states: number;
           twice ??= steps.join(' → ');
           continue;
         }
-        // The only PR there is Callboard's own, with a text this attempt would know, and GitHub listed it.
-        const known = !!s.flight && [draftText(BRANCH).body, textOf(s.flight.step, s.flight.approval).body].includes(own(to)[0]?.body ?? '');
-        if (name === 'settle' && known && to.recorded === null && own(to).length && to.github.prs.length === 1) missed ??= steps.join(' → ');
+        // The only PR there is Callboard's own, and GitHub listed it.
+        if (name === 'settle' && to.recorded === null && own(to).length && to.github.prs.length === 1) missed ??= steps.join(' → ');
         const key = JSON.stringify(to);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -272,4 +270,6 @@ test('without the parts that keep from it, a sequence opens a second PR, or lose
   t.diagnostic(`with each approval's own number: ${perApproval.twice}`);
   // A draft lost before the approval, looked for with the approved text only.
   assert.ok(explore(t, { lostOpen: (since, o) => rules.lostOpen(since, { ...o, drafted: false }) }).missed, 'the placeholder text');
+  // A PR lost under one approval, looked for with a later one's text only.
+  assert.ok(explore(t, { lostOpen: (since, o) => rules.lostOpen(since, { ...o, earlier: [] }) }).missed, 'the texts approved before');
 });

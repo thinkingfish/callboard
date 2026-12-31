@@ -283,7 +283,7 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
   conflict, its own run has ended, its journal entry, if any, is closed, and
   no newer read of it is under way. A request
   that waits to be sent waits for such a read too, and is dropped when a PR it
-  names is no longer read, or, if stacked, when the base moves. A PR into another PR's branch is not
+  names is no longer read, or, if stacked, when the base moves or the first PR has merged. A PR into another PR's branch is not
   ready, nor is one of a stack that moved to the base and is still to be
   rebased (`stackHold`).
 - **Which runs.** For each base branch, with the ready PRs in the order of
@@ -306,7 +306,10 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
   try again.
 - **A refusal** stops automatic requests in the repository, those not sent
   yet too, until one on demand starts, with one `[ci]` item for each workspace there, on its
-  ready PRs. Any other PR whose request was refused has an item of its own,
+  ready PRs. `No ref found for: <branch>` stops nothing: it is about that PR,
+  whose branch went when it merged, so the PR is read again and the others are
+  tested (`noBranch`). Before a request of Callboard's own is sent, GitHub is
+  asked whether the PRs it names are open (`stillOpen`). Any other PR whose request was refused has an item of its own,
   as each has after the stop.
 - **Automatic merges** wait for the retest. They ask the developer only when
   none is coming: delivery is off, the task is parked, or GitHub refused.
@@ -1110,6 +1113,13 @@ tried; this is what holds.
   the branch below does not count as merged.
 - **Trouble below** stops nothing above. The author above gets one note, and
   `[stack]` tells the developer and delegates.
+- **A lower task closed around its merge.** `close` reads its PR first, within
+  the time a pass waits for GitHub, and neither waits longer nor fails without
+  an answer. The watcher reads it once more after the close, and for as long
+  as an open task's latest move stands on it (`closedRead` in
+  `src/prwatch.ts`). Until a read since the close is answered, or GitHub
+  refuses it, there is no `[stack]` (`unreadSinceClose`); `[github]` names it
+  in an outage.
 
 ## Adding tasks, from the CLI and the console (callboard.21, requested by Yao on 2026-11-29 and 2026-11-30)
 
@@ -3199,10 +3209,15 @@ case:
   follow [Publication steps 5 and 7](guide/publication.md#steps).
 - **Failures.** Every attempt is a `publishes` row. An ordinary failure raises
   `[publish]` with git's or gh's error and the command to run by hand, and
-  is not tried again until `callboard pr retry <task>`. It clears when the
+  is not tried again until `callboard pr retry <task>`. It shows only while
+  that retry would do something, by the rule a pass publishes by
+  (`triedAgain`, which asks `nextPublish`). So it clears when the
   work is done by hand: `origin/<branch>` at the commit, or a PR recorded
-  with `callboard pr --task T --url <url>`, or when a newer approval
-  replaces it, or a later push of Callboard's succeeded. Origin moving
+  with `callboard pr --task T --url <url>`; when a newer approval
+  replaces it, or a later push of Callboard's succeeded; when the PR closed or
+  merged; and, for a step that needs a converged review (a push, an open, a
+  ready), when a new submission reopened it. An edit of the text needs none,
+  so a refused one stays while the PR is open. Origin moving
   ahead of a failed push does not clear it: that is someone else's
   commit, not the converged one. Each operation (a push of one commit, opening
   the PR or setting a body for one question) is judged by its own latest
@@ -3363,7 +3378,7 @@ way, the recorded one stays, and `[publish]` names the one opened.
   prompts nobody. It says that the second to merge may conflict, since two
   heads that conflict can still merge one after the other when they left the
   base at different points. Only tasks still watched are compared, since a
-  closed one keeps its PR as last polled. It is left out while either PR conflicts with the base
+  closed one's PR is read only while its merge may matter to a stack. It is left out while either PR conflicts with the base
   itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the

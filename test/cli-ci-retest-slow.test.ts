@@ -64,10 +64,16 @@ async function oneWaits(h: Home, n: 1 | 2, change: () => void): Promise<string> 
   // #2 is ready with no poll due, so one pass asks for both.
   gh.set(2, { isDraft: false });
   inDb(e, `UPDATE prs SET due_at = '${new Date(clockNow(e) + 60 * MIN).toISOString()}'; UPDATE prs SET draft = 0 WHERE number = 2`);
-  gh.hold('api repos/acme/demo/actions/workflows');
+  // Before a request is sent, GitHub is asked whether its PRs are open, #2 first for both. Held there, neither goes; then the ordinary one is out of the way until the stacked one is sent.
+  gh.hold(POLL(2));
   e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
   e.cb('tick');
   assert.equal(rows(e, 'SELECT 1 FROM ci_runs').length, 2);
+  assert.equal(unsent(h).length, 2);
+  inDb(e, "UPDATE ci_runs SET outcome = 'lost' WHERE after_commit IS NULL");
+  gh.hold('api repos/acme/demo/actions/workflows');
+  await e.tickUntil('the stacked one on its way', () => rows(e, 'SELECT 1 FROM ci_runs WHERE after_commit IS NOT NULL AND sent_at IS NOT NULL').length === 1);
+  inDb(e, 'UPDATE ci_runs SET outcome = NULL WHERE after_commit IS NULL');
   assert.deepEqual(unsent(h).map((r) => r.after), [null]);
   if (n === 1) {
     // The other way round: the ordinary one is on its way, and the stacked one waits.

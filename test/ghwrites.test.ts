@@ -74,6 +74,39 @@ test('a connection that broke off counts as not reached, though GitHub may have 
   }
 });
 
+test('a 499, 502, 503, or 504 with no message of GitHub\'s own came from the way there, and is no answer to the write', () => {
+  const PAGE = '"<html>\\r\\n<head><title>502 Bad Gateway</title></head>\\r\\n<body><center><h1>502 Bad Gateway</h1></center></body>\\r\\n</html>\\r\\n"';
+  const own = '"{\\"message\\":\\"Server Error\\"}"';
+  for (const line of [
+    // gh pr edit and the other writes, whose GraphQL client prints the body as Go quotes it
+    'non-200 OK status code: 499  body: ""',
+    ...['502 Bad Gateway', '503 Service Unavailable', '504 Gateway Timeout'].flatMap((x) => [`non-200 OK status code: ${x} body: ""`, `non-200 OK status code: ${x} body: ${PAGE}`]),
+    // gh's other calls: the status alone, or, where the answer is no JSON, the status line in place of a message
+    'HTTP 499 (https://api.github.com/graphql)',
+    'HTTP 499: 499  (https://api.github.com/graphql)',
+    'HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)',
+    'HTTP 503: 503 Service Unavailable (https://api.github.com/graphql)',
+    'HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)',
+    'gh: HTTP 504',
+    // git, which prints no body
+    "fatal: unable to access 'https://github.com/acme/demo.git/': The requested URL returned error: 502",
+    'error: RPC failed; HTTP 504 curl 22 The requested URL returned error: 504',
+  ]) assert.equal(unreachable(line), line);
+  for (const line of [
+    ...['499', '502 Bad Gateway', '503 Service Unavailable', '504 Gateway Timeout'].map((x) => `non-200 OK status code: ${x} body: ${own}`),
+    'non-200 OK status code: 401 Unauthorized body: "{\\"message\\":\\"Bad credentials\\"}"',
+    'non-200 OK status code: 403 Forbidden body: ""',
+    'non-200 OK status code: 422 Unprocessable Entity body: ""',
+    'non-200 OK status code: 500 Internal Server Error body: ""',
+    'HTTP 502: Server Error (https://api.github.com/graphql)',
+    'HTTP 422: Validation Failed (https://api.github.com/repos/acme/demo/pulls)',
+    'gh: Server Error (HTTP 502)',
+    'gh: Not Found (HTTP 404)',
+    'HTTP 500: 500 Internal Server Error (https://api.github.com/graphql)',
+    "fatal: unable to access 'https://github.com/acme/demo.git/': The requested URL returned error: 500",
+  ]) assert.equal(unreachable(line), null, line);
+});
+
 test('what git prints after GitHub refused a push is no broken connection', () => {
   for (const error of [
     'error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly',
