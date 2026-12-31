@@ -615,6 +615,11 @@ behind the overview, and stayed there once sessions could start again. It now
 stays in line: that session takes it when the overview is done, or a fresh one
 when they start.
 
+**The advisor's second read** found that a branch after another remote's name,
+such as `fork/feat/three`, still passed. The check now takes the names of the
+remotes that the stack's repositories have. A folder that is no remote, as in
+`src/feat/three`, is still let through.
+
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own

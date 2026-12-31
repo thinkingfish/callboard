@@ -518,14 +518,15 @@ export function stackPoints(briefing: string): number[] {
 /** A briefing without its points about the stack. */
 export const withoutStackPoints = (briefing: string): string => withoutPoints(briefing, stackPoints(briefing));
 
-/** What of a briefing's text that can go on the PR names a member with no PR of its own: its ID, its branch, its full title, or the short name the developer gave it. One word counts too: a common one costs its advisor another word, a name let through stays public. */
-export function namesHeld(briefing: string, members: readonly { id: string; branch: string; title: string; name?: string }[]): string[] {
+/** What of a briefing's text that can go on the PR names a member with no PR of its own: its ID, its branch, its full title, or the short name the developer gave it. One word counts too: a common one costs its advisor another word, a name let through stays public. remotes: the names of the remotes the stack's repositories have, besides origin and upstream. */
+export function namesHeld(briefing: string, members: readonly { id: string; branch: string; title: string; name?: string }[], remotes: readonly string[] = []): string[] {
   const text = withoutStackPoints(briefing).replace(/\s+/g, ' ');
   const literal = (s: string) => s.replace(/\s+/g, ' ').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const has = (name: string, flags = '') => !!name.trim() && new RegExp(`(?<![\\w./-])${literal(name)}(?![\\w/-]|\\.\\w)`, `u${flags}`).test(text);
   // A branch also as Git and GitHub write it: after a remote or refs/heads/, at the end of a range, and in an address, where a path may follow.
+  const remote = [...new Set(['origin', 'upstream', ...remotes])].map(literal).join('|');
   const hasBranch = (name: string) => has(name) || !!name.trim() && new RegExp(
-    `(?:(?:(?<![\\w./-])|(?<=\\.\\.))(?:(?:refs/)?(?:heads|remotes/[\\w.-]+)/|(?:origin|upstream)/)?|(?<=/compare/))${literal(name)}(?![\\w/-]|\\.\\w)|/(?:tree|blob|commits)/${literal(name)}(?![\\w-]|\\.\\w)`, 'u').test(text);
+    `(?:(?:(?<![\\w./-])|(?<=\\.\\.))(?:(?:refs/)?(?:heads|remotes/[\\w.-]+)/|(?:(?:refs/)?remotes/)?(?:${remote})/)?|(?<=/compare/))${literal(name)}(?![\\w/-]|\\.\\w)|/(?:tree|blob|commits)/${literal(name)}(?![\\w-]|\\.\\w)`, 'u').test(text);
   return members.flatMap((m) => [...(has(m.id) ? [m.id] : []), ...(hasBranch(m.branch) ? [m.branch] : []), ...[...new Set([m.title, m.name ?? ''])].filter((x) => has(x, 'i'))]);
 }
 

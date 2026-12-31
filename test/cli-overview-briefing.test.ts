@@ -135,9 +135,12 @@ test('a briefing whose public part names a task with no PR yet is refused, and o
     assert.notEqual(r.status, 0, name);
     assert.match(r.out, new RegExp(`names ${name}, which has no PR yet`));
   }
+  // After the name of a remote the repository has, and not after a folder's.
+  w.e.git('remote', 'add', 'fork', join(w.e.dir, 'fork.git'));
+  assert.match(submit(points('- See fork/feat/two.\n')).out, /names feat\/two, which has no PR yet/);
   // The pass checks it again, for a session that cannot read the database.
   assert.equal(rows(w.e, "SELECT 1 FROM briefings WHERE status = 'written'").length, 0);
-  assert.equal(submit(points(STACK, OTHER)).status, 0);
+  assert.equal(submit(points(STACK, OTHER, '- See src/feat/two.\n')).status, 0);
 });
 
 test('a one-word title of a task with no PR never reaches the comment', (t) => {

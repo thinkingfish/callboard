@@ -722,8 +722,20 @@ export function overviewItem(db: DB, ref: string): { o: OverviewRow; task: TaskR
 /** What is wrong with a briefing for the stack its task is in, or for being in none; null for nothing. */
 export function stackProblem(db: DB, taskId: string, text: string): string | null {
   if (!overviewOf(db, taskId)) return stackPoints(text).length ? `${taskId} is in no stack: leave out [stack], and say what the point is about.` : null;
-  const names = namesHeld(text, membersHeld(db, taskId));
+  const names = namesHeld(text, membersHeld(db, taskId), remotesOf(db, taskId));
   return names.length ? `the briefing names ${names.join(', ')}, which has no PR yet, where the PR's readers would see it. Leave the name and the plan out there, or say it in a point that starts with [stack], which is never posted.` : null;
+}
+
+/** The names of the remotes that the repositories of a task's stack have. A repository that cannot be read here, as in a session's lane, gives none: the pass checks the briefing again. */
+function remotesOf(db: DB, taskId: string): string[] {
+  const repos = new Set(rowsOf(db, overviewOf(db, taskId)!.id).flatMap((m) => q.task(db, m.task_id)?.repo ?? []));
+  return [...new Set([...repos].flatMap((repo) => {
+    try {
+      return git(repo, 'remote').split('\n').filter(Boolean);
+    } catch {
+      return [];
+    }
+  }))];
 }
 
 /** The members of a task's stack that have no PR of their own, besides the task: their names stay off GitHub. */
