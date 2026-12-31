@@ -411,7 +411,7 @@ export function adviceWait(db: DB, qn: QuestionRow): string {
   const now = `; callboard briefing skip ${qn.task_id} brings it to you now`;
   if (qn.advice === 'advisor') return `the advisor is reading the change${by}${now}`;
   if (qn.advice === 'check') return `the advisor is checking the author's fixes of its points${by}${now}`;
-  const points = pointsOf(db, qn.task_id!);
+  const points = batchOf(db, qn.task_id!);
   const open = points.filter((p) => p.kept === null).length;
   const owed = points.filter((p) => p.kept === 0 && !isFixed(db, p, qn));
   return `${open ? `the author has ${plural(open, 'point')} of the advisor's to answer` : `the author said that they fixed ${owed.map((p) => p.name).join(', ')}, and the commit or the text that does is still to come`}${now}`;

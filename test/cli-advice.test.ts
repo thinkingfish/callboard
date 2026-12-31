@@ -673,7 +673,11 @@ it('a later finding answered with the points that were sent holds nothing: only 
   advance(w.e, 16 * MIN);
   const k = w.look(FINDING);
   assert.equal(w.question().advice, 'author');
-  w.settle(`B${b}.1 kept: it is enough`, `K${k}.1 fixed in text: it says one test`);
+  w.settle(`B${b}.1 fixed in text: it says five now`, `K${k}.1 fixed in text: it says one test`);
+  assert.equal(w.question().status, 'waiting', 'for the text that fixes the point sent');
+  const waits = w.e.cbRaw({}, 'answer', `Q${w.qn}`, '--approve').out;
+  assert.match(waits, new RegExp(`the author said that they fixed B${b}\\.1, and`), 'the late one is no reason to wait');
+  w.settle(`B${b}.1 kept: it is enough`);
   assert.equal(w.question().status, 'open');
   assert.equal(w.looks().filter((x) => x.second).length, 0);
 });
