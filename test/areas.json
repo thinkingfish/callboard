@@ -110,6 +110,12 @@
       ]
     },
     {
+      "name": "renaming",
+      "about": "a workspace's name: changing it, its former names, and what a rename has left to move",
+      "source": ["src/core/rename.ts", "src/rename.ts", "src/renamemoves.ts"],
+      "tests": ["test/cli-workspace-rename.test.ts", "test/e2e-workspace-rename.test.ts", "test/workspace-rename.test.ts"]
+    },
+    {
       "name": "preferences",
       "about": "preferences, policies, and which repository a folder is",
       "source": [

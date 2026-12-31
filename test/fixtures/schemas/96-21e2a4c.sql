@@ -271,7 +271,7 @@ CREATE TABLE delegate_notes (
 CREATE TABLE delegations (
   id     INTEGER PRIMARY KEY AUTOINCREMENT,
   agent  TEXT NOT NULL,
-  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests
+  kind   TEXT NOT NULL,              -- converged | ready | own-holds | cleanup | park | tests | messages
   layer  TEXT NOT NULL,              -- client (a workspace) | initiative | repo
   scope  TEXT NOT NULL,              -- the workspace, initiative id, or repository root
   client TEXT NOT NULL,              -- the workspace whose work it covers
@@ -413,6 +413,12 @@ CREATE TABLE events (
   detail         TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
+);
+
 CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
@@ -542,7 +548,8 @@ CREATE TABLE launches (
   requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
-  resolved_at     TEXT
+  resolved_at     TEXT,
+  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
 );
 
 CREATE TABLE messages (
@@ -553,7 +560,7 @@ CREATE TABLE messages (
   to_agent         TEXT NOT NULL,     -- the target's agent when it was sent
   spool_name       TEXT UNIQUE,
   text             TEXT NOT NULL,     -- as the sender wrote it
-  sent_text        TEXT,              -- the developer's edit, as delivered; NULL for the sender's text
+  sent_text        TEXT,              -- the edit of whoever delivered it; NULL for the sender's text
   status           TEXT NOT NULL,     -- open | delivering | delivered | declined | undelivered
   reason           TEXT,              -- a decline's reason, or why it was not delivered
   decided_by       TEXT,

@@ -48,6 +48,7 @@ import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
 import { answerWithDocument } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
+import { inWorkspace, renameHolds } from './renamemoves.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
 import { developerTypedLast } from './speakers.ts';
 import { dismissTold, dropStaleNotices, laneKey, noticeWaits } from './rejected.ts';
@@ -472,11 +473,12 @@ function setBriefing(db: DB, b: BriefingRow, status: BriefingRow['status'], reas
  */
 export function briefingDue(c: Ctx, task: TaskRow, round: { n: number; commit: string }, askedBy: BriefingRow['asked_by'] = null): void {
   if (briefingOf(c.db, task.id, round.n)) return;
-  const client = workspaceOfTask(c.db, task.id)!;
   const [status, reason] = advisorOn(c.db, task) ? ['queued', null] : ['off', 'the advisor is turned off for this work'];
   for (const b of all<BriefingRow>(c.db, "SELECT * FROM briefings WHERE task_id = ? AND status = 'queued' ORDER BY id", task.id)) setBriefing(c.db, b, 'failed', `round ${round.n}'s briefing replaced it`);
-  run(c.db, 'INSERT OR IGNORE INTO briefings (task_id, round, commit_sha, client, status, reason, created_at, asked_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    task.id, round.n, round.commit, client, status, reason, now(), askedBy);
+  // The workspace is read by the insert itself: a rename may come before a developer's command writes.
+  run(c.db, `INSERT OR IGNORE INTO briefings (task_id, round, commit_sha, client, status, reason, created_at, asked_by)
+    SELECT t.id, ?, ?, i.client, ?, ?, ?, ? FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ?`,
+    round.n, round.commit, status, reason, now(), askedBy, task.id);
   logEvent(c.db, `briefing-${status}`, `${status === 'queued' ? `briefing ${askedBy ? 'asked for by the developer' : 'due'}` : 'no briefing'} on round ${round.n} (${round.commit.slice(0, 10)})${reason ? `: ${reason}` : ''}`, { task: task.id });
 }
 
@@ -565,6 +567,7 @@ export function advise(c: Ctx): void {
     ORDER BY client`);
   forgetRead(c.db);
   for (const { client } of clients) {
+    if (renameHolds(c.db, client)) continue; // Its folder has still to move: a session now would make another.
     try {
       driveAdvisor(c, client);
     } catch (e) {
@@ -824,6 +827,13 @@ function freeSlot(c: Ctx, client: string): { slot: number } | { busy: string[] }
 /** Whether a slot's session is on standby: started with the memory and no case, and given no work yet. */
 function onStandby(st: ReturnType<typeof slotState>): boolean {
   return st.ours && st.live && st.s?.item === 'standby';
+}
+
+/** What a pool session does now, for a rename that needs it ended: it waits on standby, is busy (why), or is done with what it had. */
+export function poolSession(c: Ctx, p: ParticipantRow): { state: 'standby' | 'done' } | { state: 'busy'; why: string } {
+  const why = busyReason(c, p);
+  if (why) return { state: 'busy', why };
+  return { state: onStandby(slotState(c, p)) ? 'standby' : 'done' };
 }
 
 /** The workspace's standby sessions that work can take now (not typed into), those ready at their prompt first, then the oldest. */
@@ -2835,6 +2845,30 @@ export function freeAdvisor(c: Ctx, ref: string): string {
 }
 
 /**
+ * Before a rename, with no advisor session up: a prompt that waits for one
+ * is cancelled, and its question or check goes back to wait, so the next pass
+ * writes it anew. The prompt names folders that move, among the developer's
+ * own words, which a change to its text could reach. A briefing or a case
+ * needs no new prompt: a launch still waiting is told of it as it starts
+ * (advisorLaunchText), and keeps its place in line. Call it inside the
+ * rename's transaction.
+ */
+export function requeueUnsent(db: DB, client: string): void {
+  const why = 'the workspace was renamed before its advisor session had it';
+  for (const p of advisorsOf(db, client)) {
+    const unsent = all<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind IN ('advisor-case', 'advisor-consult', 'advisor-check')", p.id);
+    if (!unsent.length) continue;
+    for (const t of ['advisor_consults', 'advisor_checks']) {
+      run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL, reason = ? WHERE advisor = ? AND status = 'waiting'`, why, p.id);
+    }
+    for (const h of unsent) {
+      run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, h.id);
+      logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: ${why}`, { task: h.task_id });
+    }
+  }
+}
+
+/**
  * Ends every session of the workspace's advisors, and its memory-maker. Each
  * briefing in progress starts again in a fresh session in its slot; your
  * questions and checks that were with a session go back to wait for one;
@@ -3124,8 +3158,11 @@ export function consult(db: DB, ref: string, question: string): string {
   if (!text) throw new Error('write the question');
   if (text.length > CONSULT_LIMIT) throw new Error(`the question is longer than ${CONSULT_LIMIT} characters`);
   const key = itemKey(it.item);
-  const r = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES (?, ?, ?, ?, ?, 'waiting')", it.client, key, it.task?.id ?? null, text, now());
-  logEvent(db, 'advisor-consult', `C${r.lastId} asked about ${key}`, { task: it.task?.id ?? null });
+  const r = inWorkspace(db, { client: it.client }, () => {
+    const added = run(db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES (?, ?, ?, ?, ?, 'waiting')", it.client, key, it.task?.id ?? null, text, now());
+    logEvent(db, 'advisor-consult', `C${added.lastId} asked about ${key}`, { task: it.task?.id ?? null });
+    return added;
+  });
   return `C${r.lastId} asked about ${key}. Callboard gives it to the advisor session for it, or starts one; the answer shows in the console and in: callboard advisor consults ${key}`;
 }
 

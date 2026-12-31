@@ -13,6 +13,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { addressOf, asksSsh, parseRemote, parseSshHost, type SshHost } from './core/repository.ts';
 import { execFileSync } from './spawn.ts';
 import { all, one, run } from './store.ts';
+import { inWorkspace } from './renamemoves.ts';
 
 /** How long an address read from git is used, while the repository's config file stays as it was. */
 const ADDRESS_MS = 10 * 60_000;
@@ -88,6 +89,7 @@ export function recordFolder(db: DB, client: string, path: string): void {
   const address = held ? path : addressAt(path);
   if (address === null) return;
   tx(db, () => {
+    if (!one(db, 'SELECT 1 FROM clients WHERE name = ?', client)) return; // Renamed since: the folder is recorded for its new name when next seen.
     run(db, "UPDATE prefs SET scope = ? WHERE layer = 'repo' AND client = ? AND scope = ?", address, client, path);
     run(db, 'INSERT OR IGNORE INTO repo_folders (client, path, address) VALUES (?, ?, ?)', client, path, address);
   });
@@ -100,7 +102,7 @@ export function confirmFolder(db: DB, client: string, path: string): Place['held
     recordFolder(db, client, path);
     return null;
   }
-  tx(db, () => {
+  inWorkspace(db, { client }, () => {
     if (held.is === null) run(db, 'DELETE FROM repo_folders WHERE client = ? AND path = ?', client, path);
     else {
       run(db, 'INSERT INTO repo_folders (client, path, address, confirmed_at) VALUES (?, ?, ?, ?) ON CONFLICT (client, path) DO UPDATE SET address = excluded.address, confirmed_at = excluded.confirmed_at', client, path, held.is, held.was === path ? null : now());
