@@ -89,3 +89,31 @@ test('in a workspace whose lane is on, a scheduled run starts in the lane, and i
   assert.match(e.cb('attention'), new RegExp(`\\[finished\\] Customer Work · ${task.replace('.', '\\.')}`));
   assert.match(e.cb('schedule', 'list'), /last {2}due [\d-]+: custwork\.1 succeeded/);
 });
+
+test('in a lane, a run reads the whole of a last report too long for its brief, from the file the brief names', { skip: noBwrap }, async (t) => {
+  const e = setup(t);
+  const long = `${'A finding worth keeping. '.repeat(400)}\nTHE END OF THE REPORT\n`;
+  const file = join(e.home, 'previous-reports', 'ops.2.md');
+  const prof = e.profile('acme', {
+    // The second run reports what it reads in the file, so its report shows that the lane has it.
+    worker: [
+      { match: 'none yet; this is the first', do: [{ done: long }] },
+      { match: 'Scheduled run: this task is a run of the schedule nightly', do: [{ cb: ['done', '--task', '{task}', '--as', 'fake-worker', '--note-file', file] }] },
+    ],
+  });
+  e.cb('workspace', 'set', 'acme', '--fake', prof);
+  e.cb('initiative', 'add', 'ops', '--workspace', 'acme', '--name', 'Maintenance', '--repo', e.repo, '--delivery', 'on');
+  e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
+  e.cb('pref', 'set', '--workspace', 'acme', 'lanes.enabled', 'on');
+  e.cb('pref', 'set', 'lanes.scratch', join(e.dir, 'scratch'));
+  const brief = join(e.dir, 'brief.md');
+  writeFileSync(brief, 'Go on from {{previous}}\n');
+  e.cb('schedule', 'add', 'nightly', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--start', '--pr', 'auto-merge');
+  toNextDue(e);
+  e.cb('tick');
+  await e.tickUntil('the first run closed', () => rows(e, "SELECT 1 FROM tasks WHERE id = 'ops.1' AND closed_at IS NOT NULL").length);
+  toNextDue(e);
+  e.cb('tick');
+  await e.tickUntil('the second run reported', () => rows(e, "SELECT 1 FROM reports WHERE task_id = 'ops.2'").length);
+  assert.equal(rows<{ text: string }>(e, "SELECT text FROM reports WHERE task_id = 'ops.2'")[0]!.text, long);
+});

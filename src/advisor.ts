@@ -58,7 +58,7 @@ import { insertProposal, localTime } from './ideas.ts';
 import { ideaId } from './core/ideas.ts';
 import {
   ANSWER_LIMIT, BRIEFING_LIMIT, CONSULT_LIMIT, DOCS_LABEL, DOCS_NOTE_LIMIT, MEMORY_KIND_HEADING, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, TOPIC_LIMIT,
-  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingFacts, briefingProblems, checkPrompt, consultPrompt, firstClaim, isMemoryKind, itemKey, itemWords, knowsLines, lookPrompt, secondLookPrompt, memoryMakerStart,
+  advisorAnswerPrompt, advisorBriefing, advisorQuestionPrompt, briefingFacts, briefingProblems, checkPrompt, consultPrompt, firstClaim, overviewPrompt, isMemoryKind, itemKey, itemWords, knowsLines, lookPrompt, secondLookPrompt, memoryMakerStart,
   NOTHING_TO_ADD, bySectionOf, openTasksLines, parseDocsNote, parseFindings, parseItem, proposalLine, proposalsPrompt, readersLines, renderMemory, sectionText, shownText, takePrompt,
   type AskedFor, type BriefingKind, type OpenTask, type CaseBase, type CaseCtx, type Item, type Knows, type MemoryKind, type Note, type ProposalView, type StoredSectionKey,
 } from './core/advisor.ts';
@@ -67,12 +67,15 @@ import { taskLabel, titleBeyond } from './core/names.ts';
 import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
 import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
-import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
+import { keptHere, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
 import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
 import { briefOf, flagOf, sampleTally, type SampleResult } from './core/digest.ts';
 import { readInDigest } from './digest.ts';
+import {
+  type OverviewRow, caseTask, dueOverviews, givenOverviews, giveOverview, ingestOverview, noteOverview, overviewItem, overviewLost, overviewOf, stackedWorkspaces, stackLine, stackProblem, syncOverviews, takeBack, takeReading, writeStack,
+} from './overview.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
 export const ADVISOR_LIFECYCLE = 'advisor';
@@ -581,11 +584,22 @@ export function advise(c: Ctx): void {
     logEvent(c.db, 'error', `advisor standby: ${(e as Error).message}`);
     c.out(`error in the advisors' standby: ${(e as Error).message}`);
   }
+  for (const client of stackedWorkspaces(c.db)) {
+    if (renameHolds(c.db, client)) continue;
+    try {
+      syncOverviews(c, client, (participant, task) => serving(c, client, task, '')?.id === participant);
+    } catch (e) {
+      if (e instanceof TmuxTimeout) throw e; // The pass stops here for sessions, and says so once.
+      logEvent(c.db, 'error', `the stacks of ${client}: ${(e as Error).message}`);
+      c.out(`error in the stacks of ${client}: ${(e as Error).message}`);
+    }
+  }
   const clients = all<{ client: string }>(c.db, `
     SELECT client FROM briefings WHERE status IN ('queued', 'briefing') OR (status = 'written' AND done_at IS NULL AND deleted_at IS NULL)
     UNION SELECT client FROM advisor_consults WHERE status = 'waiting'
     UNION SELECT client FROM advisor_checks WHERE status = 'waiting'
     UNION SELECT client FROM advisor_proposals WHERE status = 'waiting'
+    UNION SELECT client FROM overviews WHERE work IS NOT NULL
     UNION SELECT client FROM initiatives WHERE lifecycle = 'advisor'
     ORDER BY client`);
   forgetRead(c.db);
@@ -608,21 +622,23 @@ function launchFor(db: DB, b: BriefingRow): LaunchRow | undefined {
   return one<LaunchRow>(db, 'SELECT * FROM launches WHERE participant_id = ? AND requested_at >= ? ORDER BY id LIMIT 1', b.advisor, b.started_at);
 }
 
-/** Work that needs an advisor session: a briefing due, or a question or check not yet given to one. */
+/** Work that needs an advisor session: a briefing due, a question or check not yet given to one, or a stack's overview, which only takes a session nothing else needs. */
 type Unit =
   | { kind: 'briefing'; b: BriefingRow; task: string; item: string; at: string }
   | { kind: 'consult'; x: ConsultRow; task: string | null; item: string; at: string }
-  | { kind: 'check'; k: CheckRow; task: string; item: string; at: string };
+  | { kind: 'check'; k: CheckRow; task: string; item: string; at: string }
+  | { kind: 'overview'; o: OverviewRow; task: string; item: string; at: string };
 
 /** How a unit's reason starts while every slot is busy: attention's [advisor-full] lists those, at once. */
 const POOL_FULL = 'waiting for a free advisor session';
 
-const unitKey = (u: Unit) => (u.kind === 'briefing' ? `B${u.b.id}` : u.kind === 'consult' ? `C${u.x.id}` : `K${u.k.id}`);
-const unitRow = (u: Unit) => (u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.k);
+const unitKey = (u: Unit) => (u.kind === 'briefing' ? `B${u.b.id}` : u.kind === 'consult' ? `C${u.x.id}` : u.kind === 'check' ? `K${u.k.id}` : `O${u.o.id}`);
+const unitRow = (u: Unit) => (u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.kind === 'check' ? u.k : u.o);
 
 function unitWords(u: Unit): string {
   if (u.kind === 'briefing') return `your briefing on ${u.task}`;
   if (u.kind === 'consult') return `your question C${u.x.id} on ${u.item}`;
+  if (u.kind === 'overview') return `the overview O${u.o.id} of the stack of ${u.task}`;
   return u.k.purpose === 'look' ? `its look K${u.k.id} at the PR's text for Q${u.k.question_id}` : `the check K${u.k.id} of your PR body for Q${u.k.question_id}`;
 }
 
@@ -643,11 +659,15 @@ function waitingUnits(db: DB, client: string): Unit[] {
       .filter((k) => k.purpose !== 'look' || ((k.second || ['written', 'skipped'].includes(latestBriefing(db, k.task_id)?.status ?? '')) && !takenBack(db, k)))
       .map((k): Unit => ({ kind: 'check', k, task: k.task_id, item: `pr-body:Q${k.question_id}`, at: k.requested_at })),
   ];
-  return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const overviews = dueOverviews(db, client).flatMap((o): Unit[] => {
+    const task = caseTask(db, o);
+    return task ? [{ kind: 'overview', o, task: task.id, item: `overview:O${o.id}`, at: o.due_at! }] : [];
+  });
+  return [...out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)), ...overviews];
 }
 
 /** Whether what gives a piece of work to its session is still to be typed there. */
-const untyped = (db: DB, key: string): boolean => ['case', key[0] === 'C' ? 'consult' : 'check'].some((kind) =>
+const untyped = (db: DB, key: string): boolean => ['case', key[0] === 'C' ? 'consult' : key[0] === 'O' ? 'overview' : 'check'].some((kind) =>
   !!one(db, "SELECT 1 FROM handoffs WHERE (trigger_key = ?1 OR trigger_key LIKE ?1 || '#%') AND status = 'pending'", `${kind}:${key}`));
 
 /** The work that sessions were given and, at a usage limit, have still to be told of. */
@@ -656,6 +676,7 @@ function untoldUnits(db: DB, client: string): Unit[] {
     ...all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client).map((b): Unit => ({ kind: 'briefing', b, task: b.task_id, item: `briefing:${b.task_id}`, at: b.created_at })),
     ...all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL ORDER BY id", client).map((x): Unit => ({ kind: 'consult', x, task: x.task_id, item: x.item, at: x.asked_at })),
     ...all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE client = ? AND status = 'waiting' AND advisor IS NOT NULL ORDER BY id", client).map((k): Unit => ({ kind: 'check', k, task: k.task_id, item: `pr-body:Q${k.question_id}`, at: k.requested_at })),
+    ...givenOverviews(db, 'client', client).map((o): Unit => ({ kind: 'overview', o, task: o.case_task!, item: `overview:O${o.id}`, at: o.given_at! })),
   ] satisfies Unit[]).filter((u) => untyped(db, unitKey(u)));
 }
 
@@ -690,6 +711,7 @@ export function driveAdvisor(c: Ctx, client: string, skip: ReadonlySet<string> =
     else if (qn && qn.status !== 'open' && qn.status !== 'waiting' && qn.approved_doc === null) dropLook(db, k, 'the text it was for goes back to its author');
   }
   settleConversations(c, client);
+  settleOverviews(c, client);
   trimStandby(c, client);
   for (const u of waitingUnits(db, client)) {
     if (skip.has(unitKey(u))) continue;
@@ -756,6 +778,7 @@ function dropWaits(c: Ctx, client: string): void {
       for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE advisor = ? AND status = 'briefing' AND launch_id IS NULL", p.id)) requeue(db, b, why);
       for (const x of all<ConsultRow>(db, "SELECT * FROM advisor_consults WHERE advisor = ? AND status = 'waiting' AND launch_id IS NULL", p.id)) handBack(db, 'consult', x.id, why);
       for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE advisor = ? AND status = 'waiting' AND launch_id IS NULL", p.id)) handBack(db, 'check', k.id, why);
+      for (const o of givenOverviews(db, 'advisor', p.id)) if (o.launch_id === null) takeBack(db, o, why, true);
       logEvent(db, 'advisor-wait-dropped', `${p.agent_name} no longer waits to start: ${why}`, { task: p.task_id, participant: p.id });
     });
   }
@@ -870,7 +893,7 @@ function slotState(c: Ctx, p: ParticipantRow): { s: SessionRow | undefined; laun
 }
 
 /** Why a slot's session cannot take other work now, or null when it is free. */
-function busyReason(c: Ctx, p: ParticipantRow): string | null {
+function busyReason(c: Ctx, p: ParticipantRow, besides?: 'an overview'): string | null {
   const db = c.db;
   const b = one<BriefingRow>(db, `SELECT * FROM briefings WHERE advisor = ? AND (status = 'briefing' OR (status = 'written' AND done_at IS NULL AND deleted_at IS NULL)) ORDER BY id LIMIT 1`, p.id);
   if (b) return b.status === 'briefing' ? `it is writing the briefing on ${b.task_id}` : `it is proposing what the briefing on ${b.task_id} taught it`;
@@ -879,11 +902,21 @@ function busyReason(c: Ctx, p: ParticipantRow): string | null {
   const k = one<{ id: number; question_id: number; purpose: string }>(db, "SELECT id, question_id, purpose FROM advisor_checks WHERE advisor = ? AND status = 'waiting' ORDER BY id LIMIT 1", p.id);
   if (k?.purpose === 'look') return `it is checking the PR's text for Q${k.question_id} (K${k.id})`;
   if (k) return `it is checking your PR body for Q${k.question_id} (K${k.id})`;
+  const o = besides ? undefined : givenOverviews(db, 'advisor', p.id)[0];
+  if (o) return `it is working on the overview O${o.id} of the stack of ${o.case_task}`;
   if (noticeWaits(db, p)) return 'it is about to be told of a signal Callboard refused';
-  if (waitOf(db, p.id)) return 'its launch waits for memory';
+  if (waitOf(db, p.id) && !besides) return 'its launch waits for memory';
   const held = typedHold(db, p);
   if (held) return `you typed into it at ${held.at}; release it to hand it back: callboard release ${p.id}`;
   return null;
+}
+
+/** Whether a session is busy only with an overview, which gives way to other work: nothing waits for one. */
+const givesWay = (c: Ctx, p: ParticipantRow): boolean => givenOverviews(c.db, 'advisor', p.id).length > 0 && busyReason(c, p, 'an overview') === null;
+
+/** Takes the overview a session works on back, for the work that replaces that session. */
+function giveWay(c: Ctx, p: ParticipantRow, u: Unit): void {
+  for (const o of givenOverviews(c.db, 'advisor', p.id)) takeBack(c.db, o, `${unitWords(u)} needed its session`, true);
 }
 
 /** The live session of the workspace's that serves this task (or, with no task, this item), if any. */
@@ -1154,6 +1187,7 @@ function onFor(db: DB, client: string, task: TaskRow | undefined): boolean {
 }
 
 function noteWait(c: Ctx, u: Unit, why: string): void {
+  if (u.kind === 'overview') return noteOverview(c.db, u.o, why);
   const table = u.kind === 'briefing' ? 'briefings' : u.kind === 'consult' ? 'advisor_consults' : 'advisor_checks';
   const row = u.kind === 'briefing' ? u.b : u.kind === 'consult' ? u.x : u.k;
   if (row.reason !== why) run(c.db, `UPDATE ${table} SET reason = ? WHERE id = ?`, why, row.id);
@@ -1162,6 +1196,7 @@ function noteWait(c: Ctx, u: Unit, why: string): void {
 function failUnit(c: Ctx, u: Unit, why: string): void {
   if (u.kind === 'briefing') return setBriefing(c.db, u.b, 'failed', why);
   if (u.kind === 'consult') return failConsult(c.db, u.x, why);
+  if (u.kind === 'overview') return overviewLost(c.db, u.o, why);
   failCheck(c.db, u.k, why);
 }
 
@@ -1200,8 +1235,22 @@ function place(c: Ctx, client: string, u: Unit): void {
   // At a limit no session can take it, one that runs or is on standby either.
   if (down?.kind === 'limit') return noteWait(c, u, downWords(down));
   const target = serving(c, client, u.task, u.item);
+  // The check of an overview after a briefing is for the session that read the change, and for no other.
+  if (u.kind === 'overview' && u.o.why === 'briefing' && target?.id !== latestBriefing(db, u.task)?.advisor) return takeBack(db, u.o, 'the session that read the change is gone', false);
   if (target) {
-    if (u.kind === 'consult' || (u.kind === 'check' && u.k.second)) {
+    const given = u.kind === 'overview' ? [] : givenOverviews(db, 'advisor', target.id);
+    if (given.length) {
+      // Told of the overview, its session works on it and would take this up only after: a fresh one starts at once.
+      // Not told yet, it keeps its case, and the overview goes behind this, whatever else the session has to do first.
+      const told = given.some((o) => !untyped(db, `O${o.id}`));
+      // While no session starts, the one that works on it is not ended for one that could not.
+      const alone = !down && givesWay(c, target);
+      // Nor is this put behind the overview there: it stays in line, for that session once it is done, or a fresh one once they start.
+      if (down && told && givesWay(c, target)) return noteWait(c, u, downWords(down));
+      if (alone || !told) giveWay(c, target, u);
+      if (alone && (told || u.kind === 'briefing')) return startFresh(c, client, slotOf(client, target), u, task);
+    }
+    if (u.kind === 'consult' || (u.kind === 'check' && u.k.second) || (u.kind === 'overview' && u.o.why !== 'briefing')) {
       const why = staleCase(c, target, task) && (writing(db, target) ?? (waitOf(db, target.id) ? null : busyReason(c, target) ?? (deliverable(c, target).ok ? null : deliverable(c, target).why)));
       if (why) return noteWait(c, u, `waiting for ${target.agent_name}, which reads an earlier commit of ${u.task}, to be free to read the latest: ${why}`);
     }
@@ -1217,6 +1266,11 @@ function place(c: Ctx, client: string, u: Unit): void {
   if (standby) return takeStandby(c, client, standby, u, task);
   if (down) return noteWait(c, u, downWords(down));
   const free = freeSlot(c, client);
+  const yields = 'busy' in free && u.kind !== 'overview' ? advisorsOf(db, client).find((p) => slotState(c, p).live && givesWay(c, p)) : undefined;
+  if (yields) {
+    giveWay(c, yields, u);
+    return startFresh(c, client, slotOf(client, yields), u, task);
+  }
   if ('busy' in free) return noteWait(c, u, `${POOL_FULL}: all ${free.busy.length} are busy (${free.busy.join('; ')})`);
   startFresh(c, client, free.slot, u, task);
 }
@@ -1354,7 +1408,7 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   const author = task ? authorOf(db, task.id) : undefined;
   const client = advisorWorkspace(db, p)!;
   let moved: ReturnType<typeof refreshCase> = null;
-  if (u.kind === 'consult' || u.k.second) {
+  if (u.kind === 'consult' || (u.kind === 'overview' ? u.o.why !== 'briefing' : u.k.second)) {
     try {
       moved = refreshCase(c, p, client, task);
     } catch (e) {
@@ -1363,6 +1417,7 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   }
   const dir = s?.case_dir ?? advisorHome(client);
   mkdirSync(dir, { recursive: true });
+  if (u.kind === 'overview') return assignOverview(c, u.o, p, { task: u.task, slotTask, dir, launch: s?.launch_id ?? null, moved: !!moved });
   // In a lane, advisor item is refused: the item goes in a file beside the answer, where the lane binds the session's case or directory.
   // A copy as of now; a question typed into a session after the item changed reads it as it was, like the case.
   let itemFile: string | null = null;
@@ -1387,10 +1442,59 @@ function assign(c: Ctx, u: Unit, p: ParticipantRow): void {
   run(db, 'UPDATE advisor_checks SET advisor = ?, launch_id = ?, reason = NULL WHERE id = ?', p.id, s?.launch_id ?? null, u.k.id);
   createHandoff(db, slotTask, assignmentKey(db, `check:K${u.k.id}`), 'advisor-check', p, 0, (id) => {
     const a = { id, kid: u.k.id, question: u.k.question_id, task: u.k.task_id, author: author?.agent_name ?? 'the author', findingsFile: join(dir, `check-K${u.k.id}.md`), itemFile };
-    return u.k.second ? secondLookPrompt({ ...a, ...secondRead(db, u.k), moved: !!moved })
+    return u.k.second ? secondLookPrompt({ ...a, ...secondRead(db, u.k), moved: !!moved, stack: !!overviewOf(db, u.k.task_id) })
       : u.k.purpose === 'look' ? lookPrompt({ ...a, alone: latestBriefing(db, u.k.task_id)?.status === 'skipped' }) : checkPrompt({ ...a, canAsk: !!author });
   });
   logEvent(db, 'advisor-check', `K${u.k.id} on Q${u.k.question_id} given to ${p.agent_name}`, { task: u.task, participant: p.id });
+}
+
+/** Gives a stack's overview to a session: the stack's files written now, which its answer names, and the prompt to work from them. */
+function assignOverview(c: Ctx, o: OverviewRow, p: ParticipantRow, a: { task: string; slotTask: TaskRow; dir: string; launch: number | null; moved: boolean; again?: string }): void {
+  const db = c.db;
+  let r: ReturnType<typeof takeReading>;
+  try {
+    r = takeReading(db, a.task, a.dir, p.id);
+  } catch (e) {
+    return overviewLost(db, o, `Callboard could not write the stack for it: ${(e as Error).message.split('\n')[0]}`);
+  }
+  giveOverview(db, o, a.task, p.id, a.launch);
+  createHandoff(db, a.slotTask, assignmentKey(db, `overview:O${o.id}`), 'advisor-overview', p, 0, (id) => overviewPrompt({
+    id, oid: o.id, reading: r.reading, version: r.version, task: a.task, dir: a.dir, svg: r.svg, after: o.why === 'briefing', asked: o.why === 'asked', moved: a.moved, again: a.again ?? null,
+  }));
+}
+
+/** callboard stack submit and stack same, from the session that has the overview. */
+export function ingestStack(c: Ctx, d: Record<string, unknown>): void {
+  ingestOverview(c, d, (o, participant, why) => {
+    const db = c.db;
+    const p = q.participant(db, participant)!;
+    const s = one<SessionRow>(db, 'SELECT * FROM advisor_sessions WHERE participant = ?', p.id);
+    if (!s?.task_id || !s.case_dir) return takeBack(db, o, 'its session has no case any more', true);
+    assignOverview(c, o, p, { task: s.task_id, slotTask: q.task(db, p.task_id)!, dir: s.case_dir, launch: s.launch_id, moved: false, again: why });
+  });
+}
+
+/** An overview its session cannot answer any more goes to another; one it stopped on without an answer is asked for once more. */
+function settleOverviews(c: Ctx, client: string): void {
+  const db = c.db;
+  for (const o of givenOverviews(db, 'client', client)) {
+    const p = q.participant(db, o.advisor!);
+    const st = p ? slotState(c, p) : undefined;
+    // One whose session did not start, or that Callboard ended, waits for another: no session came to nothing on it.
+    const on = p && !(o.launch_id === null && waitOf(db, p.id)) ? passesOn(db, o.launch_id === null ? q.latestLaunch(db, p.id) : one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', o.launch_id)) : null;
+    if (on) {
+      takeBack(db, o, `its advisor session ${on}`, true);
+      continue;
+    }
+    if (!p || !st!.ours || !st!.live || exitedSession(p, q.latestLaunch(db, p.id)) || (o.launch_id !== null && st!.launch !== undefined && st!.launch.id !== o.launch_id)) {
+      overviewLost(db, o, 'its session ended before it handed one in');
+      continue;
+    }
+    if (o.launch_id === null && st!.s?.launch_id) run(db, 'UPDATE overviews SET launch_id = ? WHERE id = ?', st!.s.launch_id, o.id);
+    if (nowMs() - Date.parse(o.given_at!) < FLAG_AFTER_MS || waitOf(db, p.id) || untyped(db, `O${o.id}`)) continue;
+    const ev = eventState(db, p);
+    if (ev.state === 'idle' && !!ev.at && ev.at > o.given_at!) overviewLost(db, o, 'its session stopped without handing one in');
+  }
 }
 
 /**
@@ -1599,6 +1703,8 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
     ...(journal.length ? journal.map((f) => `- ${join(checkout, f)}`) : ['None.']),
     '',
   ];
+  const stack = writeStack(db, task.id, dir);
+  if (stack) lines.push('## The stack', '', stackLine(db, task.id, 'stack/index.md')!, '', `This task is one of a stack. ${join(dir, 'stack', 'index.md')} has what the stack is for, and each of its tasks: read it whole.`, '');
   writeFileSync(join(dir, 'case.md'), lines.join('\n'));
   return { caseDir: dir, checkout };
 }
@@ -1626,7 +1732,7 @@ function caseCtx(db: DB, task: TaskRow, commit: string, round: number, caseDir: 
     taskId: task.id, title: task.title, initiative: ini.name, goal: ini.goal, branch: task.branch, base: task.base,
     round, commit, author: authorOf(db, task.id)?.agent_name ?? 'the author',
     reviewer: r?.agent ?? parts.find((x) => x.role === 'reviewer')?.agent_name ?? 'the reviewer',
-    checkout, caseDir,
+    checkout, caseDir, ...(overviewOf(db, task.id) ? { stack: join(caseDir, 'stack') } : {}),
   };
 }
 
@@ -1709,7 +1815,7 @@ export function advisorRoot(p: ParticipantRow): string {
 // ---------------------------------------------------------------- handoffs
 
 /** The handoff kinds between the advisor and an author, and to the advisor for the developer, which no turn of the review supersedes. */
-export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-case', 'memory-proposals', 'advisor-points']);
+export const ADVISOR_KINDS = new Set(['advisor-question', 'advisor-answer', 'advisor-consult', 'advisor-check', 'advisor-case', 'memory-proposals', 'advisor-points', 'advisor-overview']);
 
 type QuestionState = AdvisorQuestionRow & { bstatus: string | null; cstatus: string | null; kstatus: string | null; kpurpose: string | null; holder: string | null };
 
@@ -1905,6 +2011,8 @@ export function ingestBriefing(c: Ctx, d: Record<string, unknown>): void {
   if (!text || Buffer.byteLength(text) > BRIEFING_LIMIT) throw new Error(`briefing submit: the briefing is empty or larger than ${BRIEFING_LIMIT / 1024} KiB`);
   const problems = nothing ? [] : briefingProblems(text);
   if (problems.length) throw new Error(`briefing submit: ${problems.join(' ')}`);
+  const stack = nothing ? null : stackProblem(c.db, taskId, text);
+  if (stack) throw new Error(`briefing submit: ${stack}`);
   const facts = nothing ? { disagrees: false, bigger: false, words: 0 } : briefingFacts(text);
   const launch = q.latestLaunch(c.db, p!.id);
   setBriefing(c.db, b, 'written', null, {
@@ -2545,6 +2653,7 @@ export function showBriefing(db: DB, taskId: string, opts: { developer: boolean;
   const bySection = bySectionOf(qs.map((x) => x.section));
   return [
     `Briefing on ${taskLabel(task)}${titleBeyond(task) ? ` ("${titleBeyond(task)}")` : ''}, round ${b.round} (commit ${b.commit_sha.slice(0, 10)}), written ${ago(b.written_at)} by ${p?.agent_name ?? 'the advisor'}${postState(db, b) ? `; ${postState(db, b)}` : ''}.`,
+    ...[stackLine(db, taskId, `callboard stack show ${taskId}`)].filter((x) => x !== null),
     ...(qs.length ? [`It asked the author ${plural(qs.length, 'question')}${bySection.length ? ` (${bySection.map(([t, n]) => `${t}: ${n}`).join('; ')})` : ''}.`] : []),
     ...(b.docs_note || b.docs_none ? [forDocsLine(b)] : []),
     ...(task.closed_at ? [] : [`To ask about it: callboard advisor consult briefing:${taskId} "<question>"`]),
@@ -2583,10 +2692,10 @@ function pointLines(db: DB, taskId: string): string[] {
   const views = pointViews(db, taskId);
   if (!views.length) return [];
   const b = offeredBriefing(db, taskId);
-  const text = b && b.text && textLeft(db, b) !== b.text.trim() ? offeredText(db, b) : null;
+  const text = b && b.text && publicText(textLeft(db, b)) !== b.text.trim() ? offeredText(db, b) : null;
   return ['', 'What became of each point the author was asked to answer first:', '',
     ...views.map((v) => `- ${v.name} ${v.text.replace(/\s*\n\s*/g, ' ')}\n  ${v.words}`),
-    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed:`, '', text] : [])];
+    ...(text ? ['', `As --briefing B${b!.id} would post it, without the points that are fixed or about the stack:`, '', text] : [])];
 }
 
 /** callboard briefing skip: the developer calls off a briefing they do not want, its look at the PR's text with it, and a question that waits for either, or for the author's answers, comes to them now. */
@@ -3006,7 +3115,7 @@ export function evidenceText(db: DB, client: string): string {
  */
 export function advisorsFull(db: DB, client: string): { waiting: string[]; why: string; since: string; sessions: string[]; max: number } | null {
   if (advisorDown(db, client)) return null; // advisorStopped says why it waits: a free session would not help.
-  const units = waitingUnits(db, client).filter((u) => (unitRow(u).reason ?? '').startsWith(POOL_FULL));
+  const units = waitingUnits(db, client).filter((u) => u.kind !== 'overview' && (unitRow(u).reason ?? '').startsWith(POOL_FULL));
   if (!units.length) return null;
   const sessions = advisorsOf(db, client).filter((p) => {
     const l = q.latestLaunch(db, p.id);
@@ -3056,6 +3165,11 @@ export function freeAdvisor(c: Ctx, ref: string): string {
         was.push(k === 'C' ? `answering your question C${r.id}, which goes to the next free session` : `checking your PR body (K${r.id}), which goes to the next free session`);
       }
     }
+    for (const o of givenOverviews(db, 'advisor', p.id)) {
+      takeBack(db, o, 'you freed its advisor session for other work', true);
+      skip.add(`O${o.id}`);
+      was.push(`working on the overview O${o.id} of the stack of ${o.case_task}, which a later session takes`);
+    }
     recordAdvisorEnd(db, p, latest, 'freed by the developer for other work');
   });
   dropWait(db, p.id);
@@ -3080,11 +3194,12 @@ export function freeAdvisor(c: Ctx, ref: string): string {
 export function requeueUnsent(db: DB, client: string): void {
   const why = 'the workspace was renamed before its advisor session had it';
   for (const p of advisorsOf(db, client)) {
-    const unsent = all<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind IN ('advisor-case', 'advisor-consult', 'advisor-check')", p.id);
+    const unsent = all<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' AND kind IN ('advisor-case', 'advisor-consult', 'advisor-check', 'advisor-overview')", p.id);
     if (!unsent.length) continue;
     for (const t of ['advisor_consults', 'advisor_checks']) {
       run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL, reason = ? WHERE advisor = ? AND status = 'waiting'`, why, p.id);
     }
+    for (const o of givenOverviews(db, 'advisor', p.id)) takeBack(db, o, why, true);
     for (const h of unsent) {
       run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, h.id);
       logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: ${why}`, { task: h.task_id });
@@ -3128,6 +3243,7 @@ export function restartAdvisor(c: Ctx, client: string): string {
       run(db, `UPDATE ${t} SET advisor = NULL, launch_id = NULL WHERE id = ?`, r.id);
     }
   }
+  for (const o of givenOverviews(db, 'client', client)) takeBack(db, o, 'the developer restarted the advisor', true);
   const lines: string[] = [];
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) {
     const was = b.advisor ? q.participant(db, b.advisor) : undefined;
@@ -3202,6 +3318,8 @@ export function briefingsOnClose(c: Ctx, task: TaskRow): string[] {
     failCheck(db, k, 'the task closed');
     if (k.purpose === 'look') lines.push(`the advisor's check of the PR's text (K${k.id}): called off before it was done; the task closed`);
   }
+  // The overview goes on with another member's case, while the stack has an open one.
+  for (const o of givenOverviews(db, 'case_task', task.id)) takeBack(db, o, `${task.id}, whose case its session read, closed`, true);
   dropPointTexts(db);
   const asked = run(db, 'UPDATE advisor_consults SET question = NULL, answer = NULL, deleted_at = ? WHERE task_id = ? AND deleted_at IS NULL', now(), task.id).changes;
   if (asked) lines.push(`questions to the advisor: deleted (${plural(asked, 'question')})`);
@@ -3292,7 +3410,7 @@ function proposeForDocs(db: DB, task: TaskRow): string[] {
 /** What an item is: its workspace, its task, and the text the developer reads. Throws, saying why, when there is no such item. */
 export function itemOf(db: DB, ref: string): { item: Item; client: string; task: TaskRow | null; title: string; text: string; extra: string[] } {
   const item = parseItem(ref);
-  if (!item) throw new Error(`"${ref}" names nothing to ask about: briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, or idea:I<n>`);
+  if (!item) throw new Error(`"${ref}" names nothing to ask about: briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, overview:O<n>, or idea:I<n>`);
   const taskItem = (id: string) => {
     const t = q.task(db, id);
     if (!t || one<{ lifecycle: string }>(db, 'SELECT lifecycle FROM initiatives WHERE id = ?', t.initiative_id)?.lifecycle === ADVISOR_LIFECYCLE) throw new Error(`no task ${id}`);
@@ -3336,6 +3454,10 @@ export function itemOf(db: DB, ref: string): { item: Item; client: string; task:
         title: `The PR body of ${t.id} for ${item.id}: ${latest.by === 'developer' ? "the developer's" : "the author's"} version v${latest.version} (${latest.path})`,
         text: latest.text, extra,
       };
+    }
+    case 'overview': {
+      const { o, ...it } = overviewItem(db, item.id);
+      return { item, client: o.client, ...it, extra: [] };
     }
     case 'idea': {
       const x = one<{ id: number; client: string; title: string; brief: string | null; brief_path: string | null; status: string }>(db, 'SELECT * FROM ideas WHERE id = ?', Number(item.id.slice(1)));

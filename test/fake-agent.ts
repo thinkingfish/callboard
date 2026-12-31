@@ -440,6 +440,9 @@ function sub(s: string, round: number | null, prompt = ''): string {
     // The developer's question to the advisor, the check of their PR body, and the files the advisor answers in.
     .replaceAll('{consult}', /\(question (C\d+)\)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{check}', /\((?:check|look) (K\d+)\)/.exec(prompt)?.[1] ?? '')
+    // The overview a stack's advisor hands in: where it drafts it, and the reading it answers.
+    .replaceAll('{overview-file}', /--file (\S+overview-draft\.md)/.exec(prompt)?.[1] ?? '')
+    .replaceAll('{reading}', /--from (V\d+)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{answer-file}', /advisor reply C\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
     .replaceAll('{findings-file}', /advisor checked K\d+ --file (\S+)/.exec(prompt)?.[1] ?? '')
     // The writer's input, and where it drafts the docs task's brief.

@@ -439,8 +439,18 @@ export interface Submitted {
   plan?: boolean;
 }
 
-const inputLine = (i: string): string => `- ${i}\n`;
-const noteLine = (note: string): string => (note ? `Author's note: ${note}\n` : '');
+/** An input on one line: a path with a line break in it is quoted, so that none of it reads as a line of the request (SUBMISSION_HEADING). */
+const inputLine = (i: string): string => `- ${/[\r\n]/.test(i) ? JSON.stringify(i) : i}\n`;
+/**
+ * A note, its later lines indented, blank ones too, so that none of it reads
+ * as a line of the request and its end shows. Requests made before they were
+ * indented say "Author's note: " (oldNoteLine), and no line of one made now
+ * begins so: the label tells which way a note is written.
+ */
+const noteLine = (note: string): string => (note ? `The author's note: ${note.replaceAll('\n', '\n  ')}\n` : '');
+
+/** A note as requests gave it before noteLine indented its later lines. */
+const oldNoteLine = (note: string): string => `Author's note: ${note}\n`;
 
 /** Each submission a request covers, oldest first, with its inputs and note. */
 const submittedPart = (covers: Submitted[] | undefined): string =>
@@ -453,7 +463,30 @@ const submittedPart = (covers: Submitted[] | undefined): string =>
 
 /** Whether a review request already carries a submission's note and every input. */
 export function carriesSubmission(prompt: string, s: Submitted): boolean {
-  return prompt.includes(noteLine(s.note)) && s.inputs.every((i) => prompt.includes(inputLine(i)));
+  return carriesNote(prompt, s) && s.inputs.every((i) => prompt.includes(inputLine(i)));
+}
+
+/** The line a request opens a submission's part with, and its commit: submittedPart's, or the first line of a first review. */
+const SUBMISSION_HEADING = /(?<=^|\n)(?:The author submitted commit|Review request for task .*\bcommit) (\w+)/g;
+
+/**
+ * Whether a review request gives a submission's note as one on its commit:
+ * the last heading above the note's line names it. The same words on another
+ * commit, such as "npm test passed", say nothing of this one. What stands
+ * between the two is not read: in a request made before inputLine quoted
+ * them, an input's path may hold a line break. An indented line after it is
+ * more of a longer note, which is not this one.
+ */
+function carriesNote(prompt: string, s: Submitted): boolean {
+  if (!s.note) return true;
+  const headings = [...prompt.matchAll(SUBMISSION_HEADING)];
+  return [noteLine(s.note), oldNoteLine(s.note)].some((given) => {
+    const line = `\n${given}`;
+    for (let at = prompt.indexOf(line); at >= 0; at = prompt.indexOf(line, at + 1)) {
+      if (!prompt.startsWith('  ', at + line.length) && headings.findLast((h) => h.index < at)?.[1] === s.commit) return true;
+    }
+    return false;
+  });
 }
 
 /** What a request says when the reviewer's last round was on a plan and this revision implements it. */
@@ -723,6 +756,7 @@ export const SIGNAL_WORDS: Readonly<Record<string, { what: string; command: stri
   'advisor-ask': { what: "question for the task's author", command: 'callboard advisor ask' },
   'advisor-reply': { what: "answer to the developer's question", command: 'callboard advisor reply' },
   'advisor-checked': { what: "findings on the PR's text", command: 'callboard advisor checked' },
+  'stack-overview': { what: "answer on the stack's overview", command: 'callboard stack submit or same' },
   'advisor-propose': { what: 'proposal for the memory', command: 'callboard advisor propose' },
   'writer-task': { what: 'docs task', command: 'callboard writer task' },
   'writer-close': { what: 'reason to close the input', command: 'callboard writer close' },

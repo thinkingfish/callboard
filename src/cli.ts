@@ -81,7 +81,7 @@ import {
 import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
-import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
+import { addSchedule, editSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, labelsOf, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
@@ -90,10 +90,12 @@ import {
   ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, askBriefing, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, readBriefing, itemText, memoryText,
   docsNoteProblem, evidenceText, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
+import { answerProblem, askStack, readStack, showStack, skipStack, stackProblem } from './overview.ts';
+import { svgProblems } from './core/overview.ts';
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
-import { WRITER_KINDS, isWriterKind } from './core/writer.ts';
+import { REASON_LIMIT, WRITER_KINDS, closingReason, isWriterKind } from './core/writer.ts';
 import {
   ANSWER_LIMIT, BRIEFING_FORM, BRIEFING_LIMIT, DOCS_LABEL, MEMORY_KINDS, NOTE_LIMIT, QUESTION_LIMIT, FINDING_KINDS, briefingProblems, isMemoryKind, parseFindings,
   parseItem,
@@ -206,6 +208,12 @@ Setup
                                         unless the run asked you anything (auto-merge-unless-asked)
   schedule list [--workspace W]         each schedule: its cadence, last run, next run, and state
   schedule show <name> [--workspace W]  one schedule, every run it made or skipped, and its brief
+  schedule edit <name> [--workspace W] [--brief-file F] [--every day|week] [--on sun] [--after HH:MM] [--tz UTC]
+                [--title T] [--model M | --no-model] [--start | --no-start] [--catch-up latest|all]
+                                        change a schedule in place: its history and window stay, and a run already
+                                        queued keeps its brief. After a change of time, the next run is the first
+                                        more than half a period after the last one; a due time that has come is
+                                        still run. --no-model goes back to the template's model
   schedule pause|resume <name> [--workspace W]
                                         stop queueing runs, or start again from now; the next run's window
                                         still starts where the last successful run stopped
@@ -250,7 +258,8 @@ Sessions
                                         The template sets the task's shape: --template solo plans one worker.
                                         Once a session has started, the task keeps its shape
   plan show <task>
-  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R.
+  start <task> [--role R] [--force]     launch every planned role (one explicit Start), or only role R;
+                                        refused while the task has no roles planned (callboard plan <task>).
                                         A launch waits while memory is short, and waits its turn at the session
                                         limit you set (resources.max-sessions); callboard resources shows both.
                                         It starts by itself once there is room; --force starts it at once
@@ -365,9 +374,16 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   briefing read <task> [B<n>] [K<n>]    record that you read the briefing, or the findings K<n>, without printing it (the console's)
   briefing skip <task>                  call off one that is not written yet; a question that waits for the advisor, or for the
                                         author's answers to its points, comes to you at once
+  stack show <task> [--since <version>]  the overview of the stack a task is in, which the advisor writes and keeps up to date: what the
+                                        stack is for, what each PR adds, the finished design, and the order of the PRs as they
+                                        stand; after a change, what changed since you read it, or since a version. A drawing
+                                        is a file; with timg installed it shows in the terminal too
+  stack ask <task>                      ask for an update of it now
+  stack read <task> O<n> <version>      record that you read a version, without printing it (the console's)
+  stack skip <task>                     call off the update under way
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
-                                        pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
+                                        pr-body:Q<n>, overview:O<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
                                         the advisor asks the author when it cannot settle something itself.
                                         briefing:<task> needs no briefing: ask before it is written, or with none coming
   advisor consults <kind:id>            your questions about it and the advisor's answers, kept while it exists
@@ -414,6 +430,9 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   briefing submit --task T (--file F | --nothing)
                                         the advisor's briefing: "Where I disagree", "The bigger picture", or both, at most
                                         250 words; or that it has nothing to add
+  stack submit --from V<n> --why "<what changed, and why>" --file F [--svg F]
+                                        the advisor hands in a stack's overview, from what Callboard gave it (V<n>)
+  stack same --from V<n>                or says that the present one still holds
   briefing docs --task T --file F       after it, when the docs need a change: its note for the docs
 
 Writer (keeps a workspace's docs current: one session per workspace at most, off until you turn it on. It takes one input at a
@@ -1411,6 +1430,8 @@ export const LANES: Record<string, LaneEntry> = {
     other: DEV,
   },
   // A briefing is the developer's to read and to ask for; only the advisor submits one, and its note for the docs.
+  // A stack's overview is the developer's to read, ask for, and call off; the advisor that has it hands it in, or keeps it.
+  stack: { subs: { submit: SIGNAL, same: SIGNAL, show: { ...DEV_READ, names: 'id' } }, other: DEV },
   briefing: { subs: { submit: SIGNAL, docs: SIGNAL, show: { ...DEV_READ, names: 'id' } }, other: DEV },
   // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
   digest: { subs: { show: DEV_READ, list: DEV_READ }, other: DEV },
@@ -1651,7 +1672,7 @@ function itemScope(args: string[], who: Agent & { client: string }, db: DB): Ret
     client = null;
   }
   // Not echoed: what the agent named may be another workspace's identifier.
-  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas`, names: named('item', ref) };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, overviews, or ideas`, names: named('item', ref) };
   return args;
 }
 
@@ -2570,9 +2591,17 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   return id;
 }
 
-const SCHEDULE_USAGE = 'usage: schedule add <name> --initiative I --every day|week [...] --brief-file F | schedule list [--workspace W] | schedule show|pause|resume|rm <name> [--workspace W]';
+const SCHEDULE_USAGE = 'usage: schedule add <name> --initiative I --every day|week [...] --brief-file F | schedule edit <name> [--workspace W] [--brief-file F] [--every day|week] [...] | schedule list [--workspace W] | schedule show|pause|resume|rm <name> [--workspace W]';
 
-/** schedule add, list, show, pause, resume, and rm. */
+/** The options of schedule add that schedule edit refuses, and why. */
+const OPEN_RUN_READS = 'a run still open reads it from the schedule, and was told otherwise';
+const OTHER_SCHEDULE = 'where the work goes and where its history starts make it another schedule: callboard schedule add';
+const NOT_EDITED: Record<string, string> = {
+  pr: OPEN_RUN_READS, template: OPEN_RUN_READS,
+  initiative: OTHER_SCHEDULE, repo: OTHER_SCHEDULE, base: OTHER_SCHEDULE, 'branch-prefix': OTHER_SCHEDULE, reader: OTHER_SCHEDULE, from: OTHER_SCHEDULE,
+};
+
+/** schedule add, edit, list, show, pause, resume, and rm. */
 function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void {
   const [sub] = rest;
   const workspaceOpt = (v: { workspace?: string }) => {
@@ -2618,6 +2647,29 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
       say(scheduleListText(db, workspaceOpt(a.values)));
       return;
     }
+    case 'edit': {
+      const a = args(rest.slice(1), {
+        workspace: { type: 'string' }, 'brief-file': { type: 'string' }, every: { type: 'string' }, on: { type: 'string' }, after: { type: 'string' }, tz: { type: 'string' },
+        title: { type: 'string' }, model: { type: 'string' }, 'no-model': { type: 'boolean' }, start: { type: 'boolean' }, 'no-start': { type: 'boolean' }, 'catch-up': { type: 'string' },
+        pr: { type: 'string' }, template: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, base: { type: 'string' },
+        'branch-prefix': { type: 'string' }, reader: { type: 'string', multiple: true }, from: { type: 'string' },
+      });
+      const { workspace, ...v } = a.values;
+      const [ref, ...extra] = a.positionals;
+      if (!ref || extra.length) die(SCHEDULE_USAGE);
+      for (const [k, why] of Object.entries(NOT_EDITED)) if (k in v) die(`schedule edit does not change --${k}: ${why}`);
+      if (!Object.keys(v).length) die('name what to change: --brief-file, --every, --on, --after, --tz, --title, --model or --no-model, --start or --no-start, --catch-up');
+      if (v.start && v['no-start']) die('--start and --no-start do not go together');
+      if (v.model !== undefined && v['no-model']) die('--model and --no-model do not go together');
+      if (v['catch-up'] !== undefined && !(CATCH_UPS as readonly string[]).includes(v['catch-up'])) die(`--catch-up is ${CATCH_UPS.join(' or ')}, not "${v['catch-up']}"`);
+      const brief = v['brief-file'] === undefined ? undefined : readBrief(v['brief-file']);
+      const client = workspaceOpt({ workspace });
+      say(attempt(() => editSchedule(db, findSchedule(db, ref, client), {
+        brief, every: v.every, on: v.on, after: v.after, tz: v.tz, title: v.title,
+        model: v['no-model'] ? null : v.model, start: v['no-start'] ? false : v.start, catchUp: v['catch-up'] as CatchUp | undefined,
+      })));
+      return;
+    }
     case 'show': case 'pause': case 'resume': case 'rm': {
       const a = args(rest.slice(1), { workspace: { type: 'string' } });
       const [ref, ...extra] = a.positionals;
@@ -2634,6 +2686,45 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
     default:
       die(SCHEDULE_USAGE);
   }
+}
+
+/** What a check of the database says, or null where a lane hides it: ingest makes the check again. */
+function unlessUnread<T>(check: (db: DB) => T): T | null {
+  try {
+    const db = openDbReadOnly(dbPath());
+    try {
+      return check(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** stack submit and stack same: the overview of a stack, from the advisor session that has it. Checked here where the database can be read, so it hears at once, and again in the pass. */
+function stackSignal(argv: string[]): void {
+  const [, sub, ...rest] = argv as [string, string, ...string[]];
+  const a = args(rest, { from: { type: 'string' }, why: { type: 'string' }, file: { type: 'string' }, svg: { type: 'string' } });
+  const v = a.values;
+  const same = sub === 'same';
+  if (!v.from || !/^V\d+$/i.test(v.from) || a.positionals.length || (same ? v.file !== undefined || v.svg !== undefined || v.why !== undefined : !v.file || !v.why)) {
+    die('usage: stack submit --from V<n> --why "<what changed, and why>" --file F [--svg F] | stack same --from V<n>');
+  }
+  const participant = process.env['CALLBOARD_PARTICIPANT'] || null;
+  if (!participant) die(`stack ${sub}: only a workspace's advisor runs this. To have an update: callboard stack ask <task>`);
+  const read = (f: string): string => {
+    try {
+      return readFileSync(f, 'utf8').trim();
+    } catch (e) {
+      die(`cannot read ${f}: ${(e as Error).message}`);
+    }
+  };
+  const handed = same ? null : { text: read(v.file!), svg: v.svg === undefined ? null : read(v.svg), why: v.why! };
+  const problem = unlessUnread((db) => answerProblem(db, participant, v.from!, handed)) ?? (handed?.svg ? svgProblems(handed.svg).join(' ') || null : null);
+  if (problem) die(`stack ${sub}: nothing is recorded. ${problem}`);
+  writeSpool('stack-overview', { participant, launch: process.env['CALLBOARD_LAUNCH'] || null, at: now(), from: v.from, ...(handed ?? { same: true }) });
+  process.stdout.write(`${same ? 'your word that the overview still holds' : 'the overview'} queued; Callboard stores it on its next pass. End your turn.\n`);
 }
 
 /**
@@ -2708,6 +2799,8 @@ function advisorSignal(argv: string[]): void {
     } else {
       const body = text();
       const problems = briefingProblems(body);
+      const stack = problems.length ? null : unlessUnread((db) => stackProblem(db, v.task!, body));
+      if (stack) problems.push(stack);
       if (problems.length) die(`${problems.join(' ')} Then submit it again.`);
       if (Buffer.byteLength(body) > BRIEFING_LIMIT) die(`the briefing is ${Buffer.byteLength(body)} bytes; the limit is ${BRIEFING_LIMIT}. Shorten it.`);
       writeSpool('briefing', { ...base, task: v.task, text: body });
@@ -2924,9 +3017,11 @@ function writerSignal(argv: string[]): void {
   }
   if (sub === 'close') {
     const [input] = a.positionals;
-    if (!input || !v.because?.trim()) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    const because = closingReason(v.because ?? '');
+    if (!input || !because) die('usage: writer close W<n> --because "<why nothing needs to change>"');
+    if (because.length > REASON_LIMIT) die(`the reason is ${because.length} characters; the limit is ${REASON_LIMIT}. Shorten it: the developer reads it in one line.`);
     writerOnly();
-    writeSpool('writer-close', { ...base, input, because: v.because });
+    writeSpool('writer-close', { ...base, input, because });
     process.stdout.write(`${input}: closed on Callboard's next pass, with your reason for the developer. Now update your notes, then end your turn.\n`);
     return;
   }
@@ -3296,6 +3391,7 @@ function dispatch(argv: string[], given: CliIo): void {
   if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked', 'settle'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
     return advisorSignal(argv);
   }
+  if (cmd === 'stack' && (rest[0] === 'submit' || rest[0] === 'same')) return stackSignal(argv);
   // The writer's signals: through the spool, like every signal.
   if (cmd === 'writer' && ['task', 'close', 'remember', 'forget'].includes(rest[0] ?? '')) {
     return writerSignal(argv);
@@ -3965,6 +4061,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const open = waited(db, task).filter((w) => !w.done).map((w) => w.id);
       const row = q.task(db, task)!;
       const held = isTaskHeld(row);
+      if (!row.closed_at && !q.participantsOf(db, task).length) die(`${task} has no roles planned, so nothing was started. First run: callboard plan ${task}`);
       // The queue as it stood: a task started for the first time leaves it.
       const iq = queueOf(c, row.initiative_id);
       const next = iq.members.some((m) => m.id === task && !m.started) ? nextInQueue(db, iq) : null;
@@ -4076,7 +4173,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (sub === 'consult' || sub === 'consults' || sub === 'item') {
         const b = args(rest.slice(1), { file: { type: 'string' } });
         const [ref, ...words] = b.positionals;
-        if (!ref) die(`usage: advisor ${sub} <kind:id>${sub === 'consult' ? ' ("<question>" | --file F|-)' : ''}; kind:id is briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, or idea:I<n>`);
+        if (!ref) die(`usage: advisor ${sub} <kind:id>${sub === 'consult' ? ' ("<question>" | --file F|-)' : ''}; kind:id is briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, overview:O<n>, or idea:I<n>`);
         try {
           if (sub === 'item' || sub === 'consults') {
             say(sub === 'item' ? itemText(db, ref) : consultsText(db, ref));
@@ -4190,6 +4287,24 @@ function dispatch(argv: string[], given: CliIo): void {
           return;
         }
         say(digestHelped(db, d, pos.slice(1)));
+      } catch (e) {
+        die((e as Error).message);
+      }
+      return;
+    }
+    case 'stack': {
+      const a = args(rest, { since: { type: 'string' } });
+      const [sub, task, ...extra] = a.positionals;
+      const version = a.values.since === undefined ? undefined : Number(/^v?(\d+)$/i.exec(a.values.since)?.[1] ?? NaN);
+      const seen = sub === 'read' ? /^O\d+$/i.exec(extra.shift() ?? '')?.[0] ?? '' : 'none';
+      const read = sub === 'read' ? Number(extra.shift() ?? NaN) : 0;
+      if (!task || extra.length || !['show', 'ask', 'skip', 'read'].includes(sub ?? '') || !seen || Number.isNaN(read) || (version !== undefined && (sub !== 'show' || Number.isNaN(version)))) {
+        die('usage: stack show <task> [--since <version>] | stack ask <task> | stack read <task> O<n> <version> | stack skip <task>');
+      }
+      try {
+        if (sub === 'show') {
+          showStack(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], ...(version === undefined ? {} : { since: version }), terminal: !!process.stdout.isTTY || process.env['CALLBOARD_TEST_TTY'] === '1', say });
+        } else say(sub === 'ask' ? askStack(db, task) : sub === 'read' ? readStack(db, task, seen, read) : skipStack(db, task));
       } catch (e) {
         die((e as Error).message);
       }

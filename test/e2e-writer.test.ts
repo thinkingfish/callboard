@@ -5,7 +5,7 @@
 // session, the developer's steps are refused, delegation or not.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { advance, agentDid, basicInitiative, openGate, rows, setup, type Env } from './helpers.ts';
+import { advance, agentDid, basicInitiative, openGate, rows, setup, waitFor, type Env } from './helpers.ts';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -161,4 +161,32 @@ test('a session that exits at startup, as Codex does when the network is down, i
   advance(e, 5 * 60_000);
   await e.tickUntil('W1 closed', () => input(e, 1)!.status === 'closed');
   assert.equal(writerLaunches(e).length, 2);
+});
+
+test('a session slow to start, whose close was refused before its launch was confirmed, is told once it is confirmed late, and decides (I512)', async (t) => {
+  const e = setup(t);
+  const prof = writerWorld(e, [
+    { match: "the developer's request, in their words", do: [{ cb: ['writer', 'close', 'W9', '--because', 'The guide covers it.'] }] },
+    { match: 'Callboard refused the reason to close the input you sent', do: [{ cb: ['writer', 'close', 'W1', '--because', 'The guide covers it.'] }] },
+  ]);
+  // No sign that it started reaches Callboard until the hooks are let go.
+  const held = join(prof, 'writer.hooks-held');
+  writeFileSync(held, '');
+  writeFileSync(join(prof, 'writer.drop'), 'transcript');
+  e.cb('pref', 'set', '--workspace', 'acme', 'writer', 'on');
+  e.cb('writer', 'ask', '--workspace', 'acme', 'Document the config.');
+  e.cb('tick');
+  await waitFor("the writer's first turn to end", () => agentDid(prof, 'turn-end', { role: 'writer' }), { env: e });
+  const notice = () => rows<{ status: string }>(e, "SELECT status FROM handoffs WHERE kind = 'signal-rejected'")[0]?.status;
+  await e.tickUntil('the refusal recorded', () => rows(e, 'SELECT 1 FROM rejected_signals').length > 0);
+  assert.equal(notice(), 'pending');
+  advance(e, 61_000);
+  await e.tickUntil('the launch unconfirmed', () => writerLaunches(e)[0]!.status === 'unconfirmed');
+  e.cb('tick');
+  assert.equal(notice(), 'pending', 'the notice waits for the launch');
+
+  rmSync(held);
+  await e.tickUntil('W1 closed', () => input(e, 1)!.status === 'closed');
+  assert.equal(notice(), 'sent');
+  assert.equal(writerLaunches(e).length, 1, 'by the session that was refused');
 });

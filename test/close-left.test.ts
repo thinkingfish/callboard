@@ -21,6 +21,8 @@ import { writeSpool } from '../src/spool.ts';
 import { closeAnswered, closeMerged, closeTask, finishLeftCloses, leftoverSessions, reopenTask } from '../src/close.ts';
 import { TmuxAdapter, TmuxTimeout, stripSgr } from '../src/adapters/tmux.ts';
 import { attention } from '../src/view.ts';
+import { onPausePoint } from '../src/faults.ts';
+import { schedulePass } from '../src/schedule.ts';
 import { frozenClock, tempDir } from './helpers.ts';
 import { noSockets } from './sockets.ts';
 
@@ -379,6 +381,40 @@ for (const [close, make, closeIt] of [['a merged close', merged, closeMerged], [
     });
   }
 }
+
+test('a scheduled run whose session turns busy after the close checked it stays open, and is closed once that session is idle (I244)', (t) => {
+  const f = pair(t, { closed: false, author: 'live' });
+  merged(f);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/demo.git'], { cwd: f.repo, stdio: 'ignore' });
+  run(f.db, "UPDATE prs SET head_oid = (SELECT commit_sha FROM submissions), head_ref = 'feat/x', head_repo = 'acme/demo', base_ref = 'main' WHERE task_id = 'demo.1'");
+  run(f.db, `INSERT INTO schedules (id, initiative_id, name, title, brief, every, at_min, tz, template, repo, branch_prefix, pr_policy, since, counts_from, paused_at, created_at)
+    VALUES (1, 'demo', 'nightly', 'nightly', 'x', 'day', 360, 'UTC', 'pair', ?, 'feat/', 'auto-merge', ?, ?, ?, ?)`, f.repo, AT, AT, AT, AT);
+  run(f.db, "INSERT INTO schedule_runs (schedule_id, due_at, since, until, status, task_id, at) VALUES (1, ?, ?, ?, 'queued', 'demo.1', ?)", AT, AT, AT, AT);
+  const s = stalled(f, { exit: 'ok' });
+  t.after(() => onPausePoint(null));
+  onPausePoint((p) => {
+    if (p === 'close-checked') s.screen = `✻ Working… (esc to interrupt)\n${box('')}`;
+  });
+  schedulePass(f.ctx);
+  assert.equal(closedAt(f), null, 'the author works: the run stays open');
+  assert.deepEqual([f.typed, f.killed, events(f, 'session-left')], [[], [], []], 'the session is left alone');
+  assert.equal(events(f, 'close-waits').length, 1);
+
+  onPausePoint(null);
+  schedulePass(f.ctx);
+  assert.equal(closedAt(f), null, 'still working');
+  s.screen = box('');
+  // Idle again, it takes the /exit and exits.
+  f.adapter['deliver'] = ((was) => (ref: string, text: string) => {
+    if (ref === 'r1') s.dead = true;
+    return was(ref, text);
+  })(f.adapter['deliver'] as (ref: string, text: string) => object);
+  schedulePass(f.ctx);
+  assert.ok(closedAt(f), f.out.join('\n'));
+  assert.deepEqual(f.typed, ['r1 /exit', 'r2 /exit']);
+  assert.deepEqual(['author', 'reviewer'].map((r) => q.participant(f.db, `demo.1.${r}`)!.status), ['ended', 'ended']);
+  assert.equal((f.db.prepare('SELECT status FROM schedule_runs').get() as { status: string }).status, 'succeeded');
+});
 
 /** The developer typed into the author's session: a hold on it. */
 function hold(f: Fake): void {

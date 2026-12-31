@@ -2,6 +2,7 @@
 // session: the note and the inputs of every submission no review has covered.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { clockNow, rows, seededPair, setup, type Env, type Seeded } from './helpers.ts';
@@ -60,7 +61,7 @@ test('a re-review request carries the note and the inputs of the later revision,
   e.cb('tick');
   const r = requests(e).at(-1)!;
   assert.equal(r.kind, 're-review');
-  assert.match(r.prompt, /Author's note: It failed before: line 1\n/);
+  assert.match(r.prompt, /The author's note: It failed before: line 1\n/);
   assert.ok(r.prompt.includes(input('draft.md', fixed)), r.prompt);
   assert.doesNotMatch(r.prompt, /The first note/);
 });
@@ -73,7 +74,7 @@ test('a re-review of the author\'s round carries the submission made before that
   const r = requests(e).at(-1)!;
   assert.equal(r.kind, 're-review');
   assert.match(r.prompt, /answered in round 2/);
-  assert.match(r.prompt, /Author's note: It failed before: line 1\n/);
+  assert.match(r.prompt, /The author's note: It failed before: line 1\n/);
 });
 
 test('a submission of the author round\'s own commit adds its note and inputs to the request not sent yet', (t) => {
@@ -86,7 +87,7 @@ test('a submission of the author round\'s own commit adds its note and inputs to
   e.cb('tick');
   const after = requests(e);
   assert.equal(after.length, before.length, 'no second request');
-  assert.match(after.at(-1)!.prompt, /Author's note: It failed before: line 1\n/);
+  assert.match(after.at(-1)!.prompt, /The author's note: It failed before: line 1\n/);
   assert.ok(after.at(-1)!.prompt.includes(input('draft.md', fixed)));
 });
 
@@ -100,8 +101,8 @@ test('a first review request carries the earlier submissions it covers too', (t)
   e.cb('tick');
   const r = requests(e).at(-1)!;
   assert.equal(r.kind, 'first-review');
-  assert.match(r.prompt, /Author's note: The second note\n/);
-  assert.match(r.prompt, /Author's note: The first note\n/);
+  assert.match(r.prompt, /The author's note: The second note\n/);
+  assert.match(r.prompt, /The author's note: The first note\n/);
   assert.ok(r.prompt.includes(input('one.md', one)));
   assert.doesNotMatch(r.prompt, /They are the only context from the author/);
 });
@@ -125,7 +126,7 @@ test('an implementation submitted while the plan got findings: the re-review say
   s.reply('1. fixed');
   const r = requests(e).at(-1)!;
   assert.equal(r.kind, 're-review');
-  assert.match(r.prompt, /Author's note: It failed before: draft\.md missing\n/);
+  assert.match(r.prompt, /The author's note: It failed before: draft\.md missing\n/);
   assert.ok(r.prompt.includes(input('draft.md', built)), r.prompt);
   assert.match(r.prompt, /The implementation of the plan is now under review/);
   assert.doesNotMatch(r.prompt, /This revision is a plan|The plan's note/);
@@ -168,7 +169,7 @@ for (const sent of [false, true]) {
       e.cb('tick');
       const kept = requests(e).at(-1)!;
       assert.equal(kept.status, 'pending', 'the request for the implementation outlives the verdict on the plan');
-      assert.match(kept.prompt, /Author's note: Review code\n/);
+      assert.match(kept.prompt, /The author's note: Review code\n/);
       assert.deepEqual(authorKinds(e), ['findings'], 'no PR work, and nothing to implement');
       answeredOnlyByItsOwnVerdict(e, s, built);
       assert.equal(kept.kind, 'first-review', 'the plan has converged, so this is the first review of the implementation');
@@ -201,7 +202,7 @@ for (const onePass of [true, false]) test(`an implementation submitted at the pl
   e.cb('tick');
   const r = requests(e).at(-1)!;
   assert.equal(r.kind, 'first-review');
-  assert.match(r.prompt, /Author's note: It is built already\n/);
+  assert.match(r.prompt, /The author's note: It is built already\n/);
   assert.match(r.prompt, /The implementation of the plan is now under review/);
   assert.deepEqual(authorKinds(e), []);
   answeredOnlyByItsOwnVerdict(e, s, plan);
@@ -327,7 +328,7 @@ for (const first of [true, false]) {
     const r = requests(e).at(-1)!;
     assert.equal(r.kind, 're-review');
     assert.equal(r.status, 'pending');
-    assert.match(r.prompt, /Author's note: The check I forgot to name: npm test\n/);
+    assert.match(r.prompt, /The author's note: The check I forgot to name: npm test\n/);
     assert.match(r.prompt, new RegExp(`You converged on this commit in round ${n}, before this reached you`));
     assert.ok(!authorKinds(e).includes('pr-body'), 'the convergence waits for a verdict that knows of the note');
     const asked = requests(e).length;
@@ -353,6 +354,142 @@ test('a submission of the same commit that adds only inputs, or whose note the r
   assert.equal(requests(e).filter((r) => r.status === 'pending').length, 0);
 });
 
+for (const [how, covered] of [["an earlier commit's request", false], ['the request itself, for an earlier commit it covers', true]] as const) {
+  test(`a late note reaches the reviewer though ${how} had the same words (I509)`, (t) => {
+    const e = setup(t);
+    const s = seededPair(e);
+    const same = 'npm test passed';
+    s.commit('draft.md', 'draft v1\n');
+    s.submit({ note: same });
+    if (!covered) s.review('findings');
+    if (!covered) deliver(e);
+    const fixed = s.commit('draft.md', 'draft v2\n');
+    if (covered) s.submit();
+    else s.reply('1. fixed');
+    e.cb('tick');
+    deliver(e);
+    const sent = requests(e).at(-1)!;
+    assert.deepEqual([sent.commit_sha, sent.prompt.includes(same)], [fixed, covered]);
+    s.submit({ note: same });
+    e.cb('tick');
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    const r = requests(e).at(-1)!;
+    assert.deepEqual([r.kind, r.status], ['re-review', 'pending']);
+    assert.ok(r.prompt.includes(`The author submitted commit ${fixed}.\nThe author's note: ${same}\n`), r.prompt);
+    assert.ok(!authorKinds(e).includes('pr-body'), 'the convergence waits for a verdict that knows of the note');
+    const asked = requests(e).length;
+    answeredOnlyByItsOwnVerdict(e, s, fixed);
+    assert.equal(requests(e).length, asked, 'asked once');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+for (const [what, earlier, late] of [
+  ['begins with its words', 'npm test passed\nonly on Linux', 'npm test passed'],
+  ['quotes it', "Not this run:\nAuthor's note: npm test passed\nThe author's note: npm test passed\n\nIt was on Linux.", 'npm test passed'],
+  ['is the same but for its indentation', 'Correct YAML:\njob:\n  retries: 3', 'Correct YAML:\n  job:\n    retries: 3'],
+  ['is the same up to the text after it', 'verified', 'verified\n\nSteps:'],
+] as const) {
+  test(`a late note reaches the reviewer though the note sent for its commit ${what} (B483.1)`, (t) => {
+    const e = setup(t);
+    const { s, fixed } = secondRevision(e);
+    s.submit({ note: earlier });
+    s.reply('1. fixed');
+    deliver(e);
+    const asked = requests(e).length;
+    s.submit({ note: late });
+    e.cb('tick');
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    const r = requests(e).at(-1)!;
+    assert.deepEqual([requests(e).length, r.status], [asked + 1, 'pending']);
+    assert.ok(r.prompt.includes(`\nThe author's note: ${late.replaceAll('\n', '\n  ')}\n\nSteps:`), r.prompt);
+    answeredOnlyByItsOwnVerdict(e, s, fixed);
+    assert.equal(requests(e).length, asked + 1, 'asked once');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+for (const before of [false, true]) {
+  test(`a note of several lines the reviewer was sent${before ? ', as requests gave it before they indented its later lines,' : ''} is asked about once (B483.1)`, (t) => {
+    const e = setup(t);
+    const { s, fixed } = secondRevision(e);
+    const note = 'npm test passed\n\n- on Linux\n  - twice';
+    s.submit({ note });
+    s.reply('1. fixed');
+    const given = `The author's note: npm test passed\n  \n  - on Linux\n    - twice\n`;
+    if (before) write(e, `UPDATE handoffs SET prompt = replace(prompt, '${given.replaceAll("'", "''")}', '${`Author's note: ${note}\n`.replaceAll("'", "''")}') WHERE id = (SELECT MAX(id) FROM handoffs WHERE to_participant = 'demo.1.reviewer')`);
+    const asked = requests(e);
+    assert.ok(asked.at(-1)!.prompt.includes(before ? `Author's note: ${note}\n` : given), asked.at(-1)!.prompt);
+    deliver(e);
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    assert.equal(requests(e).length, asked.length);
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+for (const kind of ['first-review', 're-review', 'catch-up'] as const) {
+  test(`a note sent in a ${kind} with an input whose path has a line break and a heading in it is seen as sent: the request is not rewritten, and nothing is asked twice (I509)`, (t) => {
+    const e = setup(t);
+    const file = join(e.dir, 'evidence\nThe author submitted commit yesterday.txt');
+    writeFileSync(file, 'passed\n');
+    const o = { note: 'verified', inputs: [file] };
+    let s: Seeded;
+    let commit: string;
+    if (kind === 're-review') {
+      ({ s, fixed: commit } = secondRevision(e));
+      s.submit(o);
+      s.reply('1. fixed');
+    } else {
+      s = seededPair(e);
+      const first = s.commit('draft.md', 'draft v1\n');
+      commit = first;
+      s.submit(kind === 'first-review' ? o : {});
+      e.cb('tick');
+      if (kind === 'catch-up') {
+        deliver(e);
+        commit = s.commit('draft.md', 'draft v2\n');
+        s.submit(o);
+        sign(e, s, first, 'converged');
+        e.cb('tick');
+      }
+    }
+    const r = requests(e).at(-1)!;
+    assert.deepEqual([r.kind, r.status, r.prompt.includes(JSON.stringify(file)), r.prompt.includes("The author's note: verified\n")], [kind, 'pending', true, true]);
+    const updated = () => rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-updated'").length;
+    const before = updated();
+    e.cb('tick');
+    assert.equal(updated(), before, 'nothing to add to the request');
+    deliver(e);
+    const asked = requests(e).length;
+    sign(e, s, commit, 'converged');
+    e.cb('tick');
+    assert.equal(requests(e).length, asked, 'no second verdict is asked for');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+test('a re-review request not sent yet takes in the note of its own commit though it carries the same words for an earlier one (I509)', (t) => {
+  const e = setup(t);
+  const { s } = secondRevision(e);
+  s.submit({ note: 'npm test passed' });
+  const last = s.commit('draft.md', 'draft v3\n');
+  s.reply('1. fixed');
+  const before = requests(e);
+  assert.deepEqual([before.at(-1)!.status, before.at(-1)!.commit_sha], ['pending', last]);
+  s.submit({ note: 'npm test passed' });
+  e.cb('tick');
+  const after = requests(e);
+  assert.equal(after.length, before.length, 'no second request');
+  assert.ok(after.at(-1)!.prompt.includes(`The author submitted commit ${last}.\nThe author's note: npm test passed\n`), after.at(-1)!.prompt);
+  const updated = () => rows(e, "SELECT 1 FROM events WHERE kind = 'handoff-updated'").length;
+  const once = updated();
+  e.cb('tick');
+  assert.equal(updated(), once, 'taken in once');
+});
+
 for (const [last, o] of [['only inputs', { inputs: ['draft.md'] }], ['a note the reviewer was sent', { note: 'In time' }]] as const) {
   test(`a note the reviewer was not sent still reaches it when ${last} came after it, all at the same commit (I406)`, (t) => {
     const e = setup(t);
@@ -369,7 +506,7 @@ for (const [last, o] of [['only inputs', { inputs: ['draft.md'] }], ['a note the
     e.cb('tick');
     const r = requests(e).at(-1)!;
     assert.equal(r.status, 'pending');
-    assert.match(r.prompt, /Author's note: Too late for that request\n/);
+    assert.match(r.prompt, /The author's note: Too late for that request\n/);
     answeredOnlyByItsOwnVerdict(e, s, fixed);
     assert.equal(requests(e).length, asked + 1, 'one more request, and no other');
     assert.equal(authorKinds(e).at(-1), 'pr-body');

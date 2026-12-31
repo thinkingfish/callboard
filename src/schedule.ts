@@ -30,6 +30,7 @@ import { getTemplate, planTask, repoRoot, shapeOf, startTask, type TemplateRole 
 import { journalState } from './followup.ts';
 import { measuredFrom, stackHold } from './stackwork.ts';
 import { remoteOf } from './derive.ts';
+import { previousReportFile } from './paths.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { mergeLacks } from './cigate.ts';
 import { ciDecides } from './prefs.ts';
@@ -40,8 +41,8 @@ import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 import { defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
 import type { AttentionItem } from './view.ts';
 import {
-  PLACEHOLDERS, cadenceText, dateStart, dueAfter, dueDate, dueTimes, fillBrief, runBranch, runName, runTitle, scheduleNameProblem, unknownPlaceholders,
-  type Cadence, type CatchUp, type Every, type PrPolicy, type RunWindow, type ScheduledCtx,
+  PLACEHOLDERS, cadenceText, changeCadence, dateStart, dueBy, dueDate, editedCadence, fillBrief, nextDueOf, runBranch, runName, runTitle, scheduleNameProblem, unknownPlaceholders,
+  type Cadence, type CatchUp, type Due, type DueState, type Every, type PrPolicy, type RunWindow, type ScheduledCtx,
 } from './core/schedule.ts';
 
 export interface ScheduleRow {
@@ -65,6 +66,8 @@ export interface ScheduleRow {
   readers_json: string;
   since: string;
   counts_from: string;
+  owed_json: string;
+  brief_changed_at: string | null;
   paused_at: string | null;
   removed_at: string | null;
   created_at: string;
@@ -74,6 +77,8 @@ export interface RunRow {
   id: number;
   schedule_id: number;
   due_at: string;
+  /** The schedule's zone when the run came due; null only for a row an earlier version wrote since the upgrade. */
+  tz: string | null;
   since: string;
   until: string;
   missed: number;
@@ -85,6 +90,8 @@ export interface RunRow {
   merged_at: string | null;
   bare_head: string | null;
   bare_since: string | null;
+  previous: string | null;
+  previous_report: number | null;
   at: string;
   settled_at: string | null;
 }
@@ -95,6 +102,9 @@ export const scheduleId = (id: number) => `S${id}`;
 export function cadenceOf(s: ScheduleRow): Cadence {
   return { every: s.every, on: s.on_day, at: s.at_min, tz: s.tz };
 }
+
+/** A run's due date, in the zone it came due in: the date its task's title and branch have, whatever the schedule's zone is now. */
+const runDate = (s: ScheduleRow, r: RunRow) => dueDate(Date.parse(r.due_at), r.tz ?? s.tz);
 
 /** The workspace a schedule belongs to: its initiative's. */
 export function workspaceOf(db: DB, s: ScheduleRow): string {
@@ -156,26 +166,51 @@ function lastSucceeded(db: DB, s: ScheduleRow, before: string): RunRow | undefin
     .find((r) => runState(db, r) === 'succeeded');
 }
 
-/** Longest report {{previous}} carries; the rest is in callboard report show. */
+/** Longest report {{previous}} carries; a longer one is whole in the file the run's sessions are given (previousReport). */
 const PREVIOUS_REPORT_MAX = 4096;
 
-/** The last successful run, in words, for {{previous}}: its task and due date, its PR, and its report. */
-function previousText(db: DB, s: ScheduleRow, r: RunRow): string {
-  const parts = [`${r.task_id} (due ${dueDate(Date.parse(r.due_at), s.tz)}, covering ${r.since} to ${r.until})`];
+/**
+ * The last successful run, in words, for the {{previous}} of the run whose
+ * task is reader: its task and due date, its PR, and its report; and which
+ * report that is.
+ */
+function previousText(db: DB, s: ScheduleRow, r: RunRow, reader: string): { text: string; report: number | null } {
+  const parts = [`${r.task_id} (due ${runDate(s, r)}, covering ${r.since} to ${r.until})`];
   const pr = r.task_id ? q.pr(db, r.task_id) : undefined;
   if (pr) parts.push(`its pull request: ${pr.url}${pr.state ? ` (${pr.state.toLowerCase()})` : ''}`);
-  const report = r.task_id ? one<{ text: string }>(db, "SELECT text FROM reports WHERE task_id = ? AND outcome = 'done' ORDER BY id DESC LIMIT 1", r.task_id) : undefined;
+  const report = r.task_id ? one<{ id: number; text: string }>(db, "SELECT id, text FROM reports WHERE task_id = ? AND outcome = 'done' ORDER BY id DESC LIMIT 1", r.task_id) : undefined;
   if (report) {
-    const text = report.text.trim();
-    parts.push(`its report:\n${text.length > PREVIOUS_REPORT_MAX ? `${text.slice(0, PREVIOUS_REPORT_MAX)}\n[… cut at ${PREVIOUS_REPORT_MAX} characters]` : text}`);
+    const { text } = report;
+    parts.push(`its report:\n${text.length > PREVIOUS_REPORT_MAX
+      ? `${text.slice(0, PREVIOUS_REPORT_MAX)}\n[… the first ${PREVIOUS_REPORT_MAX} of ${text.length} characters. The whole report is in ${previousReportFile(reader)}. Read that whole file before you start.]`
+      : text.trimEnd()}`);
   }
-  return parts.join('; ');
+  return { text: parts.join('; '), report: report?.id ?? null };
 }
 
-/** The window a run due at until covers: from the end of the last successful run's, or the schedule's start. */
-export function windowFor(db: DB, s: ScheduleRow, until: string): RunWindow {
+/** The window a run due at until covers: from the end of the last successful run's, or the schedule's start; and that run, if any. */
+function windowFor(db: DB, s: ScheduleRow, until: string): { since: string; until: string; last: RunRow | undefined } {
   const last = lastSucceeded(db, s, until);
-  return { since: last ? last.until : s.since, until, previous: last ? previousText(db, s, last) : null };
+  return { since: last ? last.until : s.since, until, last };
+}
+
+/**
+ * What a queued run was told of the run before it, and the report that is
+ * from: as kept when it was queued, so nothing done to that run's task since
+ * changes it. A run queued before that was kept is looked up as it stands.
+ */
+function previousOf(db: DB, s: ScheduleRow, r: RunRow): { text: string | null; report: number | null } {
+  if (r.previous !== null) return { text: r.previous || null, report: r.previous_report };
+  const last = windowFor(db, s, r.due_at).last;
+  return last ? previousText(db, s, last, r.task_id!) : { text: null, report: null };
+}
+
+/** The whole report of the run before a scheduled run, as it was given, and the file its sessions read it in; null when their brief shows all of it, or the task is no schedule's. */
+export function previousReport(db: DB, taskId: string): { file: string; text: string } | null {
+  const x = runOfTask(db, taskId);
+  const id = x && previousOf(db, x.s, x.r).report;
+  const text = id ? one<{ text: string }>(db, 'SELECT text FROM reports WHERE id = ?', id)?.text : undefined;
+  return text !== undefined && text.length > PREVIOUS_REPORT_MAX ? { file: previousReportFile(taskId), text } : null;
 }
 
 /** The role that runs the routine, whose model --model sets: the worker of a solo template, else the author. */
@@ -194,8 +229,8 @@ export function scheduledCtx(db: DB, taskId: string): ScheduledCtx | null {
     solo = false;
   }
   return {
-    schedule: x.s.name, cadence: cadenceText(cadenceOf(x.s)), due: dueDate(Date.parse(x.r.due_at), x.s.tz),
-    window: { since: x.r.since, until: x.r.until, previous: windowFor(db, x.s, x.r.due_at).previous },
+    schedule: x.s.name, cadence: cadenceText(cadenceOf(x.s)), due: runDate(x.s, x.r),
+    window: { since: x.r.since, until: x.r.until, previous: previousOf(db, x.s, x.r).text },
     policy: x.s.pr_policy, solo, missed: x.r.missed,
   };
 }
@@ -233,8 +268,14 @@ function settle(c: Ctx, s: ScheduleRow): void {
     "SELECT r.*, t.outcome, t.closed_at FROM schedule_runs r JOIN tasks t ON t.id = r.task_id WHERE r.schedule_id = ? AND r.status = 'queued' AND t.closed_at IS NOT NULL", s.id)) {
     const ok = r.outcome === 'converged' || r.outcome === 'finished';
     run(c.db, 'UPDATE schedule_runs SET status = ?, reason = ?, settled_at = ? WHERE id = ?', ok ? 'succeeded' : 'failed', `${r.task_id} closed as ${r.outcome}`, now(), r.id);
-    logEvent(c.db, 'schedule', `${s.name}: the run due ${dueDate(Date.parse(r.due_at), s.tz)} ${ok ? 'succeeded' : 'failed'}: ${r.task_id} closed as ${r.outcome}`, { task: r.task_id });
+    logEvent(c.db, 'schedule', `${s.name}: the run due ${runDate(s, r)} ${ok ? 'succeeded' : 'failed'}: ${r.task_id} closed as ${r.outcome}`, { task: r.task_id });
   }
+}
+
+/** What decides the schedule's due times. */
+function dueState(db: DB, s: ScheduleRow): DueState {
+  const last = one<{ due_at: string }>(db, 'SELECT due_at FROM schedule_runs WHERE schedule_id = ? ORDER BY due_at DESC LIMIT 1', s.id);
+  return { cadence: cadenceOf(s), countsFrom: Date.parse(s.counts_from), last: last ? Date.parse(last.due_at) : null, owed: (JSON.parse(s.owed_json) as { at: string; tz: string }[]).map((d) => ({ at: Date.parse(d.at), tz: d.tz })) };
 }
 
 /**
@@ -243,37 +284,35 @@ function settle(c: Ctx, s: ScheduleRow): void {
  */
 function dueStep(c: Ctx, s: ScheduleRow): void {
   const db = c.db;
-  const last = one<{ due_at: string }>(db, 'SELECT due_at FROM schedule_runs WHERE schedule_id = ? ORDER BY due_at DESC LIMIT 1', s.id);
-  const from = Math.max(Date.parse(s.counts_from), last ? Date.parse(last.due_at) : -Infinity);
+  const state = dueState(db, s);
   const t = nowMs();
-  const cad = cadenceOf(s);
   const open = openRun(db, s);
   if (s.catch_up === 'all') {
     // Every due time runs, in turn: the next waits while a run's task is open.
     if (open) return;
-    const next = dueAfter(cad, from);
-    if (next <= t) queueRun(c, s, next, 0);
+    const next = nextDueOf(state);
+    if (next.at <= t) queueRun(c, s, next, 0);
     return;
   }
-  const due = dueTimes(cad, from, t);
+  const due = dueBy(state, t);
   if (!due.length) return;
-  const at = due[due.length - 1]!;
+  const { at, tz } = due[due.length - 1]!;
   const missed = due.length - 1;
   if (open) {
     const w = windowFor(db, s, new Date(at).toISOString());
-    run(db, "INSERT INTO schedule_runs (schedule_id, due_at, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, 'skipped', ?, ?)",
-      s.id, w.until, w.since, w.until, missed, open.task_id, now());
-    logEvent(db, 'schedule', `${s.name}: the run due ${dueDate(at, s.tz)} was skipped: ${open.task_id}, its last run, is still open`, { task: open.task_id });
-    c.out(`schedule ${s.name}: skipped the run due ${dueDate(at, s.tz)}; ${open.task_id} is still open`);
+    run(db, "INSERT INTO schedule_runs (schedule_id, due_at, tz, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, ?, 'skipped', ?, ?)",
+      s.id, w.until, tz, w.since, w.until, missed, open.task_id, now());
+    logEvent(db, 'schedule', `${s.name}: the run due ${dueDate(at, tz)} was skipped: ${open.task_id}, its last run, is still open`, { task: open.task_id });
+    c.out(`schedule ${s.name}: skipped the run due ${dueDate(at, tz)}; ${open.task_id} is still open`);
     return;
   }
-  queueRun(c, s, at, missed);
+  queueRun(c, s, { at, tz }, missed);
 }
 
 /** Queues the run due at: its task added, planned, and started if the schedule says so; or an error recorded. */
-function queueRun(c: Ctx, s: ScheduleRow, at: number, missed: number): void {
+function queueRun(c: Ctx, s: ScheduleRow, { at, tz }: Due, missed: number): void {
   const db = c.db;
-  const date = dueDate(at, s.tz);
+  const date = dueDate(at, tz);
   const w = windowFor(db, s, new Date(at).toISOString());
   let id: string;
   try {
@@ -283,21 +322,22 @@ function queueRun(c: Ctx, s: ScheduleRow, at: number, missed: number): void {
     id = nextTaskId(db, s.initiative_id);
     const branch = githubStep(`branch:${s.id}:${at}`, { what: `asking origin for a branch name schedule ${s.name} can use` }, () => freeBranch(db, repo, runBranch(s.branch_prefix, date)));
     const base = s.base ?? defaultBranch(repo);
+    const previous = w.last ? previousText(db, s, w.last, id) : null;
     tx(db, () => {
       run(db, `INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
-        id, s.initiative_id, repo, branch, base, runTitle(s.title, date), runName(s.name, date), `${SCHEDULE_ORIGIN}${s.name}`, fillBrief(s.brief, w), now(), s.template);
+        id, s.initiative_id, repo, branch, base, runTitle(s.title, date), runName(s.name, date), `${SCHEDULE_ORIGIN}${s.name}`, fillBrief(s.brief, { since: w.since, until: w.until, previous: previous?.text ?? null }), now(), s.template);
       run(db, 'INSERT OR IGNORE INTO repos (initiative_id, path) VALUES (?, ?)', s.initiative_id, repo);
       setReaders(db, id, JSON.parse(s.readers_json) as string[]);
-      run(db, "INSERT INTO schedule_runs (schedule_id, due_at, since, until, missed, status, task_id, at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
-        s.id, w.until, w.since, w.until, missed, id, now());
+      run(db, "INSERT INTO schedule_runs (schedule_id, due_at, tz, since, until, missed, status, task_id, previous, previous_report, at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+        s.id, w.until, tz, w.since, w.until, missed, id, previous?.text ?? '', previous?.report ?? null, now());
       logEvent(db, 'schedule', `${id} queued by schedule ${s.name} for its run due ${date}, covering ${w.since} to ${w.until}${missed ? ` (and ${missed} missed due time${missed === 1 ? '' : 's'})` : ''}`, { task: id });
     });
   } catch (e) {
     letPending(e);
     const why = (e as Error).message.split('\n')[0]!;
-    run(db, "INSERT INTO schedule_runs (schedule_id, due_at, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, 'error', ?, ?)",
-      s.id, w.until, w.since, w.until, missed, why, now());
+    run(db, "INSERT INTO schedule_runs (schedule_id, due_at, tz, since, until, missed, status, reason, at) VALUES (?, ?, ?, ?, ?, ?, 'error', ?, ?)",
+      s.id, w.until, tz, w.since, w.until, missed, why, now());
     logEvent(db, 'schedule', `${s.name}: no task was queued for the run due ${date}: ${why}`);
     c.out(`schedule ${s.name}: could not queue the run due ${date}: ${why}`);
     return;
@@ -525,9 +565,9 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
     return;
   }
   if (st.act !== 'close') return;
-  const res = closeTask(c, t, { reason: `scheduled run of ${s.name}: ${st.why}` });
+  const res = closeTask(c, t, { reason: `scheduled run of ${s.name}: ${st.why}`, waitReady: true });
   if (res.refused.length) {
-    // A worker that just reported is often still ending its turn: tried again on each pass, and raised only once it has refused for a while.
+    // A worker that just reported is often still ending its turn, or turns busy after the readiness check: tried again on each pass, and raised only once it has refused for a while.
     const since = r.merged_at ?? q.currentReport(c.db, t.id)?.at ?? r.at;
     if (nowMs() - Date.parse(since) < CLOSE_PATIENCE_MS) return;
     const why = `Callboard could not close ${t.id}: ${res.refused.join('; ')}`;
@@ -542,11 +582,19 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
 
 // ---------------------------------------------------------------- views
 
-/** The next due time Callboard acts on, for an active schedule; null when paused or removed. */
-export function nextDue(db: DB, s: ScheduleRow): number | null {
+/** The due time the next run is for, or the next skip, for an active schedule: of several that have come, the last, or the first when each one runs. Null when paused or removed. */
+export function nextDue(db: DB, s: ScheduleRow): Due | null {
   if (s.paused_at || s.removed_at) return null;
-  const last = one<{ due_at: string }>(db, 'SELECT due_at FROM schedule_runs WHERE schedule_id = ? ORDER BY due_at DESC LIMIT 1', s.id);
-  return dueAfter(cadenceOf(s), Math.max(Date.parse(s.counts_from), last ? Date.parse(last.due_at) : -Infinity));
+  const state = dueState(db, s);
+  return (s.catch_up === 'latest' ? dueBy(state, nowMs()).at(-1) : undefined) ?? nextDueOf(state);
+}
+
+/** What the watcher does with a next due time that has come, as dueStep decides it; '' for one still to come. */
+function dueNote(db: DB, s: ScheduleRow, next: number): string {
+  if (next > nowMs()) return '';
+  const open = openRun(db, s)?.task_id;
+  if (!open) return ' (due now: the watcher queues it on its next pass)';
+  return s.catch_up === 'all' ? ` (due now: the watcher queues it once ${open} closes)` : ` (due now, but ${open} is still open: the watcher skips it on its next pass)`;
 }
 
 /** The skips at the end of a schedule's runs: how many in a row, the last one first. */
@@ -567,7 +615,7 @@ const RUN_WORDS: Record<RunState, string> = { skipped: 'skipped', error: 'not qu
 /** One run, in a line: its due date, its state, and its task or reason. */
 export function runLine(db: DB, s: ScheduleRow, r: RunRow): string {
   const st = runState(db, r);
-  const date = dueDate(Date.parse(r.due_at), s.tz);
+  const date = runDate(s, r);
   const missed = r.missed ? `, covering ${dueTimesText(r.missed).replace('due time', 'missed due time')} too` : '';
   if (st === 'skipped') return `due ${date}: skipped${r.missed ? `, with the ${dueTimesText(r.missed)} before it` : ''}, since ${r.reason} was still open`;
   if (st === 'error') return `due ${date}: no task queued: ${r.reason}`;
@@ -591,8 +639,8 @@ export interface ScheduleView {
   model: string | null;
   repo: string;
   state: 'active' | 'paused' | 'removed';
-  /** The next due time as YYYY-MM-DD HH:MM in its zone, and whether it has come (the watcher queues it on its next pass). */
-  next: { at: string; due: boolean } | null;
+  /** The next due time as YYYY-MM-DD HH:MM in its zone, and, once it has come, what the watcher does with it (dueNote). */
+  next: { at: string; note: string } | null;
   last: { line: string; state: RunState; task: string | null } | null;
   /** The newest runs first. */
   runs: { line: string; state: RunState; task: string | null }[];
@@ -604,6 +652,8 @@ function localTime(ms: number, tz: string): string {
   return `${dueDate(ms, tz)} ${f.format(new Date(ms))} ${tz}`;
 }
 
+const catchUpText = (c: CatchUp) => (c === 'all' ? 'every missed due time, in turn' : 'a missed due time once');
+
 export function scheduleView(db: DB, s: ScheduleRow, max = 10): ScheduleView {
   const runs = runsOf(db, s.id);
   const shown = runs.slice(-max).reverse().map((r) => ({ line: runLine(db, s, r), state: runState(db, r), task: r.task_id }));
@@ -611,7 +661,7 @@ export function scheduleView(db: DB, s: ScheduleRow, max = 10): ScheduleView {
   return {
     id: scheduleId(s.id), name: s.name, workspace: workspaceOf(db, s), initiative: s.initiative_id, title: s.title,
     cadence: cadenceText(cadenceOf(s)), template: s.template, policy: s.pr_policy, start: !!s.start, catchUp: s.catch_up, model: s.model, repo: s.repo,
-    state: stateWord(s), next: next === null ? null : { at: localTime(next, s.tz), due: next <= nowMs() }, last: shown[0] ?? null, runs: shown,
+    state: stateWord(s), next: next === null ? null : { at: localTime(next.at, next.tz), note: dueNote(db, s, next.at) }, last: shown[0] ?? null, runs: shown,
     skippedInARow: skippedTimes(trailingSkips(runs)),
   };
 }
@@ -624,7 +674,7 @@ export function scheduleListText(db: DB, client?: string | null): string {
     const v = scheduleView(db, s, 1);
     return `${v.id} ${v.name}  ${v.workspace}/${v.initiative} · ${v.cadence} · ${v.template} · PR ${v.policy}${v.start ? ' · starts itself' : ''} · ${v.state}\n` +
       `    last  ${v.last?.line ?? 'none yet'}\n` +
-      `    next  ${v.next ? `${v.next.at}${v.next.due ? ' (due now: the watcher queues it on its next pass)' : ''}` : `none while ${v.state}`}`;
+      `    next  ${v.next ? `${v.next.at}${v.next.note}` : `none while ${v.state}`}`;
   }).join('\n');
 }
 
@@ -634,18 +684,19 @@ export function scheduleShowText(db: DB, s: ScheduleRow): string {
   const out = [
     `${v.id} ${v.name}: ${v.title}`,
     `  Workspace  ${v.workspace}, initiative ${v.initiative}, repository ${v.repo}`,
-    `  Runs       ${v.cadence}, catching up ${v.catchUp === 'all' ? 'every missed due time, in turn' : 'a missed due time once'}`,
+    `  Runs       ${v.cadence}, catching up ${catchUpText(v.catchUp)}`,
     `  Template   ${v.template}${v.model ? `, model ${v.model}` : ''}; ${v.start ? 'each run starts once queued' : 'each run waits [ready] for you to start it'}`,
     `  PR         ${v.policy}`,
     `  State      ${v.state}${s.paused_at ? ` since ${s.paused_at}: callboard schedule resume ${v.name}` : ''}`,
-    `  Next       ${v.next ? `${v.next.at}${v.next.due ? ' (due now: the watcher queues it on its next pass)' : ''}` : `none while ${v.state}`}`,
+    `  Next       ${v.next ? `${v.next.at}${v.next.note}` : `none while ${v.state}`}`,
     `  Window     the next run covers from ${windowFor(db, s, new Date(nowMs()).toISOString()).since}`,
   ];
   const skips = trailingSkips(runsOf(db, s.id));
   if (skippedTimes(skips) >= 2) out.push(`  Skipped    ${dueTimesText(skippedTimes(skips))} in a row, while ${skips[0]!.reason} stayed open`);
   out.push(`  History    ${v.runs.length ? '' : 'none yet'}`);
   for (const r of v.runs) out.push(`    ${r.line}`);
-  out.push('', 'The brief, as saved ({{since}}, {{until}}, and {{previous}} are filled for each run):', s.brief);
+  const when = s.brief_changed_at ? `last changed ${s.brief_changed_at}` : `as saved when the schedule was added, ${s.created_at}`;
+  out.push('', `The brief, ${when} ({{since}}, {{until}}, and {{previous}} are filled for each run):`, s.brief);
   return out.join('\n');
 }
 
@@ -678,13 +729,13 @@ export function taskScheduleLines(c: Ctx, t: TaskRow): string[] {
   const taskId = t.id;
   const x = runOfTask(db, taskId);
   if (!x) return [];
-  const out = [`Run of schedule ${x.s.name}, due ${dueDate(Date.parse(x.r.due_at), x.s.tz)}, covering ${x.r.since} to ${x.r.until}; PR ${x.s.pr_policy}`];
+  const out = [`Run of schedule ${x.s.name}, due ${runDate(x.s, x.r)}, covering ${x.r.since} to ${x.r.until}; PR ${x.s.pr_policy}`];
   const unmerged = x.s.pr_policy === 'review' ? null : unmergedLine(c, x.s, x.r, t);
   if (unmerged) out.push(unmerged);
   const skipped = all<RunRow>(db, "SELECT * FROM schedule_runs WHERE schedule_id = ? AND status = 'skipped' AND reason = ? ORDER BY due_at", x.s.id, taskId);
   if (skipped.length) {
     const n = skippedTimes(skipped);
-    out.push(`Skipped ${dueTimesText(n)}, the last due ${dueDate(Date.parse(skipped.at(-1)!.due_at), x.s.tz)}, since this task was still open; close it to let the next run queue`);
+    out.push(`Skipped ${dueTimesText(n)}, the last due ${runDate(x.s, skipped.at(-1)!)}, since this task was still open; close it to let the next run queue`);
   }
   return out;
 }
@@ -706,7 +757,7 @@ export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
     if (last?.status === 'error' && !s.paused_at && !s.removed_at) {
       items.push({
         key: `schedule-error:R${last.id}`, kind: 'schedule-error', initiative, task: '-', at: last.at, participant: null,
-        text: `Schedule ${s.name} could not queue its run due ${dueDate(Date.parse(last.due_at), s.tz)}: ${last.reason}. It tries again at its next due time.`,
+        text: `Schedule ${s.name} could not queue its run due ${runDate(s, last)}: ${last.reason}. It tries again at its next due time.`,
         action: `fix the cause, then wait for the next due time, or pause it: callboard schedule pause ${s.name}`,
       });
     }
@@ -716,7 +767,7 @@ export function scheduleItems(c: Ctx, client?: string): AttentionItem[] {
     if (skippedTimes(skips) >= 2 && !s.paused_at && !s.removed_at && q.task(db, open) && !q.task(db, open)!.closed_at) {
       items.push({
         key: `schedule-skipped:${s.id}:R${skips[0]!.id}`, kind: 'schedule-skipped', initiative, task: open, at: skips[0]!.at,
-        text: `Schedule ${s.name} skipped ${dueTimesText(skippedTimes(skips))} in a row, the last due ${dueDate(Date.parse(skips[0]!.due_at), s.tz)}: its last run, ${open}, is still open, and no run queues while it is.`,
+        text: `Schedule ${s.name} skipped ${dueTimesText(skippedTimes(skips))} in a row, the last due ${runDate(s, skips[0]!)}: its last run, ${open}, is still open, and no run queues while it is.`,
         action: `finish or close ${open} (callboard status shows where it stands), or pause the schedule: callboard schedule pause ${s.name}`,
       });
     }
@@ -778,6 +829,16 @@ export interface ScheduleSpec {
   from?: string;
 }
 
+/** Throws, saying why, for a brief no run could use. */
+function checkBrief(brief: string): void {
+  if (!brief.trim()) throw new Error('the brief is empty: --brief-file names the file that says what each run does');
+  const unknown = unknownPlaceholders(brief);
+  if (unknown.length) throw new Error(`the brief has ${unknown.join(', ')}, which a run does not fill; the placeholders are ${PLACEHOLDERS.map((p) => `{{${p}}}`).join(', ')}`);
+}
+
+/** A title on one line. */
+const oneLine = (title: string) => title.replace(/\s+/g, ' ').trim();
+
 /** Adds a schedule; returns it. Throws an Error that says what is wrong, and nothing is added. */
 export function addSchedule(db: DB, o: ScheduleSpec): ScheduleRow {
   const problem = scheduleNameProblem(o.name);
@@ -785,9 +846,7 @@ export function addSchedule(db: DB, o: ScheduleSpec): ScheduleRow {
   const ini = q.initiative(db, o.initiative);
   if (!ini) throw new Error(`no initiative ${o.initiative}`);
   if (schedulesOf(db, ini.client).some((s) => s.name === o.name)) throw new Error(`workspace ${ini.client} already has a schedule named ${o.name}; callboard schedule show ${o.name} shows it`);
-  if (!o.brief.trim()) throw new Error('the brief is empty: --brief-file names the file that says what each run does');
-  const unknown = unknownPlaceholders(o.brief);
-  if (unknown.length) throw new Error(`the brief has ${unknown.join(', ')}, which a run does not fill; the placeholders are ${PLACEHOLDERS.map((p) => `{{${p}}}`).join(', ')}`);
+  checkBrief(o.brief);
   const template = o.template ?? 'solo';
   const tpl = getTemplate(db, template);
   if (tpl.docs && !(o.readers ?? []).length) throw new Error(`a docs schedule names its readers, as a docs task does: --reader "<reader and goal>"`);
@@ -816,11 +875,85 @@ export function addSchedule(db: DB, o: ScheduleSpec): ScheduleRow {
   }
   const r = run(db, `INSERT INTO schedules (initiative_id, name, title, brief, every, on_day, at_min, tz, template, repo, base, branch_prefix, model, pr_policy, start, catch_up, readers_json, since, counts_from, created_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    o.initiative, o.name, (o.title ?? '').replace(/\s+/g, ' ').trim() || o.name, o.brief, o.cadence.every, o.cadence.on, o.cadence.at, o.cadence.tz, template, repo, o.base ?? null,
+    o.initiative, o.name, oneLine(o.title ?? '') || o.name, o.brief, o.cadence.every, o.cadence.on, o.cadence.at, o.cadence.tz, template, repo, o.base ?? null,
     o.branchPrefix ?? `${o.name}-`, o.model ?? null, o.policy ?? 'review', o.start ? 1 : 0, o.catchUp ?? 'latest', JSON.stringify(o.readers ?? []), since, at, at);
   const s = one<ScheduleRow>(db, 'SELECT * FROM schedules WHERE id = ?', r.lastId)!;
   logEvent(db, 'schedule', `schedule ${s.name} (${scheduleId(s.id)}) added in ${o.initiative}: ${cadenceText(o.cadence)}, template ${template}, PR ${s.pr_policy}`);
   return s;
+}
+
+/** What schedule edit changes; what is left out stays. */
+export interface ScheduleEdit {
+  brief?: string;
+  every?: string;
+  on?: string;
+  after?: string;
+  tz?: string;
+  title?: string;
+  /** null: the template's. */
+  model?: string | null;
+  start?: boolean;
+  catchUp?: CatchUp;
+}
+
+/**
+ * Changes a schedule in place: its runs and its window stay, and a run
+ * already queued keeps its brief. Due times the old cadence owes are kept
+ * (changeCadence). Returns what to tell the developer. Throws an Error that
+ * says what is wrong, and nothing is changed.
+ */
+export function editSchedule(db: DB, ref: ScheduleRow, o: ScheduleEdit): string {
+  const title = o.title === undefined ? undefined : oneLine(o.title);
+  if (title === '') throw new Error('--title is empty');
+  if (o.model !== undefined && o.model !== null && !o.model.trim()) throw new Error("--model is empty; --no-model goes back to the template's model");
+  if (o.brief !== undefined) checkBrief(o.brief);
+  return tx(db, () => {
+    const s = one<ScheduleRow>(db, 'SELECT * FROM schedules WHERE id = ?', ref.id)!;
+    if (s.removed_at) throw new Error(`${s.name} was removed`);
+    const was = cadenceOf(s);
+    const cad = editedCadence(was, o);
+    const set: Record<string, string | number | null> = {};
+    const said: string[] = [];
+    if (o.brief !== undefined && o.brief !== s.brief) {
+      Object.assign(set, { brief: o.brief, brief_changed_at: now() });
+      said.push('its brief');
+    }
+    if (cadenceText(cad) !== cadenceText(was)) {
+      const left = changeCadence(dueState(db, s), cad, nowMs(), !!s.paused_at);
+      Object.assign(set, { every: cad.every, on_day: cad.on, at_min: cad.at, tz: cad.tz, owed_json: JSON.stringify(left.owed.map((d) => ({ at: new Date(d.at).toISOString(), tz: d.tz }))), counts_from: new Date(left.countsFrom).toISOString() });
+      said.push(`${cadenceText(cad)}, was ${cadenceText(was)}`);
+    }
+    if (title !== undefined && title !== s.title) {
+      set['title'] = title;
+      said.push(`title "${title}", was "${s.title}"`);
+    }
+    if (o.model !== undefined && o.model !== s.model) {
+      const modelText = (m: string | null) => m ?? "the template's";
+      set['model'] = o.model;
+      said.push(`model ${modelText(o.model)}, was ${modelText(s.model)}`);
+    }
+    if (o.start !== undefined && o.start !== !!s.start) {
+      set['start'] = o.start ? 1 : 0;
+      said.push(o.start ? 'each run starts once queued' : 'each run waits [ready] for you to start it');
+    }
+    if (o.catchUp !== undefined && o.catchUp !== s.catch_up) {
+      set['catch_up'] = o.catchUp;
+      said.push(`catching up ${catchUpText(o.catchUp)}`);
+    }
+    if (!said.length) return `nothing changed: schedule ${s.name} is already so`;
+    const cols = Object.keys(set);
+    run(db, `UPDATE schedules SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, ...Object.values(set), s.id);
+    logEvent(db, 'schedule', `schedule ${s.name} (${scheduleId(s.id)}) edited: ${said.join('; ')}`);
+    const after = one<ScheduleRow>(db, 'SELECT * FROM schedules WHERE id = ?', s.id)!;
+    const next = nextDue(db, after);
+    const open = openRun(db, after);
+    return [
+      `schedule ${s.name} (${scheduleId(s.id)}) edited: ${said.join('; ')}`,
+      next === null ? `it is paused: no run is queued until you resume it (callboard schedule resume ${s.name})`
+        : `its next run is due ${localTime(next.at, next.tz)}${dueNote(db, after, next.at)}, and covers from ${windowFor(db, after, new Date(next.at).toISOString()).since}`,
+      ...(open ? [`${open.task_id} is still open, and keeps the brief it has; ${after.catch_up === 'all' ? 'the next run waits until it closes' : 'a due time that comes while it is open is skipped'}`] : []),
+    ].join('\n');
+  });
 }
 
 /** Pauses a schedule: no due time queues a run until it is resumed. Returns what to tell the developer. */
@@ -838,11 +971,11 @@ export function pauseSchedule(db: DB, s: ScheduleRow): string {
  */
 export function resumeSchedule(db: DB, s: ScheduleRow): string {
   if (!s.paused_at) return `${s.name} is not paused`;
-  run(db, 'UPDATE schedules SET paused_at = NULL, counts_from = ? WHERE id = ?', now(), s.id);
+  run(db, "UPDATE schedules SET paused_at = NULL, counts_from = ?, owed_json = '[]' WHERE id = ?", now(), s.id);
   logEvent(db, 'schedule', `schedule ${s.name} resumed`);
   const r = one<ScheduleRow>(db, 'SELECT * FROM schedules WHERE id = ?', s.id)!;
   const next = nextDue(db, r)!;
-  return `${s.name} resumed: its next run is due ${localTime(next, s.tz)}, and covers from ${windowFor(db, r, new Date(next).toISOString()).since}, where the last successful run stopped`;
+  return `${s.name} resumed: its next run is due ${localTime(next.at, next.tz)}, and covers from ${windowFor(db, r, new Date(next.at).toISOString()).since}, where the last successful run stopped`;
 }
 
 /** Removes a schedule: it queues nothing more, and its name is free; its runs' tasks go on, and its history is kept. */

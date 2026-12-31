@@ -599,7 +599,7 @@ footer { margin-top: 4rem; padding-top: 1.25rem; border-top: 1px solid var(--lin
     <figcaption>Evidence, strongest first: the recipient signed a newer round, its read position passed the round, its hook echoed the prompt's nonce, or the nonce is in its transcript or rollout. A handoff is never resent without your say.</figcaption>
   </figure>
   <div class="col">
-    <p>Launches work the same way. A launch is recorded before tmux is asked to start it. After a crash, Callboard matches the planned tmux session name and its <code>@callboard_launch</code> stamp. Any other evidence marks the launch ambiguous and holds the role. Callboard never relaunches on its own; <code>callboard retry</code> refuses while a launch is live or unresolved.</p>
+    <p>Launches work the same way. A launch is recorded before tmux is asked to start it. After a crash, Callboard looks for the planned tmux session. If the session exists but its <code>@callboard_launch</code> stamp is missing or doesn’t match, Callboard marks the launch ambiguous. It holds the role without relaunching it. If the session is absent, the launch fails. For a task session that took no prompt, Callboard waits 5 minutes, 30 minutes and 2 hours before successive retries. <code>callboard retry</code> refuses while a launch is live or unresolved.</p>
   </div>
 </section>
 

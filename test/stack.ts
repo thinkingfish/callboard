@@ -44,7 +44,7 @@ export function stack(t: TestContext, n: number, o: { drafts?: 'off'; author?: u
   basicInitiative(e, { profileDir: e.profile('acme', o.author ? { author: o.author } : undefined) });
   e.cb('config', 'set', 'pr-poll', '0');
   if (!o.drafts) e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'on');
-  for (let i = 2; i <= n; i++) e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', BRANCHES[i - 1]!, '--title', `Task ${i}`, '--brief', 'Go on.', '--after', `demo.${i - 1}`);
+  for (let i = 2; i <= n; i++) e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', BRANCHES[i - 1] ?? `feat/n${i}`, '--title', `Task ${i}`, '--brief', 'Go on.', '--after', `demo.${i - 1}`);
   const git = (...a: string[]) => e.git('--git-dir', gh.remote, ...a);
   const there = (branch: string) => {
     try {
