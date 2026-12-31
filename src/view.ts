@@ -10,7 +10,7 @@ import {
 import { basename } from 'node:path';
 import { checkProfile } from './launch.ts';
 import { ownerOf, scopeOf } from './derive.ts';
-import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { hasAuthor, deliverable, describePrediction, holdingQuestions, receiptOverdue, receiptTimeout, reportSummary, sinceResume, taskSnapshot, turnBegan, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import { composerDraft, unlessStuck } from './adapters/tmux.ts';
 import { handoffNonce, SIGNAL_REJECTED } from './core/prompts.ts';
 import { answeredClose, closeInProgress, endsByItself, leftoverSessions, mergedCloseWaits } from './close.ts';
@@ -1062,11 +1062,11 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         if (receiptOverdue(c.db, h)) items.push(unconfirmedItem(c, t, h, to));
       } else if (h.status === 'uncertain') {
         items.push({ key: `handoff-uncertain:H${h.id}`, kind: 'handoff-uncertain', initiative: t.ini_name, task: t.id, at: h.sending_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)}: ${h.hold_reason}`, action: `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend` });
-      } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
+      } else if (h.hold_reason && !/^waiting: (tmux is not answering$|.* is (working|idle|launching)|the answer to Q\d+( \(H\d+\))? goes first)/.test(h.hold_reason) && !h.hold_reason.startsWith('paused:') && !typedHold(c.db, to)) {
         // One for a session whose own launch waits goes once that starts: the launch's item says so when that needs someone (src/launchwaits.ts).
         if (heldLaunch(c.db, to.id) && /^waiting: .* is (planned|failed|offline)$/.test(h.hold_reason)) continue;
         // A typed hold is listed once, as the [typed] item above. A prompt behind an answer is not listed: the answer's own item says what holds both.
-        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: h.created_at, participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
+        items.push({ key: `handoff-blocked:H${h.id}`, kind: 'handoff-blocked', initiative: t.ini_name, task: t.id, at: sinceResume(t, h.created_at), participant: to.id, text: `H${h.id} ${h.kind} to ${sessionName(c.db, to)} held: ${h.hold_reason}`, action: `callboard handoff show H${h.id}` });
       }
     }
     try {
@@ -1310,6 +1310,9 @@ export function waitingTurns(c: Ctx, client?: string, procs: () => Procs = lazyP
   return quietTurns(c, client, procs).waiting;
 }
 
+/** The states of a participant with no session. */
+const NOT_THERE = new Set(['planned', 'offline', 'failed']);
+
 /** Every launched or external session quiet on its turn: those listed as idle turns, and those waiting on their own work. */
 export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyProcs(c)): { idle: AttentionItem[]; waiting: WaitingTurn[] } {
   const limitMs = idleAfterMinutes(c.db) * 60_000;
@@ -1333,7 +1336,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);
     if (!part) continue;
-    const since = relayed ?? turnBegan(c.db, t.id, p);
+    const since = relayed ? sinceResume(t, relayed) : turnBegan(c.db, t.id, p);
     if (!since) continue; // It began since the last pass: whoever holds it has been idle on another's turn, not on this one.
     const who = sessionName(c.db, part);
     if (part.adapter_ref && part.status === 'running') {
@@ -1366,13 +1369,15 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
             : `${who} has been idle on its turn since ${quiet} with no new round or signal (${p.reason}).`,
         action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; Callboard does not prompt it again`,
       });
-    } else if (p.trigger) {
-      // An external session: Callboard cannot see it, only how long the turn has been open.
+    } else if (p.trigger && part.status !== 'launching') {
+      // An external session, which Callboard cannot see, or one that is not running: only how long the turn has been open. One that is
+      // launching works soon, or its launch is listed once it takes too long.
       if (nowMs() - Date.parse(since) < limitMs) continue;
       items.push({
         key: `idle:${t.id}:${part.id}:${p.trigger ?? 'working'}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: since, section: 'wrong',
-        text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). It is an external session, so Callboard cannot tell whether it is working.`,
-        action: 'check the session yourself',
+        text: `${who}'s turn has been open since ${since} with no new round or signal (${p.reason}). ${part.status === 'external' ? 'It is an external session, so Callboard cannot tell whether it is working'
+          : NOT_THERE.has(part.status) ? `Its session is ${part.status}, so nothing works on it` : `Its session is ${part.status}, so Callboard cannot tell whether it is working`}.`,
+        action: NOT_THERE.has(part.status) ? `see what it waits for: callboard status ${t.id}` : 'check the session yourself',
       });
     }
   }

@@ -1599,14 +1599,20 @@ function recordPrediction(c: Ctx, task: TaskRow, p: Prediction, rounds: number, 
   c.out(`P${r.lastId} ${task.id}: ${describePrediction(p)}`);
 }
 
+/** A time from which something of a task waits, or its latest resume when that is later: nobody could work on it while it was parked. */
+export function sinceResume(task: Pick<TaskRow, 'resumed_at'> | undefined, at: string): string {
+  return task?.resumed_at && task.resumed_at > at ? task.resumed_at : at;
+}
+
 /**
  * When the turn a prediction says is open began: when a pass first saw it.
  * Null while no pass has: the thread, or an answer, moved the turn since the
- * last one, whose recorded time is the turn's before it.
+ * last one, whose recorded time is the turn's before it. A task parked with
+ * its turn open starts afresh when it is resumed: the turn counts from then.
  */
 export function turnBegan(db: DB, taskId: string, p: Prediction): string | null {
   const last = q.lastPrediction(db, taskId);
-  return last && last.key === predictionKey(p) ? last.at : null;
+  return last && last.key === predictionKey(p) ? sinceResume(q.task(db, taskId), last.at) : null;
 }
 
 export function describePrediction(p: Prediction): string {

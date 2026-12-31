@@ -2512,6 +2512,8 @@ removed and names `relay show`.
 looks wrong", after that section's other items: a launched session idle on its turn for more than `idle-after`
 minutes (default 30, `callboard config set idle-after <minutes>`) with no
 new round or signal, or an external session's turn open that long.
+Time before a task's latest resume never counts, and a session that is
+still launching is not listed.
 Callboard cannot see an external session, so for those it reports only
 how long the turn has been open, counted from your relay in shadow mode.
 A turn still waiting for your relay is listed as a relay, not as idle.
