@@ -7,7 +7,8 @@ updated: 2026-12-30
 # Ask the advisor only where it helps, and send its points to the author first
 
 Callboard task `callboard.258`. Single-PR lifecycle: the branch
-`advisor-routing` merges it. This is a plan: nothing below is built yet.
+`advisor-routing` merges it. The plan below is built; [Outcome](#outcome) says
+where the code differs from it.
 
 ## Goal
 
@@ -285,9 +286,8 @@ figure, needs no briefing: a session gets the change's case and then the text.
 | 5 | Are docs tasks skipped? They are 14 of the 19 skipped. | Yes. An editor and a trial reader have read them already. |
 | 6 | Does this go before `callboard.239`? | Yes; see below. |
 
-They go to the developer with `callboard ask` once this plan has converged,
-since an open question pauses the review. Choices 1 and 2 shape sections 2 to
-4, so I build section 1 first if the answer takes time.
+The developer took all six recommendations on 2026-12-30 (Q369: "as
+recommended").
 
 ## Other tasks
 
@@ -377,7 +377,55 @@ The guide's pages `advisor.md`, `review.md`, `publication.md`, and
 
 ## Outcome
 
-Open: the plan is under review.
+Built as planned on `advisor-routing`. The [decision criteria](#decision-criteria)
+are about the first 20 tasks after the merge, so none has a verdict yet.
+`callboard advisor briefings` and the digest show what they need.
+
+### Where the code differs from the plan
+
+- **The second read is a look, not a second briefing.** It is an
+  `advisor_checks` row with `second = 1`, since it reports findings and is never
+  posted. So `briefings` has no column for first or second.
+- **The look may report two more kinds of finding,** `[not fixed]` and `[wrong]`,
+  for the second read's two questions.
+- **A close deletes the points' texts** and the author's answers with the
+  briefing they quote. A briefing kept because the developer has not read it
+  keeps its points until it goes. The plan did not say what a close does.
+- **A skipped change with no look leaves its batch open.** My first version
+  closed it, so a change that grew was read, but its question did not wait.
+
+### What shows that it holds
+
+| Behavior | Shown by |
+|---|---|
+| The rules, one after another | `test/routing.test.ts` checks every combination of the facts, and takes out each rule in turn |
+| Which changes are read, in a repository | `test/cli-routing.test.ts` |
+| The batch, the answers, and the comment | `test/cli-advice.test.ts` |
+| Points reach the author's session and come back | `test/e2e-advisor.test.ts` |
+| The digest's count | `test/cli-digest.test.ts` |
+| At most two reads and one return, no wait past 15 minutes, no fix shown that is not carried | the `advice` invariant in `test/sim/invariants.ts`, with `test/sim-advice-seeds.test.ts` |
+
+I checked that the invariant can fail, with three faults put into a copy of the
+code:
+
+| Fault | Result |
+|---|---|
+| A point counts as fixed when the author says so | caught by the invariant in seed 1 |
+| A question waits 45 minutes | not caught at first, since random runs rarely let 15 minutes pass. With a jump of 16 minutes added, caught in seeds 6 and 10 |
+| A closed batch opens again | the run never closes. So the seeds in `npm test` also check that the task closes |
+
+I also explored 53 seeds with an author who fixes, keeps, or ignores points, and
+16 that close and reopen the task as well. No invariant failed but for the known
+issue I399, in two of the 16. Seed 122 stalled in its third review round, after a
+lost hook, before the advisor had any part; it does so without this option too.
+
+### Tests first
+
+The tests of the rules and the points, `test/cli-advice.test.ts`, and
+`test/cli-routing.test.ts` failed before the code they test was written, on their
+assertions. The output goes with the first submission. The simulator, its seeds,
+the digest test, and the console's test came after the code. The three faults
+above stand in for a failing run of the simulator's.
 
 ## Appendix: Skills Invoked
 
@@ -386,3 +434,4 @@ Open: the plan is under review.
 - `engineering-journal`: opened this entry.
 - `technical-prose`: word pass over the plan.
 - `superpowers:receiving-code-review`, `review-exchange`: review rounds 1 and 3.
+- `superpowers:test-driven-development`: the implementation's tests.

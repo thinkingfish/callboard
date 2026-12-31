@@ -26,6 +26,7 @@ import { memoryMakerIds } from '../../src/advisor.ts';
 import { prefsFor } from '../../src/prefs.ts';
 import { valueOf } from '../../src/core/prefs.ts';
 import type { World } from './scheduler.ts';
+import { gitIn } from './world.ts';
 import { cadenceOf, runState, runsOf, type ScheduleRow } from '../../src/schedule.ts';
 import { dueAtOrBefore } from '../../src/core/schedule.ts';
 
@@ -61,7 +62,7 @@ export interface Typed {
   whileClosed: boolean;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'publish' | 'schedule' | 'close' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -73,6 +74,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   memory: "The advisor's memory: only the workspace's memory-maker changes it, each change citing the proposals behind it; proposals are settled in order, each once, applied or declined; and a note that rests on the developer's own words changes only by a proposal of theirs",
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
   briefing: 'One briefing for a PR: once the developer approved the PR\'s text, no briefing on the task is queued by itself, only one the developer asks for',
+  advice: "The advisor's points: a task gets at most two reads by themselves, and its author the points at most once; no question waits for one read past 15 minutes; and no point counts as fixed until a question carried what the author said fixes it, the commit, the new text, or both",
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
@@ -160,6 +162,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
   out.push(...briefingRules(w));
+  out.push(...adviceRules(w));
   out.push(...publishRules(w));
   out.push(...scheduleRules(w));
   if (w.closing) out.push(...w.closing.take());
@@ -314,6 +317,41 @@ function briefingRules(w: World): Violation[] {
     WHERE b.asked_by IS NULL GROUP BY b.id`).map((b) => ({
     inv: 'briefing' as const, text: `B${b.id} on ${b.task_id} was queued at ${b.created_at}, after Q${b.qid} approved the PR's text, and nobody asked for it`,
   }));
+}
+
+/** How long one read of the advisor's holds a question at most, as the journal's plan says: not read from src/, which it judges. */
+const READ_LIMIT_MS = 15 * 60_000;
+
+/** The advisor's reads and points, from the rows alone. */
+function adviceRules(w: World): Violation[] {
+  const out: Violation[] = [];
+  const n = (sql: string) => one<{ n: number }>(w.db, sql, w.taskId)!.n;
+  const reads = n("SELECT COUNT(*) AS n FROM briefings WHERE task_id = ? AND status = 'written' AND asked_by IS NULL");
+  const second = n("SELECT COUNT(*) AS n FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND second = 1 AND status IN ('clean', 'findings')");
+  if (reads > 1 || second > 1) out.push({ inv: 'advice', text: `the advisor read ${w.taskId} by itself ${reads} time(s), and the fixes ${second} time(s)` });
+  const sent = n('SELECT COUNT(DISTINCT question_id) AS n FROM advisor_points WHERE task_id = ?');
+  if (sent > 1) out.push({ inv: 'advice', text: `the author of ${w.taskId} was sent points ${sent} times` });
+  for (const x of all<{ id: number; advice: string; advice_from: string }>(w.db, "SELECT id, advice, advice_from FROM questions WHERE task_id = ? AND status = 'waiting' AND advice IN ('advisor', 'check')", w.taskId)) {
+    if (w.passedAt - Date.parse(x.advice_from) > READ_LIMIT_MS) out.push({ inv: 'advice', text: `Q${x.id} still waits (${x.advice}) after a pass at ${new Date(w.passedAt).toISOString()}, since ${x.advice_from}` });
+  }
+  const text = (id: number) => one<{ text: string }>(w.db, "SELECT text FROM documents WHERE question_id = ? AND by = 'agent' ORDER BY version DESC LIMIT 1", id)?.text;
+  for (const p of all<{ id: number; name: string; question_id: number; fix_commit: string | null; fix_text: number; kept: number | null }>(w.db, 'SELECT * FROM advisor_points WHERE task_id = ? AND fixed_at IS NOT NULL', w.taskId)) {
+    if (w.fixesJudged.has(p.id)) continue;
+    const carried = all<{ id: number; commit_sha: string | null }>(w.db, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", w.taskId).some((x) =>
+      (!p.fix_commit || (!!x.commit_sha && contains(w, p.fix_commit, x.commit_sha))) && (!p.fix_text || (x.id > p.question_id && text(x.id) !== text(p.question_id))));
+    if (p.kept !== 0 || !carried) out.push({ inv: 'advice', text: `${p.name} counts as fixed (${p.fix_commit?.slice(0, 10) ?? 'no commit'}${p.fix_text ? ', text' : ''}), and no question carried that` });
+    else w.fixesJudged.add(p.id);
+  }
+  return out;
+}
+
+function contains(w: World, commit: string, head: string): boolean {
+  try {
+    gitIn(w.paths.repo, ['merge-base', '--is-ancestor', commit, head]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The pool: within advisor.max-sessions, and standby holds no case. */

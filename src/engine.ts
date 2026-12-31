@@ -15,7 +15,7 @@ import {
   all, one, q, run, submissionRefs, withVerdicts,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
-import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, findingRounds, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
@@ -67,6 +67,7 @@ import { ingestMessage, messageTarget, sendMessageHandoffs, settleMessages } fro
 import { wordOf, conflictWith, dismissedUpTo, laneKey, originOf, REACHABLE, recordRejection, sessionLaneKey, signalDone, SignalRefused, signalWaits, workspaceOfTask } from './rejected.ts';
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
+import { adviceOpens, adviceTakenBack, adviceWait, behindSubmission, heldByAdvice, ingestSettle, inheritAdvice, offer } from './points.ts';
 import {
   ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
 } from './advisor.ts';
@@ -156,6 +157,7 @@ function ingestSignal(c: Ctx, name: string, kind: string, data: Record<string, u
   else if (kind === 'notify-failed' && !laned) ingestNotifyFailed(c, data);
   else if (kind === 'advisor-ask') ingestAdvisorAsk(c, data);
   else if (kind === 'advisor-answer') ingestAdvisorAnswer(c, data);
+  else if (kind === 'advisor-settle') ingestSettle(c, data);
   else if (kind === 'briefing') ingestBriefing(c, data);
   else if (kind === 'briefing-docs') ingestBriefingDocs(c, data);
   else if (kind === 'advisor-memory') ingestMemory(c, data, name);
@@ -178,7 +180,7 @@ function ingestNotifyFailed(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'advisor-settle', 'handoff-note', 'message', 'pr'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -967,7 +969,9 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
   const title = kind === 'pr-body' && typeof d['title'] === 'string' && d['title'].trim() ? d['title'].replace(/\s+/g, ' ').trim() : null;
   // The commit a PR body describes: the converged commit of the latest submission. While a revision is under review, the question waits.
   const asked = kind === 'pr-body' ? askedCommit(c, task) : null;
-  const status = asked?.state === 'empty' ? 'withdrawn' : asked?.state === 'waiting' ? 'waiting' : 'open';
+  // One of a converged change waits for this pass to say whether the advisor holds it (settleQuestions).
+  const advised = asked?.state === 'open' && asked.ci === true && q.initiative(c.db, task.initiative_id)?.lifecycle === 'active';
+  const status = asked?.state === 'empty' ? 'withdrawn' : asked?.state === 'waiting' || advised ? 'waiting' : 'open';
   const r = tx(c.db, () => {
     // A newer PR body replaces one the developer has not answered.
     const replaced = kind === 'pr-body'
@@ -979,17 +983,18 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, title,
     );
     for (const x of replaced) {
+      inheritAdvice(c.db, x.id, r.lastId);
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", x.id);
       logEvent(c.db, 'question-withdrawn', `Q${x.id} withdrawn: Q${r.lastId} replaces its PR body`, { task: task.id, participant: by?.id });
     }
     if (kind) storeVersion(c.db, r.lastId, 'agent', doc!.text as string, doc!.path as string);
     if (by?.role === 'writer') noteWriterQuestion(c.db, by, r.lastId, launchOf(d));
     logEvent(c.db, 'question', `Q${r.lastId} raised by ${by?.agent_name ?? d['as'] ?? 'unknown'}${kind ? ` (${kind}, ${doc!.path})` : ''}: ${text}`, { task: task.id, participant: by?.id });
-    if (status === 'waiting') logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: ${asked?.ci ? CI_WAIT(asked.commit!) : "the latest revision's review has not converged; it is raised to you once it does"}`, { task: task.id, participant: by?.id });
+    if (status === 'waiting' && !advised) logEvent(c.db, 'question-waiting', `Q${r.lastId} waits: ${asked?.ci ? CI_WAIT(asked.commit!) : "the latest revision's review has not converged; it is raised to you once it does"}`, { task: task.id, participant: by?.id });
     if (status === 'withdrawn') logEvent(c.db, 'question-withdrawn', `Q${r.lastId} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id, participant: by?.id });
     return r;
   });
-  c.out(`question Q${r.lastId} ${status === 'waiting' ? `waits for ${asked?.ci ? 'CI' : 'convergence'}` : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
+  c.out(`question Q${r.lastId} ${advised ? 'taken in' : status === 'waiting' ? `waits for ${asked?.ci ? 'CI' : 'convergence'}` : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
 }
 
 type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
@@ -1040,6 +1045,8 @@ const CI_WAIT = (commit: string) => `CI has not passed on ${commit.slice(0, 10)}
 /** Why a waiting PR-body question is not before the developer yet, and when it comes back. */
 export function bodyWait(c: Ctx, task: TaskRow): string {
   const { converged } = taskSnapshot(c, task);
+  const qn = one<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting' ORDER BY id DESC LIMIT 1", task.id);
+  if (qn && heldByAdvice(qn)) return adviceWait(c.db, qn);
   return converged && ciHold(c.db, task, converged)
     ? `CI has not passed on ${converged.commit.slice(0, 10)}, the converged commit, so its PR body is not before you yet. It comes back once CI passes, or once a full check of that commit is recorded here`
     : `the review of ${task.id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges`;
@@ -1049,16 +1056,22 @@ export function bodyWait(c: Ctx, task: TaskRow): string {
  * Keeps each unanswered PR-body question where bodyState puts it: one that
  * waits is raised when the review converges, for its commit; one still
  * unanswered goes back to waiting when a newer revision is submitted, so it
- * never holds that review; and at a convergence with no commits beyond the
+ * never holds that review, or is withdrawn once the author was sent the
+ * advisor's points (behindSubmission). What neither a review nor CI holds may
+ * wait for the advisor (adviceOpens). At a convergence with no commits beyond the
  * base, or once the PR merged with no approved text, it is withdrawn. A no-pr decision that no longer fits the task (a
  * newer submission, a later convergence, commits, or a PR) is withdrawn too.
  */
-function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
+function settleQuestions(c: Ctx, task: TaskRow, snap: TaskSnapshot): void {
   const state = bodyState(c, task, snap);
   const converged = snap.converged;
+  // Whether the advisor reads this convergence is known before its question asks.
+  if (state === 'open' && converged) readDue(c, task, snap);
   const pr = q.pr(c.db, task.id);
   const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting') ORDER BY id", task.id)) {
+    const before = qn.advice;
+    let behind: ReturnType<typeof behindSubmission>;
     if (merged) {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
       logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: PR #${merged.number} merged before you approved its title and body`, { task: task.id });
@@ -1067,17 +1080,33 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
       logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id });
       c.out(`question Q${qn.id} withdrawn on ${task.id}`);
+    } else if ((behind = behindSubmission(c.db, qn))) {
+      run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", qn.id);
+      logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${behind.revision} was submitted after the author was sent the advisor's points; Callboard asks for the PR's text again once its review converges`, { task: task.id });
+      c.out(`question Q${qn.id} withdrawn on ${task.id}`);
     } else if (state === 'open' && qn.status === 'waiting') {
+      if (converged && !adviceOpens(c, task, qn, converged.commit)) {
+        const wait = `Q${qn.id} waits for the ${qn.advice === 'author' ? "author's answers to the advisor's points" : 'advisor'}`;
+        if (qn.advice !== before) {
+          logEvent(c.db, 'question-waiting', wait, { task: task.id });
+          c.out(`question ${wait}`);
+        }
+        continue;
+      }
       run(c.db, "UPDATE questions SET status = 'open', commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
       logEvent(c.db, 'question-raised', converged
         ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})${ciDecides(c.db, task) ? ', and nothing waits on CI' : ''}`
         : `Q${qn.id} raised: the task has no review to wait for`, { task: task.id });
       c.out(`question Q${qn.id} raised on ${task.id}`);
+      offer(c.db, qn);
+    } else if (state === 'waiting' && qn.status === 'waiting') {
+      adviceTakenBack(c.db, qn);
     } else if (state === 'waiting' && qn.status === 'open') {
+      adviceTakenBack(c.db, qn);
       run(c.db, "UPDATE questions SET status = 'waiting' WHERE id = ? AND status = 'open'", qn.id);
       logEvent(c.db, 'question-waiting', `Q${qn.id} waits: ${converged ? CI_WAIT(converged.commit) : 'a newer revision is under review; it is raised to you again once that review converges'}`, { task: task.id });
       c.out(`question Q${qn.id} waits on ${task.id}`);
-    }
+    } else if (qn.status === 'open') offer(c.db, qn);
   }
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'no-pr' AND status = 'open'", task.id)) {
     const why = noPrStale(c.db, task, qn, converged);
@@ -2179,7 +2208,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (!fresh) return current;
   // Nothing beyond the base: no PR body, one decision instead (close with no PR, or send it back), with a briefing beside it.
   if (!hasCommits(task.repo, measuredFrom(c.db, task, commit), commit)) {
-    briefingDue(c, task, round);
+    briefingDue(c, task, round, readAt(snap, round, commit));
     if (!pr) raiseNoPr(c, task, author, round, commit);
     return current;
   }
@@ -2187,8 +2216,8 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (ciHold(c.db, task, p)?.beforeBody) return current;
   // A body the developer approved: Callboard opens the PR, nothing is left to draft, and no briefing starts by itself.
   if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)) return current;
-  // The advisor reads the change while the author writes; neither waits for the other.
-  briefingDue(c, task, round);
+  // The advisor reads the change while the author writes; the question for the text waits for both (src/points.ts).
+  briefingDue(c, task, round, readAt(snap, round, commit));
   // A body before the developer, or waiting to be: nothing to draft.
   if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting')", task.id)) return current;
   const journal = journalState(task.repo, measuredFrom(c.db, task, commit), commit);
@@ -2199,6 +2228,34 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
     notes: !!t.docs?.textOnly && !p.carried.length && readNotes(round.body).length > 0,
   }));
   return current;
+}
+
+/** What of a convergence says whether the advisor reads the change (src/route.ts). */
+const readAt = (snap: TaskSnapshot, round: Round, commit: string) => ({ commit, findings: findingRounds(snap.rounds, snap.submissions), round: round.body });
+
+/**
+ * Records whether the advisor reads the converged change, for a question asked
+ * before a pass followed the convergence up. By the same rules as there
+ * (ensureFollowUps): with delivery on, no private name in the commit, no
+ * rebase owed, and no text approved yet.
+ */
+function readDue(c: Ctx, task: TaskRow, snap: TaskSnapshot): void {
+  const { round, commit } = snap.converged!;
+  if (briefingOf(c.db, task.id, round.n) || !q.initiative(c.db, task.initiative_id)?.delivery) return;
+  if (!one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting'", task.id)) return;
+  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, round.n)?.seen_at;
+  if (!seen || seen < followUpsSince(c.db) || blocks(checkCommit(c.db, task, commit)) || owedRebase(c.db, task, commit)) return;
+  if (one(c.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", task.id)) return;
+  briefingDue(c, task, round, readAt(snap, round, commit));
+}
+
+/** After the advisors' step: a question whose read ended in it is before the developer in the same pass. */
+function openAdvised(c: Ctx): void {
+  for (const { id } of all<{ id: string }>(c.db, `SELECT DISTINCT t.id FROM questions x JOIN tasks t ON t.id = x.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE x.kind = 'pr-body' AND x.status = 'waiting' AND x.advice IN ('advisor', 'check') AND t.closed_at IS NULL AND i.lifecycle = 'active' ORDER BY t.created_at`)) {
+    const task = q.task(c.db, id)!;
+    settleQuestions(c, task, taskSnapshot(c, task));
+  }
 }
 
 /**
@@ -2266,8 +2323,10 @@ function answeredEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds:
  * handoff was typed, so whatever it sends after that answers a prompt. Each
  * is compared by the time its sender wrote it, not when a pass read it.
  */
-export function signalSince(db: DB, target: ParticipantRow, since: string | null, o: { notes?: boolean; questions?: boolean } = {}): string | null {
+export function signalSince(db: DB, target: ParticipantRow, since: string | null, o: { notes?: boolean; questions?: boolean; carried?: boolean } = {}): string | null {
   if (!since) return null;
+  // carried: a fix the author promised counts once a question carries it: until then the commit or the text is still owed.
+  const owed = o.carried ? ' AND NOT EXISTS (SELECT 1 FROM advisor_points y WHERE y.task_id = advisor_points.task_id AND y.kept = 0 AND y.fixed_at IS NULL)' : '';
   // questions: false leaves out a plain question to the developer: it pauses a prompt, it does not finish it. A PR body to approve still counts.
   const asked = o.questions === false ? ' AND kind IS NOT NULL' : '';
   // A handoff note answers park's request for one; it says where the session stopped, not that it finished an earlier prompt.
@@ -2280,6 +2339,7 @@ export function signalSince(db: DB, target: ParticipantRow, since: string | null
     UNION ALL SELECT 'derivation D' || id, at FROM derivations WHERE by_participant = ?1 AND at >= ?2
     UNION ALL SELECT 'advisor question A' || id, asked_at FROM advisor_questions WHERE asked_by = ?1 AND asked_at >= ?2
     UNION ALL SELECT 'answer to A' || id, answered_at FROM advisor_questions WHERE answered_by = ?1 AND answered_at >= ?2
+    UNION ALL SELECT 'answers to the advisor''s points', answered_at FROM advisor_points WHERE answered_by = ?1 AND answered_at >= ?2${owed}
     UNION ALL SELECT 'briefing B' || b.id, b.written_at FROM briefings b JOIN launches l ON l.id = b.launch_id WHERE l.participant_id = ?1 AND b.written_at >= ?2
     UNION ALL SELECT 'answer to C' || id, answered_at FROM advisor_consults WHERE advisor = ?1 AND answered_at >= ?2
     UNION ALL SELECT 'check K' || id, done_at FROM advisor_checks WHERE advisor = ?1 AND done_at >= ?2 AND status IN ('clean', 'findings')
@@ -2652,7 +2712,7 @@ function pass(ctx: Ctx): void {
   // time of idle sessions' commands, so a view can tell one that makes
   // progress from one that has stopped. None stops the pass.
   // Those marked tmux start, end, or judge sessions, so they wait for a tmux that answers.
-  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['copies', '', () => copiesPass(nowMs())], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
+  for (const [what, needs, step] of [['answered closes', 'tmux', () => closeAnswered(c)], ['merged tasks', 'tmux', () => closeMerged(c)], ['left closes', 'tmux', () => finishLeftCloses(c)], ['schedules', 'tmux', () => schedulePass(c)], ['advisor', 'tmux', () => advise(c)], ['questions the advisor held', '', () => openAdvised(c)], ['writer', 'tmux', () => writers(c)], ['digest', '', () => settleDigests(c)], ['waiting launches', 'tmux', () => startWaiting(c)], ['memory', '', () => trackMemory(c.db)], ['lane scratch', 'tmux', () => releaseScratch(c)], ['sweep', 'tmux', () => sweep(c)], ['copies', '', () => copiesPass(nowMs())], ['usage', '', () => collectUsage(c)], ['session logs', 'tmux', () => sessionLogsStep(c)], ['background work', 'tmux', () => trackBackground(c)]] as const) {
     progress(`doing its housekeeping (${what})`);
     try {
       if (needs) withTmux(step);

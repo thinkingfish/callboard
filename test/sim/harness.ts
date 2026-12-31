@@ -90,6 +90,8 @@ export interface ActorHost {
   privateName: string | null;
   /** The repository keeps a journal: the author's first draft opens an entry, and its close also changes the text this often. Null: no journal. */
   journal: { text: number } | null;
+  /** How often the author fixes a point of the advisor's, and leaves the points unanswered. Null: it keeps every one. */
+  advice: { fix: number; ignore: number } | null;
   /** The session changed what its worktree holds. */
   wrote(cwd: string): void;
 }
@@ -104,7 +106,7 @@ type Step =
   | { a: 'submit' }
   | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
   | { a: 'checkout'; rev: string }
-  | { a: 'ask'; text: string; file?: string }
+  | { a: 'ask'; text: string; file?: string; reworded?: boolean }
   | { a: 'say'; text: string }
   /** The advisor writes its briefing, or has nothing to add, and submits it. */
   | { a: 'brief'; task: string; file: string }
@@ -116,6 +118,8 @@ type Step =
   | { a: 'check'; k: string; file: string }
   /** The memory-maker settles the proposals its prompt lists, in order. */
   | { a: 'settle'; text: string }
+  /** The author answers the advisor's points, and brings what it said it fixed: a commit, a new text, or both. */
+  | { a: 'points'; names: string[] }
   /** Answers a park's request with a handoff note. */
   | { a: 'park-note' }
   /** Leaves a file it does not commit. */
@@ -425,7 +429,8 @@ export class Actor {
       case 'ask': {
         if (s.file) {
           mkdirSync(dirname(s.file), { recursive: true });
-          writeFileSync(s.file, `## TL;DR\n\nThe change on ${this.branch}.\n`);
+          // With points to fix, a text says which commit it is for and how often it was reworded, so a new one differs.
+          writeFileSync(s.file, `## TL;DR\n\nThe change on ${this.branch}${this.host.advice ? `, at ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}${s.reworded ? ', reworded' : ''}` : ''}.\n`);
         }
         const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--title', `Change ${this.branch}`, '--file', s.file] : []), s.text]);
         this.log.push(`● callboard ask: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
@@ -455,10 +460,31 @@ export class Actor {
       case 'settle':
         this.settle(s.text);
         return;
+      case 'points':
+        this.answerPoints(s.names);
+        return;
       case 'say':
         this.log.push(`● ${s.text}`);
         return;
     }
+  }
+
+  /** Answers each of the advisor's points: kept, or fixed in a commit, in the text, or in both. */
+  private answerPoints(names: string[]): void {
+    const rng = this.host.rng(`points-L${this.launchId}`);
+    const how = names.map(() => (rng.chance(this.host.advice?.fix ?? 0) ? rng.pick(['code', 'text', 'both'] as const) : 'kept'));
+    const [code, text] = [how.some((h) => h === 'code' || h === 'both'), how.some((h) => h === 'text' || h === 'both')];
+    if (code) {
+      writeFileSync(join(this.cwd, 'draft.md'), `draft, with the advisor's points, L${this.launchId}\n`);
+      this.host.git(this.cwd, ['commit', '-qam', "Address the advisor's points"]);
+    }
+    const head = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
+    const file = join(this.profile, `points-${this.launchId}.md`);
+    writeFileSync(file, names.map((n, i) => `${n} ${{ code: `fixed in ${head}`, text: 'fixed in text', both: `fixed in ${head} and text`, kept: 'kept' }[how[i]!]}: as the simulator says\n`).join(''));
+    this.host.count(`points-${code && text ? 'both' : code ? 'code' : text ? 'text' : 'kept'}`);
+    const bring: Step[] = code ? [{ a: 'submit' }] : text ? [{ a: 'ask', text: "Approve the PR's text?", file: join(this.profile, `pr-${this.launchId}.md`), reworded: true }] : [];
+    this.run(['advisor', 'settle', '--task', this.task, '--file', file]);
+    this.queue.unshift(...bring);
   }
 
   private run(argv: string[]): void {
@@ -653,6 +679,11 @@ export class Actor {
       const p = this.pending;
       this.pending = null;
       return p;
+    }
+    const points = /^\[callboard handoff H\d+\]\nThe developer's advisor read your change on task \S+ /.test(text);
+    if (points) {
+      if (this.host.advice && this.host.rng(`ignore-L${this.launchId}`).chance(this.host.advice.ignore)) return [{ a: 'say', text: 'noted' }];
+      return [{ a: 'points', names: [...text.matchAll(/^([BK]\d+\.\d+): /gm)].map((m) => m[1]!) }];
     }
     if (this.role === 'reviewer') {
       const rev = /git checkout --detach ([0-9a-f]{7,})/.exec(text)?.[1];

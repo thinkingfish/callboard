@@ -1,4 +1,4 @@
-// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--journal] [--closing]
+// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--journal] [--advice] [--closing]
 //
 // Explores seeds: runs the simulation for seeds S..S+N-1 (default 1..100),
 // J processes at once (default 4), and prints each failing seed with its
@@ -8,14 +8,16 @@
 // only with --shrink-known. --seed S runs one seed and prints its event
 // log; --log prints every run's. --drafts turns pr.draft-at-convergence on in
 // every run, and --journal an engineering journal, whose close sometimes changes
-// more than its fields (withDrafts and withJournal in test/sim/scheduler.ts).
+// more than its fields. --advice has the author fix, keep, or ignore the
+// advisor's points (withDrafts, withJournal, and withAdvice in
+// test/sim/scheduler.ts).
 // --closing closes, abandons, parks, and reopens the task at any moment
 // (test/sim/closing.ts). Exits 1 when a seed fails in a way not
 // known. A seed whose worker exits badly or reports no result, or whose
 // actions throw, fails as a simulator failure.
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { configFor, formatLog, runSim, type RunConfig, type RunResult, withDrafts, withJournal } from './scheduler.ts';
+import { configFor, formatLog, runSim, type RunConfig, type RunResult, withAdvice, withDrafts, withJournal } from './scheduler.ts';
 import { closingFor } from './closing.ts';
 import { shrink, writeRegression } from './shrink.ts';
 import { knownIssue } from './known.ts';
@@ -26,7 +28,7 @@ import { simTempRoot } from './world.ts';
 const a = parseArgs({
   options: {
     seeds: { type: 'string' }, from: { type: 'string' }, seed: { type: 'string' }, jobs: { type: 'string' },
-    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, journal: { type: 'boolean' }, closing: { type: 'boolean' }, worker: { type: 'boolean' },
+    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, journal: { type: 'boolean' }, advice: { type: 'boolean' }, closing: { type: 'boolean' }, worker: { type: 'boolean' },
   },
 });
 
@@ -34,7 +36,8 @@ const a = parseArgs({
 function config(seed: number): RunConfig {
   const cfg = a.values.closing ? closingFor(seed) : configFor(seed);
   const drafts = a.values.drafts ? withDrafts(cfg) : cfg;
-  return a.values.journal ? withJournal(drafts) : drafts;
+  const journal = a.values.journal ? withJournal(drafts) : drafts;
+  return a.values.advice ? withAdvice(journal) : journal;
 }
 
 /** Runs one seed in this process. A run that throws, which runSim does only if the world cannot be set up, is a failed seed. */
@@ -80,7 +83,7 @@ if (jobs === 1 || a.values.log || a.values.seed) {
 
 async function worker(seeds: number[]): Promise<void> {
   for (const s of seeds) {
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...(a.values.drafts ? ['--drafts'] : []), ...(a.values.journal ? ['--journal'] : []), ...(a.values.closing ? ['--closing'] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...(a.values.drafts ? ['--drafts'] : []), ...(a.values.journal ? ['--journal'] : []), ...(a.values.advice ? ['--advice'] : []), ...(a.values.closing ? ['--closing'] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     const [code, signal] = await new Promise<[number | null, string | null]>((r) => child.on('close', (c, sig) => r([c, sig])));

@@ -34,7 +34,7 @@ test('the keys are one list; unknown keys and bad values are refused with the re
   assert.throws(() => prefKey('delivery.default').check('off'), /delivery\.default is on or shadow, not "off"/);
   assert.equal(prefKey('advisor').default, 'on');
   assert.equal(prefKey('advisor.harness').default, 'codex');
-  assert.throws(() => prefKey('advisor').check('sometimes'), /advisor is on or off/);
+  assert.throws(() => prefKey('advisor').check('sometimes'), /advisor is on, every, or off/);
   assert.throws(() => prefKey('advisor.harness').check('gemini'), /advisor\.harness is codex, claude, fake/);
   assert.throws(() => prefKey('skills.testing'), /unknown preference skills\.testing; the keys are skills\.pr-body/);
   assert.throws(() => prefKey('push'), /unknown preference push/);

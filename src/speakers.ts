@@ -219,7 +219,7 @@ function promptStart(db: DB, p: ParticipantRow, launch: LaunchRow, prompt: Promp
 
 /** A signal the participant sent at or after since: a submission, question, report, PR, derivation, or review round. */
 function signalled(db: DB, p: ParticipantRow, since: string): string | null {
-  const s = signalSince(db, p, since);
+  const s = signalSince(db, p, since, { carried: true });
   if (s) return s;
   const r = one<{ n: number }>(db, 'SELECT n FROM rounds WHERE task_id = ? AND agent = ? AND seen_at >= ? ORDER BY n LIMIT 1', p.task_id, p.agent_name, since);
   return r ? `round ${r.n}` : null;
@@ -309,9 +309,9 @@ function turnOf(c: Ctx, p: ParticipantRow): { who: 'other' | 'nobody' } | { who:
   }
 }
 
-/** Whether a question the session asked is still open, or answered through Callboard with the answer not yet delivered to it. */
+/** Whether a question the session asked is still open, or waits for another than the session itself (the advisor's points are its own to answer), or answered through Callboard with the answer not yet delivered to it. */
 function awaitsAnswer(db: DB, p: ParticipantRow): boolean {
-  return !!one(db, `SELECT 1 FROM questions x WHERE x.raised_by = ? AND x.task_id = ? AND (x.status IN ('open', 'waiting')
+  return !!one(db, `SELECT 1 FROM questions x WHERE x.raised_by = ? AND x.task_id = ? AND (x.status = 'open' OR (x.status = 'waiting' AND x.advice IS NOT 'author')
     OR (x.status = 'answered' AND x.answered_via = 'callboard' AND NOT EXISTS
       (SELECT 1 FROM handoffs h WHERE h.task_id = x.task_id AND h.trigger_key = 'answer:Q' || x.id AND h.status IN ('sent', 'cancelled'))))`, p.id, p.task_id);
 }

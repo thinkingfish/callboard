@@ -139,3 +139,22 @@ test("a test that is not about the digest gets none, though its clock crosses th
   assert.match(e.cb('attention'), /^Nothing needs your attention/);
   assert.equal(rows(e, 'SELECT 1 FROM digests').length, 0);
 });
+
+test('the digest counts the changes the advisor did not read, each with why, and says what a skipped one it read anyway showed', (t) => {
+  const e = setup(t);
+  beforeCut(e);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('pref', 'set', '--workspace', 'acme', 'digest.at', '18:00 UTC');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  const at = new Date(clockNow(e)).toISOString();
+  for (const [id, status, reason, sampled, disagrees] of [['demo.2', 'skipped', 'it changes only docs', 0, null], ['demo.3', 'written', null, 1, 1], ['demo.4', 'written', null, 0, 0]] as const) {
+    db.prepare("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at, closed_at, outcome) VALUES (?, 'demo', ?, ?, ?, ?, ?, 'converged')").run(id, e.repo, `feat/${id}`, `Task ${id}`, at, at);
+    db.prepare("INSERT INTO briefings (task_id, round, commit_sha, client, status, reason, created_at, sampled, disagrees, bigger) VALUES (?, 1, 'c1', 'acme', ?, ?, ?, ?, ?, 0)").run(id, status, reason, at, sampled, disagrees);
+  }
+  db.close();
+  advance(e, 2 * HOUR);
+  e.cb('tick');
+  const shown = e.cb('digest', 'show', 'D1');
+  assert.match(shown, /The advisor did not read 1 change, by its rules, and read 1 more that they skip, as a sample:\n {2}demo\.2: it changes only docs\n {2}demo\.3, read anyway: it disagreed\n/);
+  assert.doesNotMatch(shown, /demo\.4: |demo\.4, read anyway/);
+});

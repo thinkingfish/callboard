@@ -73,6 +73,9 @@ export interface DigestTask {
   /** The change in brief, from the approved PR text; left out of a digest from before it was read there, whose briefing has it. */
   brief?: string | null;
   briefing: { id: number; brief: string | null; flagged: string | null; url: string | null } | null;
+  /** Why the advisor did not read the change; and, for a skipped one it read anyway as a sample, what came of that. Left out of a digest from before. */
+  skipped?: string | null;
+  sampled?: string | null;
 }
 
 /** A drift input of the writer's, as the digest reports it: new by the cut, or changed since it was last reported. */
@@ -167,6 +170,9 @@ export function renderDigest(d: { id: number; client: string; day: string; since
     if (t.briefing && (t.briefing.flagged || t.briefing.brief || t.briefing.url)) out.push(`    The briefing: ${t.briefing.url ?? `callboard briefing show ${t.id}, while the task is open`}`);
     if (t.docs) out.push(`    Docs for ${t.docs.readers.length ? t.docs.readers.join('; ') : 'its readers'}${reads[t.id] ? `; you said the docs helped: ${reads[t.id]}` : ''}`);
   }
+  const [skipped, sampled] = [b.tasks.filter((t) => t.skipped), b.tasks.filter((t) => t.sampled)];
+  if (skipped.length || sampled.length) out.push('', `The advisor did not read ${plural(skipped.length, 'change')}, by its rules${sampled.length ? `, and read ${sampled.length} more that they skip, as a sample` : ''}:`,
+    ...skipped.map((t) => `  ${t.id}: ${t.skipped}`), ...sampled.map((t) => `  ${t.id}, read anyway: ${t.sampled}`));
   const flagged = b.tasks.filter((t) => t.briefing?.flagged);
   if (flagged.length) out.push('', 'Left for your judgment:');
   for (const t of flagged) out.push(...flagLines(t.id, t.briefing!.flagged!));

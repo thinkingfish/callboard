@@ -1,0 +1,330 @@
+// The advisor's points go to the author before the developer is asked, with
+// no session: the task converges seeded, and the advisor's signals come from
+// a seat written into the database, as its session would send them. The
+// question waits for the read, then for the author's answers, then for one
+// check of the fixes, and for nothing after that. Which changes are read at
+// all is in test/cli-routing.test.ts.
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { adviceWorld, type AdviceWorld } from './advice.ts';
+import { shortBriefing } from './briefing-fixtures.ts';
+import { advance, rows, savedHome } from './helpers.ts';
+
+const MIN = 60_000;
+const TWO = shortBriefing({ disagree: '- Three tries is too few. `draft.md:1`\n- The name misleads. `draft.md:1`' });
+const ONE = shortBriefing({ disagree: '- Three tries is too few. `draft.md:1`', bigger: 'Two open tasks need the same budget.' });
+const FINDING = '- [overstated] "fully tested": one test covers it.';
+const NEW_TEXT = '## TL;DR\nRetries stop after five tries.\n\n## Changes\n- Two.\n';
+
+const tests: { name: string; fn: (w: AdviceWorld, t: TestContext) => void | Promise<void> }[] = [];
+const it = (name: string, fn: (w: AdviceWorld, t: TestContext) => void | Promise<void>) => void tests.push({ name, fn });
+
+it('the question waits while the advisor reads, and opens in the pass that takes in a clean read', (w) => {
+  assert.equal(w.question().status, 'waiting');
+  assert.doesNotMatch(w.e.cb('attention'), new RegExp(`Q${w.qn}`), 'nothing is asked of the developer yet');
+  assert.match(w.e.cbRaw({}, 'answer', `Q${w.qn}`, '--approve').out, /waits: the advisor is reading the change.*callboard briefing skip demo\.1/);
+  w.brief(null);
+  assert.equal(w.question().status, 'waiting', 'its look at the text is still to come');
+  w.look(null);
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.points().length, 0);
+});
+
+it('the points of the briefing and of the look go to the author in one prompt, and the question waits for the answers', (w) => {
+  w.brief(TWO);
+  assert.equal(w.toAuthor().length, 0, 'not before the look ended too');
+  const k = w.look(FINDING);
+  const b = w.briefing()!.id;
+  assert.equal(w.question().status, 'waiting');
+  const [h, ...more] = w.toAuthor();
+  assert.ok(h && !more.length, 'one prompt');
+  for (const s of [`B${b}.1`, `B${b}.2`, `K${k}.1`, 'Three tries is too few', 'The name misleads', 'fully tested']) assert.ok(h.prompt.includes(s), s);
+  assert.match(h.prompt, new RegExp(`callboard advisor settle --task demo\\.1 --file`));
+  assert.match(h.prompt, /check each .*in the code/i);
+  assert.match(h.prompt, /callboard idea propose/);
+  assert.match(w.e.cbRaw({}, 'answer', `Q${w.qn}`, '--approve').out, /waits: .*the author.*callboard briefing skip demo\.1/);
+});
+
+it('all kept: the question opens with both sides of each point, and no second read', (w) => {
+  const b = w.brief(TWO);
+  w.look(null);
+  w.settle(`B${b}.1 kept: three is what the brief asks`, `B${b}.2 kept: it is the name in the API`);
+  assert.equal(w.question().status, 'open');
+  const shown = w.e.cb('briefing', 'show', w.task);
+  assert.match(shown, new RegExp(`B${b}\\.1[^\\n]*Three tries is too few[\\s\\S]*kept: three is what the brief asks`));
+  assert.match(shown, /kept: it is the name in the API/);
+  assert.match(w.e.cb('attention'), /2 points[^.]*2 kept/);
+  assert.equal(w.looks().filter((k) => k.second).length, 0);
+});
+
+for (const [order, first] of [['settle, then the new text', true], ['the new text, then settle', false]] as const) {
+  it(`fixed in the text (${order}): the new question waits for one check of the fixes, then opens`, (w) => {
+    const b = w.brief(null);
+    const k = w.look(FINDING);
+    const answer = `K${k}.1 fixed in text: it says one test now`;
+    if (first) {
+      w.settle(answer);
+      assert.equal(w.question().status, 'waiting', 'the text it promises has not come');
+      assert.equal(w.looks().filter((x) => x.second).length, 0, 'nothing to check yet');
+    }
+    const q2 = w.ask(NEW_TEXT);
+    if (!first) {
+      assert.equal(w.question(q2).status, 'waiting', 'the points are not answered');
+      w.settle(answer);
+    }
+    assert.equal(w.question(q2).status, 'waiting');
+    const second = w.looks().filter((x) => x.second);
+    assert.equal(second.length, 1);
+    assert.equal(second[0]!.question_id, q2);
+    w.look(null);
+    assert.equal(w.question(q2).status, 'open');
+    assert.match(w.e.cb('briefing', 'show', w.task), new RegExp(`K${k}\\.1[\\s\\S]*fixed in the text: it says one test now`));
+    assert.equal(w.briefings().length, 1, `only B${b}`);
+  });
+}
+
+it('fixed in code: the submission withdraws the question, the review runs, and the author is asked for a text again', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.settle(`B${b}.1 fixed in ${fix.slice(0, 12)}: five tries`);
+  assert.equal(w.question().status, 'waiting');
+  w.s.submit();
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'withdrawn');
+  w.s.review('converged');
+  const prompts = rows(w.e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", w.task);
+  assert.equal(prompts.length, 2, 'asked for a text again');
+  assert.equal(w.briefings().length, 1, 'no second briefing');
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).status, 'waiting');
+  w.look('- [wrong] The fifth try never sleeps. `draft.md:1`');
+  assert.equal(w.question(q2).status, 'open', 'what the check finds goes along');
+  assert.equal(w.toAuthor().length, 1, 'and never back by itself');
+  assert.match(w.e.cb('briefing', 'show', w.task), /The fifth try never sleeps/);
+  // Nor is there a third read, whatever comes after.
+  w.e.cb('answer', `Q${q2}`, '--comment', 'Say why five.');
+  w.s.commit('draft.md', 'draft v3\n', 'More');
+  w.s.submit();
+  w.s.review('converged');
+  const q3 = w.ask(NEW_TEXT.replace('Two', 'Three'));
+  assert.equal(w.question(q3).status, 'open');
+  assert.equal(w.briefings().length + w.looks().filter((k) => k.second).length, 2);
+  assert.match(w.e.cb('attention'), /read round 2.*1 file.* changed since/s);
+});
+
+it('one point needs code and one needs wording: the new text alone does not do, nor the new commit alone', (w) => {
+  const b = w.brief(ONE);
+  const k = w.look(FINDING);
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.settle(`B${b}.1 fixed in ${fix}: five tries`, `K${k}.1 fixed in text: says one test`);
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).status, 'waiting', 'the commit is not in it');
+  assert.equal(w.looks().filter((x) => x.second).length, 0);
+  w.gone();
+  assert.equal(w.question(q2).status, 'open', 'its author can bring nothing more');
+  const shown = w.e.cb('briefing', 'show', w.task);
+  assert.match(shown, new RegExp(`B${b}\\.1[\\s\\S]*the author says it is fixed, but not in this commit`));
+  assert.match(shown, new RegExp(`K${k}\\.1[\\s\\S]*fixed in the text`));
+  // Open for the comment too.
+  assert.match(w.offer(q2)!, /Three tries is too few/);
+});
+
+it('the same points, with the new commit and the old text', (w) => {
+  const b = w.brief(ONE);
+  const k = w.look(FINDING);
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.settle(`B${b}.1 fixed in ${fix}: five tries`, `K${k}.1 fixed in text: says one test`);
+  w.s.submit();
+  w.s.review('converged');
+  const q2 = w.ask(w.body);
+  assert.equal(w.question(q2).status, 'waiting', 'the wording is as it was');
+  w.gone();
+  assert.equal(w.question(q2).status, 'open');
+  assert.doesNotMatch(w.offer(q2)!, /Three tries is too few/, 'the fixed point is not posted');
+  assert.match(w.offer(q2)!, /same budget/);
+  w.e.cb('answer', `Q${q2}`, '--approve');
+  assert.match(w.e.cb('attention'), /\[advisor\][\s\S]*fully tested/, 'the open one is an item once approved');
+  assert.doesNotMatch(w.e.cb('attention'), /Three tries is too few/, 'the fixed one is not');
+  const shown = w.e.cb('briefing', 'show', w.task);
+  assert.match(shown, new RegExp(`B${b}\\.1[\\s\\S]*fixed in ${fix.slice(0, 10)}`));
+  assert.match(shown, new RegExp(`K${k}\\.1[\\s\\S]*but not in this text`));
+  assert.doesNotMatch(w.e.cb('attention'), /\[advisor\]/, 'read with the points, it is gone');
+});
+
+it("the author's session ends between settle and the new text: the old question shows the point as open", (w) => {
+  w.brief(null);
+  const k = w.look(FINDING);
+  w.settle(`K${k}.1 fixed in text: says one test`);
+  w.gone();
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('briefing', 'show', w.task), /the author says it is fixed, but not in this text/);
+});
+
+it('briefing skip opens the question at once, whether it waits for the advisor or for the author', (w, t) => {
+  const back = savedHome(t, w.e);
+  assert.match(w.e.cb('briefing', 'skip', w.task), /Q\d+ is before you/);
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'open');
+  back();
+  const b = w.brief(ONE);
+  w.look(null);
+  assert.equal(w.question().status, 'waiting');
+  w.e.cb('briefing', 'skip', w.task);
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('briefing', 'show', w.task), new RegExp(`B${b}\\.1[\\s\\S]*open: the author has not answered it`));
+  assert.equal(w.toAuthor().filter((h) => h.status === 'pending').length, 0, 'the prompt is called off');
+});
+
+it("the briefing's point goes to the author at 15 minutes though the look has not ended, and a later one goes along", (w) => {
+  const b = w.brief(ONE);
+  advance(w.e, 14 * MIN);
+  w.e.cb('tick');
+  assert.equal(w.toAuthor().length, 0);
+  advance(w.e, 2 * MIN);
+  w.e.cb('tick');
+  assert.equal(w.toAuthor().length, 1);
+  w.look(FINDING);
+  assert.equal(w.toAuthor().length, 1, 'a closed batch does not open again');
+  w.settle(`B${b}.1 kept: it is enough`);
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('briefing', 'show', w.task), /fully tested/);
+});
+
+it('with nothing received in 15 minutes the question opens, and what comes later goes along', (w) => {
+  advance(w.e, 16 * MIN);
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('attention'), /The advisor is still reading the change; approving does not wait for it\./);
+  w.brief(ONE);
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.toAuthor().length, 0);
+  assert.match(w.offer(w.qn)!, /Three tries is too few/, 'the late briefing is offered');
+});
+
+it('a look that fails keeps no point back, and a briefing that fails opens the question', (w, t) => {
+  const back = savedHome(t, w.e);
+  w.brief(ONE);
+  w.sql("UPDATE advisor_checks SET status = 'failed', reason = 'it ended' WHERE purpose = 'look'");
+  w.e.cb('tick');
+  assert.equal(w.toAuthor().length, 1);
+  back();
+  w.sql("UPDATE briefings SET status = 'failed', reason = 'its session ended'");
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'open');
+  assert.match(w.e.cb('attention'), /No briefing: its session ended/);
+});
+
+it('a settle that leaves a point out, or names a commit that fixes nothing, is refused and records nothing', (w) => {
+  const b = w.brief(TWO);
+  w.look(null);
+  assert.match(w.settle(`B${b}.1 kept: a`), /B\d+\.2 has no answer/);
+  const old = w.e.git('rev-parse', w.s.branch);
+  assert.match(w.settle(`B${b}.1 fixed in ${old}: it was there`, `B${b}.2 kept: b`), /was made on/);
+  assert.match(w.settle(`B${b}.1 fixed in 0123456789ab: gone`, `B${b}.2 kept: b`), /is no commit of feat\/demo/);
+  assert.ok(w.points().every((p) => p.kept === null));
+  assert.equal(w.question().status, 'waiting');
+});
+
+it('a commit that was rebased away is answered again while the question waits', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  const one = w.s.commit('draft.md', 'v2\n', 'Fix');
+  w.settle(`B${b}.1 fixed in ${one}: a`);
+  const two = w.s.commit('draft.md', 'v3\n', 'Fix again');
+  w.settle(`B${b}.1 fixed in ${two}: b`);
+  assert.equal(w.points()[0]!.fix_commit, two);
+});
+
+it('no look is taken while a review holds the question, and its 15 minutes start again after it', (w) => {
+  w.brief(null);
+  w.s.commit('draft.md', 'draft v2\n', 'More');
+  w.s.submit();
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'waiting');
+  advance(w.e, 20 * MIN);
+  w.e.cb('tick');
+  w.s.review('converged');
+  assert.equal(w.question().status, 'waiting', 'it waits for the look anew');
+  w.look(null);
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.briefings().length, 1, 'the change is not read twice for a review nobody asked it about');
+});
+
+it('the comment leaves out what is fixed, names no reason, and goes only when the approval names the briefing', async (w, t) => {
+  const b = w.brief(TWO);
+  const k = w.look(FINDING);
+  const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
+  w.settle(`B${b}.1 fixed in ${fix}: five tries`, `B${b}.2 kept: SECRET-REASON`, `K${k}.1 kept: SECRET-TOO`);
+  w.s.submit();
+  w.s.review('converged');
+  const q2 = w.ask(NEW_TEXT);
+  w.look(null);
+  const offer = w.offer(q2)!;
+  assert.match(offer, /The name misleads/);
+  assert.doesNotMatch(offer, /Three tries|SECRET|fully tested/);
+  assert.match(w.e.cb('briefing', 'show', w.task), /As --briefing B\d+ would post it/);
+  const back = savedHome(t, w.e);
+  w.e.cb('answer', `Q${q2}`, '--approve');
+  for (let i = 0; i < 4; i++) w.e.cb('tick');
+  assert.equal(w.gh.comments(7).length, 0, 'not named, not posted');
+  back();
+  w.e.cb('answer', `Q${q2}`, '--approve', '--briefing', `B${b}`);
+  await w.e.tickUntil('the comment', () => w.gh.comments(7).length === 1);
+  assert.equal(w.gh.comments(7)[0]!.body.trim(), offer.trim());
+});
+
+it('with every point fixed and nothing more to say, no comment is offered', (w) => {
+  const b = w.brief(shortBriefing({ disagree: '- Three tries is too few. `draft.md:1`' }));
+  w.look(null);
+  const fix = w.s.commit('draft.md', 'v2\n', 'Fix');
+  w.settle(`B${b}.1 fixed in ${fix}: five`);
+  w.s.submit();
+  w.s.review('converged');
+  const q2 = w.ask(NEW_TEXT);
+  w.look(null);
+  assert.equal(w.offer(q2), null);
+  assert.doesNotMatch(w.e.cb('attention'), /--briefing/);
+  assert.match(w.e.cbRaw({}, 'answer', `Q${q2}`, '--approve', '--briefing', `B${b}`).out, /nothing left to post/);
+  w.e.cb('answer', `Q${q2}`, '--approve');
+  assert.doesNotMatch(w.e.cb('attention'), /\[advisor\]/, 'a fixed point raises no item');
+});
+
+it('a close deletes the points with the briefing they quote, and keeps those of a briefing the developer has not read', (w) => {
+  const b = w.brief(TWO);
+  w.look('- [overstated] "fully tested": one test covers it.');
+  w.settle(`B${b}.1 kept: no`, `B${b}.2 kept: no`, 'K1.1 kept: no');
+  const texts = () => rows<{ name: string; text: string | null; answer: string | null }>(w.e, 'SELECT name, text, answer FROM advisor_points ORDER BY id').map((p) => [p.name, !!p.text, !!p.answer]);
+  w.e.cb('briefing', 'read', w.task, 'K1');
+  w.e.cb('close', w.task, '--force');
+  assert.deepEqual(texts(), [[`B${b}.1`, true, true], [`B${b}.2`, true, true], ['K1.1', false, false]], 'the briefing is unread');
+  w.e.cb('briefing', 'read', w.task, `B${b}`);
+  advance(w.e, 25 * 60 * 60_000);
+  w.e.cb('tick');
+  assert.deepEqual(texts(), [[`B${b}.1`, false, false], [`B${b}.2`, false, false], ['K1.1', false, false]]);
+});
+
+it('advisor briefings counts what was fixed and what was kept', (w) => {
+  const b = w.brief(TWO);
+  w.look(null);
+  const fix = w.s.commit('draft.md', 'v2\n', 'Fix');
+  w.settle(`B${b}.1 fixed in ${fix}: five`, `B${b}.2 kept: no`);
+  w.s.submit();
+  w.s.review('converged');
+  w.ask(NEW_TEXT);
+  const out = w.e.cb('advisor', 'briefings');
+  assert.match(out, /1 fixed, 1 kept/);
+  assert.match(out, /nothing says it can be skipped/);
+});
+
+test('the advisor\'s points and the author', async (t) => {
+  const w = await adviceWorld(t);
+  const back = savedHome(t, w.e);
+  for (const x of tests) {
+    await t.test(x.name, async (st) => {
+      back();
+      await x.fn(w, st);
+    });
+  }
+});

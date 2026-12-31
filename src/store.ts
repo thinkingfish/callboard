@@ -202,6 +202,16 @@ export function questionTask(qn: Pick<QuestionRow, 'id' | 'task_id'>): string {
   return qn.task_id;
 }
 
+/**
+ * Where a PR text's question stands with the advisor. While it waits:
+ * advisor (the first read), author (their answers, or what they said fixes a
+ * point), check (the second read). Once it does not: none (nothing to wait
+ * for), read (the read ended with no point), late (the read did not end in
+ * time), answered (every point kept), checked and unchecked (the fixes),
+ * gone (nobody to answer), skipped (the developer called the wait off).
+ */
+export type Advice = 'advisor' | 'author' | 'check' | 'none' | 'read' | 'late' | 'answered' | 'checked' | 'unchecked' | 'gone' | 'skipped';
+
 export interface QuestionRow {
   id: number;
   /** null for a question a delegate asked without a task (callboard ask --as A): client names its workspace. */
@@ -228,6 +238,14 @@ export interface QuestionRow {
   pr_ready_at: string | null;
   /** For an approved pr-body question, the briefing the approval named, which Callboard posts on the PR; null when it named none. */
   briefing_id: number | null;
+  /** Where a pr-body question stands with the advisor (src/points.ts); null for one asked before questions waited for it. */
+  advice: Advice | null;
+  /** Since when it waits for the advisor or for a check of the author's fixes; and when its batch of points closed. */
+  advice_from: string | null;
+  advice_closed: string | null;
+  /** The briefing its approval may name, and that briefing's comment as it was first shown there: what goes on the PR. */
+  offer_briefing: number | null;
+  offer_text: string | null;
   /** A no-pr decision's converged review round. */
   round: number | null;
 }

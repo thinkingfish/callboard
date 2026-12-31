@@ -3580,7 +3580,7 @@ const BRIEFING_MD = '## Where I disagree\n\nThree tries is too few.\n\n## The bi
 const briefed = (o: Record<string, unknown> = {}) => ({
   id: 3, round: 2, commit: 'abcdef1234567', status: 'written', line: 'briefing ready; it asked the author 2 questions: callboard briefing show demo.2',
   text: BRIEFING_MD, questions: 2, bySection: [['Judgment calls', 2]], written: '5m ago', read: false, advisor: 'fake-advisor',
-  nothing: false, offered: true, look: null, askable: false, unread: [], ...o,
+  nothing: false, offered: true, comment: null, points: [], look: null, askable: false, unread: [], ...o,
 });
 const consult = (id: number, o: Record<string, unknown> = {}) => ({
   id, question: 'Why three tries?', status: 'answered', answer: 'The **old** client retried three times.', reason: null, asked: '2m ago', answered: '1m ago',
@@ -3860,6 +3860,21 @@ test("the PR-body dialog has one line on where the advisor stands, and a box onl
   button(p, 'Approve')!.fire('click');
   await settle();
   assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--briefing=B3'] });
+});
+
+test("the PR-body dialog shows what became of each of the advisor's points, records the read of the look they came from, and shows the comment when fixed points are left out of it", () => {
+  const p = loadPage();
+  const points = [
+    { name: 'B3.1', text: 'Three tries is too few.', words: 'The author fixed it in commit abcdef1234: five now.', standing: 'fixed' },
+    { name: 'K6.1', text: '[overstated] "fully tested"', words: 'The author kept it: three runs.', standing: 'kept' },
+  ];
+  p.run(`B = ${approval(briefed({ points, comment: '<!-- callboard briefing B3 -->\nOnly the second point.' }), 'The author answered its 2 points first.')}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const text = dialog(p).text;
+  assert.match(text, /what became of each point\s*B3\.1\s*Three tries is too few\.\s*The author fixed it in commit abcdef1234: five now\.\s*K6\.1\s*\[overstated\] "fully tested"\s*The author kept it: three runs\./);
+  assert.match(text, /The points the author fixed are left out: the comment is shown below the points\./);
+  assert.match(text, /the comment, as Approve posts it\s*Only the second point\./);
+  assert.doesNotMatch(text, /<!--/);
+  assert.ok(p.sent.some((x) => x.cmd === 'briefing' && x.args[0] === 'read' && x.args.includes('K6')), JSON.stringify(p.sent));
 });
 
 test('a briefing that would not go on the PR is shown, and Approve names none', async () => {

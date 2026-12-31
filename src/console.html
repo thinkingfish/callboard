@@ -3430,13 +3430,17 @@ function openDialog(item) {
     const says = !!(b && b.text && !b.nothing);
     const look = b && b.look && b.look.question === qn.id ? b.look : null;
     shown = says && b.offered ? b.id : null;
-    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.` : '';
+    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.${b.comment ? ' The points the author fixed are left out: the comment is shown below the points.' : ''}` : '';
     postsLine.hidden = !shown;
-    briefingTop.hidden = !says && !look;
+    const points = b ? b.points : [];
+    briefingTop.hidden = !says && !look && !points.length;
     briefingEl.replaceChildren(
       ...(says ? [h('div', { class: 'detail' }, `round ${b.round} · commit ${shortSha(b.commit)}`), MD.render(b.text)] : []),
-      ...(look ? lookFound(look) : []));
+      ...(look ? lookFound(look) : []),
+      ...pointsAnswered(points),
+      ...(shown && b.comment ? [heading('the comment, as Approve posts it'), MD.render(b.comment.replace(/^<!--.*-->\n/, ''))] : []));
     reads(says ? b.id : null, look ? look.id : null);
+    for (const k of pointLooks(points)) reads(null, k);
   };
   if (doc) drawBriefing();
   const sync = () => { const busy = !!(DLG && DLG.busy); send.disabled = busy || !comment.value().trim(); comment.lock(busy); if (body) body.lock(busy); if (approve) approve.disabled = busy; if (ready) ready.lock(busy); if (check) check.anyway.disabled = busy; };
@@ -4755,7 +4759,14 @@ function readCounter(taskId) {
 }
 
 /** What the advisor's look at the PR's text found: a heading, then its findings. */
-const lookFound = (k) => [heading(`what it found in the PR's text (K${k.id})`), MD.render(k.findings)];
+const lookFound = (k) => [heading(`${k.second ? 'what its check of the fixes found' : "what it found in the PR's text"} (K${k.id})`), MD.render(k.findings)];
+
+/** The looks whose findings are among the points shown. */
+const pointLooks = (points) => [...new Set(points.map((p) => /^K(\d+)\./.exec(p.name)).filter(Boolean).map((m) => m[1]))];
+
+/** Each point of the advisor's that the author answered before you were asked, with what became of it. */
+const pointsAnswered = (points) => (points.length ? [heading('what became of each point'), h('div', { class: 'points' }, points.map((p) => h('div', { class: 'point' },
+  h('b', null, p.name), ' ', MD.render(p.text), h('div', { class: p.standing === 'open' ? 'hold' : 'dim' }, p.words))))] : []);
 
 /** The briefing's header: what it briefs, how it stands, and how many questions it took. */
 function briefingMeta(id, b) {
@@ -4803,11 +4814,13 @@ function openBriefing(id) {
       earlier.set(u.ref, u);
       reads(u.ref[0] === 'B' ? u.ref.slice(1) : null, u.ref[0] === 'K' ? u.ref.slice(1) : null);
     }
+    for (const k of pointLooks((b && b.points) || [])) reads(null, k);
     ask.hidden = !!b && !b.askable;
     meta.replaceChildren(...(b ? briefingMeta(id, b) : []));
     body.replaceChildren(
       b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
       ...(look ? lookFound(look) : []),
+      ...pointsAnswered(b ? b.points : []),
       ...[...earlier.values()].flatMap((u) => [heading(u.title), MD.render(u.text)]));
     panel.refresh();
   };

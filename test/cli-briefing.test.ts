@@ -1,8 +1,9 @@
 // The advisor's briefing beside the PR's text, with no session: the task
 // converges seeded, and the advisor's signals come from a seat written into
-// the database, as its session would send them. The text does not wait for
-// the briefing; what the advisor says after the approval still reaches the
-// developer; and once a text is approved, no briefing starts by itself.
+// the database, as its session would send them. What the advisor says after
+// the approval still reaches the developer, and once a text is approved, no
+// briefing starts by itself. What a question waits for before it opens is in
+// test/cli-advice.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -69,7 +70,8 @@ const advisorItem = (e: Env) => /\[advisor\][^\n]*\n(?:[^\n]*\n){0,3}/.exec(e.cb
 const open = (e: Env) => rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'")[0]?.id;
 
 interface World { e: Env; gh: FakeGh; s: Seeded; task: string; qn: number }
-type State = 'converged' | 'asked' | 'approved';
+/** late: the 15 minutes the question waits for the advisor are over, with its briefing still to come. */
+type State = 'converged' | 'asked' | 'late' | 'approved';
 const tests: { state: State; name: string; fn: (w: World) => void | Promise<void> }[] = [];
 const from = (state: State, name: string, fn: (w: World) => void | Promise<void>) => void tests.push({ state, name, fn });
 
@@ -89,7 +91,7 @@ from('converged', "the author is asked for the PR's text in the pass that sees t
   assert.match(h.prompt, /The developer's advisor reads the change while you write\. It may ask you something/);
 });
 
-from('asked', 'the approval says where the advisor stands: on its way, then nothing to add, then what its look at the text found', ({ e, task, qn }) => {
+from('late', 'the approval says where the advisor stands: on its way, then nothing to add, then what its look at the text found', ({ e, task, qn }) => {
   assert.match(e.cb('attention'), /The advisor is still reading the change; approving does not wait for it\./);
   brief(e, task, null);
   assert.match(e.cb('attention'), /The advisor has nothing to add\. It is checking the PR's text\./);
@@ -106,7 +108,7 @@ from('asked', 'a look that finds nothing leaves the question open: only the deve
   assert.equal(rows(e, 'SELECT 1 FROM questions WHERE approved_doc IS NOT NULL').length, 0);
 });
 
-from('asked', 'a disagreement that arrives after the approval is an attention item that quotes it, until it is read; the close keeps it', ({ e, task, qn }) => {
+from('late', 'a disagreement that arrives after the approval is an attention item that quotes it, until it is read; the close keeps it', ({ e, task, qn }) => {
   assert.match(e.cb('answer', `Q${qn}`, '--approve'), /answer/i);
   e.cb('tick');
   assert.equal(advisorItem(e), null, 'nothing yet');
@@ -120,13 +122,13 @@ from('asked', 'a disagreement that arrives after the approval is an attention it
   assert.ok(rows<{ read_at: string | null }>(e, 'SELECT read_at FROM briefings WHERE id = ?', b)[0]!.read_at);
 });
 
-from('asked', 'a bigger picture alone, or nothing to add, after the approval raises no item', ({ e, task, qn }) => {
+from('late', 'a bigger picture alone, or nothing to add, after the approval raises no item', ({ e, task, qn }) => {
   e.cb('answer', `Q${qn}`, '--approve');
   brief(e, task, shortBriefing({ bigger: 'Two open tasks need the same budget.' }));
   assert.equal(advisorItem(e), null);
 });
 
-from('asked', "a finding of the look after the approval is an item of its own: reading the briefing before it came does not clear it", ({ e, task, qn }) => {
+from('late', "a finding of the look after the approval is an item of its own: reading the briefing before it came does not clear it", ({ e, task, qn }) => {
   const b = brief(e, task, DISAGREE);
   e.cb('briefing', 'read', task, `B${b}`);
   e.cb('answer', `Q${qn}`, '--approve');
@@ -139,7 +141,7 @@ from('asked', "a finding of the look after the approval is an item of its own: r
   assert.equal(advisorItem(e), null);
 });
 
-from('asked', "a look's finding before the approval shows with the question, and in briefing show", ({ e, task, qn }) => {
+from('late', "a look's finding before the approval shows with the question, and in briefing show", ({ e, task, qn }) => {
   brief(e, task, null);
   look(e, qn, '- [overstated] "fully tested": one test covers it.');
   assert.match(e.cb('attention'), /It found 1 thing in the PR's text to look at: callboard briefing show/);
@@ -155,7 +157,7 @@ from('approved', 'once a text is approved, a later convergence starts no briefin
   assert.equal(rows(e, 'SELECT 1 FROM briefings WHERE task_id = ?', task).length, before);
 });
 
-from('asked', 'nor does one that comes before the approved text has its PR, as while GitHub fails', ({ e, gh, s, task, qn }) => {
+from('late', 'nor does one that comes before the approved text has its PR, as while GitHub fails', ({ e, gh, s, task, qn }) => {
   gh.failCreate('HTTP 502: Bad Gateway');
   e.cb('answer', `Q${qn}`, '--approve');
   e.cb('tick');
@@ -230,7 +232,7 @@ from('asked', 'a disagreement kept by a close with no approval says that the tas
   assert.doesNotMatch(item, /approved|consult/);
 });
 
-from('asked', 'the advisor asked beside its advice gets all of it, read or not: the briefings and the findings on each text', ({ e, s, task, qn }) => {
+from('late', 'the advisor asked beside its advice gets all of it, read or not: the briefings and the findings on each text', ({ e, s, task, qn }) => {
   const b1 = brief(e, task, DISAGREE);
   const k1 = look(e, qn, '- [left out] A failed cold start now reports success.');
   e.cb('answer', `Q${qn}`, '--approve');
@@ -275,16 +277,17 @@ from('approved', 'an unread disagreement outlives a later briefing that has noth
   assert.equal(advisorItem(e), null);
 });
 
-from('asked', 'a disagreement a later round replaced before the approval raises no item after it', ({ e, s, task, qn }) => {
+from('late', 'a disagreement a later round replaced before the approval raises no item after it', ({ e, s, task, qn }) => {
   brief(e, task, DISAGREE);
   again(s);
   e.cb('tick');
+  e.cb('briefing', 'ask', task);
   brief(e, task, null);
   e.cb('answer', `Q${open(e) ?? qn}`, '--approve');
   assert.equal(advisorItem(e), null);
 });
 
-from('asked', "a finding on an earlier text is read by its own item, once the author asks about a newer text", ({ e, s, task, qn }) => {
+from('late', "a finding on an earlier text is read by its own item, once the author asks about a newer text", ({ e, s, task, qn }) => {
   brief(e, task, null);
   e.cb('answer', `Q${qn}`, '--approve');
   const k = look(e, qn, '- [left out] A failed cold start now reports success.');
@@ -360,6 +363,9 @@ test('the advisor beside the PR text', async (t) => {
     w.qn = s.askPrBody(BODY).id;
     seat(e);
     states.asked = savedHome(t, e);
+    advance(e, 15 * 60_000);
+    e.cb('tick');
+    states.late = savedHome(t, e);
     e.cb('answer', `Q${w.qn}`, '--approve');
     await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs WHERE number = 7').length === 1);
     states.approved = savedHome(t, e);

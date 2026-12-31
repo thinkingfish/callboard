@@ -107,3 +107,6 @@ export const briefSteps = (o: { gate?: string; text?: string; docs?: string } = 
 
 /** A fake advisor's rule for each look at a PR's text: nothing found. */
 export const LOOK_CLEAN = { match: '\\(look K\\d+\\)', repeat: true, do: [{ cb: ['advisor', 'checked', '{check}', '--none'] }] };
+
+/** A fake author's rule for the advisor's points, which come before the developer is asked: it keeps each. */
+export const KEEPS_POINTS = { match: 'holds this against them', repeat: true, do: [{ keepPoints: true }] };

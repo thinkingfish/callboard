@@ -494,6 +494,8 @@ function reviewerSteps(t: TaskCtx, p: PartCtx, commit: string, plan?: boolean): 
     `Use --verdict converged only when the round has no findings and no open questions; otherwise use --verdict findings.\n` +
     (t.docs?.textOnly ? `List what blocks under "## Findings" and what does not under "## Notes", as the charter in your briefing says: a round with notes and no findings is converged.\n` : '') +
     (t.journal && !plan ? `A journal entry whose text is not finished, such as its results or the branch that merges it, is a finding: once the review converges, only its status, updated, and prs change.\n` : '') +
+    (plan || t.docs ? '' : `Say in the round, on a line of its own, whether the developer's advisor should read this change too: "Second opinion: yes, <why>" or "Second opinion: no, <why>". Yes where a fault would be costly, or where you are not sure.\n` +
+      `When readers need docs that this change leaves out, propose them: callboard idea propose --task ${t.taskId} "<title>"\n`) +
     `If the branch moves while you review, sign your round as usual: Callboard then sends you the newer commits to review, so there is nothing to ask the developer.\n` +
     `Questions for the author go in the round under Open questions. ` +
     SIGNALS(t)
@@ -679,6 +681,7 @@ export const SIGNAL_WORDS: Readonly<Record<string, { what: string; command: stri
   pr: { what: 'pull request', command: 'callboard pr' },
   idea: { what: 'idea', command: 'callboard idea propose' },
   'advisor-answer': { what: "answer to the advisor's question", command: 'callboard advisor answer' },
+  'advisor-settle': { what: "answers to the advisor's points", command: 'callboard advisor settle' },
   briefing: { what: 'briefing', command: 'callboard briefing submit' },
   'briefing-docs': { what: 'note for the docs', command: 'callboard briefing docs' },
   'advisor-ask': { what: "question for the task's author", command: 'callboard advisor ask' },
@@ -947,7 +950,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
     : ` No PR is open yet${why}.`;
   return (
     `${head}${state}\n` +
-    (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Neither of you waits for the other.\n` : '') +
+    (a.advisor ? `The developer's advisor reads the change while you write. It may ask you something; answer it when it arrives. Do not wait for it: what it holds against the change or your text comes to you once you have asked, before the developer sees the question.\n` : '') +
     `\nNext: draft the PR body and ask the developer to approve it.\n` +
     (a.notes ? `Before that, you may take notes of round ${a.round} that give exact text. Apply each note you take in all its pairs, word for word, in one commit that changes nothing else, and submit it with no --note: ` +
       `callboard submit --task ${t.taskId} --revision HEAD\n` +
