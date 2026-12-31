@@ -1,0 +1,272 @@
+// The rules of a stack's overview (src/core/overview.ts): which tasks it
+// covers, its form, how the order and the place line read, what changed, and
+// how much of it a session is given to read whole.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  INDEX_LIMIT, type IndexMember, type StackMember, isStackPoint, membership, namesHeld, orderTree, overviewChanges, overviewProblems, parseOverview, placeLine,
+  stackIndex, svgProblems, withoutStackPoints,
+} from '../src/core/overview.ts';
+
+const open = (...ids: string[]) => ids.map((id) => ({ id, open: true }));
+const closed = (...ids: string[]) => ids.map((id) => ({ id, open: false }));
+const link = (task: string, after: string) => ({ task, after });
+
+// ------------------------------------------------------------ membership
+
+test('a stack is the open tasks that links join, siblings and all; a task that stands alone has none', () => {
+  const r = membership(open('a', 'b', 'c', 'd', 'alone'), [link('b', 'a'), link('c', 'a'), link('d', 'c')], []);
+  assert.deepEqual(r.keep, [{ id: null, members: ['a', 'b', 'c', 'd'], replaced: [] }]);
+  assert.deepEqual(r.end, []);
+});
+
+test('a closed task joins only when the overview is made, by a direct link, and none is followed through it', () => {
+  const tasks = [...open('b', 'c', 'x'), ...closed('a', 'old')];
+  const links = [link('a', 'old'), link('x', 'old'), link('b', 'a'), link('c', 'b')];
+  // x is joined to b only through old and a, both closed: it stands alone.
+  assert.deepEqual(membership(tasks, links, []).keep, [{ id: null, members: ['a', 'b', 'c'], replaced: [] }]);
+  // Once it is made, a link to another closed task brings nothing in.
+  const later = membership([...tasks, ...closed('z')], [...links, link('b', 'z')], [{ id: 1, members: ['a', 'b', 'c'] }]);
+  assert.deepEqual(later.keep, [{ id: 1, members: ['a', 'b', 'c'], replaced: [] }]);
+});
+
+test('a member that closed stays, and still joins the two that stood on it', () => {
+  const r = membership([...closed('a'), ...open('b', 'c')], [link('b', 'a'), link('c', 'a')], [{ id: 4, members: ['a', 'b', 'c'] }]);
+  assert.deepEqual(r, { keep: [{ id: 4, members: ['a', 'b', 'c'], replaced: [] }], end: [] });
+});
+
+test('of two overviews a link joins, the older goes on with all members', () => {
+  const r = membership(open('a', 'b', 'c', 'd'), [link('b', 'a'), link('d', 'c'), link('c', 'b')], [{ id: 2, members: ['c', 'd'] }, { id: 5, members: ['a', 'b'] }]);
+  assert.deepEqual(r, { keep: [{ id: 2, members: ['c', 'd', 'a', 'b'], replaced: [5] }], end: [] });
+});
+
+test('of a stack that split, the part with the member that joined first keeps the overview, and another part of two gets its own', () => {
+  const r = membership(open('a', 'b', 'c', 'd'), [link('b', 'a'), link('d', 'c')], [{ id: 3, members: ['a', 'b', 'c', 'd'] }]);
+  assert.deepEqual(r.keep, [{ id: 3, members: ['a', 'b'], replaced: [] }, { id: null, members: ['c', 'd'], replaced: [] }]);
+  // The first that joined closed and has no link left: the part with open work keeps it.
+  const s = membership([...closed('a'), ...open('b', 'c')], [link('c', 'b')], [{ id: 3, members: ['a', 'b', 'c'] }]);
+  assert.deepEqual(s.keep, [{ id: 3, members: ['a', 'b', 'c'], replaced: [] }]);
+});
+
+test('an overview ends with its last open member, or when one task is left alone; one open member on closed ones keeps it', () => {
+  assert.deepEqual(membership(closed('a', 'b'), [link('b', 'a')], [{ id: 1, members: ['a', 'b'] }]), { keep: [], end: [1] });
+  assert.deepEqual(membership(open('a', 'b'), [], [{ id: 1, members: ['a', 'b'] }]), { keep: [], end: [1] });
+  assert.deepEqual(membership([...closed('a'), ...open('b')], [link('b', 'a')], [{ id: 1, members: ['a', 'b'] }]).keep, [{ id: 1, members: ['a', 'b'], replaced: [] }]);
+});
+
+// ------------------------------------------------------------ the form
+
+const DIAGRAM = '```\ndemo.1 -> demo.2\n```';
+const text = (o: { purpose?: string; entries?: string; design?: string } = {}) =>
+  `## What it is for\n${o.purpose ?? 'One place for the work.'}\n\n## What each PR adds\n${o.entries ?? '- demo.1 (the queue): Keeps the order.\n- demo.2 (stacked work): Builds on the branch below.'}\n\n## The finished design\n${o.design ?? DIAGRAM}\n`;
+const IDS = ['demo.1', 'demo.2'];
+
+test('an overview reads as its purpose, an entry a member, and the design with its diagram', () => {
+  const p = parseOverview(text());
+  assert.equal(p.purpose, 'One place for the work.');
+  assert.deepEqual(p.entries.get('demo.2'), { label: 'stacked work', text: 'Builds on the branch below.' });
+  assert.equal(p.diagram, 'demo.1 -> demo.2');
+  assert.deepEqual(overviewProblems(text(), IDS, null), []);
+});
+
+test('an overview is refused for each thing its form does not allow', () => {
+  const bad = (t: string, re: RegExp, svg: string | null = null) => assert.match(overviewProblems(t, IDS, svg).join('\n'), re);
+  bad(text({ entries: '- demo.1 (the queue): x' }), /no item for demo\.2/);
+  bad(text({ entries: '- demo.1 (a): x\n- demo.2 (b): y\n- demo.9 (c): z' }), /demo\.9 is not in this stack/);
+  bad(text({ entries: '- demo.1 (a): x\n- demo.1 (a): x\n- demo.2 (b): y' }), /two items for demo\.1/);
+  bad(text({ entries: '- demo.1: no label\n- demo.2 (b): y' }), /- <task> \(<label>\): /);
+  bad(text({ entries: '- demo.1 (one two three four five six seven eight nine): x\n- demo.2 (b): y' }), /label of demo\.1 has 9 words; the limit is 8/);
+  bad(text({ entries: `- demo.1 (${'w'.repeat(81)}): x\n- demo.2 (b): y` }), /label of demo\.1 has 81 characters; the limit is 80/);
+  bad(text({ entries: `- demo.1 (a): ${'word '.repeat(41)}\n- demo.2 (b): y` }), /item of demo\.1 has 41 words; the limit is 40/);
+  bad(text({ entries: `- demo.1 (a): ${'w'.repeat(301)}\n- demo.2 (b): y` }), /item of demo\.1 has 301 characters; the limit is 300/);
+  bad(text({ purpose: 'word '.repeat(260) }), /words besides the items; the limit is 250/);
+  bad(text({ purpose: 'w'.repeat(1201) }), /"What it is for" has 1201 characters; the limit is 1200/);
+  bad(text({ design: 'No diagram.' }), /has no diagram/);
+  bad(text({ design: `${DIAGRAM}\n\n${DIAGRAM}` }), /one diagram/);
+  bad(text({ design: `\`\`\`\n${'x'.repeat(101)}\n\`\`\`` }), /101 columns/);
+  bad(text({ design: `\`\`\`\n${'x\n'.repeat(41)}\`\`\`` }), /41 lines/);
+  bad(text(), /text and an SVG/, SVG);
+  bad(text().replace('## What it is for', '## Why'), /"## What it is for"/);
+  bad(`${text()}\n## More\nx\n`, /leave out: More/);
+  assert.deepEqual(overviewProblems(text({ design: 'As drawn.' }), IDS, SVG), []);
+});
+
+test('what is in the diagram counts against no word limit', () => {
+  assert.deepEqual(overviewProblems(text({ design: `\`\`\`\n${`${'a b c d e f g h '.repeat(5)}\n`.repeat(39)}\`\`\`` }), IDS, null), []);
+});
+
+// ------------------------------------------------------------ the SVG
+
+const svg = (inner: string, attrs = 'viewBox="0 0 200 100"') => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}><rect width="200" height="100" fill="#fff"/>${inner}</svg>`;
+const SVG = svg('<g id="a"><text x="4" y="9">demo.1 &amp; demo.2</text></g><use href="#a" x="9"/><path d="M0 0L9 9" style="fill:none;stroke:url(#g)"/>');
+
+test('a plain SVG passes', () => {
+  assert.deepEqual(svgProblems(SVG), []);
+  assert.deepEqual(svgProblems(`<?xml version="1.0"?>\n<!-- the design -->\n${svg('<style>.a { fill: #123 }</style><defs><marker id="m"/></defs>')}`), []);
+});
+
+test('an SVG that runs, loads, or embeds anything is refused, however it is written', () => {
+  const bad = (s: string, re: RegExp) => assert.match(svgProblems(s).join('\n'), re, s);
+  bad(svg('<script>alert(1)</script>'), /<script>/);
+  bad(svg('<SCRIPT/>'), /<SCRIPT>/);
+  bad(svg('<x:script xmlns:x="http://www.w3.org/2000/svg"/>'), /<x:script>/);
+  bad(svg('<foreignObject><p>x</p></foreignObject>'), /<foreignObject>/);
+  bad(svg('<image href="data:image/png;base64,AA"/>'), /<image>/);
+  bad(svg('<animate attributeName="href" to="x"/>'), /<animate>/);
+  for (const on of ['onload', 'ONLOAD', 'onclick', 'onbegin']) bad(svg(`<g ${on}="alert(1)"/>`), new RegExp(`the attribute ${on}`));
+  bad(svg('', 'viewBox="0 0 1 1" onload="alert(1)"'), /the attribute onload/);
+  bad(svg("<g onload\n=\n'x'/>"), /the attribute onload/);
+  bad(svg('<use href="http://127.0.0.1/a.svg#x"/>'), /a link to something else/);
+  bad(svg('<use xlink:href="other.svg#x"/>'), /a link to something else/);
+  bad(svg('<a href="java&#115;cript:alert(1)"><text>x</text></a>'), /<a>/);
+  bad(svg('<rect fill="url(http://127.0.0.1/x)"/>'), /a link to something else/);
+  bad(svg('<rect fill="u&#114;l(http://127.0.0.1/x)"/>'), /a link to something else/);
+  bad(svg('<rect style="fill:u\\72l(http://127.0.0.1/x)"/>'), /a backslash/);
+  bad(svg('<style>@import "http://127.0.0.1/x.css";</style>'), /@import/);
+  bad(svg('<style><![CDATA[@import "x.css";]]></style>'), /CDATA/);
+  bad(svg('<style>.a{fill:url("//h/x")}</style>'), /a link to something else/);
+  bad(svg('<style>@font-face{src:image-set("http://h/x" 1x)}</style>'), /@/);
+  bad(`<!DOCTYPE svg [<!ENTITY x "y">]>${SVG}`, /document type/);
+  bad(`<?xml-stylesheet href="http://h/x.css"?>${SVG}`, /processing instruction/);
+});
+
+test('an SVG needs a viewBox, a background, its size limit, and to be well formed', () => {
+  const bad = (s: string, re: RegExp) => assert.match(svgProblems(s).join('\n'), re);
+  bad('<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="#fff"/></svg>', /viewBox/);
+  bad('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="20" height="10" fill="#fff"/></svg>', /background/);
+  bad('<svg viewBox="0 0 200 100"><rect width="100%" height="100%" fill="#fff"/></svg>', /xmlns/);
+  bad(svg(`<text>${'x'.repeat(33 * 1024)}</text>`), /the limit is 32 KiB/);
+  bad(svg('<g>'), /not well formed/);
+  bad(svg('<text>a < b</text>'), /not well formed/);
+  bad(`${SVG}<g/>`, /not well formed/);
+  bad('a picture', /not an SVG/);
+});
+
+// ------------------------------------------------------------ the order and the line
+
+const m = (id: string, parent: string | null, o: Partial<StackMember> = {}): StackMember =>
+  ({ id, title: `Title of ${id}`, label: `label ${id.split('.')[1]}`, parent, also: [], base: 'main', state: 'not started', short: 'not started', planned: false, ...o });
+const merged = { state: 'merged, PR #7', short: 'merged' };
+const prOpen = (n: number) => ({ state: `PR #${n} open`, short: `PR #${n}` });
+
+const FORK = [m('demo.1', null, prOpen(7)), m('demo.2', 'demo.1', prOpen(9)), m('demo.3', 'demo.1', { state: 'in progress', short: 'in progress' }), m('demo.4', 'demo.2')];
+
+test('the order is a tree, with each member\'s state, and marks this PR', () => {
+  assert.deepEqual(orderTree(FORK, 'demo.2').map((l) => l.trimEnd()), [
+    'main',
+    '└─ demo.1  label 1        PR #7 open',
+    '   ├─ demo.2  label 2     PR #9 open   ← this PR',
+    '   │  └─ demo.4  label 4  not started',
+    '   └─ demo.3  label 3     in progress',
+  ]);
+});
+
+test('a member that depends on two stands under the one it builds on, and names the other; one with no label shows its title', () => {
+  const lines = orderTree([m('demo.1', null), m('demo.2', null), m('demo.3', 'demo.1', { also: ['demo.2'], label: null })], 'demo.3').join('\n');
+  assert.match(lines, /├─ demo\.1.*\n│  └─ demo\.3  Title of demo\.3 +not started +also after demo\.2 +← this PR\n└─ demo\.2/);
+});
+
+const line = (members: StackMember[], me: string, o: { written?: boolean; changed?: boolean } = {}) => placeLine({ members, me, open: 's', written: o.written ?? true, changed: o.changed ?? false });
+
+test('in a straight stack the line gives the place, what is below, what this adds, and what comes later', () => {
+  const three = [m('demo.1', null, merged), m('demo.2', 'demo.1', prOpen(9)), m('demo.3', 'demo.2')];
+  assert.equal(line(three, 'demo.2'), 'In the stack, 2 of 3: on "label 1" (merged); adds "label 2"; later "label 3" (not started). Overview: s');
+  assert.equal(line(three, 'demo.1'), 'In the stack, 1 of 3: adds "label 1"; later "label 2" (PR #9) and 1 more. Overview: s');
+  assert.equal(line(three, 'demo.3'), 'In the stack, 3 of 3: on "label 2" (PR #9) and 1 more; adds "label 3". Overview: s');
+});
+
+test('in a fork the line gives no count, and says what is beside this PR', () => {
+  assert.equal(line(FORK, 'demo.2'), 'In the stack: on "label 1" (PR #7); beside "label 3" (in progress); adds "label 2"; later "label 4" (not started). Overview: s');
+  assert.equal(line(FORK, 'demo.1'), 'In the stack: adds "label 1"; later "label 2" (PR #9) and 2 more. Overview: s');
+});
+
+test('the line says what no session checked, that no overview is written, and that it changed since it was read', () => {
+  const two = [m('demo.1', null, merged), m('demo.2', 'demo.1', { ...prOpen(9), planned: true })];
+  assert.match(line(two, 'demo.2'), /adds "label 2", as planned\. Overview: s$/);
+  assert.match(line(two, 'demo.2', { changed: true }), /Overview, changed since you read it: s$/);
+  const none = two.map((x) => ({ ...x, label: null, planned: false }));
+  assert.equal(line(none, 'demo.2', { written: false }), 'In the stack, 2 of 2: on "Title of demo.1" (merged); adds "Title of demo.2". The overview is not written yet: s');
+});
+
+test('the line is one line of at most 240 characters, however long the labels and however wide the fork', () => {
+  const long = (x: StackMember) => ({ ...x, label: `${x.id} ${'long '.repeat(15)}`.slice(0, 80) });
+  const wide = [m('demo.1', null), ...Array.from({ length: 20 }, (_, i) => m(`demo.${i + 2}`, 'demo.1')), m('demo.99', 'demo.2')].map(long);
+  for (const x of wide) {
+    const l = line(wide, x.id, { changed: true });
+    assert.ok(l.length <= 240, `${l.length}: ${l}`);
+    assert.doesNotMatch(l, /\n/);
+    assert.match(l, /adds ".+"/);
+    assert.match(l, /: s$/);
+  }
+  // The ones beside are counted before anything else is shortened.
+  const some = FORK.map((x) => ({ ...x, label: `${x.id} ${'w'.repeat(45)}` }));
+  assert.match(line(some, 'demo.2'), /; 1 beside; /);
+});
+
+// ------------------------------------------------------------ what changed
+
+test('the changes are the lines that differ, by section', () => {
+  const now = text({ entries: '- demo.1 (the queue): Keeps the order.\n- demo.2 (stacked work): Rebases by itself.' });
+  assert.deepEqual(overviewChanges(text(), now), [{
+    section: 'What each PR adds',
+    lines: [{ sign: '-', text: '- demo.2 (stacked work): Builds on the branch below.' }, { sign: '+', text: '- demo.2 (stacked work): Rebases by itself.' }],
+  }]);
+  assert.deepEqual(overviewChanges(text(), text()), []);
+});
+
+// ------------------------------------------------------------ [stack] points, and names
+
+test('a [stack] point is told by its tag, and leaves what is posted with its section when it is alone', () => {
+  assert.ok(isStackPoint('[stack] It limits the next.'));
+  assert.ok(isStackPoint('**[stack]** It limits the next.'));
+  assert.ok(!isStackPoint('The [stack] tag.'));
+  const b = '## Where I disagree\n- [stack] demo.3 needs the column.\n- The retry is short.\n\n## The bigger picture\nMore.';
+  assert.equal(withoutStackPoints(b), '## Where I disagree\n- The retry is short.\n\n## The bigger picture\nMore.');
+  assert.equal(withoutStackPoints('## Where I disagree\n- [stack] demo.3 needs the column.'), '');
+});
+
+test('a member with no PR is named by its ID, its branch, or its full title, outside [stack] points alone', () => {
+  const held = [{ id: 'demo.3', branch: 'feat/three', title: 'Add the third thing' }];
+  const b = (s: string) => namesHeld(`## The bigger picture\n${s}`, held);
+  assert.deepEqual(b('It helps demo.3 most.'), ['demo.3']);
+  assert.deepEqual(b('It helps demo.31 most.'), []);
+  assert.deepEqual(b('See `feat/three`.'), ['feat/three']);
+  assert.deepEqual(b('See feat/three-b.'), []);
+  assert.deepEqual(b('It helps to add the  third thing.'), ['Add the third thing']);
+  assert.deepEqual(namesHeld('## Where I disagree\n- [stack] It limits demo.3.', held), []);
+});
+
+// ------------------------------------------------------------ the index
+
+const im = (i: number, o: Partial<IndexMember> = {}): IndexMember => ({
+  id: `demo.${i}`, label: `label ${i}`, entry: `Adds ${i}. ${'w '.repeat(100)}`, state: 'not started', fresh: null, distance: Math.abs(i - 50),
+  brief: 'b'.repeat(4000), files: [`src/${i}.ts +10 -2`], both: [], dir: `/case/stack/demo.${i}`, ...o,
+});
+const index = (members: IndexMember[], o: { diagram?: string; purpose?: string } = {}) =>
+  stackIndex({ me: 'demo.50', place: 'In the stack: adds "label 50".', purpose: o.purpose ?? 'Why.', design: '', members, diagram: o.diagram ?? null, svg: null, overviewFile: '/case/stack/overview.md', membersFile: '/case/stack/members.md', dir: '/case/stack' });
+const bytes = (s: string) => Buffer.byteLength(s);
+
+test('the index of a small stack holds all of it, and what is new', () => {
+  const r = index([im(49, { fresh: 'a new commit' }), im(50), im(51, { both: ['src/50.ts'] })], { diagram: 'demo.49 -> demo.50' });
+  assert.match(r.text, /demo\.49.*\n[\s\S]*NEW since the overview: a new commit/);
+  assert.match(r.text, /this PR changes too: src\/50\.ts/);
+  assert.match(r.text, /demo\.49 -> demo\.50/);
+  assert.match(r.text, /Nothing is left out/);
+  assert.deepEqual([...r.shown].sort(), ['demo.49', 'demo.50', 'demo.51']);
+});
+
+test('the index of 100 members is at most 24 KiB, with the purpose, this PR\'s entry and the nearest in it, and names the files that have the rest', () => {
+  const all = Array.from({ length: 100 }, (_, i) => im(i + 1, i === 98 ? { fresh: 'a new brief' } : {}));
+  // A diagram of characters that take three bytes each, and an overview that alone passes the limit.
+  const r = index(all, { diagram: Array(40).fill('─'.repeat(100)).join('\n'), purpose: '€'.repeat(1200) });
+  assert.ok(bytes(r.text) <= INDEX_LIMIT, `${bytes(r.text)}`);
+  assert.equal(INDEX_LIMIT, 24 * 1024);
+  assert.match(r.text, /€{1200}/);
+  assert.match(r.text, /Adds 50\./);
+  for (const i of [47, 48, 49, 51, 52, 53]) assert.match(r.text, new RegExp(`Adds ${i}\\.`));
+  assert.match(r.text, /Adds 99\./);
+  assert.match(r.text, /left out/i);
+  assert.match(r.text, /\/case\/stack\/overview\.md/);
+  assert.match(r.text, /\/case\/stack\/members\.md/);
+  assert.ok(!r.shown.has('demo.1') && r.shown.has('demo.99'));
+});
