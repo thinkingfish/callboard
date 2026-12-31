@@ -104,24 +104,48 @@ changed one, daily, with the last run due on the 31st at 02:00:
 | 31st 10:00 | 01:00 | 1st 01:00 | 23 h |
 | 1st 01:00 | 00:30 | 1st 00:30, already past: queued on the next pass | 22.5 h |
 
-- Runs around a change of time are half to one and a half periods apart. None
-  is dropped, and the window has no gap in any case, since it starts where
-  the last successful run stopped.
-- Nothing is stored, so several edits in a row give what the last one alone
-  would, and pausing and resuming after an edit cannot double a run.
+- Runs around a change of time are half to one and a half periods apart. The
+  window has no gap in any case, since it starts where the last successful run
+  stopped. The rule itself stores nothing, so changing the time twice gives
+  what the last change alone would, and pausing and resuming after an edit
+  cannot double a run.
 - With no run yet, the first due time after `counts_from` stands. If the new
   time has passed since then, the first run is due at once.
-- **Weekly to daily** needs one more step. The days since the last weekly run
-  would each count as missed. The edit therefore sets `counts_from` to now,
-  or to 12 hours before the pending weekly due time if that is earlier. So
-  daily runs start at the next daily time, and a weekly run that is owed
-  still happens. `counts_from` never moves back.
-- Daily to weekly needs nothing: the first such day 3.5 to 10.5 days after the
-  last run.
+
+**What the old times already owe is kept.** An edit of the cadence first
+lists the old cadence's due times that have come and that no pass has acted
+on, and adds them to those an earlier edit kept, in a new column
+`schedules.owed_json`. The due times a pass acts on are then the kept ones
+later than the last run, and after them the new cadence's, where "the last
+run" in the rule above is the last of the kept ones if there are any. So
+several edits before a pass lose none. `--catch-up all` runs each, and
+`latest` runs once for all that have come, as today. A paused schedule owes
+nothing: an edit keeps none, and `resume` clears the column, as it drops
+overdue times today.
+
+**Weekly to daily** also sets `counts_from` to now, since the days before the
+edit were never due. Two cases, both weekly on Sunday at 02:00, made daily at
+02:00 on a Wednesday at 10:00:
+
+| Last run | Owed | `all` | `latest` |
+|---|---|---|---|
+| this Sunday | nothing | Thursday | Thursday |
+| the Sunday before, watcher down since | this Sunday | this Sunday, then Thursday | the same; one run for both if no pass comes before Thursday 02:00 |
+
+Daily to weekly and back, before any pass: the last daily run was Monday
+02:00, and Tuesday's is overdue when both edits are made at 10:00. Tuesday is
+kept by the first edit and still there after the second. The next daily run
+is Wednesday 02:00.
+
+Daily to weekly needs no step of its own: the first such day 3.5 to 10.5 days
+after the last run.
 
 Rejected: *one run per calendar date*, since 23:00 changed to 01:00 would run
-two hours after the last one; and *count from the edit*, since the last row of
-the table would lose the run of the 1st.
+two hours after the last one; *count from the edit*, since the last row of
+the first table would lose the run of the 1st; and *move `counts_from` back to
+the owed weekly time*, this plan's first form, since `all` would then also run
+Monday, Tuesday, and Wednesday, and an edit to weekly and back would lose an
+overdue day (review round 1).
 
 A pass that is queueing a run while the edit is saved queues it with the
 brief it read, as if it had come just before the edit. `pause` has the same
@@ -132,7 +156,7 @@ order today.
 A new column `schedules.brief_changed_at`, empty until an edit changes the
 text. `schedule show` heads the brief with "last changed <time>", or "as saved
 when the schedule was added, <time>". It comes with an upgrade step and a
-schema fixture. Old briefs are not kept: each run's task has the one it ran
+schema fixture, as do the other new columns. Old briefs are not kept: each run's task has the one it ran
 with.
 
 ### The whole last report, in a file
@@ -142,6 +166,14 @@ with.
   The whole report is in <path>. Read that whole file before you start.]"
 - The path is `<home>/previous-reports/<task>.md`, named for the run that
   reads it, so it is known when the brief is filled, before any launch.
+- **The source is pinned when the run is queued.** `schedule_runs` gets
+  `previous`, the text `{{previous}}` was filled with, and `previous_report`,
+  the ID of the report behind it. The section on the schedule and the file
+  take them from there. Today the section looks the last run up again at each
+  launch, and reopening that run would drop it or select a later report
+  (`reopenTask`, `runState`). A report's row is never deleted and its text
+  never changes, so the pin holds through relaunch and reopen. A run queued
+  before the upgrade has no pin and is looked up as today.
 - Each launch of the run's sessions writes the file from the database before
   the session starts, as the briefing file is written. A relaunch or a reopen
   writes it again. Closing the task removes it.
@@ -165,8 +197,13 @@ Each is written first and shown failing, unless marked as a guard.
 - `test/cli-schedule.test.ts`: an edit keeps history, window, and
   `{{previous}}`; an open run keeps its brief; `show` gives the time of the
   change; no second run after a change, and none lost, with `--catch-up all`
-  too; weekly to daily; pause, edit, resume; refusals change nothing; a
+  too; weekly to daily with nothing owed and with a week overdue, under `all`
+  and `latest`; daily to weekly and back with a day overdue; pause, edit,
+  resume; refusals change nothing; a
   session is refused (guard).
+- The last run reopened, and reported anew, between the queueing of a run and
+  its launch: brief, section, and file still agree. The run closed and
+  reopened: the file is back with the same text.
 - The cut line and its path; the file written at launch, whole, and removed
   at close; Claude Code's rule in `test/harness.test.ts`; the lane's bind,
   with a session that reads the file inside a real lane, in the end-to-end
@@ -188,3 +225,4 @@ Open: the plan is under review.
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
+- `review-exchange`: the review rounds.
