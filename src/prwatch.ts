@@ -356,6 +356,11 @@ export function pollAgain(db: DB, where: string, ...params: (string | number)[])
   run(db, `UPDATE prs SET due_at = NULL, poll_started_at = NULL WHERE ${where}`, ...params);
 }
 
+/** Whether what the last poll said of an open PR may be out of date: one is under way or asked for, or the last failed. */
+export function readingDue(pr: PrRow): boolean {
+  return pr.state === 'OPEN' && (pr.poll_started_at !== null || !pr.due_at || pr.error !== null);
+}
+
 /** One pass over every open task PR that is due, that the task just pushed to, or whose poll is under way; the longest due first. */
 export function watchPrs(c: { db: DB; out: (s: string) => void }): void {
   const rows = all<Watched>(c.db,

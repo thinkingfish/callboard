@@ -28,7 +28,7 @@ import { attemptIn, type CiJob, type CiPass, errorsOf, ownRun, readEndedRun, run
 import { ASKED_WORKFLOW_FILE, type AskedNotice, type AskedOutcome, askedOutcome, type AskedRun, dispatchAnswer, ownIsLater, readAskedNotice, runTitled } from './core/cirun.ts';
 import { type BaseCommit, RUNS_AT_ONCE, stackedOn, type Tip } from './core/retest.ts';
 import { ciDecides } from './prefs.ts';
-import { ciJobs, pollAgain, prInterval } from './prwatch.ts';
+import { ciJobs, pollAgain, prInterval, readingDue } from './prwatch.ts';
 import { all, one, type PrRow, q, run } from './store.ts';
 
 /** The version of GitHub's API whose answer to a request names the run it started. */
@@ -165,6 +165,8 @@ function step(c: Ctx, r: CiRunRow): void {
     if (r.moot !== null) return finish(c, r, 'cancelled', `was not sent, since ${r.moot}`);
     // Forgotten, not ended: once the stop ends, it is asked for again if it is still wanted.
     if (r.asked_by === BY_CALLBOARD && refusal(c.db, r.repo)) return void run(c.db, 'DELETE FROM ci_runs WHERE id = ?', r.id);
+    // It names what the PRs were when last polled, and is sent for the branch as it is now: a newer read has the word first.
+    if (r.asked_by === BY_CALLBOARD && [r.task_id, r.after_task].some((t) => t !== null && readingDue(q.pr(c.db, t)!))) return;
     return send(c, r);
   }
   // Its own request is still on its way: until that ends, no list says it is lost.
@@ -180,12 +182,17 @@ function requestOf(db: DB, r: CiRunRow): CallRow | null {
   return w?.step === 'dispatch' && (JSON.parse(w.ctx_json!) as { row: number }).row === r.id ? w : null;
 }
 
-/** Why nobody needs the request any more, or null: only a poll begun after it was made can say so, as its commits were read from GitHub then. */
+/**
+ * Why nobody needs the request any more, or null. Of one on demand, only a
+ * poll begun after it was made can say so, as its commits were read from
+ * GitHub then; one Callboard makes itself names what the last poll to end
+ * said, so any that ends later is newer.
+ */
 function mootBy(db: DB, r: CiRunRow): string | null {
   if (q.task(db, r.task_id)!.closed_at) return `${r.task_id} closed`;
   const polled = (taskId: string) => {
     const pr = q.pr(db, taskId);
-    return pr && pr.repo.toLowerCase() === r.repo.toLowerCase() && pr.polled_at && pr.polled_at > r.asked_at ? pr : null;
+    return pr && pr.repo.toLowerCase() === r.repo.toLowerCase() && pr.polled_at && (r.asked_by === BY_CALLBOARD || pr.polled_at > r.asked_at) ? pr : null;
   };
   const pr = polled(r.task_id);
   if (pr) {

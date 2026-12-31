@@ -272,7 +272,8 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
 - **Which PRs.** One is ready when its task is open, not parked, and
   delivered, its review stands converged on the PR's head, the PR carries
   its approved text, is no draft, merges into the task's own base without a
-  conflict, its own run has ended, and no newer read of it is under way. A PR into another PR's branch is not.
+  conflict, its own run has ended, and no newer read of it is under way. A request
+  that waits to be sent waits for such a read too. A PR into another PR's branch is not.
 - **Which runs.** For each base branch, with the ready PRs in the order of
   approval: the first on the base; the second after the first; then the
   others on the base, the second included. At most two are in progress in a
