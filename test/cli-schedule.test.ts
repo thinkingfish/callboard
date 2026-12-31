@@ -261,6 +261,7 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
     gh.pr(n, { head, checks: 'pending', headRef: task(e, id).branch });
     e.cb('pr', '--task', id, '--url', `https://github.com/acme/demo/pull/${n}`, '--as', 'fake-worker');
   }
+  assert.match(e.cb('status', auto), /^ {4}Schedule not merged yet: the run has not reported yet$/m);
   const report = join(e.dir, 'report.md');
   writeFileSync(report, 'Ran the routine; PR open.\n');
   e.cb('ask', '--task', careful, '--as', 'fake-worker', 'Should the notes keep the old section?');
@@ -269,6 +270,8 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   for (const id of [auto, careful]) e.cb('done', '--task', id, '--as', 'fake-worker', '--note-file', report);
   e.cb('tick');
   assert.equal(gh.calls().filter((c) => c.startsWith('pr merge')).length, 0, 'not while the checks run');
+  assert.match(e.cb('status', auto), /^ {4}Schedule not merged yet: PR #11's checks are running$/m);
+  assert.match(e.cb('status', careful), /^ {4}Schedule not merged by itself: the run asked you a question, so PR #12 waits for you, as under review$/m);
   gh.pr(11, { head, checks: 'passing', headRef: task(e, auto).branch });
   gh.pr(12, { head, checks: 'passing', headRef: task(e, careful).branch });
   e.cb('tick');
@@ -289,6 +292,36 @@ test('auto-merge: Callboard merges a run\'s PR once the run reports done and its
   assert.match(after, new RegExp(`Callboard does not merge ${careful.replace('.', '\\.')}'s work by itself \\(schedule careful, auto-merge-unless-asked\\): PR #12 is from feat/unrelated on acme/demo, not the run's branch`));
   assert.match(after, new RegExp(`→ if the run opened another PR, record it \\(callboard pr --task ${careful.replace('.', '\\.')} --url <its URL>\\)`));
   assert.doesNotMatch(after, /gh pr merge/);
+});
+
+test('status says on a solo run that GitHub has not answered the read of its PR', async (t) => {
+  const e = setup(t);
+  const gh = fakeGh(e);
+  const brief = workspace(e);
+  e.cb('schedule', 'add', 'notes', '--initiative', 'ops', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakesolo', '--pr', 'review');
+  toNextDue(e);
+  e.cb('tick');
+  const id = runsOf(e, 'notes')[0]!.task_id!;
+  gh.pr(11, { head: e.git('rev-parse', 'main'), checks: 'passing', headRef: task(e, id).branch });
+  e.cb('pr', '--task', id, '--url', 'https://github.com/acme/demo/pull/11', '--as', 'fake-worker');
+  const line = () => /^ {4}PR .*$/m.exec(e.cb('status', id))?.[0];
+  const began = () => rows<{ at: string | null }>(e, 'SELECT poll_started_at AS at FROM prs WHERE task_id = ?', id)[0]?.at;
+  const url = 'https://github.com/acme/demo/pull/11';
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '50';
+  gh.hold('');
+  e.cb('tick');
+  assert.ok(began());
+  assert.equal(line(), `    PR      PR #11 (not polled yet) (${url}); GitHub has not answered the read begun at ${began()} yet`);
+  gh.hold(null);
+  await e.tickUntil('the answer', () => !began());
+  assert.equal(line(), `    PR      PR #11 open · checks passing (${url})`);
+  // Due again, and GitHub does not answer: what the line says may be old.
+  advance(e, 10 * 60_000);
+  gh.hold('');
+  e.cb('tick');
+  assert.ok(began());
+  assert.equal(line(), `    PR      PR #11 open · checks passing (${url}); GitHub has not answered the newer read begun at ${began()} yet`);
+  gh.hold(null);
 });
 
 test('auto-merge leaves a draft PR alone, saying so, and merges it once it is marked ready', (t) => {

@@ -643,14 +643,33 @@ export function scheduleShowText(db: DB, s: ScheduleRow): string {
   return out.join('\n');
 }
 
+/** What keeps Callboard from merging an auto-merge run's PR, or from closing its task; null when the next pass does it. */
+function unmergedLine(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): string | null {
+  let st: MergeStand;
+  try {
+    st = mergeStand(c, s, r, t);
+  } catch (e) {
+    // What it reads of the repository can fail; the rest of status stands.
+    return `whether its PR can merge is not known: ${(e as Error).message.split('\n')[0]}`;
+  }
+  if (st.act === 'wait') return `not merged yet: ${st.why}`;
+  if (st.act === 'hold') return `not merged by itself: ${st.why}`;
+  return st.act === 'close' ? r.merge_error : null;
+}
+
 /**
  * What status says on a scheduled run's task: which schedule queued it and
- * the window it covers, and the due times skipped while it stayed open.
+ * the window it covers, why its PR is not merged yet under an auto-merge
+ * policy, and the due times skipped while it stayed open.
  */
-export function taskScheduleLines(db: DB, taskId: string): string[] {
+export function taskScheduleLines(c: Ctx, t: TaskRow): string[] {
+  const { db } = c;
+  const taskId = t.id;
   const x = runOfTask(db, taskId);
   if (!x) return [];
   const out = [`Run of schedule ${x.s.name}, due ${dueDate(Date.parse(x.r.due_at), x.s.tz)}, covering ${x.r.since} to ${x.r.until}; PR ${x.s.pr_policy}`];
+  const unmerged = x.s.pr_policy === 'review' ? null : unmergedLine(c, x.s, x.r, t);
+  if (unmerged) out.push(unmerged);
   const skipped = all<RunRow>(db, "SELECT * FROM schedule_runs WHERE schedule_id = ? AND status = 'skipped' AND reason = ? ORDER BY due_at", x.s.id, taskId);
   if (skipped.length) {
     const n = skippedTimes(skipped);

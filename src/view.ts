@@ -273,14 +273,15 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (stand.stack && only) out.push(`    Stack   ${stand.stack}`);
       if (stand.needs) out.push(`    Needs   ${stand.needs}`);
       const coming = pr ? null : draftComing(c.db, t);
-      if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})`);
-      else if (coming) out.push(`    PR      ${coming}`);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
       const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr), asked: askedFor(c.db, pr) } : null;
       // A solo task has none, but where someone asked CI for a run on it.
       const checked = (snap.solo && !open?.asked.any) || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
-      const later = open && pr!.poll_started_at ? `; GitHub has not answered the newer read begun at ${pr!.poll_started_at} yet` : '';
+      const later = open && pr!.poll_started_at ? `; GitHub has not answered the ${pr!.polled_at ? 'newer ' : ''}read begun at ${pr!.poll_started_at} yet` : '';
+      // Said once: beside the check it dates, or, where there is none (a solo task), beside the PR's own state.
+      if (pr) out.push(`    PR      ${prSummary(c.db, pr)} (${pr.url})${checked ? '' : later}`);
+      else if (coming) out.push(`    PR      ${coming}`);
       const hold = open && prHold(c.db, pr!);
       // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
       const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
@@ -307,7 +308,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       for (const w of waiting.filter((x) => x.task === t.id)) {
         out.push(`    Waiting ${w.who}, idle on its turn since ${clock(w.since)}, is ${w.text}. Not an idle turn while that work makes progress, for up to ${waitingAfterMinutes(c.db)} min (waiting-after).`);
       }
-      for (const l of taskScheduleLines(c.db, t.id)) out.push(`    Schedule ${l}`);
+      for (const l of taskScheduleLines(c, t)) out.push(`    Schedule ${l}`);
       for (const qn of questions) out.push(`    ? Q${qn.id} open ${ago(qn.created_at)}: ${qn.text}`);
       for (const l of delegateLines(c.db, t.id)) out.push(`    ${l}`);
     }
@@ -772,7 +773,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     items.push({
       ...base, key: `publish:${t.id}:G${unsure.r.id}`, kind: 'publish', at: unsure.r.started_at,
       text: `Callboard cannot tell whether ${unsure.r.what}, begun ${ago(unsure.r.started_at)}, still runs ${unsure.where} ${unsure.number}, so it stops nothing and publishes nothing else for ${t.id} meanwhile.`,
-      action: `see whether it runs: ps -o pid,lstart,command -g ${unsure.number}; once it does not: callboard pr retry ${t.id}`,
+      action: `see what runs there: ps -o pid,lstart,command -g ${unsure.number}; once none of the processes it lists is Callboard's git, gh, or ghwrite.ts: callboard pr retry ${t.id}`,
     });
   }
   const failed = publishProblem(c.db, t);

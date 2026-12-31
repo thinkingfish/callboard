@@ -84,3 +84,28 @@ test('callboard tests --json names each run\'s workspace as workspace', async (t
   assert.equal(run['workspace'], 'acme');
   assert.ok(!('client' in run), 'no field keeps the old name');
 });
+
+test('a command that takes --workspace refuses a name there is none of, and changes nothing', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('delegate', 'add', 'claude-lead', '--what', 'ready', '--workspace', 'acme');
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'rule', '--topic', 'tests', 'Run them.');
+  e.cb('idea', 'add', 'One', '--workspace', 'acme');
+  const refused = (name: string, ...cmd: string[]) => {
+    const r = e.cbRaw({}, ...cmd, '--workspace', name);
+    assert.deepEqual([r.status, r.out.trim().startsWith(`callboard: no workspace ${name}`.trim())], [2, true], `${cmd.join(' ')} --workspace '${name}': ${r.out}`);
+  };
+  // An empty name, as an unset shell variable leaves it, is no name either.
+  for (const name of ['acmee', '']) {
+    refused(name, 'ack', '--all');
+    refused(name, 'close', '--all');
+    refused(name, 'close', '--all', '--yes');
+    refused(name, 'instruction', 'change', 'G1', '--text', 'Skip them.');
+    refused(name, 'instruction', 'end', 'G1');
+    refused(name, 'idea', 'add', 'Two');
+    refused(name, 'idea', 'show', 'I1');
+    refused(name, 'digest', 'list');
+  }
+  assert.match(e.cb('instruction', 'list'), /Run them\./);
+  assert.doesNotMatch(e.cb('idea', 'list'), /Two/);
+});
