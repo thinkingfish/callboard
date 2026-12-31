@@ -65,10 +65,10 @@ import {
 import type { HarnessName } from './adapters/harness.ts';
 import { taskLabel, titleBeyond } from './core/names.ts';
 import { keptHere, offeredBriefing, offeredText, postState, saysNothing } from './briefingpost.ts';
-import { adviceStands, codeChanged, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
+import { adviceStands, codeChange, dropPointTexts, findingsLeft, questionBeside, heldByAdvice, passedLooks, pointLooks, pointViews, requestLook, secondRead, skipWait, textLeft } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
-import { briefOf, flagOf, type SampleResult } from './core/digest.ts';
+import { briefOf, flagOf, sampleTally, type SampleResult } from './core/digest.ts';
 import { readInDigest } from './digest.ts';
 
 /** An advisor initiative's lifecycle: never 'active', so no view of active work lists it. */
@@ -515,7 +515,8 @@ export function askBriefing(c: Ctx, task: TaskRow, round: { n: number; commit: s
   if (b?.status === 'written') throw new Error(`round ${round.n} has its briefing: callboard briefing show ${task.id}. To ask for more: callboard advisor consult briefing:${task.id} "<question>"`);
   if (b?.status === 'queued' || b?.status === 'briefing') return `${task.id}: the briefing on round ${round.n} is on its way`;
   if (b) {
-    run(db, "UPDATE briefings SET status = 'queued', reason = NULL, advisor = NULL, launch_id = NULL, started_at = NULL, asked_by = 'developer', created_at = ? WHERE id = ?", now(), b.id);
+    // Theirs now, and no longer the sample's, which may have given its place to another.
+    run(db, "UPDATE briefings SET status = 'queued', reason = NULL, advisor = NULL, launch_id = NULL, started_at = NULL, asked_by = 'developer', why = 'you asked for it', sampled = 0, created_at = ? WHERE id = ?", now(), b.id);
     logEvent(db, 'briefing-queued', `briefing asked for by the developer on round ${round.n} (${round.commit.slice(0, 10)})`, { task: task.id });
   } else briefingDue(c, task, round, null);
   return `${task.id}: the advisor briefs you on round ${round.n} (commit ${round.commit.slice(0, 10)}); it shows in the console and in: callboard briefing show ${task.id}`;
@@ -2820,16 +2821,25 @@ const answered = (db: DB, taskId: string): { fixed: number; kept: number; open: 
 /** What the read of a change that the rules skip showed: whether they miss something. */
 export function sampleShowed(db: DB, b: BriefingRow): string {
   const { fixed, kept, open } = answered(db, b.task_id);
-  if (!b.disagrees && !(fixed + kept + open)) return 'it had nothing against the change';
-  return [b.disagrees ? 'it disagreed' : "it held something against the PR's text", fixed || kept ? `the author fixed ${fixed} and kept ${kept}` : '', open ? `${open} not answered` : ''].filter(Boolean).join('; ');
+  const unsent = findingsUnsent(db, b.task_id);
+  if (!b.disagrees && !(fixed + kept + open + unsent)) return 'it had nothing against the change';
+  return [b.disagrees ? 'it disagreed' : "it held something against the PR's text", fixed || kept ? `the author fixed ${fixed} and kept ${kept}` : '', open ? `${open} not answered or not in yet` : '',
+    unsent ? `${plural(unsent, 'finding')} on the PR's text went to you, not to the author` : ''].filter(Boolean).join('; ');
+}
+
+/** How many things the looks at the task's texts found that its author was not sent, as they came too late or checked the author's fixes. */
+function findingsUnsent(db: DB, taskId: string): number {
+  const sent = pointLooks(db, taskId);
+  return all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND status = 'findings'", taskId).filter((k) => !sent.includes(k.id)).reduce((n, k) => n + (k.count ?? 1), 0);
 }
 
 /** What a workspace's whole sample showed, once its last read was written by then; null before. */
 export function sampleResult(db: DB, client: string, by: string): SampleResult | null {
   const read = all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND sampled = 1 AND status = 'written' AND julianday(written_at) <= julianday(?) GROUP BY task_id ORDER BY written_at, id LIMIT ?", client, by, SAMPLE_SIZE);
   if (read.length < SAMPLE_SIZE) return null;
-  const held = read.filter((b) => b.disagrees || pointViews(db, b.task_id).length);
-  return { read: read.length, held: held.map((b) => ({ task: b.task_id, what: sampleShowed(db, b) })), code: held.filter((b) => codeChanged(db, b.task_id)).length };
+  const held = read.filter((b) => b.disagrees || pointViews(db, b.task_id).length || findingsUnsent(db, b.task_id));
+  const code = read.map((b) => codeChange(db, q.task(db, b.task_id)!));
+  return { read: read.length, held: held.map((b) => ({ task: b.task_id, what: sampleShowed(db, b) })), code: code.filter((x) => x === 'yes').length, open: code.filter((x) => x === 'open').length };
 }
 
 /** The evidence in one sentence. */
@@ -2870,7 +2880,9 @@ export function evidenceText(db: DB, client: string): string {
   const skipped = all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'skipped' ORDER BY id", client);
   if (skipped.length) out.push('', 'Skipped:', ...skipped.map((b) => `  ${b.task_id} round ${b.round}: ${b.reason}`));
   const samples = ev.rows.filter((x) => x.sampled).length;
-  if (samples) out.push('', `${plural(samples, 'change')} that the rules skip ${samples === 1 ? 'was' : 'were'} read as a sample, one in ${SAMPLE_EVERY}.${samples >= SAMPLE_SIZE ? ' The sample has ended: the digest after the last of them says what they showed (callboard digest list).' : ` It ends at ${SAMPLE_SIZE}.`}`);
+  if (samples) out.push('', `${plural(samples, 'change')} that the rules skip ${samples === 1 ? 'was' : 'were'} read as a sample, one in ${SAMPLE_EVERY}.${samples >= SAMPLE_SIZE ? ' The sample has ended.' : ` It ends at ${SAMPLE_SIZE}.`}`);
+  const whole = sampleResult(db, client, now());
+  if (whole) out.push(...sampleTally(whole, client, false));
   out.push('', `To have every change read: callboard pref set [--workspace ${client} | --initiative <id>] advisor every`, `If briefings prove unneeded, turn them off for a workspace or an initiative: callboard pref set [--workspace ${client} | --initiative <id>] advisor off`);
   return out.join('\n');
 }

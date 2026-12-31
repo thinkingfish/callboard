@@ -396,10 +396,20 @@ export function passedLooks(db: DB, qn: QuestionRow): CheckRow[] {
     AND NOT EXISTS (SELECT 1 FROM advisor_points p WHERE p.name LIKE 'K' || k.id || '.%') ORDER BY k.id`, qn.task_id, qn.id);
 }
 
-/** Whether the author changed the code for one of the task's points. */
-export function codeChanged(db: DB, taskId: string): boolean {
-  const qn = questionBeside(db, taskId);
-  return pointsOf(db, taskId).some((p) => p.fix_commit && isFixed(db, p, qn));
+/**
+ * Whether the author changed the code for one of the task's points: yes, once
+ * a question carries the commit; open, while one still may; else no. It stays
+ * open until the points' batch closed, each was answered, and each commit
+ * named came, unless the task closed or its text was approved before that.
+ */
+export function codeChange(db: DB, task: Pick<TaskRow, 'id' | 'closed_at'>): 'yes' | 'open' | 'no' {
+  const qn = questionBeside(db, task.id);
+  const points = pointsOf(db, task.id);
+  if (points.some((p) => p.kept === 0 && p.fix_commit && carriedBy(db, p, qn).hasCommit)) return 'yes';
+  if (task.closed_at || qn?.approved_doc) return 'no';
+  const over = isOver(db, task.id);
+  if (!isClosed(db, task.id)) return over ? 'no' : 'open';
+  return points.some((p) => (p.kept === null ? !over : p.kept === 0 && p.fix_commit)) ? 'open' : 'no';
 }
 
 /** The looks whose findings are among the task's points. */

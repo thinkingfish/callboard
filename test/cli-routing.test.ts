@@ -113,3 +113,22 @@ test('advisor every reads each change, and off reads none and holds nothing', as
   assert.equal(w.briefing()!.status, 'off');
   assert.equal(w.question(w.ask('## TL;DR\nx 40% y\n')).status, 'open');
 });
+
+test('a sampled read that failed and that the developer asks for again is theirs, not the sample\'s, whose place another may have', async (t) => {
+  const w = await adviceWorld(t, { seed, ask: false });
+  w.sql("UPDATE briefings SET status = 'failed', reason = 'its session failed', sampled = 1, why = 'one skipped change in five is read anyway'");
+  w.e.cb('briefing', 'ask', w.task);
+  const b = w.briefing()!;
+  assert.ok(coming(w));
+  assert.deepEqual([b.sampled, b.why], [0, 'you asked for it']);
+  // 20 others were read meanwhile, one of them in its place: they are the sample, and this one displaces none.
+  for (let n = 0; n < 20; n++) {
+    w.sql("INSERT INTO tasks (id, initiative_id, repo, branch, title, created_at, closed_at) VALUES (?, 'demo', ?, ?, '', '2026-12-01', '2026-12-02')", `demo.${1000 + n}`, w.e.repo, `feat/${n}`);
+    w.sql("INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, sampled, disagrees) VALUES (?, 1, 'c', 'acme', 'written', '2026-12-01', '2099-01-01', 1, 0)", `demo.${1000 + n}`);
+  }
+  w.brief('## Where I disagree\n- Three tries is too few. `draft.md:1`\n');
+  w.sql("UPDATE briefings SET written_at = '2026-12-01' WHERE sampled = 1");
+  const out = w.e.cb('advisor', 'briefings');
+  assert.match(out, /20 changes that the rules skip were read as a sample/);
+  assert.match(out, /It held something against 0 of the 20/);
+});

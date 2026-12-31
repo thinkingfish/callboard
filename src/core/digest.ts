@@ -106,11 +106,12 @@ export interface DigestBody {
   sample?: SampleResult;
 }
 
-/** A workspace's whole sample of skipped changes: how many were read, on which the advisor held something, with what became of it, and on how many the author changed code for that. */
+/** A workspace's whole sample of skipped changes: how many were read, on which the advisor held something, with what became of it, on how many the author changed code for that, and on how many more they still may (open). */
 export interface SampleResult {
   read: number;
   held: { task: string; what: string }[];
   code: number;
+  open: number;
 }
 
 /** Nothing to report: the cut is settled with no digest. */
@@ -166,14 +167,21 @@ function flagLines(task: string, flagged: string): string[] {
   })];
 }
 
-/** What the sample showed, and what the developer may do about the rules. */
-function sampleLines(x: SampleResult, client: string): string[] {
+/** What the sample showed, with a verdict on the rules once no open outcome can change it. later: where to read how it stands, in a digest, which is written once. */
+export function sampleTally(x: SampleResult, client: string, later: boolean): string[] {
   const many = Math.floor(x.read / 5);
+  const verdict = x.code > many ? `More than ${many}, 1 in 5, means that the rules miss something.`
+    : x.code + x.open <= many ? `Up to ${many}, 1 in 5, the rules hold.`
+    : `${x.open} more ${x.open === 1 ? 'is' : 'are'} not settled, so it is too early to say whether the rules hold.${later ? ` How it stands now: callboard advisor briefings --workspace ${client}` : ''}`;
+  return [`  It held something against ${x.held.length} of the ${x.read}, and the author changed code for it in ${x.code}. ${verdict}`, ...x.held.map((h) => `  ${h.task}: ${h.what}`)];
+}
+
+/** The sample's end, in the first digest after it: the tally, and what the developer may do about the rules. */
+function sampleLines(x: SampleResult, client: string): string[] {
   return [
     "The advisor's sample of skipped changes has ended:",
     `  It read ${x.read} changes that its rules skip, one in ${SAMPLE_EVERY}. From now on it reads none of them.`,
-    `  It held something against ${x.held.length} of the ${x.read}, and the author changed code for it in ${x.code}. ${x.code > many ? `More than ${many}, 1 in 5, means that the rules miss something.` : `Up to ${many}, 1 in 5, the rules hold.`}`,
-    ...x.held.map((h) => `  ${h.task}: ${h.what}`),
+    ...sampleTally(x, client, true),
     '  To leave the rules as they are, do nothing.',
     '  To have more kinds of change read, change the advisor part of the repository\'s check-scope.json.',
     `  To have every change read: callboard pref set --workspace ${client} advisor every`,

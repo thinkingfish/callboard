@@ -411,7 +411,9 @@ are about the first 20 tasks after the merge, so none has a verdict yet.
   for the advisor.
 - **The sample ends at 20 in a workspace,** counting reads on their way and
   giving back the place of one that failed. The first digest after the last of
-  them says so, once, with the figure of criterion 5. The first version read on
+  them says so, once, with the figure of criterion 5. It gives a verdict only
+  when no point still open could change it; `callboard advisor briefings` has
+  the figure as it stands. The first version read on
   without end, which was not what the developer agreed to.
 - **A finding that came too late for the author follows the PR's text.** When
   another text replaces the one it was made on, the developer still sees it,
