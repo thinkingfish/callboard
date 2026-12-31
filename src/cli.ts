@@ -16,7 +16,7 @@ import { writeSpool } from './spool.ts';
 import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
-import { pollAgain } from './prwatch.ts';
+import { pollAgain, readBeforeClose } from './prwatch.ts';
 import { measuredFrom, startPoint } from './stackwork.ts';
 import { checkBase } from './cut.ts';
 import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
@@ -951,16 +951,19 @@ function notTaken(db: DB, h: Holder): string {
  * Brings hook events and session states up to date before close and its kin
  * judge the sessions. It waits for a pass that is running; if the lock is
  * not let go, it says so and the command goes on with what the last pass
- * recorded.
+ * recorded. closing: the tasks to be closed, whose PRs are read again first.
  */
-function freshenSessions(c: Ctx, say: (s: string) => void = c.out): void {
+function freshenSessions(c: Ctx, say: (s: string) => void = c.out, closing: readonly string[] = []): void {
   const lock = tickLock(c.db, 'bringing sessions up to date', say);
   if ('heldBy' in lock) {
     say(`sessions not brought up to date first: ${holderText(lock.heldBy)} held the tick lock for ${LOCK_WAIT_S}s; going on with what the last pass recorded`);
     return;
   }
   try {
-    freshen(c);
+    githubBudget(c.db, () => {
+      readBeforeClose(c, closing);
+      freshen(c);
+    });
   } catch (e) {
     if (!(e instanceof TmuxTimeout)) throw e;
     say(`sessions not brought up to date first: ${e.message}; going on with what the last pass recorded`);
@@ -4768,7 +4771,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (a.values.abandon && ids.length > 1) die('--abandon closes one task at a time; name one task');
       if (a.values.yes && !a.values.all) die('--yes goes with --all');
       const o: CloseOpts = { abandon: a.values.abandon, reason: a.values.reason, force: a.values.force };
-      freshenSessions(c);
+      freshenSessions(c, c.out, ids);
       let targets = ids;
       if (a.values.all) {
         const { f, where } = filterOf(db, a.values);
@@ -4789,9 +4792,9 @@ function dispatch(argv: string[], given: CliIo): void {
           process.stdout.write(`Close ${todo.length === 1 ? 'this task' : `these ${todo.length} tasks`}? [y/N] `);
           const answer = stdinLines()();
           if (!/^\s*y(es)?\s*$/i.test(answer ?? '')) die('not confirmed; nothing was closed');
-          freshenSessions(c);
         }
         targets = todo.map((x) => x.task.id);
+        freshenSessions(c, c.out, targets);
       }
       let closed = 0;
       const failed: string[] = [];

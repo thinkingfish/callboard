@@ -37,7 +37,7 @@ import { unsureWrite } from './github.ts';
 import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
 import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
-import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
+import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved, unreadSinceClose } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
 import { unpostedBriefing, unreached, unsent } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
@@ -849,6 +849,16 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
       const held = ofCi(c, t, unreadCi);
       waits.push({ what: `${on}: read it${held ? ` (${held})` : ''}`, since: pr.error_at!, next: pr.due_at, error: pr.error });
     }
+  }
+  // A closed task's own PR waits for nothing, but those on its branch go on only once its merge is known.
+  const above = new Map<string, string[]>();
+  for (const t of tasks) {
+    const on = q.pr(c.db, t.id)?.state === 'MERGED' ? undefined : belowBranch(c.db, t)?.id;
+    if (on) above.set(on, [...(above.get(on) ?? []), t.id]);
+  }
+  for (const [on, ids] of above) {
+    const pr = unreadSinceClose(c.db, on);
+    if (pr?.error) waits.push({ what: `${ids.join(' and ')}: read whether PR #${pr.number} of ${on}, which closed, merged`, since: pr.error_at!, next: pr.due_at, error: pr.error });
   }
   if (!waits.length) return null;
   const since = waits.map((w) => w.since).sort()[0]!;

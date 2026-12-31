@@ -1,4 +1,5 @@
-// Watches each open task's pull request with gh, read-only: its state, the
+// Watches each open task's pull request with gh, read-only (and a closed
+// one's while its merge may still matter, closedRead): its state, the
 // checks on its head, its base branch's tip, whether it conflicts with its
 // base, and review activity by humans, and its body, and what the
 // repository's CI check said it checked (ciOf). The watcher stores what it
@@ -358,7 +359,7 @@ export function pollAgain(db: DB, where: string, ...params: (string | number)[])
   run(db, `UPDATE prs SET due_at = NULL, poll_started_at = NULL WHERE ${where}`, ...params);
 }
 
-/** Whether watchPrs reads the task's PR: nothing newer comes of any other, not even the answer to a poll under way. */
+/** Whether the task is one whose PR watchPrs goes on reading for its own sake: an open one. A closed one's is read only as closedRead says. */
 export function isWatched(db: DB, taskId: string): boolean {
   return one(db, "SELECT 1 FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE t.id = ? AND t.closed_at IS NULL AND i.lifecycle = 'active'", taskId) !== undefined;
 }
@@ -368,11 +369,51 @@ export function readingDue(pr: PrRow): boolean {
   return pr.state === 'OPEN' && (pr.poll_started_at !== null || !pr.due_at || pr.error !== null);
 }
 
-/** One pass over every open task PR that is due, that the task just pushed to, or whose poll is under way; the longest due first. */
-export function watchPrs(c: { db: DB; out: (s: string) => void }): void {
+/** How long after a task closed its PR is still read once for the close, where GitHub could not be reached until then. */
+const CLOSE_READ_MS = 7 * 24 * 3600 * 1000;
+
+/** In SQL, of a task t and its PR p: the PR of a closed task was not known to have ended, and no read of it began since the close. */
+const UNREAD_SINCE_CLOSE = "(t.closed_at IS NOT NULL AND (p.state IS NULL OR p.state = 'OPEN') AND (p.polled_at IS NULL OR p.polled_at < t.closed_at))";
+
+/**
+ * In SQL, whether a closed task's PR is still read: once after the close, so
+ * that a merge just before it is known, and for as long as an open task
+ * builds on its branch, which goes on only once that merge is.
+ */
+const closedRead = (since: string) => `(t.closed_at IS NOT NULL AND ((${UNREAD_SINCE_CLOSE} AND t.closed_at > '${since}') OR EXISTS (
+  SELECT 1 FROM stack_moves m JOIN tasks u ON u.id = m.task_id JOIN initiatives ui ON ui.id = u.initiative_id
+  WHERE m.on_task = t.id AND m.id = (SELECT MAX(id) FROM stack_moves WHERE task_id = u.id) AND u.closed_at IS NULL AND ui.lifecycle = 'active'
+    AND NOT EXISTS (SELECT 1 FROM prs up WHERE up.task_id = u.id AND up.state = 'MERGED'))))`;
+
+/**
+ * The PR of a closed task of which it is not known yet whether it merged
+ * before the close, or undefined: the read owed since then has not come,
+ * though nothing but the connection keeps it. One GitHub refuses is no longer
+ * waited for.
+ */
+export function unreadSinceClose(db: DB, taskId: string): PrRow | undefined {
+  const pr = one<PrRow>(db, `SELECT p.* FROM prs p JOIN tasks t ON t.id = p.task_id WHERE t.id = ? AND ${UNREAD_SINCE_CLOSE}`, taskId);
+  return pr && (!pr.error || unreachable(pr.error)) ? pr : undefined;
+}
+
+/** For a close, before it: reads the PR of each task again if it was last seen open. What GitHub does not answer in time, or cannot, the watcher reads after it. */
+export function readBeforeClose(c: { db: DB; out: (s: string) => void }, taskIds: readonly string[]): void {
+  for (const id of taskIds) {
+    if (!one(c.db, "SELECT 1 FROM prs p JOIN tasks t ON t.id = p.task_id WHERE p.task_id = ? AND t.closed_at IS NULL AND (p.state IS NULL OR p.state = 'OPEN')", id)) continue;
+    pollAgain(c.db, 'task_id = ?', id);
+    watchPrs(c, id);
+  }
+}
+
+/**
+ * One pass over every PR of an open task that is due, that the task just
+ * pushed to, or whose poll is under way, and of the closed ones still read
+ * (closedRead); the longest due first. only: that task's alone.
+ */
+export function watchPrs(c: { db: DB; out: (s: string) => void }, only: string | null = null): void {
   const rows = all<Watched>(c.db,
     `SELECT p.*, t.repo AS task_repo, t.branch FROM prs p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
-     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' AND (p.state IS NULL OR p.state != 'MERGED') ORDER BY COALESCE(p.due_at, ''), p.task_id`);
+     WHERE (? IS NULL OR t.id = ?) AND ((t.closed_at IS NULL AND i.lifecycle = 'active') OR ${closedRead(later(-CLOSE_READ_MS / 1000))}) AND (p.state IS NULL OR p.state != 'MERGED') ORDER BY COALESCE(p.due_at, ''), p.task_id`, only, only);
   for (const { task_id, task_repo, branch } of rows) {
     // Read afresh: a sibling's merge, read just now, asks for this one again.
     const row: Watched = { ...one<PrRow>(c.db, 'SELECT * FROM prs WHERE task_id = ?', task_id)!, task_repo, branch };

@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
+import { pollAgain } from './prwatch.ts';
 import { draftsLeft } from './publish.ts';
 import { measuredFrom, mergedAway } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
@@ -771,6 +772,8 @@ function recordClose(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): void
     const outcome = o.abandon ? 'abandoned' : end?.kind === 'finished' ? (end.report.outcome === 'no-go' ? 'no-go' : 'finished') : 'converged';
     tx(c.db, () => {
       run(c.db, 'UPDATE tasks SET closed_at = ?, outcome = ?, close_reason = ? WHERE id = ?', now(), outcome, o.reason?.trim() || null, task.id);
+      // It may have merged since it was last read: the watcher reads it once more (closedRead in prwatch.ts).
+      pollAgain(c.db, "task_id = ? AND (state IS NULL OR state = 'OPEN')", task.id);
       // Closing a converged or finished task acknowledges it.
       if (end?.kind === 'converged' && !ackedAt(c.db, task.id, end.round.n)) {
         run(c.db, "INSERT INTO acks (task_id, round, commit_sha, at, via) VALUES (?, ?, ?, ?, 'close')", task.id, end.round.n, end.commit, now());
