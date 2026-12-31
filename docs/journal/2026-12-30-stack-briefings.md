@@ -509,6 +509,18 @@ below. The full check has not run on it: CI runs that once the review converges.
 - **A briefing is refused when a public part names a member that has no PR**, by
   ID, branch, or title. The plan left that to the developer's eye (Risks). The
   refusal tells the advisor to put it in a `[stack]` point.
+- **A name of one word is refused too**, like any title, and so is the short name
+  the developer gave a task (round 5). A task called "Queue" so costs its
+  neighbors' briefings that word. A name let through would stay public.
+- **Other work goes before an overview on the same task as well** (round 5). A
+  session already told of the overview is replaced by a fresh one. One not told
+  yet keeps its case, and the overview goes behind the new work.
+- **`stack same` is held to the form** as `stack submit` is, against the members of
+  its reading (round 5). A version that lacks a task that joined cannot be kept.
+- **An index entry has a most in bytes**: 1,500 for each list of files. So one
+  always fits, and every reading takes something in. A session that works on the
+  overview reads what is new before what is near. A stack too large for one
+  reading is so read in several, at most one an hour, and then no more (round 5).
 - **`callboard stack read`** exists as well, for the console to record a read.
 - **The end-to-end test** covers a session started for the overview, one taken
   from standby, and a second look on request. The check after a briefing is
@@ -530,21 +542,46 @@ below. The full check has not run on it: CI runs that once the review converges.
 
 | Tests | Before the code | After |
 | --- | --- | --- |
-| `test/overview.test.ts` | 2 passed, 21 failed | 25 pass |
-| `test/cli-overview.test.ts` | 2 passed, 18 failed ("no such table: overviews") | 20 pass |
-| `test/cli-overview-briefing.test.ts` | 0 passed, 7 failed | 8 pass |
+| `test/overview.test.ts` | 2 passed, 21 failed | 27 pass, with those of round 5 |
+| `test/cli-overview.test.ts` | 2 passed, 18 failed ("no such table: overviews") | 25 pass, with those of round 5 |
+| `test/cli-overview-briefing.test.ts` | 0 passed, 7 failed | 9 pass, with that of round 5 |
 | The first eight page tests, and the place line | 7 failed. The one that passed says that a task in no stack has nothing | pass |
 | `s` on a task; the place in the briefing pane | each failed | pass |
 
-Four were not seen to fail. Two core tests, for the page rebuilt by member and
-for a line that names no overview, were written together with their code.
-`test/cli-overview-console.test.ts` and `test/e2e-overview.test.ts` were written
-after theirs.
+Four tests were written with or after their code, which was a lapse: nothing made
+a failing test impractical. Each was run later against the code from before its
+behavior, in a scratch worktree, and failed there:
+
+| Test | Run on | Failure |
+| --- | --- | --- |
+| The line that names no overview | 4df596c | "The overview is not written yet: null" |
+| The page rebuilt by member | 4df596c, with the stored text as the page, as it was shown then | no "as planned" on the entry |
+| `test/cli-overview-console.test.ts` | 88c5a67 | the board has no `stack` for the task |
+| `test/e2e-overview.test.ts`, both tests | 4df596c | "no such table: overview_versions" |
+
+The last says little of how a session gets the work, so single behaviors were
+also taken out of the finished code:
+
+- With no overview handed to a session, both end-to-end tests time out waiting for
+  the overview.
+- Without `GET /api/stack`, the console test gets 404 for it.
+- With a change told by its commit and not its text, the rebase test fails on the
+  changed hash.
+- Where other work does not take over from an overview under way, the end-to-end
+  question gets no answer in 120 s.
+
+**Round 5.** Tests of the one-word title, the version that lacks a member, the
+oversized entry, the question and the look on the same task, the merge, and the
+replaced overview each failed before their fix. The new rebase test passed at once, since
+the code was right. The new plan test found a bug that the review had not: a
+member's plan never reached the advisor's files, because Callboard keeps an input
+as "plan.md at <commit> (git show ...)" and the whole of that was taken for a path.
 
 ### The hostile SVG, in the console itself
 
 `node test/layout.chromium.ts` puts the SVG of Evidence in the console's own
-page, stored without the check of `stack submit`. It was drawn, ran nothing, and
+page, stored without the check of `stack submit`. Repeated on the console as of round 5,
+it was drawn, ran nothing, and
 requested nothing. Opened by itself, the same file made nine requests, so the
 trial could have seen one.
 

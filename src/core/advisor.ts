@@ -845,7 +845,7 @@ export function overviewPrompt(a: {
     `Do not write which parts exist, or draw the order of the PRs: Callboard shows both, from the present state.\n` +
     (a.version
       ? `\nEdit a copy of ${a.dir}/stack/overview.md${a.svg ? ` (its drawing is ${a.dir}/stack/design.svg; hand one in again to keep it)` : ''}, and leave alone what is still true: the developer reads what changed. Write it to ${draft}, and run:\n  ${submit}\n` +
-        `If the present one still holds, as is usual, change nothing: callboard stack same --from V${a.reading}\n`
+        `If the present one still holds, as is usual, and has an item for every task of the stack, change nothing: callboard stack same --from V${a.reading}\n`
       : `\nWrite it to ${draft}, and run:\n  ${submit}\n`) +
     `V${a.reading} names what you were given: only that counts as read. Then end your turn.`
   );
