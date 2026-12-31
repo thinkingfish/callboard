@@ -139,6 +139,15 @@ and the writer's sessions go on as before: settling the memory is no signal.
 
 **The texts said a delegate's message stops it.** Only its hold does.
 
+## What round 11 found
+
+- **A Codex session whose first turn broke off** was neither asked to go on nor
+  listed, by the change above. Codex reports a turn's prompts only as it ends well,
+  so no event named the briefing. A confirmed Codex launch now stands for it.
+- **A delegate's message whose turn kept breaking off** during the reviewer's turn
+  was listed nowhere after the fourth failure. `[stopped]` now lists it, and only
+  after an error: a reply in the chat still settles the message.
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.

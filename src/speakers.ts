@@ -82,7 +82,12 @@ function speakerOf(db: DB, harness: string, row: { event: string; payload: strin
   return sayOf(db, nonces) ?? nonces.map(callboardOf).filter((x) => x).at(-1) ?? null;
 }
 
-/** The prompts a participant's current session was given, newest first. */
+/**
+ * The prompts a participant's current session was given, newest first. Codex
+ * reports a turn's prompts only as it ends well, and a launch types nothing
+ * that is recorded, so a briefing whose turn broke off is in no event. A
+ * confirmed Codex launch took it all the same: only its marker confirms one.
+ */
 export function promptsOf(db: DB, p: ParticipantRow): Prompt[] {
   const launch = q.latestLaunch(db, p.id);
   if (!launch) return [];
@@ -94,6 +99,9 @@ export function promptsOf(db: DB, p: ParticipantRow): Prompt[] {
   for (const r of rows) {
     const speaker = speakerOf(db, p.harness, r);
     if (speaker) out.push({ spool: r.spool_name, at: r.at, speaker });
+  }
+  if (p.harness === 'codex' && launch.status === 'confirmed' && !out.some((x) => x.speaker.who === 'callboard' && x.speaker.kind === 'launch')) {
+    out.push({ spool: `launch-L${launch.id}`, at: launch.started_at ?? launch.requested_at, speaker: { who: 'callboard', kind: 'launch', id: launch.id } });
   }
   return out;
 }
@@ -236,7 +244,7 @@ export function draftSince(db: DB, p: ParticipantRow, since: string): string | n
 export interface Stop {
   /** The last prompt the session was given: Callboard's or a delegate's. */
   last: Prompt;
-  /** The Callboard prompt that asked for the signal not sent yet. */
+  /** The Callboard prompt that asked for the signal not sent yet, or the delegate's message whose turn ended on an error. */
   owed: Prompt;
   /**
    * When it stopped with nothing in flight: when it went idle after the last
@@ -268,19 +276,24 @@ function owes(c: Ctx, p: ParticipantRow, launch: LaunchRow, prompts: Prompt[]): 
 }
 
 /**
- * Whether a task's session whose turn broke off has work to go on with: it
- * owes a signal, or a delegate gave it its last work and it has sent nothing
- * since. With neither, going on could have an author change what is under
- * review.
+ * What a session whose turn broke off has left to do: the signal it owes, or
+ * a delegate's message, the last work it was given, with no signal since. A
+ * message is work whoever has the turn, but asks for no signal, so a turn
+ * that ends well settles it (asked).
  */
-export function leftUndone(c: Ctx, p: ParticipantRow): boolean {
-  const launch = q.latestLaunch(c.db, p.id);
-  const prompts = promptsOf(c.db, p);
+function unfinished(c: Ctx, p: ParticipantRow, launch: LaunchRow, prompts: Prompt[]): { owed: Prompt; turn: ReturnType<typeof turnOf>; asked: boolean } | null {
+  const due = owes(c, p, launch, prompts);
+  if (due) return { ...due, asked: true };
   // Callboard's own asides, a prompt to go on among them, change nothing about who gave the work.
   const last = prompts.find((x) => !isAside(c.db, x.speaker));
-  if (!launch || !last) return false;
-  if (last.speaker.who === 'delegate' && !signalled(c.db, p, promptStart(c.db, p, launch, last))) return true;
-  return owes(c, p, launch, prompts) !== null;
+  if (last?.speaker.who !== 'delegate' || signalled(c.db, p, promptStart(c.db, p, launch, last))) return null;
+  return { owed: last, turn: turnOf(c, p), asked: false };
+}
+
+/** Whether a task's session whose turn broke off has work to go on with. With none, going on could have an author change what is under review. */
+export function leftUndone(c: Ctx, p: ParticipantRow): boolean {
+  const launch = q.latestLaunch(c.db, p.id);
+  return !!launch && unfinished(c, p, launch, promptsOf(c.db, p)) !== null;
 }
 
 /**
@@ -296,6 +309,8 @@ export function leftUndone(c: Ctx, p: ParticipantRow): boolean {
  * Codex turn its provider ended with an error is a stop too, though Codex
  * runs no notify for it: the watcher reads it from the rollout. Nor after an
  * answer that left nothing to do (atRest), which a comment on a PR body never does.
+ * A turn on a delegate's message that ended on an error is a stop whoever has the
+ * turn (unfinished).
  */
 export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): Stop | null {
   if (p.status !== 'running' || !p.adapter_ref || p.state !== 'idle') return null;
@@ -305,10 +320,10 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const last = prompts[0];
   if (!last || last.speaker.who === 'developer') return null;
   if (typedHold(c.db, p) && !holdCausedBy(c.db, p)) return null;
-  const due = owes(c, p, launch, prompts);
+  const due = unfinished(c, p, launch, prompts);
   if (!due) return null;
   const { owed, turn } = due;
-  const rests = mayRest(c.db, owed.speaker) && atRest(c, p);
+  const rests = !due.asked || (mayRest(c.db, owed.speaker) && atRest(c, p));
   const ev = eventState(c.db, p);
   if (ev.state !== 'idle') return null;
   // When it went idle: the first event after the last prompt that says so (Claude's later idle_prompt notification does not move it).

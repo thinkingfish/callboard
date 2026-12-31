@@ -583,7 +583,13 @@ A delegate’s typing hold alone doesn’t suppress `[stopped]`.
 
 The same test decides whether a task’s session whose turn ended on an
 error is asked to go on (`leftUndone` in `src/speakers.ts`), with one
-addition: a delegate’s message the session has not answered is work too.
+addition: a delegate’s message whose turn broke off is work too, whoever
+has the turn. `[stopped]` lists that session once Callboard no longer
+tries. A turn that ends well settles the message, with no signal.
+
+A Codex launch whose first turn breaks off leaves no prompt event. Its
+confirmation, which its marker in the rollout gives, stands for the
+briefing.
 
 To find the obligation, look back past a delegate’s prompts, messages
 between tasks and their outcomes. None asks for a signal or cancels an
