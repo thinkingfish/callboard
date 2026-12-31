@@ -995,6 +995,12 @@ function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wai
   }
 }
 
+/** Whether the PR's head on record is from before Callboard pushed this commit: only a read begun since says what is there now. */
+function headUnread(db: DB, task: TaskRow, commit: string): boolean {
+  const push = lastAttempt(db, task.id, 'push', { commit });
+  return push?.status === 'done' && (q.pr(db, task.id)!.polled_at ?? '') <= push.at;
+}
+
 /**
  * Whether Callboard is to try a publish that could not reach GitHub again:
  * nextPublish says so, once GitHub answers and its pause is over. What a pass
@@ -1012,7 +1018,7 @@ function triedAgain(db: DB, task: TaskRow, r: PublishRow, x: PublishInput): bool
     descends: () => true,
     privateText: () => false,
     readSince: () => true,
-    headConverged: () => true,
+    headConverged: () => ask.headConverged() || headUnread(db, task, x.converged!.commit),
   });
   switch (act.do) {
     case 'push': return r.step === 'push' && r.commit_sha === x.converged!.commit;

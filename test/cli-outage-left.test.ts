@@ -13,6 +13,7 @@ import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededConv
 const TIMEOUT = 'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout';
 const NO_ROUTE = 'ssh: connect to host github.com port 22: Connection timed out';
 const A = '## TL;DR\n\nThe change.\n';
+const READY = /demo\.1, PR #7: mark PR #7 ready/;
 const B = '## TL;DR\n\nA better text.\n';
 
 /** The [github] item's text, or '' while there is none. */
@@ -130,13 +131,55 @@ test('a publish that waits for GitHub leaves [github] when the task changes', as
         gh.failReady(TIMEOUT);
         e.cb('pr', 'ready', s.task);
         ticks(e, 3);
-        assert.match(github(e), /demo\.1, PR #7: mark PR #7 ready/);
+        assert.match(github(e), READY);
         gh.set(7, { state });
         gh.failReady(null);
         await e.tickUntil('the PR read', () => rows(e, `SELECT 1 FROM prs WHERE state = '${state}'`).length === 1);
         assert.equal(github(e), '');
       }],
     ]),
+    ['open', 'marking it ready, while another commit is on the PR', async () => {
+      gh.set(7, { isDraft: true });
+      ticks(e);
+      gh.failReady(TIMEOUT);
+      e.cb('pr', 'ready', s.task);
+      ticks(e, 3);
+      assert.match(github(e), READY);
+      const head = e.git('rev-parse', 'feat/demo');
+      const headIs = (oid: string) => e.tickUntil('the head read', () => rows(e, `SELECT 1 FROM prs WHERE head_oid = '${oid}'`).length === 1);
+      gh.set(7, { headRefOid: 'b'.repeat(40) });
+      await headIs('b'.repeat(40));
+      assert.equal(github(e), '');
+      gh.failReady(null);
+      advance(e, 65_000);
+      ticks(e, 3);
+      assert.equal(github(e), '');
+      assert.equal(gh.view(7)['isDraft'], true, 'no pass marks it ready');
+      gh.failReady(TIMEOUT);
+      gh.set(7, { headRefOid: head });
+      await headIs(head);
+      assert.match(github(e), READY, 'it is tried again');
+      gh.failReady(null);
+      advance(e, 180_000);
+      await e.tickUntil('ready', () => gh.view(7)['isDraft'] === false);
+      ticks(e);
+      assert.equal(github(e), '');
+    }],
+    ['open', 'marking it ready stays while the PR could not be read since the push', async () => {
+      gh.set(7, { isDraft: true });
+      ticks(e);
+      gh.failReady(TIMEOUT);
+      e.cb('pr', 'ready', s.task);
+      ticks(e, 3);
+      const head = s.commit('draft.md', 'draft v2\n');
+      gh.failView(TIMEOUT);
+      s.submit();
+      s.review('converged');
+      await e.tickUntil('the push', () => rows(e, `SELECT 1 FROM publishes WHERE step = 'push' AND status = 'done' AND commit_sha = '${head}'`).length === 1);
+      ticks(e);
+      assert.equal(rows(e, `SELECT 1 FROM prs WHERE head_oid = '${head}'`).length, 0, 'the head on record is from before the push');
+      assert.match(github(e), READY);
+    }],
     ['open', 'a push that no longer applies does not hide a refusal that waits for the developer', () => {
       gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
       approve(e, s.askPrBody(B).id);
