@@ -385,6 +385,46 @@ for (const [how, covered] of [["an earlier commit's request", false], ['the requ
   });
 }
 
+for (const [what, longer] of [['begins with', 'npm test passed\nonly on Linux'], ['quotes', "Not this run:\nAuthor's note: npm test passed\n\nIt was on Linux."]] as const) {
+  test(`a late note reaches the reviewer though a note of several lines sent for its commit ${what} the same words (B483.1)`, (t) => {
+    const e = setup(t);
+    const { s, fixed } = secondRevision(e);
+    s.submit({ note: longer });
+    s.reply('1. fixed');
+    deliver(e);
+    const asked = requests(e).length;
+    s.submit({ note: 'npm test passed' });
+    e.cb('tick');
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    const r = requests(e).at(-1)!;
+    assert.deepEqual([requests(e).length, r.status], [asked + 1, 'pending']);
+    assert.match(r.prompt, /\nAuthor's note: npm test passed\n\nSteps:/);
+    answeredOnlyByItsOwnVerdict(e, s, fixed);
+    assert.equal(requests(e).length, asked + 1, 'asked once');
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
+for (const before of [false, true]) {
+  test(`a note of several lines the reviewer was sent${before ? ', as requests gave it before its later lines were indented,' : ''} is asked about once (B483.1)`, (t) => {
+    const e = setup(t);
+    const { s, fixed } = secondRevision(e);
+    const note = 'npm test passed\n\n- on Linux\n  - twice';
+    s.submit({ note });
+    s.reply('1. fixed');
+    const given = `Author's note: npm test passed\n  \n  - on Linux\n    - twice\n`;
+    if (before) write(e, `UPDATE handoffs SET prompt = replace(prompt, '${given.replaceAll("'", "''")}', '${`Author's note: ${note}\n`.replaceAll("'", "''")}') WHERE id = (SELECT MAX(id) FROM handoffs WHERE to_participant = 'demo.1.reviewer')`);
+    const asked = requests(e);
+    assert.ok(asked.at(-1)!.prompt.includes(before ? `Author's note: ${note}\n` : given), asked.at(-1)!.prompt);
+    deliver(e);
+    sign(e, s, fixed, 'converged');
+    e.cb('tick');
+    assert.equal(requests(e).length, asked.length);
+    assert.equal(authorKinds(e).at(-1), 'pr-body');
+  });
+}
+
 for (const kind of ['first-review', 're-review', 'catch-up'] as const) {
   test(`a note sent in a ${kind} with an input whose path has a line break and a heading in it is seen as sent: the request is not rewritten, and nothing is asked twice (I509)`, (t) => {
     const e = setup(t);

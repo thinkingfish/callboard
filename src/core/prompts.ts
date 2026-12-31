@@ -441,7 +441,8 @@ export interface Submitted {
 
 /** An input on one line: a path with a line break in it is quoted, so that none of it reads as a line of the request (SUBMISSION_HEADING). */
 const inputLine = (i: string): string => `- ${/[\r\n]/.test(i) ? JSON.stringify(i) : i}\n`;
-const noteLine = (note: string): string => (note ? `Author's note: ${note}\n` : '');
+/** A note, its later lines indented, blank ones too, so that none of it reads as a line of the request and its end shows. */
+const noteLine = (note: string): string => (note ? `Author's note: ${note.replaceAll('\n', '\n  ')}\n` : '');
 
 /** Each submission a request covers, oldest first, with its inputs and note. */
 const submittedPart = (covers: Submitted[] | undefined): string =>
@@ -465,16 +466,20 @@ const SUBMISSION_HEADING = /(?<=^|\n)(?:The author submitted commit|Review reque
  * the last heading above the note's line names it. The same words on another
  * commit, such as "npm test passed", say nothing of this one. What stands
  * between the two is not read: in a request made before inputLine quoted
- * them, an input's path may hold a line break.
+ * them, an input's path may hold a line break. An indented line after it is
+ * more of a longer note, which is not this one. A request made before
+ * noteLine indented them has a note's later lines as they were written.
  */
 function carriesNote(prompt: string, s: Submitted): boolean {
   if (!s.note) return true;
   const headings = [...prompt.matchAll(SUBMISSION_HEADING)];
-  const line = `\n${noteLine(s.note)}`;
-  for (let at = prompt.indexOf(line); at >= 0; at = prompt.indexOf(line, at + 1)) {
-    if (headings.findLast((h) => h.index < at)?.[1] === s.commit) return true;
-  }
-  return false;
+  return [noteLine(s.note), `Author's note: ${s.note}\n`].some((given) => {
+    const line = `\n${given}`;
+    for (let at = prompt.indexOf(line); at >= 0; at = prompt.indexOf(line, at + 1)) {
+      if (!prompt.startsWith('  ', at + line.length) && headings.findLast((h) => h.index < at)?.[1] === s.commit) return true;
+    }
+    return false;
+  });
 }
 
 /** What a request says when the reviewer's last round was on a plan and this revision implements it. */
