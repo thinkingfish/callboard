@@ -259,7 +259,7 @@ test('another workspace\'s task is said only as one', () => {
   addAfter(db, 'cb.40', 'gx.1');
   const mine = buildBoard(c, { client: 'acme' });
   assert.equal(mine.tasks.find((t) => t.id === 'cb.40')!.queue.needs, 'a task of another workspace');
-  assert.doesNotMatch(JSON.stringify(mine) + statusText(c, { client: 'acme' }), /gx\.1|hush/i);
+  assert.doesNotMatch((JSON.stringify(mine) + statusText(c, { client: 'acme' })).replaceAll(dir, ''), /gx\.1|hush/i);
   assert.equal(boardTask('cb.40').queue.needs, 'gx.1, of initiative gx');
 });
 

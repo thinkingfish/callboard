@@ -12,10 +12,11 @@ import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { execFileSync } from '../src/spawn.ts';
 import { type IncomingHttpHeaders } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WORKER_GATE } from '../src/consoleworker.ts';
+import { testRoot } from './base.ts';
 import { AUTHOR_STD, ROOT, advance, basicInitiative, clockNow, consoleRequest, fakeGh, frozenClock, rows, setup, waitFor, type Env } from './helpers.ts';
 import { noSockets } from './sockets.ts';
 
@@ -470,15 +471,16 @@ test('with --workspace, nothing about another workspace reaches the page', async
   assert.match(everything, /hush\.1/, 'without --workspace the console shows every workspace');
 
   const c = await startConsole(e, 'console', '--workspace', 'acme');
-  const board = (await http(c, 'GET', '/api/board')).body;
+  // Without the test's own directory, whose random name can hold a short word.
+  const board = (await http(c, 'GET', '/api/board')).body.replaceAll(e.dir, '');
   for (const secret of ['hush', 'Hush', 'globex']) assert.ok(!board.includes(secret), `the board names ${secret}`);
-  const mine = (await http(c, 'GET', '/api/usage?by=task&by=model&since=all')).body;
+  const mine = (await http(c, 'GET', '/api/usage?by=task&by=model&since=all')).body.replaceAll(e.dir, '');
   assert.match(mine, /demo\.1/);
   for (const secret of ['hush', 'globex']) assert.ok(!mine.includes(secret), `the usage names ${secret}`);
   const sse = subscribe(c);
   const pushed = await sse.until((b) => b.streams.length > 0, 'a first board');
   sse.close();
-  assert.ok(!JSON.stringify(pushed).includes('hush'));
+  assert.ok(!JSON.stringify(pushed).replaceAll(e.dir, '').includes('hush'));
 
   // Acting on another workspace's task looks the same as acting on no task at all.
   const theirs = await action(c, 'ack', ['hush.1']);
@@ -824,7 +826,8 @@ const getJson = async <T>(c: Console, path: string): Promise<{ status: number } 
 
 test('with --workspace, the new-task form offers only that workspace\'s initiatives and repositories, and search leaves out another workspace\'s', async (t) => {
   if (noSockets(t)) return;
-  const e = setup(t);
+  // The search reads whole paths, and a random directory name can hold what it looks for (this one always does), but not a slash.
+  const e = setup(t, { tries: [mkdtempSync(join(testRoot(), 'cb-e2e-fre-globex-theirs-'))] });
   basicInitiative(e, { profileDir: e.profile('acme') });
   // Under one root: a repository globex uses, one no initiative uses, and one deeper than two levels.
   const root = join(e.dir, 'work');
@@ -840,17 +843,18 @@ test('with --workspace, the new-task form offers only that workspace\'s initiati
   const b = JSON.parse((await http(c, 'GET', '/api/board')).body) as { streams: { id: string }[]; clients: { name: string }[]; repos: { path: string }[] };
   assert.deepEqual(b.streams.map((s) => s.id), ['demo']);
   assert.deepEqual(b.clients.map((x) => x.name), ['acme']);
-  assert.ok(!JSON.stringify(b).includes('hush') && !JSON.stringify(b).includes('globex'));
+  const said = JSON.stringify(b).replaceAll(e.dir, '');
+  assert.ok(!said.includes('hush') && !said.includes('globex'));
 
   const found = await getJson<{ results: { path: string; known: boolean; initiatives: { id: string; client: string }[] }[]; roots: string[] }>(c, '/api/repos?q=');
   const paths = found.results.map((r) => r.path);
   assert.ok(paths.includes(e.repo) && paths.some((p) => p.endsWith('/team/free')), JSON.stringify(paths));
   assert.ok(!paths.some((p) => p.endsWith('/theirs') || p.endsWith('/deep')), 'another workspace\'s repository, and one too deep, are left out');
   assert.deepEqual(found.roots, [root]);
-  assert.deepEqual((await getJson<{ results: { path: string }[] }>(c, '/api/repos?q=fre')).results.map((r) => r.path.split('/').pop()), ['free']);
+  assert.deepEqual((await getJson<{ results: { path: string }[] }>(c, '/api/repos?q=team/fre')).results.map((r) => r.path.split('/').pop()), ['free']);
   // Without --workspace, the developer's console finds globex's repository too, with its workspace.
   const all = await startConsole(e, 'console');
-  const hit = (await getJson<{ results: { path: string; initiatives: { id: string; client: string }[] }[] }>(all, '/api/repos?q=theirs')).results;
+  const hit = (await getJson<{ results: { path: string; initiatives: { id: string; client: string }[] }[] }>(all, '/api/repos?q=work/theirs')).results;
   assert.deepEqual(hit.map((r) => r.initiatives), [[{ id: 'hush', client: 'globex', active: true }]]);
 
   // Another workspace's initiative, repository, or workspace is refused as one that does not exist.
