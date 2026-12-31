@@ -28,6 +28,116 @@ const on = (from: Case['from'], name: string, fn: Case['fn']) => cases.push({ fr
 const approve = (e: Env, id: number) => e.cb('answer', `Q${id}`, '--approve');
 const opened = (e: Env) => rows(e, 'SELECT 1 FROM prs').length === 1;
 
+on('open', 'an approved text GitHub could not be reached for is set once it can be, with no retry', async ({ e, gh, s }) => {
+  gh.fail(DOWN);
+  const q = s.askPrBody(B);
+  approve(e, q.id);
+  ticks(e, 3);
+  assert.equal(count(e, 'publish'), 0, 'nothing asks for a retry');
+  assert.match(item(e, 'github'), new RegExp(`cannot reach GitHub.*error connecting to api\\.github\\.com.*keeps trying.*demo\\.1, PR #7: set the body you approved in Q${q.id}`));
+  gh.fail(null);
+  advance(e, 65_000);
+  await e.tickUntil('the text', () => gh.view(7).body === B);
+  ticks(e);
+  assert.equal(count(e, 'github'), 0);
+  assert.equal(calls(gh, 'pr edit'), 1);
+});
+
+on('open', 'the pauses between tries grow, and pr retry tries at once', ({ e, gh, s }) => {
+  gh.failEdit(TIMEOUT);
+  approve(e, s.askPrBody(B).id);
+  ticks(e, 3);
+  assert.equal(calls(gh, 'pr edit'), 1, 'not on every pass');
+  const pauses = () => rows<{ at: string; retry_at: string }>(e, "SELECT at, retry_at FROM publishes WHERE step = 'body' AND status = 'failed' ORDER BY id").map((r) => Math.round((Date.parse(r.retry_at) - Date.parse(r.at)) / 1000));
+  assert.deepEqual(pauses(), [60]);
+  e.cb('config', 'set', 'pr-poll', '86400');
+  for (const s of [61, 121, 241, 481, 961, 1801]) {
+    advance(e, s * 1000);
+    e.cb('tick');
+  }
+  assert.deepEqual(pauses().slice(-3), [960, 1800, 1800]);
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'publish-failed'").length, 1, 'logged once');
+  const before = calls(gh, 'pr edit');
+  e.cb('pr', 'retry', s.task);
+  e.cb('tick');
+  assert.equal(calls(gh, 'pr edit'), before + 1);
+});
+
+on('open', 'a text someone changed during the outage stays, and is asked about', async ({ e, gh, s }) => {
+  gh.fail(DOWN);
+  approve(e, s.askPrBody(B).id);
+  ticks(e);
+  gh.editBody(7, 'Someone else wrote this.\n');
+  gh.fail(null);
+  advance(e, 65_000);
+  await e.tickUntil('the question which text stands', () => count(e, 'pr-body-edited') === 1);
+  ticks(e);
+  assert.equal(gh.view(7).body, 'Someone else wrote this.\n');
+  assert.equal(calls(gh, 'pr edit'), 0);
+});
+
+on('asked', 'an open lost to an outage after GitHub took it is found, and no second PR is opened', async ({ e, gh }) => {
+  gh.failAfter('create', TIMEOUT);
+  gh.failList('headRefOid', DOWN);
+  approve(e, 1);
+  ticks(e, 3);
+  assert.equal(calls(gh, 'pr create'), 1);
+  assert.match(item(e, 'github'), /open the PR for feat\/demo/);
+  gh.failAfter('create', null);
+  gh.failList(null);
+  advance(e, 65_000);
+  await e.tickUntil('the PR', () => opened(e));
+  ticks(e);
+  assert.equal(calls(gh, 'pr create'), 1);
+  assert.equal(count(e, 'github') + count(e, 'publish'), 0);
+});
+
+on('asked', 'a push and an open wait out an outage, named in one item', async ({ e, gh }) => {
+  gh.fail(DOWN);
+  approve(e, 1);
+  ticks(e, 3);
+  assert.equal(count(e, 'github'), 1);
+  assert.equal(count(e, 'publish'), 0);
+  gh.fail(null);
+  advance(e, 65_000);
+  await e.tickUntil('the PR', () => opened(e));
+  assert.equal(gh.view(7).body, A);
+});
+
+on('open', 'a refusal by GitHub asks the developer at once, and is not tried again', ({ e, gh, s }) => {
+  gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
+  approve(e, s.askPrBody(B).id);
+  ticks(e);
+  advance(e, 3_600_000);
+  ticks(e);
+  assert.match(item(e, 'publish'), /It tries again only when you ask/);
+  assert.equal(count(e, 'github'), 0);
+  assert.equal(calls(gh, 'pr edit'), 1);
+});
+
+on('open', 'reads and writes that wait on one outage are one item, and an answer brings them all forward', async ({ e, gh, s }) => {
+  e.cb('config', 'set', 'pr-poll', '600');
+  for (const n of [2, 3]) {
+    e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', `feat/pr-${n}`, '--title', `PR ${n}`, '--brief', 'Write it.');
+    gh.pr(n, { head: e.git('rev-parse', 'main') });
+    e.cb('pr', '--task', `demo.${n}`, '--url', `https://github.com/acme/demo/pull/${n}`);
+  }
+  gh.fail(DOWN);
+  approve(e, s.askPrBody(B).id);
+  ticks(e);
+  const text = item(e, 'github');
+  assert.match(text, /PR #7/);
+  assert.match(text, /demo\.2, PR #2: read it; demo\.3, PR #3: read it/);
+  assert.equal(count(e, 'github'), 1);
+  assert.equal(count(e, 'pr-watch') + count(e, 'publish'), 0);
+  // The network is back a minute on: the edit is due, the reads not for nine more.
+  gh.fail(null);
+  advance(e, 65_000);
+  await e.tickUntil('the text', () => gh.view(7).body === B);
+  await e.tickUntil('the reads', () => rows(e, 'SELECT 1 FROM prs WHERE error IS NOT NULL').length === 0);
+  assert.equal(count(e, 'github'), 0);
+});
+
 on('open', 'an approved text set by hand on the PR, as [publish] offers, clears the failure with no retry', async ({ e, gh, s }) => {
   gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
   const q = s.askPrBody(B);

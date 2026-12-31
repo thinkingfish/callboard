@@ -29,6 +29,7 @@ import { insideTestRoot, nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { execFileSync } from './spawn.ts';
 import { progress } from './ticklock.ts';
+import { readsForward } from './outage.ts';
 import { all, one, run } from './store.ts';
 
 /** How long one hold of the tick lock waits for GitHub, for all its calls together. */
@@ -469,6 +470,8 @@ export function settleWrites(db: DB, steps: readonly WriteStep[], taskId: string
     const finish = (fn: () => void) => {
       tx(db, () => {
         fn();
+        // A push may have gone to a path on this machine: its own settling knows (publish.ts).
+        if (end.code === 0 && r.step !== 'push') readsForward(db, r.task_id);
         run(db, 'DELETE FROM github_calls WHERE id = ?', r.id);
       });
       rmSync(dirOf(r.id), { recursive: true, force: true });

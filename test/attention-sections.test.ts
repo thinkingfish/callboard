@@ -18,7 +18,7 @@ test('each kind of item goes under the section for what it asks of you', () => {
     finished: ['converged', 'finished', 'no-go', 'merged', 'digest'],
     wrong: ['watcher', 'lock', 'tmux', 'stopped', 'idle', 'signal-rejected', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous', 'profile',
       'handoff-unconfirmed', 'handoff-uncertain', 'handoff-blocked', 'advisor-waiting', 'advisor-full', 'session-ended', 'submission-warning',
-      'round-changed', 'close-left', 'close-waits', 'memory', 'waiting: memory', 'waiting: pressure', 'waiting: memory and session limit', 'pr-watch', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'price'],
+      'round-changed', 'close-left', 'close-waits', 'memory', 'waiting: memory', 'waiting: pressure', 'waiting: memory and session limit', 'pr-watch', 'github', 'writer-failed', 'writer-repo', 'writer-waiting', 'publish', 'price'],
     housekeeping: ['cleanup', 'typed', 'relay', 'ready', 'parked', 'waiting: session limit', 'waiting: you', 'policy'],
   };
   for (const [section, kinds] of Object.entries(want)) {
