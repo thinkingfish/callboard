@@ -573,12 +573,18 @@ export function predict(input: PredictInput): Prediction {
 
   // Last round is the author's.
   const convergedBefore = [...rounds].reverse().find((r) => r.role === 'reviewer');
-  if (convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore) && !submissionIsLatest) {
-    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore.n}; submit a new revision to reopen review`);
+  const reopens = !!convergedBefore && acceptedConvergence(rounds, submissions, convergedBefore);
+  const first = isFirstReview(rounds, submissions);
+  const context = requestContext(rounds, submissions);
+  // The first review, and one after a convergence, need a submission. One no review has covered still counts after the
+  // author signs a round on its commit, as to pass a remark on; a round on another commit is of work nobody submitted.
+  const uncovered = first || reopens ? context.covers?.at(-1) : undefined;
+  const standing = uncovered?.commit === last.commit ? uncovered : null;
+  if (reopens && !submissionIsLatest && !standing) {
+    return hold('after-convergence', last, `author round ${last.n} follows convergence in round ${convergedBefore!.n}; submit a new revision to reopen review`);
   }
   if (!reviewer) return hold('missing-role', last, `author round ${last.n} needs a reviewer but none is assigned`);
   if (capped) return capped;
-  const first = isFirstReview(rounds, submissions);
   // A submission after the author's round is a newer event with its own
   // trigger when it asks for another review: of a different commit, or of the
   // implementation where the round's was of the plan (or the reverse).
@@ -591,23 +597,19 @@ export function predict(input: PredictInput): Prediction {
       target: reviewer,
       round: last,
       submission,
-      ...requestContext(rounds, submissions),
+      ...context,
       reason: `author submitted ${submitted(submission)} for review after round ${last.n}`,
     };
   }
-  const context = requestContext(rounds, submissions);
-  // The first review needs a submission. One no review has covered still counts after the author signs a round on its
-  // commit, as to pass a remark on; a round on another commit is of work nobody submitted.
-  const standing = first ? context.covers?.at(-1) : undefined;
   return {
     next: 'reviewer',
     trigger: `round:${last.n}`,
     kind: first ? 'first-review' : 're-review',
     target: reviewer,
     round: last,
-    submission: submissionIsLatest ? submission : standing?.commit === last.commit ? standing : null,
+    submission: submissionIsLatest ? submission : standing,
     ...context,
-    reason: `author round ${last.n} answers the review`,
+    reason: standing && !submissionIsLatest ? `author submitted ${submitted(standing)} for review, then signed round ${last.n} on it` : `author round ${last.n} answers the review`,
   };
 }
 
