@@ -3,7 +3,7 @@
   "testsPerBlock": 1,
   "core": [
     "test/areas.test.ts", "test/predict.test.ts", "test/thread.test.ts", "test/prefs.test.ts", "test/migration.test.ts",
-    "test/schema-fixtures.test.ts", "test/check-rules.test.ts", "test/sandbox-io.test.ts", "test/board.test.ts", "test/sim-seeds-1.test.ts",
+    "test/schema-fixtures.test.ts", "test/check-rules.test.ts", "test/prompt-rules.test.ts", "test/sandbox-io.test.ts", "test/board.test.ts", "test/sim-seeds-1.test.ts",
     "test/cli-submit.test.ts", "test/cli-launch.test.ts", "test/cli-queued.test.ts"
   ],
   "shared": [
@@ -79,7 +79,7 @@
         "test/carry.test.ts", "test/cli-carry.test.ts", "test/cli-followup.test.ts", "test/cli-plan.test.ts", "test/cli-review-context.test.ts",
         "test/cli-submit.test.ts", "test/derive.test.ts", "test/e2e-converged.test.ts", "test/e2e-derive.test.ts", "test/e2e-exchange.test.ts",
         "test/e2e-followup.test.ts", "test/e2e-solo.test.ts", "test/e2e-submit.test.ts", "test/followup.test.ts", "test/journal-wording.test.ts",
-        "test/predict.test.ts", "test/review-stamp.test.ts", "test/solo.test.ts", "test/thread.test.ts"
+        "test/predict.test.ts", "test/prompt-rules.test.ts", "test/review-stamp.test.ts", "test/solo.test.ts", "test/thread.test.ts"
       ]
     },
     {
