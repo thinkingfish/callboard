@@ -231,6 +231,8 @@ export interface QuestionRow {
   kind: string | null;
   /** For a pr-body question, the task's converged commit when it was asked; null for one asked before Callboard recorded it. */
   commit_sha: string | null;
+  /** For a pr-body question, the commit its text was written for: the one converged, or under review, when it was asked. Null for one asked before it was recorded. */
+  text_commit: string | null;
   /** For a pr-body question, the PR's title as the asker gave it. */
   title: string | null;
   /** For an approved pr-body question, the document version the developer approved. */
@@ -435,6 +437,11 @@ export const q = {
     all<SentRequest>(db, `SELECT h.trigger_key AS "trigger", h.commit_sha AS "commit", COALESCE(h.sending_at, h.sent_at, h.created_at) AS at
       FROM handoffs h JOIN participants p ON p.id = h.to_participant
       WHERE h.task_id = ? AND p.role = 'reviewer' AND h.kind IN ('first-review', 're-review', 'catch-up') AND h.status IN ('sending', 'sent', 'uncertain') ORDER BY h.id`, taskId),
+  /** The text of each review request the task's reviewer was sent, before a time (ISO) where one is given. */
+  sentPrompts: (db: DB, taskId: string, before?: string) =>
+    all<{ prompt: string }>(db, `SELECT h.prompt FROM handoffs h JOIN participants p ON p.id = h.to_participant
+      WHERE h.task_id = ? AND p.role = 'reviewer' AND h.kind IN ('first-review', 're-review', 'catch-up') AND h.status IN ('sending', 'sent', 'uncertain')
+        AND COALESCE(h.sending_at, h.sent_at, h.created_at) < ? ORDER BY h.id`, taskId, before ?? '9999').map((h) => h.prompt),
   /** The worker's latest report that no reopen has superseded: a solo task is finished while there is one. */
   currentReport: (db: DB, taskId: string) =>
     one<ReportRow>(db, 'SELECT * FROM reports WHERE task_id = ? AND superseded_at IS NULL ORDER BY id DESC LIMIT 1', taskId),

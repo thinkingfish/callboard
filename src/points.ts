@@ -174,11 +174,10 @@ function unreachable(db: DB, task: TaskRow): string | null {
  * Whether nothing of the advisor's holds a PR body's question any more, for
  * one that neither a review nor CI holds: moves its wait on by what came in,
  * and asks for the look, the author's answers, or the second read when each is
- * due. commit: the converged commit the question is for.
+ * due. The question's commit is the converged one by then.
  */
-export function adviceOpens(c: Ctx, task: TaskRow, qn: QuestionRow, commit: string | null): boolean {
+export function adviceOpens(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const { db } = c;
-  if (commit && qn.commit_sha !== commit) set(db, qn, { commit_sha: commit });
   // Its wait ended before a newer revision's review took it back. With no read yet, a skipped change that grew may get its first now.
   if (qn.advice && qn.advice !== 'none' && !HOLDS.includes(qn.advice)) return end(db, qn, qn.advice);
   // Once a text was approved, no read starts by itself, and none holds the next.
@@ -267,7 +266,7 @@ function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   return false;
 }
 
-/** A review or CI holds the question again: its wait for the advisor starts anew after that, and its comment is made anew. */
+/** A review or CI holds the question again, or its author has to renew its text: its wait for the advisor starts anew after that, and its comment is made anew. */
 export function adviceTakenBack(db: DB, qn: QuestionRow): void {
   if (qn.advice === null && qn.offer_briefing === null) return;
   set(db, qn, { offer_briefing: null, offer_text: null, ...(HOLDS.includes(qn.advice) ? { advice: null, advice_from: null } : {}) });
@@ -276,17 +275,6 @@ export function adviceTakenBack(db: DB, qn: QuestionRow): void {
 /** A new text takes over how long the one it replaces has waited, so asking again wins no more time. */
 export function inheritAdvice(db: DB, from: number, to: number): void {
   run(db, "UPDATE questions SET advice = x.advice, advice_from = x.advice_from FROM (SELECT advice, advice_from FROM questions WHERE id = ? AND advice IN ('advisor', 'check')) x WHERE questions.id = ?", from, to);
-}
-
-/**
- * The submission that a PR body's question is behind, once the advisor's
- * points were sent: its text describes the commit before the author's fixes,
- * so it is withdrawn, and Callboard asks for a text again when the review
- * converges. One whose convergence Callboard carried over asks for none.
- */
-export function behindSubmission(db: DB, qn: QuestionRow): { id: number; revision: string } | undefined {
-  const sent = pointsOf(db, qn.task_id!)[0]?.sent_at;
-  return sent ? one(db, 'SELECT id, revision FROM submissions WHERE task_id = ? AND carry IS NULL AND created_at >= ? AND created_at > ? ORDER BY id DESC LIMIT 1', qn.task_id, sent, qn.created_at) : undefined;
 }
 
 /** What the second read checks: the points that count as fixed, with how, and the commits the change moved between. */

@@ -4,7 +4,7 @@ import './stdio.ts';
 import { execFileSync, spawnSync } from './spawn.ts';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { readdirSync, readFileSync, realpathSync, rmSync, statSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, openDbReadOnly, now, logEvent, getSetting, setSetting, tx, type DB } from './db.ts';
@@ -289,6 +289,8 @@ Signals (run by agents)
                                         look for names the developer marked private in your branch's diff,
                                         commit messages, and name, and in each file; prints places, never names
   ask --task T "<question>" [--as NAME]
+  ask --task T --withdraw [Q<n>] --note "<why>" [--as NAME]
+                                        take back your own open question, once events settled it; Q<n> when you have several
   ask --task T --kind pr-body --title TITLE --file F "<question>" [--as NAME]
                                         ask the developer to approve a PR's title and body; Callboard keeps a copy
                                         of F as it is now, which the developer reads and edits. Asked before the
@@ -1174,6 +1176,8 @@ function hookCommand(argv: string[]): void {
       notification_type: payload['notification_type'] ?? null,
       // A skills-mcp tool or the Skill tool: only the skill's name leaves the hook.
       skill: event === 'PostToolUse' ? skillOfTool(String(payload['tool_name'] ?? ''), payload['tool_input']) : null,
+      // A draft written where the harness keeps its plans, which no one is told of: only its path leaves the hook.
+      ...(event === 'PostToolUse' && harness === 'claude' ? planDraft(payload['tool_name'], payload['tool_input']) : {}),
       // Judged per prompt: a Codex turn can carry a Callboard prompt and a
       // typed one together, and Claude Code submits its own notifications.
       // Only nonces and flags leave the hook, never the text.
@@ -1189,6 +1193,25 @@ function hookCommand(argv: string[]): void {
   } catch {
     /* ignore */
   }
+}
+
+/** callboard ask --withdraw: the asker's own question, taken back; Callboard finds it, and checks whose it is, when it reads the signal. */
+function withdrawAsked(v: { task?: string; as?: string; note?: string; kind?: string; file?: string[]; title?: string; workspace?: string }, named: string): void {
+  if (!v.task) die('--withdraw needs --task: a session takes back its own question on its task');
+  if (v.kind !== undefined || v.file !== undefined || v.title !== undefined || v.workspace !== undefined) die('--withdraw takes only the question (Q<n>), --note, and --as');
+  if (named && !/^Q?\d+$/i.test(named)) die(`--withdraw takes back the question you name by its number, Q<n>, or your only open one; "${named}" is no number`);
+  const note = v.note?.trim();
+  if (!note) die('--withdraw needs --note "<why>": the developer reads why the question no longer needs an answer');
+  writeSpool('ask-withdraw', { task: v.task, question: named ? Number(named.replace(/^Q/i, '')) : null, note, participant: process.env['CALLBOARD_PARTICIPANT'] ?? null, launch: process.env['CALLBOARD_LAUNCH'] || null, as: v.as ?? null });
+  process.stdout.write(`withdrawal of ${named || 'your open question'} on ${v.task} queued: go on with your work. If Callboard refuses it, as when the developer has answered meanwhile, it tells you here.\n`);
+}
+
+/** The file of a write into Claude Code's plan folder, under the session's own profile or the default one; nothing for any other tool call. */
+function planDraft(tool: unknown, input: unknown): { draft?: string } {
+  const file = ['Write', 'Edit', 'MultiEdit'].includes(String(tool)) ? (input as { file_path?: unknown } | null)?.file_path : null;
+  if (typeof file !== 'string') return {};
+  const folders = [process.env['CLAUDE_CONFIG_DIR'], join(homedir(), '.claude')].filter((x): x is string => !!x).map((x) => `${join(x, 'plans')}/`);
+  return folders.some((x) => file.startsWith(x)) ? { draft: file.slice(0, 500) } : {};
 }
 
 /** A revision resolved in the checkout at cwd: the full commit, and the repository's shared git directory. */
@@ -3066,8 +3089,10 @@ function dispatch(argv: string[], given: CliIo): void {
     return;
   }
   if (cmd === 'ask') {
-    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' } });
+    const a = args(rest, { task: { type: 'string' }, as: { type: 'string' }, kind: { type: 'string' }, file: { type: 'string', multiple: true }, title: { type: 'string' }, workspace: { type: 'string' }, withdraw: { type: 'boolean' }, note: { type: 'string' } });
     const text = a.positionals.join(' ').trim();
+    if (a.values.note !== undefined && !a.values.withdraw) die('--note goes with --withdraw: why the question no longer needs an answer');
+    if (a.values.withdraw) return withdrawAsked(a.values, text);
     if (!a.values.task) return askAsDelegateCli(a.values, text);
     if (a.values.workspace !== undefined) die('--workspace goes with a delegate\'s question that names no task: a task names its own workspace');
     if (!text) die('ask needs --task and the question text');
@@ -4301,7 +4326,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
       const note = cmd === 'answered' ? args(rest.slice(1), { note: { type: 'string' } }).values.note : undefined;
-      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!)}.`);
+      if (qn.status === 'waiting') die(`Q${id} waits: ${bodyWait(c, q.task(db, qn.task_id!)!, qn)}.`);
       if (qn.status === 'withdrawn') {
         const why = one<{ detail: string }>(db, "SELECT detail FROM events WHERE kind = 'question-withdrawn' AND detail LIKE ? ORDER BY id DESC LIMIT 1", `Q${id} withdrawn:%`)?.detail;
         die(`${why ?? `Q${id} was withdrawn`}. Nothing was recorded; see callboard attention for what is before you now.`);

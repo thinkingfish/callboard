@@ -181,10 +181,12 @@ developer.
    - **All kept:** the question opens, with both sides of each point.
    - **Only the text changed:** the author asks again with the new text, which
      replaces the question.
-   - **Code changed:** the author submits it. A submission made after the
-     batch was sent withdraws the question if it is unanswered, since its text
-     describes the older commit. After the review converges, Callboard asks
-     for a text again.
+   - **Code changed:** the author submits it, and the question waits for the
+     review. Once that converges, Callboard asks the author to renew the text,
+     as it does for any text the change moved past
+     (`2026-12-30-stale-texts.md`). The new question replaces the old one, and
+     the advisor reads only that. If only the journal or the base changed, the
+     same question goes on.
 
 A closed batch never opens again. What comes later goes along with the question
 and is not sent to the author.
@@ -401,6 +403,12 @@ are about the first 20 tasks after the merge, so none has a verdict yet.
 - **A fix in the text counts only beside a text that has it.** A text that goes
   back to the wording the point was made on shows the point as open, but waits
   for no new answer. Only the commit of a fix outlasts a rebase.
+- **One rule for a text the change moved past.** At first a submission after
+  the points withdrew the question. #236 landed meanwhile with a rule for every
+  such text, and it is the better one: it leaves alone a text the developer
+  edited, and brings a text back at once when only the journal or the base
+  changed. The withdrawal was dropped for it. Its renewal comes before the wait
+  for the advisor.
 - **The sample ends at 20 in a workspace,** counting reads on their way and
   giving back the place of one that failed. The first digest after the last of
   them says so, once, with the figure of criterion 5. The first version read on

@@ -37,7 +37,7 @@ import { AGY_SURVEY_KEY, NOT_ANSWERING, TmuxTimeout, agySurvey, unlessStuck } fr
 import { GIVE_UP_AFTER_MS, NOT_STARTED, deliverable, eventState, receiptOverdue, sendHandoff, settleHandoffs, typedHold, type Ctx } from './engine.ts';
 import { releaseCommand } from './delegate.ts';
 import { launchParticipant, ensureExclude, repoRoot, resolveProfile, type StartResult } from './launch.ts';
-import { prefsFor, prefsForTask } from './prefs.ts';
+import { prefsFor, prefsForTask, shellWord } from './prefs.ts';
 import { DEFAULT_ADVISOR_SESSIONS, DEFAULT_ADVISOR_STANDBY, valueOf } from './core/prefs.ts';
 import { callboardHome } from './paths.ts';
 import { forkPoint } from './privacy.ts';
@@ -3342,6 +3342,28 @@ export function advisorHold(db: DB, taskId: string): AdvisorHold | null {
 /** The latest check of a PR-body question's text: the developer's edit, or the advisor's look at the author's. */
 export function checkOf(db: DB, questionId: number): CheckRow | undefined {
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE question_id = ? ORDER BY id DESC LIMIT 1', questionId);
+}
+
+/** Whether the developer approved an edited text of this question and its check is not settled: the text is theirs, and what comes of it too. */
+export function approvalUnderWay(db: DB, questionId: number): boolean {
+  return !!one(db, "SELECT 1 FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status != 'replaced'", questionId);
+}
+
+/**
+ * What the developer is told where the advisor found nothing in the edited
+ * text they approved, while its question waited for a newer revision: the
+ * approval did not go, since they have not seen that revision; and the command
+ * that approves that text as they did. Null otherwise.
+ */
+export function heldApproval(db: DB, questionId: number): { text: string; command: string } | null {
+  const k = one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status = 'clean' ORDER BY id DESC LIMIT 1", questionId);
+  const text = k && one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', questionId, k.version);
+  if (!k || !text) return null;
+  const ready = k.pr_ready === null ? '' : k.pr_ready ? ' --ready' : ' --draft';
+  return {
+    text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.',
+    command: `callboard answer Q${questionId} --approve${ready} --body ${shellWord(text.path)} --anyway`,
+  };
 }
 
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */

@@ -89,6 +89,12 @@ Signals are CLI commands an agent runs from its shell:
   the named task. A question from a participant of another task is
   rejected, and an answer is only ever delivered to a participant of the
   question's task.
+- `callboard ask --task T --withdraw [Q<n>] --note "<why>"` takes a
+  session's own open question back once events settled it (callboard.261).
+  The task goes on, the item leaves Attention with no news of its own, and
+  the reason is in the task's log and in the refusal of a late answer. An
+  answered question, another session's, and a PR body (which a new ask
+  replaces) are refused, and the session is told.
 - `callboard done --task T [--outcome done|no-go] --note-file F` is a
   solo task's worker reporting that its chore is done, or that it could
   not do it (see Solo tasks).
@@ -590,8 +596,17 @@ earlier obligation. Use the latest remaining Callboard prompt.
   current commit, the PR is open with its approved text, the journal
   names it and is closed, and the PR has no conflict or failed check. A
   turn that ended with a provider error is listed all the same.
+- A PR-body question that waits for its author to renew its text does not
+  excuse that author: it waits on them, not on the developer.
 - Comments on a PR body require another ask even after intervening
   revisions. Approval tells the author to stop. Callboard publishes.
+
+A message typed with `callboard say` ends with where that role sends work
+and questions, and a relayed message says that nobody is told of a draft or
+a question left in the session. When a stopped Claude Code session wrote a
+file in its plan folder (`<profile>/plans/`, or the default profile's)
+since the prompt, the item names it: the `PostToolUse` hook passes on the
+path alone. Codex 0.179.0 keeps no such folder.
 
 If the session goes idle after its last prompt without signalling since
 the applicable Callboard prompt, Attention lists `[stopped]` after
@@ -1912,7 +1927,9 @@ carries what they would read instead:
 
   The points are sent once for a task. A point counts as fixed only beside a
   question that carries what the author named: the commit, a text that
-  differs, or both. Until then the question goes on waiting.
+  differs, or both. Until then the question goes on waiting. A text the
+  change moved past goes back to its author first (`textToRenew`), and the
+  advisor reads the one that replaces it.
 - **One briefing for a PR.** After it, or after an approval, a convergence
   starts none; the developer asks for one (`briefing ask`, `asked_by`).
 - **Which one goes on the PR.** Only the briefing the approval named
@@ -2527,7 +2544,10 @@ unknown. Its PR-body diff refuses any question that is not a PR body.
   replaces the pending review handoff with one for that commit, and so does
   one of the same commit that says it is no longer a plan (or now is). A
   submission at the same commit with unchanged type updates a pending
-  request in place. Extra context alone triggers no resend.
+  request in place. Once the request was sent, added inputs trigger
+  nothing. An added note does when the reviewer converges on the commit
+  without it: the submission counts as made after that round
+  (`lateNotes` in `src/core/predict.ts`), so one more request carries it.
 - **Signatures.** Callboard checks the latest round's `agent` and `role`
   against the assignment. A mismatch is held and shown, including when
   the name belongs to the other role.
@@ -2823,7 +2843,9 @@ example `converged`, `finished`, `no-go`, or `decision`) in `CALLBOARD_NOTIFY_KI
   passes, for example `decision:Q4`, `relay:<task>:round:6`, or
   `converged:<task>:<round>`, `finished:<task>:R<report>`, or `no-go:<task>:R<report>`. The pass records the key before it starts the
   command, so a restarted watcher never pushes an item twice. A crash
-  between the two loses that push rather than repeating it.
+  between the two loses that push rather than repeating it. One item is
+  news twice: a PR-body question that returns for another commit than it
+  was last raised for is forgotten there, and so is pushed again.
 - **No backlog.** Setting the command records every item listed at that
   moment as already notified. Only items that appear afterwards are
   pushed. `callboard config set notify-command ''` turns pushes off.
@@ -2905,6 +2927,22 @@ this order:
    <repo>@<rev>`). Then stop and wait. The question says that approving it
    lets Callboard push the branch, open the PR with that title and body
    exactly, and push again after each review of it converges.
+
+**A text the change moved past** (callboard.261). A PR-body question keeps
+the commit its text was written for (`questions.text_commit`: the one
+converged, or under review, when it was asked). When a later commit
+converges, `textToRenew` in `src/engine.ts` compares what the branch
+changes at the two (`changedSince` in `src/followup.ts`: the older change
+put on what the newer commit stands on, as a rebase would, against that
+commit's files, so a merge of the base or a clean rebase counts as no
+change). If anything but the journal differs, the
+question keeps waiting, and its author gets the `pr-body` prompt with what
+differs and Callboard's copy of the text. They ask again, with the same
+text if it still holds, and that question replaces the old one. There is
+no separate command to confirm: asking is the confirmation. Where nobody
+would prompt the author, or the developer has already approved an edited
+text that the advisor still checks, the question stays the developer's as
+it is, with `ageLine` beside it.
 
 The journal step comes after the PR opens, so the entry's close names the
 PR: that one commit replaces both the close before the PR and the `prs:`

@@ -760,6 +760,7 @@ CREATE TABLE questions (
   answered_at  TEXT,
   kind         TEXT,                -- NULL is a plain question; pr-body carries a document; no-pr is Callboard's
   commit_sha   TEXT,                -- the converged commit a pr-body question was asked for
+  text_commit  TEXT,                -- the commit a pr-body question's text was written for: it stays when a later convergence moves commit_sha
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
   approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER, advice TEXT, advice_from TEXT, advice_closed TEXT, offer_text TEXT, offer_briefing INTEGER,             -- the document version the developer approved

@@ -723,7 +723,7 @@ export class Actor {
       return [{ a: 'commit', file: close[1]!, text: simEntry('shipped', `[${close[2]}]`, more ? 'Done, and merged.' : 'Done.'), msg: 'Close the journal entry' }, { a: 'submit' }];
     }
     const body = /--kind pr-body --title "[^"]*" --file (\S+) "(.*)"/.exec(text);
-    if (body && /draft the PR body/.test(text)) return [{ a: 'ask', text: body[2]!, file: body[1]! }];
+    if (body && /draft the PR body|bring its text up to date/.test(text)) return [{ a: 'ask', text: body[2]!, file: body[1]! }];
     // Callboard pushes and opens the PR on an approval: nothing for the author to do.
     if (/answered your PR-body question/.test(text)) return [{ a: 'say', text: /The developer approved it/.test(text) ? 'nothing to do' : 'revising' }];
     return [{ a: 'say', text: 'ok' }];

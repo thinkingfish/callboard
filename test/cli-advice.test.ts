@@ -83,7 +83,7 @@ for (const [order, first] of [['settle, then the new text', true], ['the new tex
   });
 }
 
-it('fixed in code: the submission withdraws the question, the review runs, and the author is asked for a text again', (w) => {
+it('fixed in code: the question waits for the review, then the author is asked to renew its text, and the new one is checked', (w) => {
   const b = w.brief(ONE);
   w.look(null);
   const fix = w.s.commit('draft.md', 'draft v2: five tries\n', 'Try five times');
@@ -91,12 +91,14 @@ it('fixed in code: the submission withdraws the question, the review runs, and t
   assert.equal(w.question().status, 'waiting');
   w.s.submit();
   w.e.cb('tick');
-  assert.equal(w.question().status, 'withdrawn');
   w.s.review('converged');
-  const prompts = rows(w.e, "SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'pr-body'", w.task);
-  assert.equal(prompts.length, 2, 'asked for a text again');
+  const prompts = rows<{ prompt: string }>(w.e, "SELECT prompt FROM handoffs WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", w.task);
+  assert.equal(prompts.length, 2, 'asked once more');
+  assert.match(prompts[1]!.prompt, new RegExp(`Your PR body \\(Q${w.qn}\\) was written for commit`));
+  assert.equal(w.looks().filter((x) => x.second).length, 0, 'the outdated text is not checked');
   assert.equal(w.briefings().length, 1, 'no second briefing');
   const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question().status, 'withdrawn', 'replaced');
   assert.equal(w.question(q2).status, 'waiting');
   w.look('- [wrong] The fifth try never sleeps. `draft.md:1`');
   assert.equal(w.question(q2).status, 'open', 'what the check finds goes along');
@@ -349,10 +351,44 @@ it('no look is taken while a review holds the question, and its 15 minutes start
   advance(w.e, 20 * MIN);
   w.e.cb('tick');
   w.s.review('converged');
-  assert.equal(w.question().status, 'waiting', 'it waits for the look anew');
+  // Nor of a text its author is asked to renew: one that waited for the advisor when Callboard accepted a commit with no review waits for it no more.
+  w.sql("UPDATE questions SET advice = 'advisor', advice_from = created_at WHERE id = ?", w.qn);
+  w.e.cb('tick');
+  assert.deepEqual([w.question().status, w.question().advice], ['waiting', null]);
+  const q2 = w.ask(NEW_TEXT);
+  assert.equal(w.question(q2).status, 'waiting', 'it waits for the look anew');
   w.look(null);
-  assert.equal(w.question().status, 'open');
+  assert.equal(w.question(q2).status, 'open');
   assert.equal(w.briefings().length, 1, 'the change is not read twice for a review nobody asked it about');
+});
+
+it('answered points take no question away: with only the journal changed since, the same one comes back with its comment', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  w.settle(`B${b}.1 kept: three is enough`);
+  assert.equal(w.question().status, 'open');
+  const offer = w.offer(w.qn);
+  assert.ok(offer);
+  w.s.commit('docs/journal/2026-12-30-demo.md', '---\nstatus: open\n---\n\nResults.\n', 'Journal');
+  w.s.submit();
+  w.e.cb('tick');
+  assert.equal(w.question().status, 'waiting');
+  w.s.review('converged');
+  assert.equal(w.question().status, 'open');
+  assert.equal(w.offer(w.qn), offer);
+  assert.match(w.e.cb('attention'), /Its text was written for commit \w+\. It would now describe \w+, where only the journal or the base changed/);
+  assert.equal(w.toAuthor().length, 1);
+});
+
+it('a text the developer edited, which the advisor still checks, stays theirs when the author submits after the points', (w) => {
+  const b = w.brief(ONE);
+  w.look(null);
+  w.settle(`B${b}.1 kept: three is enough`);
+  w.sql("INSERT INTO advisor_checks (client, question_id, task_id, version, status, requested_at, purpose, findings, count) VALUES ('acme', ?, ?, 1, 'findings', '2026-01-01', 'edit', '- [wrong] x', 1)", w.qn, w.task);
+  w.s.commit('draft.md', 'draft v2\n', 'More');
+  w.s.submit();
+  w.s.review('converged');
+  assert.equal(w.question().status, 'open');
 });
 
 it('the comment leaves out what is fixed, names no reason, and goes only when the approval names the briefing', async (w, t) => {

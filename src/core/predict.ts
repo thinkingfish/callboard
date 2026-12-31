@@ -244,7 +244,7 @@ export interface SentRequest {
 }
 
 /** A round as planVerdicts reads it; seenAt: when Callboard first read it (ISO), left out for one it has not recorded yet. */
-export interface SeenRound extends Pick<Round, 'n' | 'role' | 'verdict' | 'commit'> {
+export interface SeenRound extends Pick<Round, 'n' | 'role' | 'verdict' | 'commit' | 'tip'> {
   seenAt?: string;
 }
 
@@ -276,6 +276,34 @@ export function planVerdicts(rounds: readonly SeenRound[], submissions: readonly
     };
     if (told(latest) || !submissions.findLast((s) => s.roundsBefore <= i && told(s))?.plan) return;
     for (const s of since) if (!told(s)) out.set(s.id, i);
+  });
+  return out;
+}
+
+/**
+ * The submissions whose note the reviewer had not been sent when it
+ * converged on their commit: each one's ID, with the index of that round. The
+ * author submitted them at the commit already under review, after the request
+ * for it went out. They count as submitted after the round, with any made
+ * after them, so the reviewer gets them with one more request. Findings need nothing: the next request
+ * covers them. told: whether a request sent before then (ISO; left out, any)
+ * carried the note, or there is none. A round that needs a catch-up needs
+ * nothing either: that request covers them.
+ */
+export function lateNotes(rounds: readonly SeenRound[], submissions: readonly SubmissionRef[], sent: readonly SentRequest[], told: (s: SubmissionRef, before: string | undefined) => boolean): Map<number, number> {
+  const out = new Map<number, number>();
+  let prev = -1;
+  rounds.forEach((r, i) => {
+    if (r.role !== 'reviewer') return;
+    const since = submissions.filter((s) => s.roundsBefore > prev && s.roundsBefore <= i);
+    prev = i;
+    if (r.verdict !== 'converged' || (r.tip !== undefined && r.tip !== r.commit)) return;
+    // Callboard sent no request of this commit (delivery is off, say): it cannot tell what the reviewer was shown.
+    if (!sent.some((x) => x.commit === r.commit && (r.seenAt === undefined || x.at < r.seenAt))) return;
+    // The latest submissions at that commit, from the first whose note the reviewer was not sent: what came after it goes with it, since the latest says what is asked.
+    const last = since.slice(since.findLastIndex((s) => s.commit !== r.commit || !!s.carry) + 1);
+    const first = last.findIndex((s) => !told(s, r.seenAt));
+    if (first >= 0) for (const s of last.slice(first)) out.set(s.id, i);
   });
   return out;
 }
