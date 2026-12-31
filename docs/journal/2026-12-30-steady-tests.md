@@ -55,6 +55,13 @@ What changed:
   tags, and anywhere under the run's root. It names each with its process ID. A
   server that was just ended can listen for a moment more, so it looks again for
   2 s after its first look, and only a look begun after that fails the run.
+- Lanes share the kernel's list of sockets, but each has its own `/tmp`, and so
+  its own claims. The check therefore counts a server at a tag only if its
+  process runs in the check's own mount namespace. One whose process it cannot
+  see does not count: a run sees every process it started, so that one is
+  another lane's or the host's. In the run's root any server counts, since no
+  other run has that path. `tagFree` stays unfiltered, as Callboard's own look
+  would take the other lane's server for one at the home's path.
 
 ## What the leak explains (I458, I459, I432)
 
@@ -108,6 +115,7 @@ Each test failed before its change:
 | `leftovers`, "the check fails for a server whose socket file is gone" | the check's status was 0, expected 1 |
 | the leftovers check, after `tmux-unreachable` and `e2e-tmux-stuck` | named `cb-lost (pid …)` and `cb-test-cb9c7f (pid …)` |
 | `leftovers`, "a server just ended … is not left" | with one look at each tag, the tag's server was reported; with the wait counted from before a first look that outlasts it, both were |
+| `leftovers`, "in another mount namespace" and "whose process this run cannot see" | the other run's server was reported |
 | `tmux-unreachable`, "a kill tmux refuses is counted" | the words were an earlier call's |
 | `tmux-unreachable`, "the event … keeps tmux's own words" | the event had only the general words |
 | `runner-place`, "a run that keeps more in memory", fixture slowed | `keeps 4.1 MiB`, where the test wants 6 |
@@ -127,12 +135,16 @@ ss -xlpH | grep -E '/tmux-[0-9]+/cb-(lost|test-cb[0-9a-f]{4}) ' | while read -r 
     *"-L $name new-session -d -s look cat") owner=/tmp/callboard-test-tags-$(id -u)/$name ;;
     *) continue ;;
   esac
+  [ "$(readlink "/proc/$pid/ns/mnt")" = "$(readlink /proc/self/ns/mnt)" ] || continue
   [ -e "$path" ] || [ -e "$owner" ] || echo "$pid"
 done
 ```
 
-It prints a server only when all of these hold:
+Run it on the host, outside any lane. It prints a server only when all of these
+hold:
 
+- it runs in the host's mount namespace: a lane's test still running has its
+  socket file and its claim in a `/tmp` the host does not see
 - its command line is exactly the one these two tests use
 - its socket file is gone, so no test can reach it by name
 - its test has ended: the test's directory is gone (`cb-lost`), or no home

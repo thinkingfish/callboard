@@ -3,7 +3,7 @@
 // without the check's test.
 import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { holdingTag, type Listener, serverRunning, serverSocket, testServer, tmuxListeners } from './tmux-server.ts';
+import { holdingTag, type Listener, onThisSocket, serverRunning, serverSocket, testServer, tmuxListeners } from './tmux-server.ts';
 
 /** The most a spool entry's text the check shows: one is a few hundred bytes. */
 const ENTRY_BYTES = 2048;
@@ -77,7 +77,10 @@ function entryText(path: string): string {
  * the server or its socket file; and the tags its homes still claim, which
  * their cleanup lets go of. Each tag is looked at while the run holds it:
  * once its home let go, another run's home may have claimed it and run a
- * server under its name. A server that was just ended listens for a moment
+ * server under its name. A lane's run claims in a /tmp of its own, which is
+ * not seen here, so a server at a tag counts only on this run's own socket
+ * (onThisSocket). In the root any server counts, its process seen or not:
+ * no other run has that path. A server that was just ended listens for a moment
  * more, so what is found is looked at again until it has gone. Only a look
  * begun ms after the first one ended says that it is left: a look at many
  * tags can itself take longer than ms. `looked` is for a test that ends a
@@ -93,7 +96,7 @@ export async function leftServers(root: string, tags: string[], ms: number, look
     holdingTag(tag, root, () => {
       const s = testServer(tag);
       // One whose socket file is gone answers no tmux command, but the kernel lists what it listens on.
-      const lost = tmuxListeners((path) => path === serverSocket(s));
+      const lost = tmuxListeners((path) => path === serverSocket(s)).filter(onThisSocket);
       if (lost.length) left.push(...lost.map(named));
       else if (serverRunning(s) || existsSync(serverSocket(s))) left.push(s);
     });

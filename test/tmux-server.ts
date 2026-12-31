@@ -81,6 +81,23 @@ export function tmuxListeners(at: (path: string) => boolean): Listener[] {
   return found.map(({ path, inode }) => ({ path, pid: pids.get(`socket:[${inode}]`) ?? null }));
 }
 
+/**
+ * Whether a server listening at a path is on the socket this process has
+ * there: its process runs in this one's mount namespace. The kernel's list
+ * is shared by lanes that each have a /tmp of their own, and names their
+ * sockets alike. One whose process cannot be seen is not: whatever this
+ * process, or a run it is part of, started is in its process namespace or
+ * one below, where it is seen, so that one is another lane's or the host's.
+ */
+export function onThisSocket(l: Listener): boolean {
+  if (l.pid === null) return false;
+  try {
+    return readlinkSync(`/proc/${l.pid}/ns/mnt`) === readlinkSync('/proc/self/ns/mnt');
+  } catch {
+    return false; // it has exited
+  }
+}
+
 /** Kills a test's tmux server, with every session on it, and removes its socket file, which tmux leaves behind. */
 export function killServer(server: string): void {
   spawnSync('tmux', ['-L', server, 'kill-server'], { stdio: 'ignore' });
@@ -148,7 +165,8 @@ export function takenTags(): Set<string> {
  * test's server is named for it. A server that runs on with its socket file
  * gone counts: Callboard sees it listen, and would rightly say, for as long
  * as it runs, that tmux cannot be reached (socketListening in
- * src/adapters/tmux.ts).
+ * src/adapters/tmux.ts). So does another lane's, whose claim is not seen
+ * here: Callboard's look does not tell them apart either.
  */
 export function tagFree(tag: string, taken: Set<string>): boolean {
   const socket = serverSocket(testServer(tag));
