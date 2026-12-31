@@ -31,7 +31,7 @@ Say `harvest.3` waits for `harvest.2`, in the same repository and with the same 
 
 **Merge from the bottom up.** An upper PR stays a draft, and the **Check** line says which PR it waits for. When the lower PR merges, Callboard sets the upper one to merge into the base branch and asks its author for one more rebase. After that is pushed, the PR is marked ready if you had approved it as ready. A text you approved still stands. If the task’s own changes differ since then, **[converged]** names the files.
 
-**Don’t delete the lower branch** on GitHub while a PR still goes into it. Closing the lower task says so when one does.
+**Keep the lower branch** on GitHub until Callboard has moved the upper PR off it, usually a pass or two after the merge. Merge without `--delete-branch`. GitHub closes a PR when its base branch is deleted that way or by a push, and can’t reopen it while the branch is gone. The **Check** line of the lower PR reminds you. If it happens, **[pr-closed]** gives the commands that bring the PR back. The repository setting that deletes branches after a merge is safe: GitHub then moves the upper PR itself.
 
 - **If a [publish] item says the branch on GitHub is at a commit Callboard did not push**, look at that commit first. To let the rebased branch replace it, run the `callboard pr retry harvest.3 --over COMMIT` it gives. This allows that one commit to be replaced and no other.
 - **If you see [stack]**, a lower task was parked, closed without a merge or sent back to a new plan, or its PR was closed. The upper author has been told and keeps working. To go on without the lower task, run `callboard task after harvest.3 --clear harvest.2`. To keep it, resume or reopen the lower task.

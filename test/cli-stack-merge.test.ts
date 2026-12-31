@@ -117,4 +117,30 @@ onTwo('closing the task below says not to delete a branch that a PR above still 
   assert.match(s.e.cb('close', 'demo.1', '--force'), /do not delete feat\/demo on GitHub: PR #8 of demo\.2 goes into it/);
 });
 
+onTwo('GitHub closes a PR whose base branch is deleted: the PR below says to keep it, and the closed one how to bring it back', (s) => {
+  s.e.cb('tick');
+  const check = (task: string) => /Check +(.*)/.exec(s.e.cb('status', task))?.[1] ?? '';
+  assert.match(check('demo.1'), /When it merges, keep feat\/demo on GitHub until Callboard has moved PR #8 off it: deleting it can close that PR\./);
+  assert.doesNotMatch(check('demo.2'), /keep feat/);
+  const head = s.there('feat/demo')!;
+  merge(s, 7, 'feat/demo');
+  // As gh pr merge --delete-branch leaves it.
+  s.e.git('--git-dir', s.gh.remote, 'update-ref', '-d', 'refs/heads/feat/demo');
+  s.gh.set(8, { state: 'CLOSED', closedAt: new Date().toISOString() });
+  s.e.cb('tick');
+  s.e.cb('tick');
+  const att = s.e.cb('attention');
+  assert.match(att, /\[pr-closed\][^\n]*demo\.2/);
+  assert.ok(att.includes(`git -C ${s.e.repo} push origin ${head}:refs/heads/feat/demo && gh pr reopen https://github.com/acme/demo/pull/8 && gh pr edit https://github.com/acme/demo/pull/8 --base main`), att);
+  // The developer does so.
+  s.e.git('push', '-q', s.gh.remote, `${head}:refs/heads/feat/demo`);
+  s.gh.set(8, { state: 'OPEN', closedAt: null, baseRefName: 'main' });
+  s.e.cb('pr', 'seen', 'demo.2');
+  s.e.cb('tick');
+  rebase(s, s.b, s.e.git('--git-dir', s.gh.remote, 'rev-parse', 'main'), s.cut);
+  for (let i = 0; i < 3; i++) s.e.cb('tick');
+  assert.equal(s.there('feat/two'), s.e.git('rev-parse', 'feat/two'));
+  assert.deepEqual(s.shown(8), ['two.md']);
+});
+
 runOnTwo();

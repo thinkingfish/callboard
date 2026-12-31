@@ -585,7 +585,25 @@ below have a file of their own, `src/stacktrouble.ts`. Tests are split over
 several `test/cli-stack-*.test.ts` files, to stay within the CPU limit of a
 file.
 
-**Not tested.** GitHub itself: see choice 6. No test kills Callboard between
+**GitHub, tried** (2026-12-30, in a private scratch repository with a
+`pull_request` workflow and eight small PRs, as the developer allowed; choice 6):
+
+| Tried | What GitHub did |
+| --- | --- |
+| Squash-merge the lower PR, set the upper one's base to `main` | The upper PR listed both tasks' files. No CI run started within 12 s |
+| Then push the rebased branch with the lease | The PR listed only its own file, and CI ran on the new head with `main` as its base |
+| Delete the lower branch by a push, its PR not merged | Both PRs closed |
+| `gh pr merge --squash --delete-branch` on the lower PR | The upper PR **closed** (`base_ref_deleted`) |
+| Change the closed PR's base, or reopen it | Both refused |
+| Push the lower branch back, reopen, change the base | It worked |
+| Merge with the repository setting that deletes merged branches | GitHub set the upper PR's base to `main` itself |
+
+So the order retarget, rebase, push gets the right CI run. The plan did not
+rely on a deleted base, but a common command closes the upper PR. The `Check`
+line of the lower PR therefore says to keep the branch, and `[pr-closed]` gives
+the commands that bring the PR back, since plain reopening is refused.
+
+**Not tested.** No test kills Callboard between
 two writes of a rebase. Each command and each pass in the tests is a new run on
 the stored state, which is what a restart leaves.
 

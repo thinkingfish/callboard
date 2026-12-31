@@ -20,7 +20,7 @@ import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyIt
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
-import { belowBranch, mergedAway, moveOf, stackHold } from './stackwork.ts';
+import { baseOf, belowBranch, goingInto, mergedAway, moveOf, stackHold } from './stackwork.ts';
 import { ownFilesChanged } from './carry.ts';
 import { fileNames } from './core/conflicts.ts';
 import { stackItems } from './stacktrouble.ts';
@@ -292,7 +292,10 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const hold = [below, open && prHold(c.db, pr!)].filter(Boolean).join('; and ');
       // Only the lead is told of a conflict with another open PR: neither author has anything to fix until one of them merges.
       const beside = open && !snap.solo ? otherPrConflicts(c.db, t, pr!) : null;
-      if (checked || hold || beside) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && beside ? '.' : ''}`, beside].filter(Boolean).join(' ')}`);
+      // GitHub closes a PR whose base branch is deleted by a push or by gh pr merge --delete-branch, and does not reopen it without that branch.
+      const above = open ? goingInto(c.db, t) : [];
+      const keep = above.length ? `When it merges, keep ${t.branch} on GitHub until Callboard has moved ${above.map((x) => `PR #${x.number}`).join(' and ')} off it: deleting it can close ${above.length > 1 ? 'those PRs' : 'that PR'}.` : null;
+      if (checked || hold || beside || keep) out.push(`    Check   ${[hold && `Not to merge yet: ${hold}.`, checked && `${checked}${later}${later && (beside || keep) ? '.' : ''}`, beside, keep].filter(Boolean).join(' ')}`);
       const parked = parkLine(c, t, clock);
       if (parked) {
         out.push(`    Parked  ${parked}`);
@@ -636,6 +639,18 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   };
 }
 
+/**
+ * How to reopen a closed PR. One that went into the branch below may have been
+ * closed by GitHub when that branch was deleted: it reopens only with the
+ * branch back, and takes another base only once it is open.
+ */
+function reopening(db: DB, t: TaskRow, pr: PrRow): string {
+  const { want } = baseOf(db, t);
+  const below = pr.base_ref && pr.base_ref !== want ? one<{ head: string | null }>(db, 'SELECT p.head_oid AS head FROM tasks b JOIN prs p ON p.task_id = b.id WHERE b.repo = ? AND b.branch = ? AND b.id IN (SELECT on_task FROM stack_moves WHERE task_id = ?)', t.repo, pr.base_ref, t.id) : undefined;
+  if (!below?.head) return 'reopen it on GitHub';
+  return `if GitHub closed it because ${pr.base_ref} was deleted, bring it back with: git -C ${t.repo} push origin ${below.head}:refs/heads/${pr.base_ref} && gh pr reopen ${pr.url} && gh pr edit ${pr.url} --base ${want}; ${pr.base_ref} can then be deleted. Or reopen it on GitHub`;
+}
+
 /** For a task in a stack, whose branch is rebased: the files whose own change is not what it was when the developer approved the PR's text. */
 function textStands(db: DB, t: TaskRow, commit: string): string {
   const approved = moveOf(db, t.id) ? approvedBody(db, t.id) : undefined;
@@ -864,7 +879,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     items.push({
       ...base, key: `pr-closed:${t.id}:${pr.number}:${pr.state_at}`, kind: 'pr-closed', at: pr.state_at,
       text: `PR #${pr.number} (${pr.url}) was closed without merging. Its author has not been told.`,
-      action: `decide: reopen it on GitHub, or end the task with callboard close ${t.id} (or --abandon --reason TEXT); then callboard pr seen ${t.id}`,
+      action: `decide: ${reopening(c.db, t, pr)}, or end the task with callboard close ${t.id} (or --abandon --reason TEXT); then callboard pr seen ${t.id}`,
     });
   } else if (pr.state === 'OPEN' && pr.review_at && pr.review_at > seen) {
     const what = pr.review_decision === 'CHANGES_REQUESTED' ? 'changes are requested' : 'a person reviewed or commented';

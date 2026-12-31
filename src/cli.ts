@@ -16,6 +16,7 @@ import { writeSpool } from './spool.ts';
 import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
+import { pollAgain } from './prwatch.ts';
 import { measuredFrom, startPoint } from './stackwork.ts';
 import { checkBase } from './cut.ts';
 import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
@@ -4549,6 +4550,8 @@ function dispatch(argv: string[], given: CliIo): void {
       const pr = q.pr(db, t.id);
       if (!pr) die(`${t.id} has no PR recorded; its author records one with callboard pr --task ${t.id} --url <url>`);
       run(db, 'UPDATE prs SET seen_at = ? WHERE task_id = ?', now(), t.id);
+      // A closed PR is read seldom, and this often follows its being reopened.
+      pollAgain(db, 'task_id = ?', t.id);
       logEvent(db, 'pr-seen', `the developer saw PR #${pr.number}'s activity`, { task: t.id });
       say(`PR #${pr.number} of ${t.id} seen; [pr-review] and [pr-closed] come back only for newer activity`);
       return;
