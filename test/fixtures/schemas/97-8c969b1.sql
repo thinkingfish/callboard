@@ -413,6 +413,12 @@ CREATE TABLE events (
   detail         TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE former_workspaces (
+  name       TEXT PRIMARY KEY,
+  client     TEXT NOT NULL REFERENCES clients(name),   -- the workspace as it is called now
+  renamed_at TEXT NOT NULL
+);
+
 CREATE TABLE github_calls (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   key        TEXT NOT NULL UNIQUE,
@@ -542,7 +548,8 @@ CREATE TABLE launches (
   requested_agent TEXT,            -- the delegate's agent name, when a delegate asked for it
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
-  resolved_at     TEXT
+  resolved_at     TEXT,
+  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
 );
 
 CREATE TABLE messages (

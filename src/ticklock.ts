@@ -216,6 +216,22 @@ export function kernelFile(name: string): string {
   return kernelPath(lockPath(name));
 }
 
+/** This process, as another can tell later whether it still runs (processRuns). */
+export function processMark(): string {
+  return `${process.pid} ${selfInstance() ?? ''}`.trim();
+}
+
+/**
+ * Whether the process that left a mark still runs. Where no system says
+ * which process has a pid (no /proc), a live pid counts only while the mark
+ * is young: the number may since have gone to another.
+ */
+export function processRuns(mark: string, since: number): boolean {
+  const [pid, instance] = mark.split(' ');
+  if (!alive(Number(pid))) return false;
+  return instance ? instanceOf(Number(pid)) === instance : nowMs() - since < STUCK_AFTER_MS;
+}
+
 /** How long the holder has held the lock, in milliseconds. */
 export function heldMs(h: Holder): number {
   return Math.max(0, nowMs() - h.since);

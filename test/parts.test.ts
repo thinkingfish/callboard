@@ -30,20 +30,20 @@ test('split: the longest file goes first, each to the part with the least time s
   assert.deepEqual(split([a, b, c], new Map(), 3), [[a], [b], [c]], 'with nothing recorded, the files are spread evenly');
 });
 
-test('partFiles: the six parts hold every test file once, the end-to-end files in the last three', () => {
+test('partFiles: the six parts hold every test file once, four of unit and CLI files, then two of end-to-end files', () => {
   const times = asTimes(readFileSync(join(ROOT, 'test', 'ci-times.json'), 'utf8'));
   const parts = PARTS.map((_, i) => partFiles(i + 1, PARTS.length, suite, times));
   assert.equal(parts.length, 6);
   assert.deepEqual(parts.flat().sort(), suite);
-  parts.forEach((files, i) => assert.ok(files.every((f) => f.startsWith('test/e2e-') === i >= 3), `part ${i + 1}`));
+  parts.forEach((files, i) => assert.ok(files.every((f) => f.startsWith('test/e2e-') === i >= 4), `part ${i + 1}`));
 });
 
 test('partFiles refuses another total, a part outside it, and a part with no file', () => {
   const files = [...names(3), 'test/e2e-a.test.ts'];
   assert.throws(() => partFiles(1, 5, suite, new Map()), /6 parts, not 5/);
   for (const n of [0, 7, 1.5, NaN]) assert.throws(() => partFiles(n, 6, suite, new Map()), /no part/);
-  assert.deepEqual(partFiles(4, 6, files, new Map()), ['test/e2e-a.test.ts']);
-  assert.throws(() => partFiles(5, 6, files, new Map()), /part 5 holds no test file/);
+  assert.deepEqual(partFiles(5, 6, files, new Map()), ['test/e2e-a.test.ts']);
+  assert.throws(() => partFiles(6, 6, files, new Map()), /part 6 holds no test file/);
 });
 
 test('node test/parts.ts prints a part\'s files, and fails, printing none, when asked for a part there is not', () => {
@@ -60,8 +60,8 @@ test('node test/parts.ts prints a part\'s files, and fails, printing none, when 
 
 test('the times a run prints are read back from a CI log, and each file\'s median taken over the runs', () => {
   const log = (ms: number) => [
-    'end-to-end (part 4 of 6)\tTests\t2026-12-30T05:52:18.4664198Z Suite took 701s:',
-    `end-to-end (part 4 of 6)\tTests\t2026-12-30T05:52:18.4664198Z ${fileTimeLine('test/e2e-a.test.ts', ms)}`,
+    'end-to-end (part 5 of 6)\tTests\t2026-12-30T05:52:18.4664198Z Suite took 701s:',
+    `end-to-end (part 5 of 6)\tTests\t2026-12-30T05:52:18.4664198Z ${fileTimeLine('test/e2e-a.test.ts', ms)}`,
     '# Subtest: a file time: of nothing',
   ].join('\n');
   assert.deepEqual([...fileTimesIn(log(1234))], [['test/e2e-a.test.ts', 1234]]);

@@ -37,7 +37,7 @@ import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
 import { unreached, unsent } from './outage.ts';
-import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem } from './publish.ts';
+import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -788,6 +788,15 @@ function ciItem(c: Ctx, t: TaskRow): ReturnType<typeof ciTrouble> {
   }
 }
 
+/** What a pass brings to the task's publishing (processTask); null when its thread cannot be read, which status tells. */
+function publishInput(c: Ctx, t: TaskRow): PublishInput | null {
+  try {
+    return { converged: taskSnapshot(c, t).converged, delivery: q.initiative(c.db, t.initiative_id)?.delivery === 1, parked: deferring(t) };
+  } catch {
+    return null;
+  }
+}
+
 /** What a failed publish was to do, in words that follow "could not". */
 function publishWhat(db: DB, t: TaskRow, failed: PublishRow): string {
   switch (failed.step) {
@@ -811,7 +820,7 @@ function outageItem(c: Ctx, tasks: TaskRow[]): AttentionItem | null {
   for (const t of tasks) {
     const pr = q.pr(c.db, t.id);
     const on = pr ? `${t.id}, PR #${pr.number}` : t.id;
-    const failed = publishProblem(c.db, t);
+    const failed = publishProblem(c.db, t, () => publishInput(c, t));
     const lost = unreached(failed);
     if (failed && lost) {
       publishing.push(t.id);
@@ -861,7 +870,7 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       action: `see what runs there: ps -o pid,lstart,command -g ${unsure.number}; once none of the processes it lists is Callboard's git, gh, or ghwrite.ts: callboard pr retry ${t.id}`,
     });
   }
-  const failed = publishProblem(c.db, t);
+  const failed = publishProblem(c.db, t, () => publishInput(c, t));
   const beside = failed && openedBeside(failed);
   if (failed && beside) {
     const n = parsePrUrl(beside)!.number;

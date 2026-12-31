@@ -29,7 +29,7 @@ import { execFileSync } from './spawn.ts';
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { hasCommits, isAncestor } from './followup.ts';
-import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
+import { blocks, checkCommit, checkedCommit, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
@@ -167,7 +167,7 @@ function latestLike(db: DB, taskId: string, r: Pick<PublishRow, 'step' | 'commit
 /** A failed attempt that is not to be made again now: the developer has not asked for it, or its next try by itself is not due. */
 const waiting = (r: PublishRow | undefined) => !!r && r.status === 'failed' && (!r.retry_at || r.retry_at > now());
 
-const attemptOf = (r: PublishRow | undefined): Attempt => (r?.status !== 'failed' ? 'none' : waiting(r) ? 'failed' : 'retry');
+const attemptNow = (r: PublishRow | undefined): Attempt => (r?.status !== 'failed' ? 'none' : waiting(r) ? 'failed' : 'retry');
 
 /**
  * Whether the converged commit is published already: Callboard pushed it, or
@@ -987,14 +987,14 @@ function recordUnread(c: Out, task: TaskRow, x: PublishInput, pushedNow: boolean
 }
 
 /** Whether what the task publishes next waits, as GitHub could not be read first: until its next try, or for the developer. */
-export function unreadHeld(db: DB, task: TaskRow): boolean {
-  const r = publishProblem(db, task);
+export function unreadHeld(db: DB, task: TaskRow, x: PublishInput): boolean {
+  const r = publishProblem(db, task, () => x);
   return unsent(r) && waiting(r);
 }
 
-/** Nothing is left to try of what only a failed read held up: GitHub was read since, and the task waits for something else. */
-function settleUnread(db: DB, taskId: string): void {
-  run(db, "UPDATE publishes SET before_json = json_remove(before_json, '$.unreachable') WHERE task_id = ? AND status = 'failed' AND retry_at <= ? AND json_extract(before_json, '$.unread') = 1 AND json_extract(before_json, '$.unreachable') IS NOT NULL", taskId, now());
+/** What could not reach GitHub, and is due, no longer waits for that: GitHub was read since, and the task waits for something else. It is tried again once that is over. */
+function settleReached(db: DB, taskId: string): void {
+  run(db, "UPDATE publishes SET before_json = json_remove(before_json, '$.unreachable') WHERE task_id = ? AND status = 'failed' AND retry_at <= ? AND json_extract(before_json, '$.unreachable') IS NOT NULL", taskId, now());
 }
 
 /** A read of GitHub, whose failure is Unread. */
@@ -1040,8 +1040,8 @@ interface PassFacts {
   pr: () => PrRow | undefined;
 }
 
-/** The facts the decision may ask for, each read when it is asked for, and nothing before. done: what this pass did already, which is not asked again. */
-function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean; pushed: boolean }): PassFacts {
+/** The facts the decision may ask for, each read when it is asked for, and nothing before. done: what this pass did already, which is not asked again. attemptOf: how an attempt's record counts. */
+function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean; pushed: boolean }, attemptOf = attemptNow): PassFacts {
   const approved = once(() => approvedBody(c.db, task.id));
   const pr = once(() => q.pr(c.db, task.id));
   const commit = x.converged?.commit;
@@ -1153,7 +1153,7 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
     if (act.do === 'wait' && act.why === NOT_THERE) logOnce(c.db, 'publish-waits', `${task.branch} is not published yet: ${NOT_THERE}`, task.id);
     if (act.do === 'nothing' || act.do === 'wait') {
       // Only a pass that came as far as what is read of GitHub.
-      if (facts.found.to) settleUnread(c.db, task.id);
+      if (facts.found.to) settleReached(c.db, task.id);
       return;
     }
     if (act.do === 'note-text') {
@@ -1217,6 +1217,49 @@ function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wai
   }
 }
 
+/** Whether the PR's head on record is from before Callboard pushed this commit: only a read begun since says what is there now. */
+function headUnread(db: DB, task: TaskRow, commit: string): boolean {
+  const push = lastAttempt(db, task.id, 'push', { commit });
+  return push?.status === 'done' && (q.pr(db, task.id)!.polled_at ?? '') <= push.at;
+}
+
+/**
+ * Whether Callboard is to try a publish that could not reach GitHub again:
+ * nextPublish says so, once GitHub answers and its pause is over. What a pass
+ * settles by itself on the way (a write under way, a read of GitHub) is taken
+ * as settled, and so is what it refuses, which it records then. Views ask
+ * this, so nothing here calls GitHub or writes.
+ */
+function triedAgain(db: DB, task: TaskRow, r: PublishRow, x: PublishInput): boolean {
+  const { ask, approved } = factsOf({ db, out: () => {} }, task, x, { noted: true, pushed: false }, (a) => (unreached(a) ? 'retry' : attemptNow(a)));
+  const act = nextPublish({
+    ...ask,
+    writeUnderWay: () => false,
+    privateCommit: () => privateNamesFor(db, task).length > 0 && blocks(checkedCommit(db, task.id, x.converged!.commit)),
+    destination: () => 'ok',
+    descends: () => true,
+    privateText: () => false,
+    readSince: () => true,
+    headConverged: () => ask.headConverged() || headUnread(db, task, x.converged!.commit),
+    // Once GitHub says that it is not there, the pass settles that (settleReached).
+    belowThere: () => true,
+  });
+  switch (act.do) {
+    // A base someone chose is refused, once this is due.
+    case 'refuse':
+    case 'retarget': return r.step === 'retarget' && r.commit_sha === moveOf(db, task.id)!.target;
+    case 'push': return r.step === 'push' && r.commit_sha === x.converged!.commit;
+    case 'draft': return r.step === 'draft';
+    case 'open': return r.step === 'open' && r.question_id === approved()!.qn.id;
+    case 'set-text': return r.step === 'body' && r.question_id === approved()!.qn.id;
+    case 'ready': {
+      const want = readyWanted(db, task.id)!;
+      return r.step === 'ready' && r.question_id === want.question && r.at >= want.at;
+    }
+    default: return false;
+  }
+}
+
 /**
  * What Callboard could not publish for the task, which waits on the
  * developer, or on GitHub to be reached (unreached), or undefined: the latest failure among the operations still
@@ -1224,20 +1267,28 @@ function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wai
  * setting a body for one question) counts by its own latest attempt, so a
  * later success elsewhere (a push of a newer commit) never hides it. An
  * operation is no longer outstanding once its work is done, by Callboard or
- * by hand, or a newer approval or commit replaced it.
+ * by hand, or a newer approval or commit replaced it. One that waits for
+ * GitHub is outstanding only while Callboard is to try it again. x: what a
+ * pass would bring, read only for such a one; null when it cannot be read,
+ * and no pass publishes.
  */
-export function publishProblem(db: DB, task: TaskRow): PublishRow | undefined {
+export function publishProblem(db: DB, task: TaskRow, x: () => PublishInput | null): PublishRow | undefined {
+  let input: PublishInput | null | undefined;
   const pr = q.pr(db, task.id);
   const approved = approvedBody(db, task.id)?.qn.id;
   const failed = all<PublishRow>(db, "SELECT * FROM publishes WHERE task_id = ? AND status = 'failed' ORDER BY id DESC", task.id);
   for (const r of failed) {
-    // One that could not reach GitHub is outstanding until a try gets through.
     if (latestLike(db, task.id, r)?.id !== r.id || !(waiting(r) || unreached(r))) continue;
     // A PR opened beside the one recorded waits until the developer clears it, or follows it instead.
     const other = openedBeside(r);
     if (other) {
       if (pr && samePr(pr.url, other)) continue;
       return r;
+    }
+    if (unreached(r)) {
+      if (input === undefined) input = x();
+      if (input && triedAgain(db, task, r, input)) return r;
+      continue;
     }
     // A push stays outstanding until its commit is on origin, or Callboard pushed a later converged commit since.
     if (r.step === 'push' && (pushed(db, task, r.commit_sha!) || one(db, "SELECT 1 FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' AND id > ?", task.id, r.id))) continue;

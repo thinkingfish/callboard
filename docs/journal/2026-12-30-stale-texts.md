@@ -48,6 +48,12 @@ the text's age, or ask the author. On 2026-12-30 four texts came back with old
 wording in one evening, and the lead asked the author each time. The author
 confirms by asking again with the same text, so there is no new command.
 
+**Only the latest text can return.** A newer PR-body question withdraws every
+older one that was not answered, and a withdrawn one never comes back. A test
+now holds this for a newer one answered with a comment. A text the author
+wrote but never asked with is unknown to Callboard: the prompt to renew the
+older one is where it comes in.
+
 **What counts as a change.** Callboard compares what the branch itself changes
 at the two commits, not the two trees. A merge of main or a clean rebase then
 costs no prompt. Such a text can still name an old commit or check result, so
@@ -94,7 +100,7 @@ author when the change differs.
 
 - Each fix has a test that failed first; the submission quotes the failures.
 - One schema column, `questions.text_commit`, with its fixture. It replaces
-  `95-f16dd2a.sql`, whose upgrade steps the others take.
+  `96-21e2a4c.sql`, whose upgrade steps the others take.
 
 ## Outcome
 

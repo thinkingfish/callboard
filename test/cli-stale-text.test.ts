@@ -91,6 +91,17 @@ onAsked('with delivery off nobody prompts the author: the developer gets the tex
   assert.match(written(e, id), says);
 });
 
+onAsked('a newer text answered with a comment ends the older one for good: after the next convergence the author is asked for a text, and the older question never returns (I402)', ({ e, s, id }) => {
+  const newer = s.askPrBody('## TL;DR\n\nThe second text.\n').id;
+  e.cb('answer', `Q${newer}`, '--comment', 'wait');
+  s.commit('more.md', 'v2\n');
+  again(s);
+  e.cb('tick');
+  assert.deepEqual([statusOf(e, id), statusOf(e, newer)], ['withdrawn', 'answered']);
+  assert.equal(item(e), '');
+  assert.match(prompts(e).at(-1)!, /draft the PR body and ask the developer to approve it/);
+});
+
 test('a PR body asked for approval, then a newer commit converges', async (t: TestContext) => {
   const e = setup(t);
   fakeGh(e, { here: true });
