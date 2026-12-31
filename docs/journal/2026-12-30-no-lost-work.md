@@ -30,7 +30,7 @@ test on main at `2751a14`; none was fixed already.
   every publish and PR read that waits, in place of one item for each.
 - **Reads brought forward (I415).** A read or write GitHub answers makes the
   reads that could not reach it due at once. Waiting publishes come forward
-  only when a read that had failed so succeeds.
+  only when a read or a publish that had failed so succeeds.
 - **The guard of a second approval (I440).** An open takes the number of the
   latest failed open that found one, whichever approval it was for
   (`newestFound`).
@@ -92,6 +92,12 @@ edit tried again over someone's text on a PR never read; a branch origin has
 given to the writer when origin's read ran out of time; `pr retry` offered for
 reads, where it does nothing; and a signal with an object for its sender, which
 stopped the spool.
+
+A later reading of the PR found two more, fixed the same way: `writer task
+--branch`, run outside a lane, failed in the command itself when origin could
+not be reached (the request is now spooled, and the pass waits); and a publish
+that got through after an outage left the others to wait out their pauses when no
+read had failed.
 
 ## Outcome
 

@@ -39,7 +39,7 @@ import { blockerText, ideaId } from './core/ideas.ts';
 import { DOCS_LABEL } from './core/advisor.ts';
 import { GithubUnanswered, githubStep } from './github.ts';
 import { conflictWith, signalWaiting } from './rejected.ts';
-import { branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
+import { type BranchUse, branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -929,7 +929,7 @@ interface Checked {
   branch: string | null;
 }
 
-/** The writer's docs task as asked, checked against its workspace's lane: an error says what to fix. Run by the CLI first, and again at ingest. */
+/** The writer's docs task as asked, checked against its workspace's lane: an error says what to fix. Run by the CLI first, and again at ingest. GithubUnanswered, thrown last, says that only origin is left to ask. */
 export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, launch: number | null = null): Checked {
   const { i, client } = servedInput(db, p, a.input, 'writer task', launch);
   const stop = ideaStop(db, i);
@@ -982,7 +982,8 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
   if (a.branch !== null) {
     branch = a.branch.trim();
     if (!branch || gitOr(repo, ['check-ref-format', '--branch', branch]) === null) throw new Error(`writer task: --branch ${a.branch} is not a branch name`);
-    const taken = takenOrWait(db, repo, branch);
+    const use = branchUse(repo, branch);
+    const taken = branchTaken(db, repo, branch, use);
     if (taken) {
       const why = `writer task: --branch ${branch} exists already (${taken}); a docs task needs a new branch: leave out --branch, and Callboard picks a free one`;
       const task = branchTask(db, repo, branch);
@@ -993,6 +994,7 @@ export function checkTaskAsk(db: DB, p: ParticipantRow | undefined, a: TaskAsk, 
       const why = `writer task: --branch ${branch} would share a checkout: ${checkout.why}. Leave out --branch, and Callboard picks a free one`;
       throw checkout.task ? conflictWith(db, client, checkout.task, why) : new Error(why);
     }
+    waitForOrigin(use, branch);
   }
   return { i, client, repo, tracks, readers, initiative, title, name, brief, branch };
 }
@@ -1084,19 +1086,19 @@ function checkoutTaken(db: DB, repo: string, branch: string): { task: string | n
   return null;
 }
 
-/** branchTaken, which waits, as GithubUnanswered, for an origin that gave no answer: only it knows of a branch never fetched here. */
-function takenOrWait(db: DB, repo: string, branch: string): string | null {
-  const use = branchUse(repo, branch);
-  const taken = branchTaken(db, repo, branch, use);
-  if (!taken && use.unanswered) throw new GithubUnanswered(`whether origin has a branch ${branch} (${use.unanswered})`);
-  return taken;
+/** Throws GithubUnanswered for a branch nothing here has taken when origin gave no answer: only it knows of one never fetched here. */
+function waitForOrigin(use: BranchUse, branch: string): void {
+  if (use.unanswered) throw new GithubUnanswered(`whether origin has a branch ${branch} (${use.unanswered})`);
 }
 
 /** name, or name-2, name-3, ...: the first that no task, checkout, or origin has, and whose worktrees are free. */
 function freeDocsBranch(db: DB, repo: string, name: string): string {
   for (let n = 1; n < 100; n++) {
     const b = n === 1 ? name : `${name}-${n}`;
-    if (!takenOrWait(db, repo, b) && !checkoutTaken(db, repo, b)) return b;
+    const use = branchUse(repo, b);
+    if (branchTaken(db, repo, b, use) || checkoutTaken(db, repo, b)) continue;
+    waitForOrigin(use, b);
+    return b;
   }
   throw new Error(`writer task: ${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name a branch with --branch`);
 }

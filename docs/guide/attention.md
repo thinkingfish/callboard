@@ -57,7 +57,7 @@ On the open task, look for **[session-ended]** if another session still runs, or
 
 For a queued signal there’s usually no item. Callboard tells the sending author, reviewer or worker why it refused `submit`, `ask`, `done`, `derive`, `message send`, `pr`, `idea propose` or `advisor answer` in a `signal-rejected` handoff. The sender should correct the command and retry it. This needs an open task in an active initiative with delivery on. Launching, running and offline sessions qualify. Delivery can wait for resume. Repeated refusals for the same reason from one participant share a pending notice.
 
-A slow GitHub is no refusal. If a writer’s request for a docs task needs an answer from origin, it waits with that session’s later signals behind it, and each pass tries again. After 10 minutes Callboard refuses it and gives the command to send it again.
+A slow GitHub is no refusal. If a writer’s request for a docs task needs an answer from origin, it waits with that session’s later signals behind it, and each pass tries again. The `writer task` command says so when it could not ask origin about the branch itself. After 10 minutes Callboard refuses it and gives the command to send it again.
 
 Look for an item when any of the following applies.
 

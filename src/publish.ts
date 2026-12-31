@@ -32,7 +32,7 @@ import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
 import { nextPublish, type Act, type Ask, type Attempt } from './core/publish.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { nextTry, readsForward, unreached } from './outage.ts';
+import { nextTry, publishesForward, readsForward, unreached } from './outage.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { storeVersion } from './documents.ts';
@@ -116,6 +116,8 @@ function pushError(stderr: string): string {
 }
 
 function record(c: Out, task: TaskRow, row: Omit<PublishRow, 'id' | 'task_id' | 'at' | 'retry_at' | 'before_json'> & { before?: WriteRead | null; retryAt?: string }): void {
+  // It could not reach GitHub before, and now it did: the others need not wait out their pauses. Any other success says nothing new.
+  if (row.status === 'done' && unreached(latestLike(c.db, task.id, row))) publishesForward(c.db);
   run(c.db, 'INSERT INTO publishes (task_id, step, commit_sha, question_id, status, error, command, at, before_json, retry_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     task.id, row.step, row.commit_sha, row.question_id, row.status, row.error, row.command, now(), row.before ? JSON.stringify(row.before) : null, row.retryAt ?? null);
 }

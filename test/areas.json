@@ -151,7 +151,7 @@
         "src/core/docs.ts", "src/core/textonly.ts", "src/core/writer.ts", "src/docs.ts", "src/transpile.ts", "src/writer.ts"
       ],
       "tests": [
-        "test/docs.test.ts", "test/e2e-docs.test.ts", "test/e2e-writer.test.ts", "test/writer.test.ts"
+        "test/cli-writer.test.ts", "test/docs.test.ts", "test/e2e-docs.test.ts", "test/e2e-writer.test.ts", "test/writer.test.ts"
       ]
     },
     {

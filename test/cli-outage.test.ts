@@ -6,6 +6,9 @@
 // session runs: the task converges seeded, with fake gh and a bare origin.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
+import { run } from '../src/store.ts';
 import { advance, basicInitiative, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 const DOWN = 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com';
@@ -185,6 +188,32 @@ on('open', 'reads and writes that wait on one outage are one item, and an answer
   await e.tickUntil('the text', () => gh.view(7).body === B);
   await e.tickUntil('the reads', () => rows(e, 'SELECT 1 FROM prs WHERE error IS NOT NULL').length === 0);
   assert.equal(count(e, 'github'), 0);
+});
+
+on('open', 'a publish that gets through after it could not brings the others forward, though no read had failed; one that never failed so does not', async ({ e, gh, s }) => {
+  // Another task's push, tried often enough to wait half an hour.
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/other', '--title', 'Other', '--brief', 'Write it.');
+  const later = '2099-01-01T00:00:00.000Z';
+  const db = openDb(join(e.home, 'callboard.db'));
+  run(db, "INSERT INTO publishes (task_id, step, commit_sha, status, error, at, before_json, retry_at) VALUES ('demo.2', 'push', 'abc', 'failed', 'Connection timed out', ?, ?, ?)",
+    '2026-12-01T00:00:00.000Z', JSON.stringify({ unreachable: { tries: 7, since: '2026-12-01T00:00:00.000Z' } }), later);
+  db.close();
+  const due = () => rows<{ retry_at: string }>(e, "SELECT retry_at FROM publishes WHERE task_id = 'demo.2'")[0]!.retry_at;
+  approve(e, s.askPrBody(B).id);
+  await e.tickUntil('the text', () => gh.view(7).body === B);
+  ticks(e);
+  assert.equal(due(), later, 'it never failed to reach GitHub');
+  gh.failEdit(TIMEOUT);
+  const C = '## TL;DR\n\nThe best text.\n';
+  approve(e, s.askPrBody(C).id);
+  ticks(e, 3);
+  assert.equal(due(), later, 'it still cannot');
+  assert.equal(rows(e, 'SELECT 1 FROM prs WHERE error IS NOT NULL').length, 0, 'every read got through');
+  gh.failEdit(null);
+  advance(e, 65_000);
+  await e.tickUntil('the text', () => gh.view(7).body === C);
+  ticks(e);
+  assert.notEqual(due(), later);
 });
 
 on('open', 'an approved text set by hand on the PR, as [publish] offers, clears the failure with no retry', async ({ e, gh, s }) => {
