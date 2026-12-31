@@ -3,12 +3,12 @@
 // waits, one item says so for the workspace, and it goes on by itself.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { all, one, q, run, type LaunchRow } from '../src/store.ts';
 import { reconcileLaunches } from '../src/engine.ts';
-import { advisorLine, askBriefing, driveAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
+import { advisorLine, askBriefing, driveAdvisor, restartAdvisor, statusLines, type BriefingRow } from '../src/advisor.ts';
 import { attention } from '../src/view.ts';
 import { nowMs } from '../src/clock.ts';
 import type { Cleanup } from './helpers.ts';
@@ -154,4 +154,22 @@ test('a briefing that failed for good says so beside the approval of the PR text
   }
   run(w.db, "UPDATE briefings SET reason = 'you called it off'");
   assert.equal(advisorLine(w.db, 'demo.1', 1), 'No briefing: you called it off.');
+});
+
+test('advisor restart brings every briefing back on the harness, model, and profile the settings name now', (t) => {
+  const w = world(t, 'demo.1', 'demo.2');
+  w.pass();
+  assert.deepEqual(all<{ harness: string }>(w.db, 'SELECT harness FROM participants').map((p) => p.harness), ['fake', 'fake']);
+  const claude = join(w.home, 'claude-profile');
+  mkdirSync(claude);
+  run(w.db, "UPDATE clients SET claude_profile = ? WHERE name = 'acme'", claude);
+  w.pref('advisor.harness', 'claude');
+  w.pref('advisor.model', 'opus-test');
+  restartAdvisor(w.c, 'acme');
+  assert.deepEqual([w.briefing('demo.1').status, w.briefing('demo.2').status], ['briefing', 'briefing']);
+  assert.equal(w.panes.size, 2);
+  for (const p of w.panes.values()) assert.ok(p.argv[0]!.endsWith('claude') && p.argv.includes('opus-test'), p.argv.slice(0, 6).join(' '));
+  assert.deepEqual(all<{ harness: string; profile: string; agent_name: string }>(w.db, 'SELECT harness, profile, agent_name FROM participants ORDER BY agent_name').map((p) => ({ ...p })), [
+    { harness: 'claude', profile: claude, agent_name: 'claude-advisor' }, { harness: 'claude', profile: claude, agent_name: 'claude-advisor-2' },
+  ]);
 });

@@ -102,7 +102,7 @@ After four failures in a row Callboard stops trying. One **[advisor-waiting]** i
 
 To call a waiting briefing off, run `callboard briefing skip harvest.1`. A newer due briefing for the task replaces it. Turning the advisor off clears it.
 
-**Restart ends the entire workspace pool and the memory-maker.** If **[tmux]** is showing, wait until it clears. Briefings in progress start over, and everything that waits goes to fresh sessions.
+**Restart ends the entire workspace pool and the memory-maker.** If **[tmux]** is showing, wait until it clears. Briefings in progress start over, and everything that waits goes to fresh sessions. They run on the harness, model and profile the settings name now. After you change `advisor.harness` or `advisor.model`, a session already running keeps the old one until you restart.
 
 If the reason is only that there was no sign the session was running, inspect the next attempt. Run `callboard advisor status --workspace orchard` and use the new session’s **attach:** command while it’s still **unconfirmed**. Callboard ends the session when it gives up on startup.
 

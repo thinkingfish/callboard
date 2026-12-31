@@ -3028,8 +3028,10 @@ export function restartAdvisor(c: Ctx, client: string): string {
   }
   const lines: string[] = [];
   for (const b of all<BriefingRow>(db, "SELECT * FROM briefings WHERE client = ? AND status = 'briefing' ORDER BY id", client)) {
-    const p = b.advisor ? q.participant(db, b.advisor) : undefined;
-    if (!p) continue;
+    const was = b.advisor ? q.participant(db, b.advisor) : undefined;
+    if (!was) continue;
+    // Its session has ended, so the slot takes the harness, model, and profile the settings name now.
+    const p = ensureAdvisor(db, client, slotOf(client, was));
     const dir = b.checkout && existsSync(b.checkout) ? b.checkout : advisorHome(client);
     mkdirSync(dir, { recursive: true });
     run(db, "UPDATE participants SET worktree = ?, status = 'planned' WHERE id = ?", dir, p.id);

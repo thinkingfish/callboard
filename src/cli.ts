@@ -3712,6 +3712,10 @@ function dispatch(argv: string[], given: CliIo): void {
           if ([...colors].some(([w, x]) => w !== scope.scope && x === mine)) say(`Another workspace is ${mine} too: callboard pref set --workspace ${shellWord(scope.scope)} workspace.color <color> tells them apart.`);
           return;
         }
+        if (['advisor.harness', 'advisor.model'].includes(key)) {
+          say(`Each advisor session, and the memory-maker, that starts from now on runs on it; one already running keeps the ${key === 'advisor.harness' ? 'harness' : 'model'} it started with. To start them all again: callboard advisor restart --workspace ${scope.layer === 'client' ? shellWord(scope.scope) : '<workspace>'}`);
+          return;
+        }
         if (GUIDED[key]) say(`What to weigh, and when to look again: ${GUIDED[key]}.`);
         say(key === 'review.max-rounds'
           ? 'Callboard applies it on its next pass to every task it reaches that has no cap of its own (callboard cap).'
