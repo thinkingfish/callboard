@@ -28,7 +28,7 @@ export interface Stack {
 }
 
 /** demo.1 to demo.<n>, each depending on the one before it, with main on origin; drafts at convergence on unless off is asked. */
-export function stack(t: TestContext, n: number, o: { drafts?: 'off' } = {}): Stack {
+export function stack(t: TestContext, n: number, o: { drafts?: 'off'; author?: unknown[] } = {}): Stack {
   const e = setup(t);
   const gh = fakeGh(e, { origin: ORIGIN, here: true });
   e.git('config', '--unset-all', `url.${gh.remote}.pushInsteadOf`);
@@ -39,7 +39,7 @@ export function stack(t: TestContext, n: number, o: { drafts?: 'off' } = {}): St
   for (const env of [e.env, process.env]) env['GIT_ALLOW_PROTOCOL'] = 'file:ssh';
   gh.githubAt(gh.remote);
   e.git('push', '-q', gh.remote, 'main');
-  basicInitiative(e, { profileDir: e.profile('acme') });
+  basicInitiative(e, { profileDir: e.profile('acme', o.author ? { author: o.author } : undefined) });
   e.cb('config', 'set', 'pr-poll', '0');
   if (!o.drafts) e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'on');
   for (let i = 2; i <= n; i++) e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', BRANCHES[i - 1]!, '--title', `Task ${i}`, '--brief', 'Go on.', '--after', `demo.${i - 1}`);

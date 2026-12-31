@@ -125,23 +125,21 @@ function notesCommitProblem(task: TaskRow, on: Convergence, files: Changed[], no
 }
 
 /** A task's own changes between two commits, as text that is the same when they are: each path's status and modes, with its added and removed lines, or its contents' names where it is not text. */
-function ownChanges(repo: string, from: string, to: string): { paths: string[]; text: string } {
+function ownChanges(repo: string, from: string, to: string): { paths: string[]; text: string; each: Map<string, string> } {
   const out = raw(repo, 'diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', from, to).toString('latin1').split('\0');
-  const paths: string[] = [];
-  let text = '';
+  const each = new Map<string, string>();
   for (let i = 0; i + 1 < out.length; i += 2) {
     const [was, is, before, after, status] = out[i]!.replace(/^:/, '').split(' ');
     const path = Buffer.from(out[i + 1]!, 'latin1').toString('utf8');
-    paths.push(path);
     const regular = [was!, is!].every((m) => m === '000000' || m.startsWith('100'));
     const diff = regular
       ? raw(repo, '--literal-pathspecs', 'diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', from, to, '--', path).toString('latin1') : '';
     // After the first hunk's header, every line of the file itself starts with + or -.
     const hunks = diff.indexOf('\n@@ ');
     const isText = regular && (hunks >= 0 || !/^Binary files /m.test(diff));
-    text += `${status} ${was} ${is} ${out[i + 1]}\n${isText ? diff.slice(hunks < 0 ? diff.length : hunks).split('\n').filter((l) => /^[-+\\]/.test(l)).join('\n') : `${before} ${after}`}\n`;
+    each.set(path, `${status} ${was} ${is} ${out[i + 1]}\n${isText ? diff.slice(hunks < 0 ? diff.length : hunks).split('\n').filter((l) => /^[-+\\]/.test(l)).join('\n') : `${before} ${after}`}\n`);
   }
-  return { paths, text };
+  return { paths: [...each.keys()], text: [...each.values()].join(''), each };
 }
 
 /** Why a commit is not the converged one rebased, unchanged, onto what its task is to stand on, or its files. */
@@ -167,6 +165,30 @@ function rebased(db: DB, task: TaskRow, on: Convergence, o: Offered): { why: str
   const messages = (from: string, to: string) => raw(repo, 'log', '--reverse', '--format=%an <%ae>%n%B%x00', `${from}..${to}`).toString('latin1');
   if (messages(was, on.commit) !== messages(now, o.commit)) return { why: 'its commit messages are not the same' };
   return { files: after.paths };
+}
+
+const differs = new Map<string, string[]>();
+
+/**
+ * The files whose change by the task itself is not the same in two of its
+ * commits, wherever each stands. null when git cannot say. Two commits give
+ * one answer always, so it is kept: attention asks at each reading.
+ */
+export function ownFilesChanged(db: DB, task: TaskRow, then: string, now: string): string[] | null {
+  const [was, is] = [cutOf(db, task, then), cutOf(db, task, now)];
+  if (!was || !is) return null;
+  const key = [task.repo, was, then, is, now].join(' ');
+  let files = differs.get(key);
+  if (!files) {
+    try {
+      const [a, b] = [ownChanges(task.repo, was, then).each, ownChanges(task.repo, is, now).each];
+      files = [...new Set([...a.keys(), ...b.keys()])].filter((p) => a.get(p) !== b.get(p)).sort();
+    } catch {
+      return null;
+    }
+    differs.set(key, files);
+  }
+  return files;
 }
 
 /**

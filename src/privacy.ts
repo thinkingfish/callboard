@@ -220,7 +220,9 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
   }
   const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
   if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
-  const hits = scanBranch(t.repo, t.base, head, t.branch, names);
+  const base = measuredFrom(db, t, head);
+  const since = base === t.base ? base : base.slice(0, 12);
+  const hits = scanBranch(t.repo, base, head, t.branch, names);
   for (const f of files) {
     let text: string;
     try {
@@ -230,14 +232,14 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     }
     hits.push(...scanText(f, text, names));
   }
-  const checked = redact(`each commit of ${t.branch} since ${t.base}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
+  const checked = redact(`each commit of ${t.branch} since ${since}, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
   const where = redact(vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`, names);
   return {
     code: 1,
     text: `A name the developer marked private (not shown here) appears in:\n${placesOf(hits).map((p) => `  - ${p}`).join('\n')}\n` +
       `${where}, so it must not be pushed. A push publishes every commit, so remove the name from the commits themselves, not only from the latest files: ` +
-      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, git reset --soft ${t.base} and commit again, ` +
+      `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, git reset --soft ${since} and commit again, ` +
       `or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, since an interactive editor will not work here). ` +
       `Then run this check again.`,
   };

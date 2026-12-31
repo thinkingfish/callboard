@@ -9,7 +9,7 @@ import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
 import { draftsLeft } from './publish.ts';
-import { mergedAway } from './stackwork.ts';
+import { measuredFrom, mergedAway } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { closesWithNoPr } from './core/document.ts';
 import { deliverable, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
@@ -260,7 +260,7 @@ export function answeredClose(c: Ctx, task: TaskRow, given?: TaskSnapshot): { qn
   const stale = noPrStale(c.db, task, qn, snap.converged);
   if (stale) return snap.converged || q.pr(c.db, task.id) ? null : { qn, overtaken: stale, review: true };
   // The converged commit is empty, but the branch may have moved since: closing would drop work nobody has seen.
-  if (branchHasCommits(task.repo, task.base, task.branch)) return { qn, overtaken: `${task.branch} has commits beyond ${task.base} now, not submitted for review`, review: false };
+  if (branchHasCommits(task.repo, measuredFrom(c.db, task, task.branch), task.branch)) return { qn, overtaken: `${task.branch} has commits beyond ${task.base} now, not submitted for review`, review: false };
   const questions = questionWaits(c.db, endingBehindQuestion(c.db, task.id, snap)?.questions ?? []);
   const busy = notReadyToExit(c, task, { settle: false, automatic: true });
   const waits = [...questions, ...busy.map(({ l, why }) => ({

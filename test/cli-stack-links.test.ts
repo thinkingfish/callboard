@@ -51,4 +51,17 @@ onTwo('a link made to a running task moves it, but not one whose PR could be mer
   assert.doesNotMatch(logOf(s.e, 'demo.3'), /stand on demo\.1's branch/);
 });
 
+onTwo("the journal gives an entry of the task below that task's PR, not the one above", (s) => {
+  s.a.commit('docs/journal/2026-12-30-below.md', '---\ntitle: Below\nstatus: open\n---\n');
+  s.a.submit();
+  s.a.review('converged');
+  s.e.cb('tick');
+  rebase(s, s.b, s.e.git('rev-parse', 'feat/demo'), s.cut);
+  s.e.cb('tick');
+  const { out } = s.e.cbAt(s.b.worktree, 'journal');
+  assert.match(out, /2026-12-30-below/);
+  assert.match(out, /#7/);
+  assert.doesNotMatch(out, /#8/);
+});
+
 runOnTwo();

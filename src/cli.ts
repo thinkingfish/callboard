@@ -16,11 +16,11 @@ import { writeSpool } from './spool.ts';
 import { checkCommandAt, type CiTasks, commonGitDir, readCiTasks, readCoverageMap, type CheckRun, runCheck } from './check.ts';
 import { type CheckRecord, describeRun, RUN_WHOLE, submitCheckLine } from './core/check.ts';
 import { classOf, isUnit, needWords, reasonLines } from './core/scope.ts';
-import { goingInto, startPoint } from './stackwork.ts';
+import { measuredFrom, startPoint } from './stackwork.ts';
 import { checkBase } from './cut.ts';
 import { fingerprint, needView, scopeDeclAt, scopeFor, standingWith } from './scope.ts';
 import { terminalLines, textLines } from './core/markdown.ts';
-import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester } from './store.ts';
+import { all, one, q, questionTask, run, type DerivationRow, type HandoffRow, type PredictionRow, type QuestionRow, type ReportRow, type Requester, type TaskRow } from './store.ts';
 import { TMUX_SERVER_ENV, TMUX_SERVER_NAME, TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from './adapters/tmux.ts';
 import { judgePrompts, judgeThread, queuedAt, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
 import { bodyWait, deliverable, describePrediction, eventState, handoffText, noPrStale, prefsReceived, prefsSection, ingestSpool, isSolo, type TaskSnapshot, receiptTimeout, reconcileLaunches, refreshParticipants, releaseHold, taskSnapshot, tick, wouldSend, type Ctx } from './engine.ts';
@@ -1315,13 +1315,13 @@ function recordedPrs(repo: string): Map<string, number> {
     return found;
   }
   try {
-    const rows = all<{ repo: string; base: string; branch: string; number: number; head_oid: string | null }>(rdb,
-      'SELECT t.repo, t.base, t.branch, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
+    const rows = all<TaskRow & { number: number; head_oid: string | null }>(rdb,
+      'SELECT t.*, p.number, p.head_oid FROM prs p JOIN tasks t ON t.id = p.task_id ORDER BY p.recorded_at');
     for (const x of rows) {
       if (commonDir(x.repo) !== mine) continue;
       // The branch as it is; once it is gone (merged and deleted), the PR's head as last polled.
-      const entries = branchEntries(x.repo, x.base, x.branch);
-      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, x.base, x.head_oid)) found.set(f, x.number);
+      const entries = branchEntries(x.repo, measuredFrom(rdb, x, x.branch), x.branch);
+      for (const f of entries.length || !x.head_oid ? entries : branchEntries(x.repo, measuredFrom(rdb, x, x.head_oid), x.head_oid)) found.set(f, x.number);
     }
   } catch {
     /* an older database without these tables: nothing recorded */

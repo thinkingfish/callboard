@@ -20,7 +20,9 @@ import { nextInQueue, notStartedLines, queueLine, queueOf, readyInOrder, readyIt
 import { type Round, readPosition } from './core/thread.ts';
 import { forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
-import { belowBranch, mergedAway, stackHold } from './stackwork.ts';
+import { belowBranch, mergedAway, moveOf, stackHold } from './stackwork.ts';
+import { ownFilesChanged } from './carry.ts';
+import { fileNames } from './core/conflicts.ts';
 import { stackItems } from './stacktrouble.ts';
 import { otherPrConflicts } from './conflicts.ts';
 import { checkedAgainst, decisionOf, docsStatusLines, isDocsTask, labelOf, openChecks, readersOf, trackedOf } from './docs.ts';
@@ -628,9 +630,17 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const waits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(c.db, t) : null;
   return {
     key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${against}${ask}${briefed}`,
+    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}`,
     action: `callboard ack ${t.id}`,
   };
+}
+
+/** For a task in a stack, whose branch is rebased: the files whose own change is not what it was when the developer approved the PR's text. */
+function textStands(db: DB, t: TaskRow, commit: string): string {
+  const approved = moveOf(db, t.id) ? approvedBody(db, t.id) : undefined;
+  if (!approved?.qn.commit_sha || approved.qn.commit_sha === commit) return '';
+  const files = ownFilesChanged(db, t, approved.qn.commit_sha, commit);
+  return files?.length ? ` The title and body you approved in Q${approved.qn.id} still stand; its own change differs since then in ${fileNames(files)}.` : '';
 }
 
 /**

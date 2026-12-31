@@ -563,6 +563,8 @@ function settleRetarget(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (
     } catch (e) {
       letPending(e);
     }
+    // Its process went with no word: set again, on this pass or the next, and only from the branches it may leave.
+    if (error !== null && end.how === 'gone') return finish(() => logEvent(c.db, 'publish', `setting PR #${x.number} to merge into ${x.to} was interrupted; Callboard does it again`, { task: task.id }));
   }
   finish(() => {
     if (error === null) pollAgain(c.db, 'task_id = ?', task.id);
