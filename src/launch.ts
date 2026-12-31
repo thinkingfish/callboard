@@ -5,7 +5,7 @@ import { clearDeadPane } from './close.ts';
 import { execFileSync } from './spawn.ts';
 import { GithubPending, githubRead, letPending } from './github.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type WaitRow, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
@@ -950,6 +950,19 @@ export function launcherRuns(l: LaunchRow): boolean {
   return parseInt(l.launcher, 10) === process.pid ? launching.has(l.id) : processRuns(l.launcher, Date.parse(l.requested_at));
 }
 
+/** Puts a whole new file in the place of one that another session of the task may be reading, which keeps the one it opened. */
+function replaceFile(file: string, text: string, launchId: number): void {
+  const tmp = `${file}.L${launchId}.tmp`;
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 /** Asks the adapter for a recorded launch's session, and records how that went. */
 function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: string, made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null }, previous: { file: string; text: string } | null): StartResult {
   const { launchId, cmd, file, scratch } = made;
@@ -961,10 +974,7 @@ function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: st
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
     }
-    if (previous) {
-      mkdirSync(dirname(previous.file), { recursive: true });
-      writeFileSync(previous.file, previous.text);
-    }
+    if (previous) replaceFile(previous.file, previous.text, launchId);
     if (scratch) makeScratch(cmd as LaneCommand);
     tag = adapter.launch(launch.adapter_ref, launchId, cmd);
   } catch (e) {

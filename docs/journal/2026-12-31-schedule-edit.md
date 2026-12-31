@@ -183,8 +183,10 @@ run's task has the one it ran with.
   earlier success is pinned too, with an empty `previous`. NULL means only a
   run queued before the upgrade, which is looked up as today.
 - Each launch of the run's sessions writes the file from the database before
-  the session starts, as the briefing file is written. A relaunch or a reopen
-  writes it again. Closing the task removes it.
+  the session starts. It writes a new file and renames it into place, so a
+  session that has the old one open still reads all of it. A relaunch or a
+  reopen writes it again. Closing the task removes it. The file is the report
+  exactly as it was given, white space and line endings included.
 - The session may read that one file: a `Read(...)` rule for Claude Code, a
   read-only bind of the file in a lane. Codex reads outside its worktree
   already. The directory is not opened, so no run sees another's.
@@ -216,7 +218,7 @@ Each was written first and shown failing, unless marked as a guard.
   whole, and removed at close. `test/harness.test.ts`: Claude Code's rule.
   `test/e2e-schedule.test.ts`: a session in a real lane reads the file and
   reports what it read.
-- `test/migration.test.ts` with the new fixture, `100-22ca552.sql`. It made
+- `test/migration.test.ts` with the new fixture, `95-02fac1a.sql`. It made
   `99-5711aca.sql` unnecessary, which is deleted.
 
 The change touches the schema, so its scope is the full check, which CI runs.
@@ -237,6 +239,11 @@ The branch `schedule-edit` has both changes, as designed above.
   a run, where they expect the 1st. All pass now.
 - The half-period rule gives every due time of an unchanged cadence through
   2027, in Berlin and Los Angeles, across the changes of clocks.
+- Review round 6 found four faults, each now with a test that failed first:
+  `edit` and `show` said that the watcher would queue a due time it would
+  skip, hold, or pass over for a later one; an edit kept at most 1,000 owed
+  due times; the report file lost white space at its ends; and a second
+  launch wrote over the file while a session could be reading it.
 - Not measured: whether a real nightly run now reads the file and skips what
   its last report settled. No real harness was started. The end-to-end test
   uses the fake one in a real lane.

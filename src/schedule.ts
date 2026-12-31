@@ -175,10 +175,10 @@ function previousText(db: DB, s: ScheduleRow, r: RunRow, reader: string): { text
   if (pr) parts.push(`its pull request: ${pr.url}${pr.state ? ` (${pr.state.toLowerCase()})` : ''}`);
   const report = r.task_id ? one<{ id: number; text: string }>(db, "SELECT id, text FROM reports WHERE task_id = ? AND outcome = 'done' ORDER BY id DESC LIMIT 1", r.task_id) : undefined;
   if (report) {
-    const text = report.text.trim();
+    const { text } = report;
     parts.push(`its report:\n${text.length > PREVIOUS_REPORT_MAX
       ? `${text.slice(0, PREVIOUS_REPORT_MAX)}\n[… the first ${PREVIOUS_REPORT_MAX} of ${text.length} characters. The whole report is in ${previousReportFile(reader)}. Read that whole file before you start.]`
-      : text}`);
+      : text.trimEnd()}`);
   }
   return { text: parts.join('; '), report: report?.id ?? null };
 }
@@ -200,12 +200,12 @@ function previousOf(db: DB, s: ScheduleRow, r: RunRow): { text: string | null; r
   return last ? previousText(db, s, last, r.task_id!) : { text: null, report: null };
 }
 
-/** The whole report of the run before a scheduled run, and the file its sessions read it in; null when their brief shows all of it, or the task is no schedule's. */
+/** The whole report of the run before a scheduled run, as it was given, and the file its sessions read it in; null when their brief shows all of it, or the task is no schedule's. */
 export function previousReport(db: DB, taskId: string): { file: string; text: string } | null {
   const x = runOfTask(db, taskId);
   const id = x && previousOf(db, x.s, x.r).report;
-  const text = id ? one<{ text: string }>(db, 'SELECT text FROM reports WHERE id = ?', id)?.text.trim() : undefined;
-  return text !== undefined && text.length > PREVIOUS_REPORT_MAX ? { file: previousReportFile(taskId), text: `${text}\n` } : null;
+  const text = id ? one<{ text: string }>(db, 'SELECT text FROM reports WHERE id = ?', id)?.text : undefined;
+  return text !== undefined && text.length > PREVIOUS_REPORT_MAX ? { file: previousReportFile(taskId), text } : null;
 }
 
 /** The role that runs the routine, whose model --model sets: the worker of a solo template, else the author. */
@@ -577,10 +577,19 @@ function mergeStep(c: Ctx, s: ScheduleRow, r: RunRow): void {
 
 // ---------------------------------------------------------------- views
 
-/** The next due time Callboard acts on, for an active schedule; null when paused or removed. */
+/** The due time the next run is for, or the next skip, for an active schedule: of several that have come, the last, or the first when each one runs. Null when paused or removed. */
 export function nextDue(db: DB, s: ScheduleRow): number | null {
   if (s.paused_at || s.removed_at) return null;
-  return nextDueOf(dueState(db, s));
+  const state = dueState(db, s);
+  return (s.catch_up === 'latest' ? dueBy(state, nowMs()).at(-1) : undefined) ?? nextDueOf(state);
+}
+
+/** What the watcher does with a next due time that has come, as dueStep decides it; '' for one still to come. */
+function dueNote(db: DB, s: ScheduleRow, next: number): string {
+  if (next > nowMs()) return '';
+  const open = openRun(db, s)?.task_id;
+  if (!open) return ' (due now: the watcher queues it on its next pass)';
+  return s.catch_up === 'all' ? ` (due now: the watcher queues it once ${open} closes)` : ` (due now, but ${open} is still open: the watcher skips it on its next pass)`;
 }
 
 /** The skips at the end of a schedule's runs: how many in a row, the last one first. */
@@ -625,8 +634,8 @@ export interface ScheduleView {
   model: string | null;
   repo: string;
   state: 'active' | 'paused' | 'removed';
-  /** The next due time as YYYY-MM-DD HH:MM in its zone, and whether it has come (the watcher queues it on its next pass). */
-  next: { at: string; due: boolean } | null;
+  /** The next due time as YYYY-MM-DD HH:MM in its zone, and, once it has come, what the watcher does with it (dueNote). */
+  next: { at: string; note: string } | null;
   last: { line: string; state: RunState; task: string | null } | null;
   /** The newest runs first. */
   runs: { line: string; state: RunState; task: string | null }[];
@@ -638,9 +647,6 @@ function localTime(ms: number, tz: string): string {
   return `${dueDate(ms, tz)} ${f.format(new Date(ms))} ${tz}`;
 }
 
-/** A next due time, and whether it has come. */
-const nextText = (ms: number, tz: string) => `${localTime(ms, tz)}${ms <= nowMs() ? ' (due now: the watcher queues it on its next pass)' : ''}`;
-
 const catchUpText = (c: CatchUp) => (c === 'all' ? 'every missed due time, in turn' : 'a missed due time once');
 
 export function scheduleView(db: DB, s: ScheduleRow, max = 10): ScheduleView {
@@ -650,7 +656,7 @@ export function scheduleView(db: DB, s: ScheduleRow, max = 10): ScheduleView {
   return {
     id: scheduleId(s.id), name: s.name, workspace: workspaceOf(db, s), initiative: s.initiative_id, title: s.title,
     cadence: cadenceText(cadenceOf(s)), template: s.template, policy: s.pr_policy, start: !!s.start, catchUp: s.catch_up, model: s.model, repo: s.repo,
-    state: stateWord(s), next: next === null ? null : { at: localTime(next, s.tz), due: next <= nowMs() }, last: shown[0] ?? null, runs: shown,
+    state: stateWord(s), next: next === null ? null : { at: localTime(next, s.tz), note: dueNote(db, s, next) }, last: shown[0] ?? null, runs: shown,
     skippedInARow: skippedTimes(trailingSkips(runs)),
   };
 }
@@ -663,7 +669,7 @@ export function scheduleListText(db: DB, client?: string | null): string {
     const v = scheduleView(db, s, 1);
     return `${v.id} ${v.name}  ${v.workspace}/${v.initiative} · ${v.cadence} · ${v.template} · PR ${v.policy}${v.start ? ' · starts itself' : ''} · ${v.state}\n` +
       `    last  ${v.last?.line ?? 'none yet'}\n` +
-      `    next  ${v.next ? `${v.next.at}${v.next.due ? ' (due now: the watcher queues it on its next pass)' : ''}` : `none while ${v.state}`}`;
+      `    next  ${v.next ? `${v.next.at}${v.next.note}` : `none while ${v.state}`}`;
   }).join('\n');
 }
 
@@ -677,7 +683,7 @@ export function scheduleShowText(db: DB, s: ScheduleRow): string {
     `  Template   ${v.template}${v.model ? `, model ${v.model}` : ''}; ${v.start ? 'each run starts once queued' : 'each run waits [ready] for you to start it'}`,
     `  PR         ${v.policy}`,
     `  State      ${v.state}${s.paused_at ? ` since ${s.paused_at}: callboard schedule resume ${v.name}` : ''}`,
-    `  Next       ${v.next ? `${v.next.at}${v.next.due ? ' (due now: the watcher queues it on its next pass)' : ''}` : `none while ${v.state}`}`,
+    `  Next       ${v.next ? `${v.next.at}${v.next.note}` : `none while ${v.state}`}`,
     `  Window     the next run covers from ${windowFor(db, s, new Date(nowMs()).toISOString()).since}`,
   ];
   const skips = trailingSkips(runsOf(db, s.id));
@@ -939,8 +945,8 @@ export function editSchedule(db: DB, ref: ScheduleRow, o: ScheduleEdit): string 
     return [
       `schedule ${s.name} (${scheduleId(s.id)}) edited: ${said.join('; ')}`,
       next === null ? `it is paused: no run is queued until you resume it (callboard schedule resume ${s.name})`
-        : `its next run is due ${nextText(next, after.tz)}, and covers from ${windowFor(db, after, new Date(next).toISOString()).since}`,
-      ...(open ? [`${open.task_id} is still open, and keeps the brief it has`] : []),
+        : `its next run is due ${localTime(next, after.tz)}${dueNote(db, after, next)}, and covers from ${windowFor(db, after, new Date(next).toISOString()).since}`,
+      ...(open ? [`${open.task_id} is still open, and keeps the brief it has; ${after.catch_up === 'all' ? 'the next run waits until it closes' : 'a due time that comes while it is open is skipped'}`] : []),
     ].join('\n');
   });
 }

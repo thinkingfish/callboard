@@ -6,14 +6,15 @@
 // lane is in test/e2e-schedule.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { advance, rows, setup, type Env } from './helpers.ts';
 import { openDb } from '../src/db.ts';
 import { scheduledCtx } from '../src/schedule.ts';
 
 const DAY = 24 * 3600_000;
-const LONG = `${'A finding worth keeping. '.repeat(400)}\nTHE END OF THE REPORT`;
+/** Its first line is indented code, it has Windows line endings, and it does not end with one. */
+const LONG = `    npm test\r\n\r\n${'A finding worth keeping. '.repeat(400)}\r\nTHE END OF THE REPORT`;
 
 function begin(e: Env): void {
   e.cb('workspace', 'set', 'acme', '--fake', e.profile('acme'));
@@ -74,7 +75,17 @@ test('a report too long for {{previous}} is whole in a file the brief names, the
   report(e, a, `Another report. ${'y'.repeat(6000)}`);
   assert.equal(brief, `Last time: ${sectionOf(e, b)}\n`);
   assert.match(e.cbRaw({}, 'start', b, '--force').out, /ops\.2\.worker: failed/, 'the stand-in starts no session');
-  assert.equal(readFileSync(file, 'utf8'), `${LONG}\n`);
+  assert.equal(readFileSync(file, 'utf8'), LONG);
+
+  // Another launch while a session has the file open leaves that one whole: the file is replaced, not written over.
+  const open = openSync(file, 'r');
+  const was = statSync(file).ino;
+  e.cbRaw({}, 'retry', `${b}.worker`, '--force');
+  assert.notEqual(statSync(file).ino, was);
+  assert.equal(readFileSync(open, 'utf8'), LONG);
+  closeSync(open);
+  assert.equal(readFileSync(file, 'utf8'), LONG);
+  assert.deepEqual(readdirSync(join(e.home, 'previous-reports')), [`${b}.md`], 'and nothing beside it');
 
   // Closed, it goes; reopened and started again, it is back, the same.
   e.cb('close', b, '--abandon', '--reason', 'try again');
@@ -82,7 +93,23 @@ test('a report too long for {{previous}} is whole in a file the brief names, the
   e.cb('reopen', b);
   e.cbRaw({}, 'start', b, '--force');
   e.cbRaw({}, 'retry', `${b}.worker`, '--force');
-  assert.equal(readFileSync(file, 'utf8'), `${LONG}\n`);
+  assert.equal(readFileSync(file, 'utf8'), LONG);
+});
+
+test('white space counts: a report over the limit only with its indentation has a file, and one that fits keeps it', (t) => {
+  const e = setup(t);
+  begin(e);
+  stubTmux(e);
+  const a = nextRun(e);
+  const over = `    ${'q'.repeat(4096)}`;
+  report(e, a, over);
+  e.cb('close', a);
+  const b = nextRun(e);
+  e.cbRaw({}, 'start', b, '--force');
+  assert.equal(readFileSync(join(e.home, 'previous-reports', `${b}.md`), 'utf8'), over);
+  report(e, b, '    npm test\nfine\n');
+  e.cb('close', b);
+  assert.ok(briefOf(e, nextRun(e)).includes('its report:\n    npm test\nfine'));
 });
 
 test('a report that fits is in the brief whole, with no file', (t) => {

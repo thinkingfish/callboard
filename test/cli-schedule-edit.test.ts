@@ -155,6 +155,42 @@ test('a time that came between two edits stays owed: 02:00 to 00:30 to 03:00 at 
   assert.deepEqual(dues(e).at(-1), iso(first + 2 * DAY + HOUR));
 });
 
+test('what edit and show say comes next is what the next pass does: with a run open, under both ways of catching up, and with several due times overdue', (t) => {
+  const { e, first } = ranOnce(t, AT2, DAILY2);
+  const nextLine = () => /^ {2}Next {7}(.*)$/m.exec(e.cb('schedule', 'show', 'notes'))![1];
+  // Three due times overdue, nothing open: one run, at the last of them.
+  goTo(e, first + 3 * DAY + HOUR);
+  const third = `${shown(first + 3 * DAY)} (due now: the watcher queues it on its next pass)`;
+  assert.ok(e.cb('schedule', 'edit', 'notes', '--title', 'A').includes(`its next run is due ${third}, and covers from ${iso(first)}`));
+  assert.equal(nextLine(), third);
+  e.cb('tick');
+  assert.deepEqual(dues(e), [iso(first), iso(first + 3 * DAY)]);
+  // That run open: under latest, the next pass skips what is due.
+  goTo(e, first + 4 * DAY + HOUR);
+  const skip = `${shown(first + 4 * DAY)} (due now, but ops.2 is still open: the watcher skips it on its next pass)`;
+  const out = e.cb('schedule', 'edit', 'notes', '--title', 'B');
+  assert.ok(out.includes(`its next run is due ${skip}`), out);
+  assert.match(out, /ops\.2 is still open, and keeps the brief it has; a due time that comes while it is open is skipped/);
+  assert.equal(nextLine(), skip);
+  // Under all, it waits for that run to close.
+  const wait = `${shown(first + 4 * DAY)} (due now: the watcher queues it once ops.2 closes)`;
+  const all = e.cb('schedule', 'edit', 'notes', '--catch-up', 'all');
+  assert.ok(all.includes(`its next run is due ${wait}`), all);
+  assert.match(all, /the next run waits until it closes/);
+  assert.equal(nextLine(), wait);
+  e.cb('tick');
+  assert.equal(dues(e).length, 2);
+  goTo(e, first + 5 * DAY + HOUR);
+  e.cb('close', 'ops.2', '--abandon', '--reason', 'enough');
+  assert.equal(nextLine(), `${shown(first + 4 * DAY)} (due now: the watcher queues it on its next pass)`, 'under all, the oldest first');
+  e.cb('tick');
+  assert.deepEqual([dues(e).at(-1), runsOf(e).at(-1)!.status], [iso(first + 4 * DAY), 'queued']);
+  // Back to latest with that run open: a pass skips.
+  assert.match(e.cb('schedule', 'edit', 'notes', '--catch-up', 'latest'), /the watcher skips it on its next pass/);
+  e.cb('tick');
+  assert.equal(runsOf(e).at(-1)!.status, 'skipped');
+});
+
 test('an edit while paused owes nothing for the pause, and resuming does not run twice in a day', (t) => {
   const { e, first } = ranOnce(t, AT2, DAILY2);
   e.cb('schedule', 'pause', 'notes');

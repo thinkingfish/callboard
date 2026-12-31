@@ -128,6 +128,14 @@ test('an edit keeps what the old times owe; a weekly schedule made daily counts 
   assert.deepEqual(dueBy(back, at('2026-12-30T03:00:00Z')).map(iso), ['2026-12-29T02:00:00.000Z', '2026-12-30T02:00:00.000Z']);
 });
 
+test('an edit keeps every due time owed, however many', () => {
+  const day = 24 * 3600_000;
+  const s = { cadence: daily('00:00'), countsFrom: 0, last: 0, owed: [] };
+  const left = changeCadence(s, daily('01:00'), 1001 * day, false);
+  assert.equal(left.owed.length, 1001);
+  assert.equal(nextDueOf({ ...s, cadence: daily('01:00'), ...left }), day);
+});
+
 test('the options an edit gives change a cadence, and the rest of it stays', () => {
   const was = parseCadence({ every: 'week', on: 'fri', after: '06:30', tz: 'Europe/Berlin' });
   assert.deepEqual(editedCadence(was, {}), was);

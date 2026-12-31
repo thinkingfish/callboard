@@ -6005,8 +6005,9 @@ callboard schedule list|show|pause|resume|rm
 - **The whole last report.** Where the report is longer than
   `{{previous}}` shows, the text ends with the path of a file that has all
   of it, `<home>/previous-reports/<task>.md`, named for the run that reads
-  it. Each launch of the run's sessions writes the file (`previousReport`),
-  and the session may read that one file: Claude Code gets a `Read` rule, a
+  it. Each launch of the run's sessions puts the file there whole, as the
+  report was given (`previousReport`), in place of any another session still
+  reads, and the session may read that one file: Claude Code gets a `Read` rule, a
   lane a read-only bind, and Codex reads outside its worktree already.
   Closing the task removes it. A session cannot use `callboard report show`,
   which is the developer's. The text and the report behind it are kept on

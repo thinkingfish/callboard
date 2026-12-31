@@ -233,13 +233,13 @@ export function nextDueOf(s: DueState): number {
 }
 
 /**
- * What a change of cadence leaves of the old one: the due times it owes by
- * now (none while paused, since resuming drops them), and from when due times
+ * What a change of cadence leaves of the old one: every due time it owes by
+ * now, however many (none while paused, since resuming drops them), and from when due times
  * count. A weekly schedule made daily counts from now: the days before were
  * never due.
  */
 export function changeCadence(s: DueState, to: Cadence, now: number, paused: boolean): { owed: number[]; countsFrom: number } {
-  return { owed: paused ? [] : dueBy(s, now), countsFrom: s.cadence.every === 'week' && to.every === 'day' ? Math.max(s.countsFrom, now) : s.countsFrom };
+  return { owed: paused ? [] : dueBy(s, now, Infinity), countsFrom: s.cadence.every === 'week' && to.every === 'day' ? Math.max(s.countsFrom, now) : s.countsFrom };
 }
 
 /** The cadence with schedule edit's options in place of what they name; the rest stays. Throws as parseCadence does. */
