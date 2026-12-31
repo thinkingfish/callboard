@@ -43,7 +43,7 @@ import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
-import { advisorLine, advisorsFull, briefingLine, briefingOf, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
+import { advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
 import { offeredBriefing } from './briefingpost.ts';
 import { writerItems } from './writer.ts';
 import { messageItems } from './message.ts';
@@ -58,6 +58,7 @@ import { placeOf } from './repository.ts';
 import { DEFERRED, deferring, PARK_NOTE, isLost, parkLine, parkNotes, parkState, parkedItem, sessionEndedItem } from './park.ts';
 import { numbersText, taskName, titleBeyond } from './core/names.ts';
 import { ATTENTION_SECTIONS, attentionSection, bySection, itemRef, type AttentionSection } from './core/attention.ts';
+import { ageLine } from './documents.ts';
 
 export function ago(iso: string | null): string {
   if (!iso) return 'never';
@@ -1001,7 +1002,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
     text: `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. ` +
       (stop.error
         ? `Its provider ended the turn with an error, so it did not finish what was asked: "${stop.error}". Typing into the session has it try again.`
-        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`),
+        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
+      (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
     // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
     action: `read its last reply without taking over: ${read}; to answer, type in ${c.adapter.attachCommand(part.adapter_ref!)}. ` +
@@ -1074,6 +1076,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
       // A PR body to approve: the copy the developer reviews is Callboard's, not the asker's file.
       const doc = qn.kind === 'pr-body' ? q.documents(c.db, qn.id)[0] : undefined;
+      // A text written for an earlier commit says so.
+      const held = doc ? heldApproval(c.db, qn.id) : null;
+      const written = doc ? [ageLine(c.db, t, qn), held?.text].filter(Boolean).join(' ') : '';
       // Where the advisor stands on it, and what of it the approval may put on the PR.
       const says = doc || qn.kind === 'no-pr' ? advisorLine(c.db, t.id, doc ? qn.id : null) : null;
       const b = doc ? offeredBriefing(c.db, t.id) : null;
@@ -1083,9 +1088,9 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
-        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
+        text: `${from}: ${qn.text}${doc ? ` (the body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''})` : ''}${written ? ` ${written}` : ''}${draft}${posts}`, brief: `${from}; the question is in callboard attention`,
         action: doc
-          ? `read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          ? `${held ? `approve your edited text: ${held.command}; or ` : ''}read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
             ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
             : `callboard answer Q${qn.id} "<answer>"${where}`,

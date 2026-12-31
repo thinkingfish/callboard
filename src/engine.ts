@@ -14,7 +14,7 @@ import {
   all, one, q, run, submissionRefs, withVerdicts,
 } from './store.ts';
 import { bridgeVersion, lastRoundNumber, readPosition, readThread, threadPass, threadSignature, threadSlug, type Round } from './core/thread.ts';
-import { isNotStarted, isReportOutcome, isTurn, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
+import { isNotStarted, isReportOutcome, isTurn, lateNotes, planVerdicts, predict, REPORT_OUTCOMES, predictionKey, settleCarries, signatureProblem, tipOf, type Assigned, type Convergence, type Prediction, type SubmissionRef, type Turn } from './core/predict.ts';
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
@@ -26,7 +26,7 @@ import { fetchBase, launcherRuns, startWaiting } from './launch.ts';
 import { baseTip, commitAt, tryMerge } from './conflicts.ts';
 import type { Clash } from './core/conflicts.ts';
 import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
-import { storeVersion } from './documents.ts';
+import { ageWords, outdated, storeVersion, type TextAge, textAge } from './documents.ts';
 import { askAsDelegate } from './standing.ts';
 import { claimOf, endClaims, releaseCommand } from './delegate.ts';
 import { IDEA_NOTE_LIMIT, proposeIdea } from './ideas.ts';
@@ -54,7 +54,7 @@ import { checkCommandAt, taskCheckCommand } from './check.ts';
 import { standingWords } from './core/check.ts';
 import { noteTrouble } from './stacktrouble.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
-import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
+import { ciHold, ciPassFor, delivers, failedChecks, noteCiTasks } from './cigate.ts';
 import { watchRuns } from './cirun.ts';
 import { retestPass } from './retest.ts';
 import { collectUsage } from './agents.ts';
@@ -68,7 +68,7 @@ import { finishRename, RENAME_ACTION, renameLeftText, workspacesByLaneDir } from
 import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import {
-  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, approvalUnderWay,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -147,6 +147,7 @@ function ingestSignal(c: Ctx, name: string, kind: string, data: Record<string, u
   else if (kind === 'hook') ingestHook(c, name, data);
   else if (kind === 'submit') ingestSubmit(c, name, data);
   else if (kind === 'ask') ingestAsk(c, name, data);
+  else if (kind === 'ask-withdraw') ingestWithdraw(c, data);
   else if (kind === 'message') ingestMessageSignal(c, name, data);
   else if (kind === 'derive') ingestDerive(c, data, client);
   else if (kind === 'done') ingestDone(c, data);
@@ -178,7 +179,7 @@ function ingestNotifyFailed(c: Ctx, d: Record<string, unknown>): void {
 }
 
 /** Signals that name a task: a session sends them only for its own. */
-const OWN_TASK_SIGNALS = ['submit', 'ask', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
+const OWN_TASK_SIGNALS = ['submit', 'ask', 'ask-withdraw', 'done', 'derive', 'idea', 'advisor-answer', 'handoff-note', 'message', 'pr'];
 
 /**
  * The second check of a session's lane (the CLI makes the first): a signal
@@ -344,7 +345,7 @@ function ingestHook(c: Ctx, name: string, d: Record<string, unknown>): void {
       // <task-notification>; it never holds (see judgePrompts). typed: some
       // prompt carried no tag, so the developer typed it; who spoke last
       // (src/speakers.ts) reads it.
-      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}),
+      JSON.stringify({ transcript_path: d['transcript_path'] ?? null, notification_type: d['notification_type'] ?? null, nonces, internal, ...(typeof d['draft'] === 'string' ? { draft: d['draft'] } : {}), typed: isPromptEvent(String(d['harness'] ?? ''), event) && typed, ...(times.some((x) => x !== at) ? { typed_times: times } : {}), ...(source ? { source } : {}),
         // Its record not there yet: peersAgain looks again.
         ...(peer ? { peer: peer.id } : peerHash ? { peer_hash: peerHash } : {}) }),
     );
@@ -975,8 +976,8 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
       : [];
     const r = run(
       c.db,
-      'INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, title,
+      'INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, text_commit, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      task.id, by?.id ?? (d['as'] as string) ?? null, text, status, String(d['at'] ?? now()), kind, asked?.commit ?? null, asked?.written ?? null, title,
     );
     for (const x of replaced) {
       run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ?", x.id);
@@ -990,6 +991,39 @@ function ingestAsk(c: Ctx, name: string, d: Record<string, unknown>): void {
     return r;
   });
   c.out(`question Q${r.lastId} ${status === 'waiting' ? `waits for ${asked?.ci ? 'CI' : 'convergence'}` : status === 'withdrawn' ? 'withdrawn (no commits)' : 'opened'} on ${task.id}`);
+}
+
+/**
+ * A session's own question, taken back once events settled it (callboard ask
+ * --withdraw): the task goes on, and the item leaves attention. The reason is
+ * in the task's log, and answering it says it too. Only a plain question that
+ * is still open: a newer PR body replaces an older one, and Callboard's own
+ * no-pr decision is not the session's.
+ */
+function ingestWithdraw(c: Ctx, d: Record<string, unknown>): void {
+  const task = q.task(c.db, String(d['task'] ?? ''));
+  if (!task) throw new Error(`the withdrawal names unknown task "${String(d['task'])}"`);
+  refuseClosed(task, 'withdrawal');
+  const by = resolveParticipant(c, task, d);
+  if (!by) throw new Error(`a withdrawal for ${task.id} must come from the session that asked (pass --as <name>)`);
+  if (by.task_id !== task.id) throw new Error(`withdrawal for ${task.id} came from ${by.id}, which is not a participant in that task`);
+  const note = String(d['note'] ?? '').replace(/\s+/g, ' ').trim();
+  if (!note) throw new Error('a withdrawal needs its reason (--note)');
+  const open = q.openQuestions(c.db, task.id).filter((x) => x.raised_by === by.id && x.kind === null);
+  const names = open.map((x) => `Q${x.id}`).join(', ');
+  let id = d['question'] == null ? null : Number(d['question']);
+  if (id === null) {
+    if (!open.length) throw new Error(`${by.agent_name} has no open question on ${task.id} to withdraw`);
+    if (open.length > 1) throw new Error(`${by.agent_name} has several open questions: ${names}. Name the one to withdraw: callboard ask --task ${task.id} --withdraw ${`Q${open[0]!.id}`} --note "<why>"`);
+    id = open[0]!.id;
+  }
+  const qn = one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ? AND task_id = ?', id, task.id);
+  if (!qn || qn.raised_by !== by.id || qn.kind === 'no-pr') throw new Error(`Q${id} is not ${by.agent_name}'s question on ${task.id}`);
+  if (qn.kind === 'pr-body') throw new Error(`Q${id} asks for approval of a PR body: ask again with the new text, which replaces it`);
+  if (qn.status === 'withdrawn') return;
+  if (!run(c.db, "UPDATE questions SET status = 'withdrawn' WHERE id = ? AND status = 'open'", id).changes) throw new Error(`Q${id} is answered already: the answer arrives in the session`);
+  logEvent(c.db, 'question-withdrawn', `Q${id} withdrawn: ${by.agent_name} took it back: ${note.replace(/\.$/, '')}`, { task: task.id, participant: by.id });
+  c.out(`question Q${id} withdrawn on ${task.id} by ${by.agent_name}`);
 }
 
 type BodySnap = { parts: ParticipantRow[]; converged: Convergence | null };
@@ -1023,12 +1057,14 @@ const EMPTY_BODY = (task: TaskRow) => `${task.branch} has no commits beyond ${ta
  * latest submission's review has converged, else the task's latest converged
  * commit, else none; and where the question stands (bodyState). A thread that
  * cannot be read records none; a pair task's question then waits, for the
- * pass that reads the thread to raise it, and another's is open.
+ * pass that reads the thread to raise it, and another's is open. written:
+ * the commit its text is for, the one under review where one is.
  */
-function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'open' | 'waiting' | 'empty'; ci?: boolean } {
+function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; written?: string | null; state: 'open' | 'waiting' | 'empty'; ci?: boolean } {
   try {
     const snap = taskSnapshot(c, task);
-    return { commit: snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null, state: bodyState(c, task, snap), ci: snap.converged !== null };
+    const commit = snap.converged?.commit ?? latestConverged(snap.rounds)?.commit ?? null;
+    return { commit, written: snap.converged ? commit : snap.submissions.at(-1)?.commit ?? commit, state: bodyState(c, task, snap), ci: snap.converged !== null };
   } catch {
     return { commit: null, state: reviewed(q.participantsOf(c.db, task.id)) ? 'waiting' : 'open' };
   }
@@ -1038,16 +1074,43 @@ function askedCommit(c: Ctx, task: TaskRow): { commit: string | null; state: 'op
 const CI_WAIT = (commit: string) => `CI has not passed on ${commit.slice(0, 10)}, the converged commit; it is raised to you once it does`;
 
 /** Why a waiting PR-body question is not before the developer yet, and when it comes back. */
-export function bodyWait(c: Ctx, task: TaskRow): string {
+export function bodyWait(c: Ctx, task: TaskRow, qn: QuestionRow): string {
   const { converged } = taskSnapshot(c, task);
+  const age = converged && !ciHold(c.db, task, converged) ? textToRenew(c, task, qn, converged) : null;
+  if (age) {
+    return `its text was written for commit ${age.written.slice(0, 10)}, ${ageWords(age)}. Callboard asked its author to bring it up to date with ${age.now.slice(0, 10)}, and the new text comes to you as a question of its own`;
+  }
   return converged && ciHold(c.db, task, converged)
     ? `CI has not passed on ${converged.commit.slice(0, 10)}, the converged commit, so its PR body is not before you yet. It comes back once CI passes, or once a full check of that commit is recorded here`
     : `the review of ${task.id}'s latest revision has not converged, so its PR body is not before you yet. It comes back once that review converges`;
 }
 
 /**
+ * A waiting PR body whose change moved on since its text was written, which
+ * its author brings up to date before the developer reads it: they ask again,
+ * with the new text or the same one, and that question replaces this one.
+ * Null when the change is as it was, and when nobody would prompt the author
+ * (delivery is off, the task is parked, or the text is not the author's), or
+ * once the developer approved an edited text that the advisor still checks:
+ * the developer then has it as it is, and is told its age (ageLine).
+ */
+function textToRenew(c: Ctx, task: TaskRow, qn: QuestionRow, converged: Convergence): TextAge | null {
+  if (qn.status !== 'waiting' || !delivers(c.db, task) || deferring(task)) return null;
+  if (!qn.raised_by || q.participant(c.db, qn.raised_by)?.role !== 'author' || !seenFresh(c.db, task, converged.round.n)) return null;
+  if (approvalUnderWay(c.db, qn.id)) return null;
+  const age = textAge(c.db, task, qn, converged.commit);
+  return outdated(age) ? age : null;
+}
+
+/** Whether Callboard sends the author what follows a converged round: one it saw before it sent these was followed up by hand. */
+function seenFresh(db: DB, task: TaskRow, round: number): boolean {
+  const seen = one<{ seen_at: string }>(db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, round)?.seen_at;
+  return !!seen && seen >= followUpsSince(db);
+}
+
+/**
  * Keeps each unanswered PR-body question where bodyState puts it: one that
- * waits is raised when the review converges, for its commit; one still
+ * waits is raised when the review converges, for its commit, unless its author has to renew its text first (textToRenew); one still
  * unanswered goes back to waiting when a newer revision is submitted, so it
  * never holds that review; and at a convergence with no commits beyond the
  * base, or once the PR merged with no approved text, it is withdrawn. A no-pr decision that no longer fits the task (a
@@ -1068,7 +1131,10 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
       logEvent(c.db, 'question-withdrawn', `Q${qn.id} withdrawn: ${EMPTY_BODY(task)}`, { task: task.id });
       c.out(`question Q${qn.id} withdrawn on ${task.id}`);
     } else if (state === 'open' && qn.status === 'waiting') {
-      run(c.db, "UPDATE questions SET status = 'open', commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
+      if (converged && textToRenew(c, task, qn, converged)) continue;
+      // Back for another commit than it was last raised for: that is news, so it is pushed again (src/notify.ts).
+      if (converged && qn.commit_sha !== converged.commit) run(c.db, 'DELETE FROM notified WHERE key = ?', `decision:Q${qn.id}`);
+      run(c.db, "UPDATE questions SET status = 'open', text_commit = COALESCE(text_commit, commit_sha), commit_sha = COALESCE(?, commit_sha) WHERE id = ? AND status = 'waiting'", converged?.commit ?? null, qn.id);
       logEvent(c.db, 'question-raised', converged
         ? `Q${qn.id} raised: the review converged at round ${converged.round.n} (commit ${converged.commit.slice(0, 10)})${ciDecides(c.db, task) ? ', and nothing waits on CI' : ''}`
         : `Q${qn.id} raised: the task has no review to wait for`, { task: task.id });
@@ -1077,6 +1143,12 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: BodySnap): void {
       run(c.db, "UPDATE questions SET status = 'waiting' WHERE id = ? AND status = 'open'", qn.id);
       logEvent(c.db, 'question-waiting', `Q${qn.id} waits: ${converged ? CI_WAIT(converged.commit) : 'a newer revision is under review; it is raised to you again once that review converges'}`, { task: task.id });
       c.out(`question Q${qn.id} waits on ${task.id}`);
+    } else if (state === 'open' && converged && qn.commit_sha && qn.commit_sha !== converged.commit) {
+      // Callboard accepted a commit itself, with no review for the question to wait for: a stacked task's clean rebase, or an editor's notes taken.
+      // One that waits keeps the commit you were last shown it for: back for another, it is news.
+      const renew = textToRenew(c, task, { ...qn, status: 'waiting' }, converged);
+      run(c.db, "UPDATE questions SET status = ?, text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ? AND status = 'open'", renew ? 'waiting' : 'open', renew ? qn.commit_sha : converged.commit, qn.id);
+      if (renew) logEvent(c.db, 'question-waiting', `Q${qn.id} waits: its text was written for commit ${renew.written.slice(0, 10)}, ${ageWords(renew)}; its author is asked to bring it up to date`, { task: task.id });
     }
   }
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'no-pr' AND status = 'open'", task.id)) {
@@ -1672,6 +1744,12 @@ export function taskSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   return value;
 }
 
+/** Whether the reviewer was sent a submission's note before then, or it has none. Inputs alone are files of a commit the reviewer read anyway: they ask for no second verdict. */
+function toldBefore(c: Ctx, task: TaskRow, s: SubmissionRef, before: string | undefined): boolean {
+  const [sub] = submittedOf(c, [s]);
+  return !sub!.note || q.sentPrompts(c.db, task.id, before).some((prompt) => P.carriesSubmission(prompt, { ...sub!, inputs: [] }));
+}
+
 function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   const parts = q.participantsOf(c.db, task.id);
   const started = hasStarted(c.db, parts);
@@ -1691,8 +1769,14 @@ function takeSnapshot(c: Ctx, task: TaskRow): TaskSnapshot {
   const submitted = submissionRefs(c.db, task.id);
   const seen = new Map(all<{ n: number; seen_at: string }>(c.db, 'SELECT n, seen_at FROM rounds WHERE task_id = ?', task.id).map((r) => [r.n, r.seen_at]));
   // An implementation the reviewer had not been told of when it converged on the plan counts as submitted after that round.
-  const verdicts = planVerdicts(rounds.map((r) => ({ ...r, seenAt: seen.get(r.n) })), submitted, q.sentRequests(c.db, task.id));
-  for (const s of submitted) if (verdicts.has(s.id)) s.roundsBefore = verdicts.get(s.id)! + 1;
+  const seenRounds = rounds.map((r) => ({ ...r, seenAt: seen.get(r.n) }));
+  const sent = q.sentRequests(c.db, task.id);
+  const later = (after: Map<number, number>) => {
+    for (const s of submitted) if (after.has(s.id)) s.roundsBefore = after.get(s.id)! + 1;
+  };
+  later(planVerdicts(seenRounds, submitted, sent));
+  // So does one whose note the reviewer had not been sent when it converged on its commit.
+  later(lateNotes(seenRounds, submitted, sent, (s, before) => toldBefore(c, task, s, before)));
   const submissions = settleCarries(rounds, submitted).ordinary;
   // Only a template that carries docs checks or skills can hold a convergence.
   const tpl = templateOfTask(c.db, task);
@@ -1821,28 +1905,32 @@ function composePrompt(c: Ctx, task: TaskRow, p: Turn, target: ParticipantRow, i
   const plan = latest?.plan === 1;
   const covers = submittedOf(c, p.covers ?? []);
   const { implementsPlan } = p;
-  const rebase = rebaseOf(c, task, p, handoffCommit(p)!, rounds);
+  const under = handoffCommit(p)!;
+  const rebases = rebasesOf(c, task, p, under, rounds);
   if (p.kind === 'catch-up') {
     const tip = tipOf(p.round!);
     const at = atCommit(c, t, task, tip);
-    return P.catchUpPrompt(at, pc, { id, round: p.round!.n, reviewed: p.reviewed!, tip, rebase, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
+    return P.catchUpPrompt(at, pc, { id, rebases, round: p.round!.n, reviewed: p.reviewed!, tip, named: p.round!.tip !== undefined, check: standingWith(task.repo, tip, at.need ?? null), plan, covers, implementsPlan });
   }
+  // The reviewer converged on this very commit, and what it was not sent then is all that is new.
+  const over = p.round || implementsPlan ? undefined : rounds.at(-1);
+  const converged = over?.role === 'reviewer' && over.verdict === 'converged' && over.commit === under ? over.n : null;
   if (p.kind === 'first-review' && p.submission) {
     const [sub] = submittedOf(c, [p.submission]);
     const earlier = submittedOf(c, (p.covers ?? []).filter((s) => s.id !== p.submission!.id));
     const at = atCommit(c, t, task, p.submission!.commit);
     return P.firstReviewPrompt(at, pc, {
-      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebase, plan, round: p.round?.n ?? null,
+      id, revision: p.submission!.revision, commit: p.submission!.commit, inputs: sub!.inputs, note: sub!.note, earlier, implementsPlan, rebases, converged, plan, round: p.round?.n ?? null,
       check: standingWith(task.repo, p.submission!.commit, at.need ?? null),
     });
   }
   const prior = rounds.filter((r) => r.agent === target.agent_name && r.role === 'reviewer').map((r) => r.n);
   // An explicit submission names the revision to review; it wins over the round's branch tip.
-  const commit = p.submission ? p.submission.commit : p.round!.commit;
+  const commit = under;
   const at = atCommit(c, t, task, commit);
   return P.reReviewPrompt(at, pc, {
-    id, round: p.round?.n ?? 0, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
-    author: p.round?.agent ?? 'the author', covers, implementsPlan, rebase, plan, check: standingWith(task.repo, commit, at.need ?? null),
+    id, round: p.round?.n ?? null, repliesTo: p.round?.repliesTo ?? null, commit, priorRounds: prior,
+    author: p.round?.agent ?? q.participantsOf(c.db, task.id).find((x) => x.role === 'author')?.agent_name ?? 'the author', covers, implementsPlan, rebases, converged, plan, check: standingWith(task.repo, commit, at.need ?? null),
   });
 }
 
@@ -1864,10 +1952,10 @@ function atCommit(c: Ctx, t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCt
   return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, scopedFrom(c.db, task, commit), baseOf(c.db, task).want, false, ciPassFor(c.db, task)), baseRef: measuredRef(c.db, task, commit) };
 }
 
-/** Whether a review request says all a covered submission adds: its note, its inputs, and, for the one under review, its rebase. */
-function carried(c: Ctx, prompt: string, s: SubmissionRef, underReview: SubmissionRef | null): boolean {
+/** Whether a review request says all a covered submission adds: its note, its inputs, and its rebase. */
+function carried(c: Ctx, prompt: string, s: SubmissionRef): boolean {
   if (!P.carriesSubmission(prompt, submittedOf(c, [s])[0]!)) return false;
-  const old = s.id === underReview?.id ? rebasedOld(c, s) : null;
+  const old = rebasedOld(c, s);
   return !old || P.carriesRebase(prompt, old);
 }
 
@@ -1875,17 +1963,23 @@ const rebasedOld = (c: Ctx, s: SubmissionRef): string | null =>
   one<{ rebase_of: string | null }>(c.db, 'SELECT rebase_of FROM submissions WHERE id = ?', s.id)?.rebase_of ?? null;
 
 /**
- * A rebase the commit under review is, and how the reviewer compares the two:
- * one its submission names (--rebase-of), or one seen from its not descending
- * from the commit last reviewed, however its review starts.
+ * The rebases a request covers, and how the reviewer compares each: those its
+ * submissions name (--rebase-of), or else one seen from the commit under
+ * review not descending from the commit last reviewed, however its review
+ * starts.
  */
-function rebaseOf(c: Ctx, task: TaskRow, p: Turn, commit: string, rounds: Round[]): P.RebaseOf | undefined {
-  const named = p.submission && rebasedOld(c, p.submission);
-  const reviewed = p.kind === 'catch-up' ? p.reviewed! : rounds.filter((r) => r.role === 'reviewer').at(-1)?.commit;
-  const old = named ?? (reviewed && gitOut(task.repo, ['cat-file', '-e', `${reviewed}^{commit}`]) !== null && !isAncestor(task.repo, reviewed, commit) ? reviewed : null);
-  if (!old) return undefined;
+function rebasesOf(c: Ctx, task: TaskRow, p: Turn, commit: string, rounds: Round[]): P.RebaseOf[] {
   const stacked = moveOf(c.db, task.id) !== undefined;
-  return { old, stacked, seen: !named, range: stacked ? stackRange(c.db, task, old, commit) : rangeDiff(task.repo, task.base, old, commit) };
+  const range = (old: string, to: string) => (stacked ? stackRange(c.db, task, old, to) : rangeDiff(task.repo, task.base, old, to));
+  const under = p.submission;
+  const named = [...(p.covers ?? []).filter((s) => s.id !== under?.id), ...(under ? [under] : [])].flatMap((s) => {
+    const old = rebasedOld(c, s);
+    return old ? [{ old, stacked, range: range(old, s.commit), ...(s.commit === commit ? {} : { at: s.commit }) }] : [];
+  });
+  if (named.length) return named;
+  const reviewed = p.kind === 'catch-up' ? p.reviewed! : rounds.filter((r) => r.role === 'reviewer').at(-1)?.commit;
+  if (!reviewed || gitOut(task.repo, ['cat-file', '-e', `${reviewed}^{commit}`]) === null || isAncestor(task.repo, reviewed, commit)) return [];
+  return [{ old: reviewed, stacked, seen: true, range: range(reviewed, commit) }];
 }
 
 const NEEDS_SUBMISSION = 'the first review needs an explicit author submission (callboard submit)';
@@ -1971,7 +2065,7 @@ function ensureHandoff(c: Ctx, task: TaskRow, p: Prediction, rounds: Round[]): v
     }
     // A submission of the commit already waiting for review makes no request of its own, unless it turns the plan
     // into its implementation (predict): the request not sent yet carries what it adds.
-    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !carried(c, existing.prompt, s, p.submission)) : [];
+    const added = existing.status === 'pending' ? (p.covers ?? []).filter((s) => !carried(c, existing.prompt, s)) : [];
     if (added.length) {
       const target = q.participant(c.db, existing.to_participant)!;
       run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', composePrompt(c, task, p, target, existing.id, rounds), existing.id);
@@ -2047,6 +2141,12 @@ function prRef(db: DB, pr: PrRow | undefined, qid: number): { number: number; ur
  */
 const FOLLOW_UPS = new Set(['submit', 'journal', 'pr-body', 'push', 'private', 'rebase', 'restack', 'checks', 'pr-merged']);
 
+/** In the key of the prompt that has an author renew a PR body's text: the question it is for. */
+const renewKey = (question: number) => `text:Q${question}`;
+
+/** The question whose text a follow-up has its author renew, or null for any other. */
+export const renewedQuestion = (key: string): number | null => Number(/^converged:\d+:text:Q(\d+):/.exec(key)?.[1] ?? 0) || null;
+
 function createFollowUp(c: Ctx, task: TaskRow, ctx: () => P.TaskCtx, key: string, kind: string, to: ParticipantRow, lastRound: number, commit: string | null, compose: (t: P.TaskCtx, id: number) => string): void {
   const existing = one<HandoffRow>(c.db, 'SELECT * FROM handoffs WHERE task_id = ? AND trigger_key = ?', task.id, key);
   if (existing) {
@@ -2112,8 +2212,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (p.next !== 'converged') return current;
   const round = p.round;
   // A convergence seen before Callboard sent these was followed up by hand; its PR's events still are Callboard's.
-  const seen = one<{ seen_at: string }>(c.db, 'SELECT seen_at FROM rounds WHERE task_id = ? AND n = ?', task.id, round.n)?.seen_at;
-  const fresh = !!seen && seen >= followUpsSince(c.db);
+  const fresh = seenFresh(c.db, task, round.n);
   // The commit the convergence stands on now: the round's, or one Callboard checked itself since (src/carry.ts).
   const commit = p.commit;
   const base = { id: 0, round: round.n, commit, reviewer: round.agent };
@@ -2144,6 +2243,20 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
   if (fresh) current.add(key);
   // A draft whose text the developer has not approved: its body is still to be asked for, and what follows an approval waits.
   const placeholder = !!pr && unapproved(c.db, pr);
+  // A text that waits, written before the change moved on: its author brings it up to date, and asks again, whether or not an earlier one was approved.
+  if (bodyState(c, task, snap) === 'open') {
+    for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'waiting' ORDER BY id", task.id)) {
+      const age = textToRenew(c, task, qn, p);
+      if (!age) continue;
+      const k = `${key}:${renewKey(qn.id)}:${commit.slice(0, 10)}`;
+      current.add(k);
+      createFollowUp(c, task, ctx, k, 'pr-body', author, n, commit, (t, id) => P.convergedPrompt(t, {
+        ...base, id, stage: 'pr-body', journal: journalState(task.repo, measuredFrom(c.db, task, commit), commit).kind, bodyFile: prBodyPath(author.worktree, task.branch),
+        pr: pr && { number: pr.number, url: pr.url, ready: pr.draft === 0, approved: !placeholder }, drafting: !pr && mayDraft(c.db, task, round.n),
+        renew: { question: qn.id, words: `was written for commit ${age.written.slice(0, 10)}, ${ageWords(age)}`, copy: q.documents(c.db, qn.id).at(-1)?.path ?? null },
+      }));
+    }
+  }
   if (pr) {
     // The journal entry is closed once the PR is open with its approved text, so that its close names the PR and merges with the change.
     const journal = fresh && !placeholder ? journalState(task.repo, measuredFrom(c.db, task, commit), commit, pr.number) : null;
