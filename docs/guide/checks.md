@@ -57,7 +57,9 @@ By default your machine runs a pair task’s full check. For one repository, you
 
 **Example for your machine.** A private repository’s tests need a GPU that hosted runners lack, or its suite would use up the monthly minutes. Keep `local`.
 
-To choose CI, first [set up the hosted check](#set-up-hosted-checks). Callboard doesn’t look for the workflow. Then turn on drafts and set the choice with your reason. Only you see the reason.
+To choose CI, first [set up the hosted check](#set-up-hosted-checks). Callboard doesn’t look for the workflow. Then [check the repository’s destination](workspace.md#check-a-repository-before-publishing). Setting any repository preference confirms a changed origin.
+
+**Turning on drafts lets Callboard push commits before you approve the PR body.** On a public repository, that publishes the commits as soon as an eligible review converges. If that’s what you want, turn on drafts and set the choice with your reason. Only you see the reason.
 
 ```sh
 callboard pref set --repo PATH pr.draft-at-convergence on
@@ -68,7 +70,7 @@ callboard pref set --repo PATH check.full ci --because "WHY"
 - **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. With delivery off, the item also shows a failure, a conflict or a commit Callboard hasn’t pushed, because no prompt reaches the author. Turn delivery on and Callboard carries on. For the others, follow the item to rerun or repair the run. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
 - **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. Once you’ve approved its title and body, and its journal entry is closed if it has one, Callboard asks CI to test it on the new tip by itself, in the order you approved the PRs. It also tests the second PR on top of the first, so that result is often there when the first merges. The **Check** line shows the result, or what the run waits for.
 - **If such a run fails**, the author is told, with the target it failed on. If it was cancelled, can’t be found or takes far too long, or GitHub refused to start it, `[ci]` gives you the command that tries again. Callboard doesn’t repeat it for the same commits.
-- **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect. So does turning delivery off for a task with no PR open yet, since no draft would open. The **Check** line says so.
+- **To go back**, run `callboard pref unset --repo PATH check.full`. This restores local checks but leaves drafts on. To stop early publication too, [turn drafts off](workspace.md#check-a-repository-before-publishing). Even with `check.full ci` set, Callboard uses local checks when drafts are off or delivery is off for a task with no open PR. The **Check** line says so.
 
 Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken. Both `ci` and explicit `local` require `--because`. To keep local checks, for example, use `callboard pref set --repo PATH check.full local --because "Tests need our GPU"`. See [policy reminders](attention.md#other-alerts).
 

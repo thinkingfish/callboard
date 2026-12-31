@@ -65,14 +65,15 @@ Only a workspace or repository can set this preference. Repository `off` overrid
 
 **Wrong destination?** Run neither `pref set` nor `pref confirm`. A changed-origin hold already keeps drafts off. Don’t assume there’s a hold if only a separate push URL changed. Correct any separate wrong push URL first with `git -C PATH remote set-url --push origin PUSH_URL`. For a wrong origin URL, restore the verified address with `git -C PATH remote set-url origin URL`. If origin is missing, use `git -C PATH remote add origin URL`. Check both destinations again and stop if either is still wrong. Restoring the recorded origin ends its hold and can reactivate early publication.
 
-**Right destination?** To withhold drafts, compare the repository setting with the task’s effective values (including the initiative), then remove the override only when you want inheritance back.
+**Right destination?** To withhold drafts, set the override, then compare the repository setting with the task’s effective values (including the initiative).
 
 ```sh
 callboard pref set --workspace orchard --repo PATH pr.draft-at-convergence off --because "Wait for approval before publishing commits"
 callboard pref show --workspace orchard --repo PATH
 callboard pref show --for harvest.1
-callboard pref unset --workspace orchard --repo PATH pr.draft-at-convergence
 ```
+
+Only when you want the inherited value back, run `callboard pref unset --workspace orchard --repo PATH pr.draft-at-convergence`. If the workspace has drafts on, later eligible rounds can then open drafts before you approve the text.
 
 To check whether two clones share settings, compare the addresses in their `pref show --repo PATH` headings in the same workspace. For set, unset and show you can omit the workspace if one uses the repository, or if none does and only one workspace exists. Within it, clones and moves share settings by origin. `https://github.com/Acme/App.git`, `ssh://git@github.com/acme/app` and `git@github.com:Acme/App.git` match, including SSH aliases resolved to that host. A fork or renamed address is separate. Elsewhere path case, nondefault ports and SSH users other than git matter. Without origin the folder counts.
 

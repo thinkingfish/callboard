@@ -2,7 +2,7 @@
 id: "advisor"
 kind: "extension"
 requires: ["attention"]
-teaches: ["pref set", "briefing show", "briefing submit", "briefing ask", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
+teaches: ["pref set", "pref unset", "briefing show", "briefing submit", "briefing ask", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
 for: ["operator"]
 ---
 
@@ -83,7 +83,7 @@ The first rule that holds decides.
 - Three fixed and one unresolved means “the rules hold”. Even four possible fixes can’t flip the answer. You needn’t wait for every author.
 - Suppose the PR says “40% faster”. Even a skipped change can get a text check. A code fix solely for that check’s K point cannot make five. Look below the tally for tasks where the text check alone found something.
 
-This measures recorded responses to sampled briefing objections. It can’t tell you how many defects escaped or what reading everything would buy. Nothing switches automatically. Keep the defaults, change `advisor` in `check-scope.json` below or run `callboard pref set --workspace acme advisor every`.
+This measures recorded responses to sampled briefing objections. It can’t tell you how many defects escaped or what reading everything would buy. Nothing switches automatically. Keep the defaults, change `advisor` in `check-scope.json` below or run `callboard pref set --workspace acme advisor every`. To restore the inherited setting, run `callboard pref unset --workspace acme advisor`.
 
 
 **To name classes for your repository**, add `advisor` to `check-scope.json` at its root. Callboard reads the copy at the merge base, so a change can’t exempt itself.
@@ -126,11 +126,13 @@ Run `callboard advisor status --workspace orchard`. With or without lanes, an op
 
 If a confirmed session exits on its own, Callboard moves unfinished work to a fresh session. A briefing gets two such retries before it fails. Work whose session Callboard ended for other work goes to a fresh session too. When a briefing fails for good, the approval of the PR text says so, with `callboard briefing ask harvest.1` to ask for another.
 
-**When the sessions don’t start**, as with no network or with the [agy warning](#choosing-antigravity-for-the-advisor), all the advisor’s work waits: briefings, consults, PR-body checks and memory proposals. Callboard starts no session for five minutes, then tries again. It waits 30 minutes after a second failure in a row and two hours after a third. Sessions that fail together count as one failure. Advisor status gives the reason and the time of the next try. You have nothing to do. PRs don’t wait for the advisor meanwhile.
+**When the sessions don’t start**, as with no network or with the [agy warning](#choosing-antigravity-for-the-advisor), all the advisor’s work waits: briefings, consults, PR-body checks and memory proposals. Callboard starts no session for five minutes, then tries again. It waits 30 minutes after a second failure in a row and two hours after a third. Sessions that fail together count as one failure. Advisor status gives the reason and the time of the next try. You can wait for the next try.
+
+**If you approved your own edit of a PR body**, that approval waits for its check when the advisor is on for the task, even if **[advisor-waiting]** says “No PR waits for the advisor.” To send it without the check, choose **Approve anyway** or repeat the approval command with your edited `--body` file and add `--anyway`. Other approvals can proceed during the outage.
 
 After four failures in a row Callboard stops trying. One **[advisor-waiting]** item for the workspace gives the last reason and lists what waits. Fix the cause. Then run `callboard advisor restart --workspace orchard`, or `callboard briefing ask harvest.1` for one of the briefings: either one starts the count again. Each failure is an `advisor-down` entry in `callboard log advisor-orchard`, with its launch ID and reason.
 
-**At a usage limit**, Callboard ends the sessions that hit it. Their work, and what comes up later, waits for the reset, and Callboard goes on by itself then. A task that closes first drops out. One **[advisor-waiting]** item names the limit, the reset time and what waits; advisor status says the same. PRs don’t wait for the advisor meanwhile. To go on sooner, set `advisor.harness` to one with quota left and run `callboard advisor restart --workspace orchard`. If the message names no reset time, run that command once the limit has reset.
+**At a usage limit**, Callboard ends the sessions that hit it. Their work, and what comes up later, waits for the reset, and Callboard goes on by itself then. A task that closes first drops out. One **[advisor-waiting]** item names the limit, the reset time and what waits; advisor status says the same. As above, only an approval of your own edited PR body waits for the advisor. To go on sooner, set `advisor.harness` to one with quota left and run `callboard advisor restart --workspace orchard`. If the message names no reset time, run that command once the limit has reset.
 
 To call a waiting briefing off, run `callboard briefing skip harvest.1`. A newer due briefing for the task replaces it. Turning the advisor off clears it.
 

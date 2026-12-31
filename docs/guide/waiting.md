@@ -66,7 +66,7 @@ If a message still says **delivering**, [check what holds it up and whether you 
 
    For **[launch-unconfirmed]** the watcher can still confirm startup. Inspect the named session and recheck current status. If confirmed, don’t retry.
 
-   For **[launch-ambiguous]**, read the session’s launch ID with `tmux show-options -v -t '=SESSION:' @callboard_launch`. Copy `=SESSION` from the item’s attach command and add the colon. Keep any `-L SERVER` immediately after `tmux`. An answer of `12` means L12. If you can’t verify the ID, stop.
+   For **[launch-ambiguous]**, read the session’s launch ID with `tmux show-options -v -t '=SESSION:' @callboard_launch`. Copy `=SESSION` from the item’s attach command and add the colon. Keep any `-L SERVER` immediately after `tmux`. An answer of `12` means L12. If you can’t verify the ID, don’t abandon or retry while the session runs. Follow the searches below. Let the agent finish or save its work and exit. Proceed only once the session and any processes it left are gone. If you’re a delegate and can’t confirm that, ask the developer.
 
    If the ID matches the launch you abandon, Callboard ends the session, and its unsaved work is lost. If it is another, the session keeps running, and the agent that `retry` starts could write in the same worktree beside it.
 
