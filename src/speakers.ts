@@ -21,6 +21,10 @@ import { extractNonces } from './adapters/harness.ts';
 import { ASIDE_KINDS, sayNonce } from './core/prompts.ts';
 import { claimTyping, holdCausedBy } from './delegate.ts';
 import { type Procs, idleBackground } from './background.ts';
+import { failedChecks } from './cigate.ts';
+import { commitAt } from './conflicts.ts';
+import { journalState } from './followup.ts';
+import { unapproved } from './prwatch.ts';
 
 /** Who gave a session a prompt. */
 export type Speaker =
@@ -140,6 +144,30 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   return !workSince(db, p, qn.created_at);
 }
 
+const isAnswer = (db: DB, s: Speaker): boolean => s.who === 'callboard' && s.kind === 'handoff'
+  && one<{ kind: string }>(db, 'SELECT kind FROM handoffs WHERE id = ?', s.id)?.kind === 'answer';
+
+/**
+ * Whether nothing is left for the author of a pair task to do, so an answer
+ * it got asks for no signal: the review converged and the branch is still at
+ * the commit that stands on (a journal close Callboard checked included), the
+ * PR is open with its approved text, the journal is closed with the PR's
+ * number, and the PR has no conflict or failed check its author is told of
+ * (ensureFollowUps). What cannot be read is not at rest.
+ */
+function atRest(c: Ctx, p: ParticipantRow): boolean {
+  const task = q.task(c.db, p.task_id);
+  const pr = q.pr(c.db, p.task_id);
+  if (!task || p.role !== 'author' || pr?.state !== 'OPEN' || pr.mergeable === 'CONFLICTING' || unapproved(c.db, pr)) return false;
+  try {
+    const on = taskSnapshot(c, task).prediction;
+    return on.next === 'converged' && commitAt(task.repo, `refs/heads/${task.branch}`) === on.commit
+      && journalState(task.repo, task.base, on.commit, pr.number).kind !== 'open' && !failedChecks(c.db, task, pr);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Work the participant sent after `after`: a review round, a submission, or
  * a report. Not a question: one asked later moves nothing forward. A round
@@ -217,7 +245,8 @@ export interface Stop {
  * task in its harness that still makes progress), and not when the
  * developer typed into it last, or holds it: the developer is there. A
  * Codex turn its provider ended with an error is a stop too, though Codex
- * runs no notify for it: the watcher reads it from the rollout.
+ * runs no notify for it: the watcher reads it from the rollout. Nor after an
+ * answer that left nothing to do (atRest).
  */
 export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): Stop | null {
   if (p.status !== 'running' || !p.adapter_ref || p.state !== 'idle') return null;
@@ -230,6 +259,7 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   // A relayed message, its outcome, or a refused signal's notice asks for nothing: the obligation is the Callboard prompt before them.
   const owed = prompts.find((x) => x.speaker.who === 'callboard' && !isAside(c.db, x.speaker));
   if (!owed || !owesSignal(c.db, p, owed.speaker)) return null;
+  const rests = isAnswer(c.db, owed.speaker) && atRest(c, p);
   if (signalled(c.db, p, promptStart(c.db, p, launch, owed))) return null;
   const turn = turnOf(c, p);
   // Its own turn, which no pass has seen begin: Callboard has not prompted it for that turn yet.
@@ -241,7 +271,8 @@ export function unsignalledStop(c: Ctx, p: ParticipantRow, procs: () => Procs): 
   const after = all<{ event: string; at: string; payload: string }>(c.db,
     `SELECT event, at, payload FROM hook_events WHERE launch_id = ? AND ${ownThread(launch).sql} AND at >= ? ORDER BY at, spool_name`, launch.id, ...ownThread(launch).args, last.at);
   const stop = after.find((r) => stateOfEvent(p.harness, r.event, r.payload) === 'idle');
-  if (!stop) return null;
+  // A turn its provider ended with an error did not finish what was asked, whatever is left to do.
+  if (!stop || (rests && stop.event !== TURN_FAILED)) return null;
   // Waiting on its own background work: not stopped, unless that work has made no progress past idle-after.
   const bg = idleBackground(procs, p);
   if (bg && !bg.stale) return null;

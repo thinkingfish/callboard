@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type ParticipantRow } from '../src/store.ts';
 import { deliverable, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
@@ -494,6 +495,86 @@ test('a comment on a PR body owes a new ask, though a revision came between the 
   // Approved instead, it owes nothing: Callboard publishes it.
   run(w.db, "UPDATE questions SET approved_doc = 1 WHERE id = 3");
   assert.deepEqual(stopped(w), []);
+});
+
+/** The task's folder as a git repository, whose branch closes its journal entry in PR #7, converged in round 1 with that PR open: nothing is left for the author. */
+function atRest(w: World, entry = 'status: shipped\nprs: [7]'): { git: (...args: string[]) => string; commit: (file: string, text: string) => string } {
+  const repo = q.task(w.db, 'demo.1')!.repo;
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  const commit = (file: string, text: string) => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+    git('commit', '-q', '-m', file);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  commit('docs/journal/README.md', 'journal\n');
+  git('checkout', '-q', '-b', 'feat/demo');
+  const head = commit('docs/journal/2026-01-01-demo.md', `---\n${entry}\n---\n`);
+  converge(w, 1, head);
+  run(w.db, `INSERT INTO prs (task_id, url, repo, number, recorded_at, state, head_oid, mergeable, checks, due_at)
+             VALUES ('demo.1', 'https://github.com/acme/demo/pull/7', 'acme/demo', 7, '2026-01-01', 'OPEN', ?, 'MERGEABLE', 'passing', '2999-01-01')`, head);
+  return { git, commit };
+}
+
+/** The reviewer converges on a commit in round n, as the bridge writes it. */
+function converge(w: World, n: number, commit: string): void {
+  const store = join(q.task(w.db, 'demo.1')!.repo, '.git', 'review-feedback');
+  const thread = join(store, 'threads', 'feat-demo');
+  mkdirSync(thread, { recursive: true });
+  writeFileSync(join(store, 'VERSION'), '4\n');
+  writeFileSync(join(thread, `${String(n).padStart(3, '0')}-me-reviewer-${commit.slice(0, 7)}.md`),
+    `---\nround:       ${n}\nagent:       me-reviewer\nrole:        reviewer\nverdict:     converged\nbranch:      feat/demo\nbase:        main\ncommit:      ${commit}\nmerge_base:  ${commit}\nwritten:     ${bridgeTime(nowMs())}\n---\n\nNothing.\n`);
+}
+
+/** The author asked Q3, got its answer (H9), and ended its turn with no signal. */
+function answered(w: World): void {
+  turnEnds([BRIEFING]);
+  tick(w.c);
+  run(w.db, "INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (3, 'demo.1', 'demo.1.author', 'Is this CI run fine?', 'answered', ?)", new Date(nowMs()).toISOString());
+  minutes(w, 1);
+  answerArrives(w);
+}
+
+test('no stopped item after an answer once nothing is left to do: converged on the head, the approved PR open, the journal closed (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  assert.equal(stopped(w).length, 1, 'the answer owes a signal while the work goes on');
+  const { commit } = atRest(w);
+  assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
+  assert.deepEqual(stopped(w), []);
+
+  // Each of these leaves work owed.
+  const still = (why: string, sql: string, back: string) => {
+    run(w.db, sql);
+    assert.equal(stopped(w).length, 1, why);
+    run(w.db, back);
+    assert.deepEqual(stopped(w), [], `${why}: put back`);
+  };
+  still('the PR has placeholder text: its body is still to be asked for',
+    "INSERT INTO draft_prs (repo, number, task_id, url, own, opened_at) VALUES ('acme/demo', 7, 'demo.1', 'u', 1, '2026-01-01')", 'DELETE FROM draft_prs');
+  still('the PR conflicts with its base', "UPDATE prs SET mergeable = 'CONFLICTING'", "UPDATE prs SET mergeable = 'MERGEABLE'");
+  still('a check fails on it', "UPDATE prs SET checks = 'failing', failing_json = '[{\"name\":\"lint\",\"run\":null}]'", "UPDATE prs SET checks = 'passing', failing_json = NULL");
+  still('the PR is closed', "UPDATE prs SET state = 'CLOSED'", "UPDATE prs SET state = 'OPEN'");
+  still('the journal entry does not name the PR', 'UPDATE prs SET number = 8', 'UPDATE prs SET number = 7');
+  // A turn its provider ended with an error did not finish, whatever is owed.
+  const end = one<{ s: string; payload: string }>(w.db, "SELECT spool_name AS s, payload FROM hook_events WHERE event = 'agent-turn-complete' ORDER BY at DESC LIMIT 1")!;
+  run(w.db, "UPDATE hook_events SET event = 'turn-failed', payload = '{\"error\":\"no response\"}' WHERE spool_name = ?", end.s);
+  assert.match(stopped(w)[0]?.text ?? '', /Its provider ended the turn with an error/);
+  run(w.db, "UPDATE hook_events SET event = 'agent-turn-complete', payload = ? WHERE spool_name = ?", end.payload, end.s);
+  assert.deepEqual(stopped(w), []);
+  // A commit past the converged one is not reviewed yet.
+  commit('src.txt', 'more\n');
+  assert.equal(stopped(w).length, 1, 'the branch moved past the convergence');
+});
+
+test('an answer still owes a signal while the converged branch\'s journal entry is open (I462)', (t) => {
+  const w = world(t);
+  answered(w);
+  atRest(w, 'status: open\nprs: []');
+  assert.equal(taskSnapshot(w.c, q.task(w.db, 'demo.1')!).prediction.next, 'converged');
+  assert.equal(stopped(w).length, 1);
 });
 
 test('a Codex turn its provider ended with an error, which runs no notify, is a stop: listed, with the error (I43)', (t) => {

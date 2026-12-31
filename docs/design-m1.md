@@ -527,6 +527,11 @@ earlier obligation. Use the latest remaining Callboard prompt.
   already sent a round, submission or report after asking. A later
   question alone doesn’t count. Use the round’s written timestamp
   when available. A stamp in the same second as the question is too early.
+- Nor does an ordinary answer once nothing is left for the author
+  (`atRest` in `src/speakers.ts`): the review converged on the branch's
+  current commit, the PR is open with its approved text, the journal
+  names it and is closed, and the PR has no conflict or failed check. A
+  turn that ended with a provider error is listed all the same.
 - Comments on a PR body require another ask even after intervening
   revisions. Approval tells the author to stop. Callboard publishes.
 
