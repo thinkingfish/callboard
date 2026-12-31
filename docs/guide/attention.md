@@ -84,7 +84,7 @@ Then clear the item with the displayed `callboard signal dismiss N`. Dismissal d
 
 A numbered handoff that may have reached the session when tmux stopped answering can show as **[handoff-uncertain]**. Callboard never sends it again by itself. If Callboard confirms receipt, that item clears too. Otherwise, look in the session and choose `--delivered` or `--resend` as in [step 6](#steps).
 
-**[stack]** under **Something looks wrong** means a task that others build on was parked, closed without a merge, sent back to a new plan or had its PR closed. The authors above were told and keep working. See [Build on a task that has not merged](ideas.md#build-on-a-task-that-has-not-merged).
+**[stack]** under **Something looks wrong** means a task that others build on was parked, closed without a merge, sent back to a new plan or had its PR closed. The authors above were told and keep working. See [Build on a task that has not merged](ideas.md#build-on-a-task-that-has-not-merged). A new version of the stack’s overview raises no item. The question about a PR’s text says when it changed.
 
 A **[price]** item under **Something looks wrong** means sessions used a model ID that no price covers and that you haven’t dismissed. Nothing is blocked. Usage counts the tokens but excludes them from estimated cost.
 

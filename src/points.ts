@@ -18,7 +18,7 @@ import { firstClaim, pointsPrompt, sectionText } from './core/advisor.ts';
 import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
 import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes } from './advisor.ts';
-import { commentText, saysNothing } from './briefingpost.ts';
+import { commentText, publicText, saysNothing } from './briefingpost.ts';
 import { isAncestor } from './followup.ts';
 import { changedBetween, commitAt } from './scope.ts';
 import { deferring } from './park.ts';
@@ -354,7 +354,7 @@ export function offer(db: DB, qn: QuestionRow): void {
   const b = latestBriefing(db, qn.task_id!);
   if (!b || b.id === qn.offer_briefing || b.status !== 'written' || b.deleted_at || b.posted_url || b.audience !== 'pr' || saysNothing(b)) return;
   const text = textLeft(db, b, qn);
-  if (text) set(db, qn, { offer_briefing: b.id, offer_text: commentText(db, { ...b, text }) });
+  if (publicText(text)) set(db, qn, { offer_briefing: b.id, offer_text: commentText(db, { ...b, text }) });
 }
 
 /** What a waiting question waits for, for the developer, and how to have it now. */

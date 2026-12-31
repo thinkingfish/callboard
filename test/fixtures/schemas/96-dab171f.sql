@@ -602,6 +602,72 @@ CREATE TABLE notified (
   how     TEXT NOT NULL              -- pushed | seeded
 );
 
+CREATE TABLE overview_readings (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- V<n>
+  overview_id  INTEGER NOT NULL REFERENCES overviews(id),
+  version      INTEGER NOT NULL,      -- the version it was given, 0 for none
+  participant  TEXT NOT NULL,
+  links        TEXT NOT NULL,
+  members      TEXT NOT NULL,         -- JSON: id, brief, plan, change, and whether the index showed it whole
+  at           TEXT NOT NULL
+);
+
+CREATE TABLE overview_tasks (
+  overview_id  INTEGER NOT NULL REFERENCES overviews(id),
+  task_id      TEXT NOT NULL,
+  place        INTEGER NOT NULL,
+  seen         TEXT,                  -- what of its submissions and rounds commit_sha was read from
+  commit_sha   TEXT,                  -- its latest converged commit, or else the latest submitted
+  converged    INTEGER NOT NULL DEFAULT 0,
+  change_id    TEXT,
+  plan_id      INTEGER,               -- its latest plan submission
+  plan_agreed  INTEGER NOT NULL DEFAULT 0, -- 1: its review converged
+  taken_brief  TEXT,
+  taken_plan   INTEGER,
+  taken_change TEXT,
+  briefing_id  INTEGER,               -- the last briefing after which the overview was checked, or was to be
+  owes         INTEGER NOT NULL DEFAULT 0, -- 1: that briefing's session was gone, so an update is to take the change in
+  PRIMARY KEY (overview_id, task_id)
+);
+
+CREATE TABLE overview_versions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  overview_id  INTEGER NOT NULL REFERENCES overviews(id),
+  n            INTEGER NOT NULL,
+  text         TEXT,                  -- NULL once the overview ended
+  svg          TEXT,
+  why          TEXT NOT NULL,         -- one sentence from its author on what changed
+  written_by   TEXT NOT NULL,
+  briefing_id  INTEGER,               -- the briefing after which its author checked it
+  at           TEXT NOT NULL,
+  UNIQUE (overview_id, n)
+);
+
+CREATE TABLE overviews (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- O<n>
+  client       TEXT NOT NULL REFERENCES clients(name),
+  status       TEXT NOT NULL DEFAULT 'open', -- open | replaced (a link joined it to an older one) | ended
+  replaced_by  INTEGER REFERENCES overviews(id),
+  created_at   TEXT NOT NULL,
+  ended_at     TEXT,
+  shape        TEXT NOT NULL DEFAULT '', -- the members, links, briefs, and converged plans, as a hash
+  shape_at     TEXT NOT NULL,         -- when that last changed
+  shape_from   TEXT,                  -- the first such change no session was started for
+  taken_links  TEXT,                  -- the members and links the overview was last written or kept for
+  work         TEXT,                  -- NULL: none; due; given
+  why          TEXT,                  -- first | changed | asked | briefing
+  due_at       TEXT,
+  reason       TEXT,                  -- what it waits for, or why the last one came to nothing
+  advisor      TEXT,
+  launch_id    INTEGER,
+  case_task    TEXT,                  -- the member whose case the session reads
+  given_at     TEXT,
+  own_at       TEXT,                  -- when a session was last started for it alone, for the hourly limit
+  tries        INTEGER NOT NULL DEFAULT 0, -- the sessions that ended on this update without an answer
+  read_version INTEGER,               -- the version the developer read last
+  read_at      TEXT
+);
+
 CREATE TABLE participants (
   id              TEXT PRIMARY KEY,
   task_id         TEXT NOT NULL REFERENCES tasks(id),

@@ -6706,3 +6706,219 @@ test('while two forms of one page hold drafts of the same thing, the first one s
   p.run("closeDialog(); runCommand(':advisor I3'); render();");
   assert.equal(areas(p)[0]!.value, 'second');
 });
+
+// ---------------------------------------------------------------- a stack's overview
+
+const DRAWN = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>steal()</script><rect width="10" height="10"/></svg>';
+const stackAnswer = (o: Record<string, unknown> = {}) => ({
+  ok: true, stack: {
+    id: 'O1', task: 'demo.1', place: 'In the stack, 1 of 2: adds "queue"; later "branch" (not started).', order: ['main', '└─ demo.1  queue   PR #7 open   ← this PR', '   └─ demo.2  branch  not started'],
+    version: 2, written: '3m ago by fake-advisor', text: '## What it is for\n\nWork starts early.\n\n## The finished design\n\n```\nqueue (demo.1) -> branch (demo.2)\n```\n', svg: null, work: null, changed: null, ...o,
+  },
+});
+const stacked = (o: { answer?: unknown; changed?: boolean; version?: number | null } = {}): Page => {
+  const p = loadPage({ fetch: (url) => Promise.resolve({ json: () => Promise.resolve(url.startsWith('/api/stack') ? (typeof o.answer === 'function' ? o.answer() : o.answer ?? stackAnswer()) : { ok: false }) }) });
+  const tasks = [{ ...taskView('demo.1'), stack: { id: 'O1', place: `In the stack, 1 of 2: adds "queue"; later "branch" (not started). Overview${o.changed ? ', changed since you read it' : ''}: s`, version: o.version === undefined ? 2 : o.version, changed: !!o.changed } }, taskView('demo.3')];
+  p.run(`B = ${JSON.stringify({ ...QBOARD, tasks })}; runCommand(':attention'); S.focus = 1; render();`);
+  return p;
+};
+const stackEl = (p: Page) => dialog(p).all().find((e) => e.className === 'stack-view')!;
+
+test('the PR text\'s question says its place in the stack, and s opens the overview there and goes back, with the edits kept', async () => {
+  const p = stacked();
+  p.run("key('a');");
+  assert.match(dialog(p).text, /In the stack, 1 of 2: adds "queue"/);
+  const [body] = areas(p);
+  type(body!, 'my edits');
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.deepEqual(views(p).pressed, ['stack']);
+  assert.deepEqual(p.fetched.filter((u) => u.startsWith('/api/stack')), ['/api/stack?task=demo.1']);
+  assert.match(stackEl(p).text, /← this PR/);
+  assert.match(stackEl(p).text, /Work starts early\./);
+  assert.match(stackEl(p).text, /queue \(demo\.1\) -> branch \(demo\.2\)/);
+  assert.deepEqual(p.sent.at(-1), { cmd: 'stack', args: ['read', 'demo.1', 'O1', '2'] }, 'opening it is your read of that version');
+  keydown(p, 's', dialog(p).children[0]!);
+  assert.equal(body!.value, 'my edits');
+  assert.equal(stackEl(p).hidden, true);
+});
+
+test('a drawing is an image, never part of the page, at its full size too', async () => {
+  const p = stacked({ answer: stackAnswer({ svg: DRAWN }) });
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  const all = () => stackEl(p).all();
+  const check = () => {
+    const imgs = all().filter((e) => e.tagName === 'IMG');
+    assert.equal(imgs.length, 1);
+    assert.match(imgs[0]!.attrs['src']!, /^data:image\/svg\+xml;charset=utf-8,%3Csvg/);
+    assert.ok(!all().some((e) => ['SVG', 'IFRAME', 'OBJECT', 'EMBED', 'SCRIPT'].includes(e.tagName)));
+  };
+  check();
+  all().find((e) => e.tagName === 'BUTTON' && e.text === 'full size')!.fire('click');
+  check();
+});
+
+test('a changed overview opens with what changed since you read it', async () => {
+  const changed = { since: 1, whys: ['demo.2 dropped its own queue.'], changes: [{ section: 'What it is for', lines: [{ sign: '-', text: 'Work waits.' }, { sign: '+', text: 'Work starts early.' }] }], svg: null, drawn: false };
+  const p = stacked({ changed: true, answer: stackAnswer({ changed }) });
+  p.run("key('a');");
+  assert.match(dialog(p).text, /Overview, changed since you read it/);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  const text = stackEl(p).text;
+  assert.ok(text.indexOf('demo.2 dropped its own queue.') < text.indexOf('← this PR'), 'the change comes first');
+  assert.match(text, /− Work waits\.\+ Work starts early\./);
+});
+
+test('before the first version, the view says when one comes, and records no read; one that cannot be read is asked for again', async () => {
+  const p = stacked({ version: null, answer: stackAnswer({ version: null, text: null, work: 'It is due; an advisor session takes it next' }) });
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /not written yet\. It is due/);
+  assert.match(stackEl(p).text, /← this PR/, 'the order shows all the same');
+  assert.equal(p.sent.length, 0);
+  const bad = stacked({ answer: { ok: false, error: 'no such stack' } });
+  bad.run("key('a');");
+  keydown(bad, 's', dialog(bad).children[0]!);
+  await settle();
+  assert.match(stackEl(bad).text, /no such stack/);
+  keydown(bad, 's', dialog(bad).children[0]!);
+  keydown(bad, 's', dialog(bad).children[0]!);
+  await settle();
+  assert.equal(bad.fetched.filter((u) => u.startsWith('/api/stack')).length, 2);
+});
+
+test(':stack opens the overview on its own with the advisor beside it, asks for an update, and says so for a task in none', async () => {
+  const p = stacked();
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  assert.match(stackEl(p).text, /Work starts early\./);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O1');
+  button(p, 'Ask for an update')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'stack', args: ['ask', 'demo.1'] });
+  button(p, 'Close')!.fire('click');
+  p.run("runCommand(':stack demo.3');");
+  assert.equal(dialog(p).hidden, true);
+});
+
+test("s on a task, or on an item of one, opens its stack's overview, and says so where there is none", async () => {
+  const p = stacked();
+  p.run("key('s');");
+  await settle();
+  assert.match(stackEl(p).text, /Work starts early\./);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O1');
+  const none = withQuestions();
+  none.run("key('s');");
+  assert.equal(dialog(none).hidden, true);
+  assert.match(none.run('S.msg') as string, /^demo\.\d+ is in no stack: /);
+});
+
+test("the briefing pane says the task's place in its stack, with a briefing or without one, and s opens the overview", async () => {
+  const p = stacked();
+  p.run("runCommand(':briefing demo.1');");
+  assert.match(dialog(p).text, /In the stack, 1 of 2: adds "queue"; later "branch" \(not started\)\. Overview: s/);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /Work starts early\./);
+  p.run("closeDialog(); runCommand(':briefing demo.3');");
+  assert.doesNotMatch(dialog(p).text, /In the stack/);
+});
+
+/** The board as it is after a pass: demo.1's stack note changed in these fields. */
+const passed = (p: Page, o: Record<string, unknown>) => p.run(`Object.assign(B.tasks[0].stack, ${JSON.stringify(o)}); DLG.refreshAdvice();`);
+
+test('shown again after a merge, the overview has the order as it stands, and still what changed since you read it', async () => {
+  const changed = { since: 1, whys: ['demo.2 dropped its own queue.'], changes: [], svg: null, drawn: false };
+  let served = stackAnswer({ changed });
+  const p = stacked({ changed: true, answer: () => served });
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  keydown(p, 's', dialog(p).children[0]!);
+  // Read by now, so the console no longer says what changed.
+  served = stackAnswer({ order: ['main', '└─ demo.1  queue   merged, PR #7   ← this PR'], changed: null });
+  passed(p, { state: 'merged' });
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /merged, PR #7/);
+  assert.doesNotMatch(stackEl(p).text, /PR #7 open/);
+  assert.match(stackEl(p).text, /demo\.2 dropped its own queue\./);
+  assert.equal(p.sent.filter((x) => x.cmd === 'stack').length, 1, 'one read of one version');
+});
+
+test('another overview that took the place of the one shown is read, and asked about, though its version is the same', async () => {
+  let served = stackAnswer();
+  const p = stacked({ answer: () => served });
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  type(areas(p)[0]!, 'why two?');
+  served = stackAnswer({ id: 'O2', text: '## What it is for\n\nBoth stacks are one.\n' });
+  passed(p, { id: 'O2' });
+  await settle();
+  assert.match(stackEl(p).text, /Both stacks are one\./);
+  assert.doesNotMatch(stackEl(p).text, /Work starts early/);
+  assert.deepEqual(p.sent.filter((x) => x.cmd === 'stack').map((x) => x.args), [['read', 'demo.1', 'O1', '2'], ['read', 'demo.1', 'O2', '2']]);
+  assert.equal(areas(p)[0]!.attrs['data-ask'], 'overview:O2');
+  assert.equal(areas(p)[0]!.value, 'why two?', 'what you were writing is kept');
+});
+
+/** A page whose next answer of the overview comes when the test lets it. */
+const slowStack = (answer: unknown) => {
+  const waiting: (() => void)[] = [];
+  const p = stacked({ changed: true, answer: () => new Promise((ok) => { waiting.push(() => ok(answer)); }) });
+  return { p, come: async () => { for (const go of waiting.splice(0)) go(); await settle(); }, reads: () => p.sent.filter((x) => x.cmd === 'stack').length };
+};
+const CHANGED = stackAnswer({ changed: { since: 1, whys: ['demo.2 dropped its own queue.'], changes: [], svg: null, drawn: false } });
+
+test('an overview that comes when its dialog is closed is not read', async () => {
+  const { p, come, reads } = slowStack(CHANGED);
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  p.run('closeDialog(); render();');
+  await come();
+  assert.equal(reads(), 0);
+  p.run("runCommand(':stack demo.1');");
+  await settle();
+  await come();
+  assert.equal(reads(), 1);
+});
+
+test('an overview that comes when you are back at the PR text is read once you show it', async () => {
+  const { p, come, reads } = slowStack(CHANGED);
+  p.run("key('a');");
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  keydown(p, 's', dialog(p).children[0]!);
+  await come();
+  assert.equal(stackEl(p).hidden, true);
+  assert.equal(reads(), 0);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.match(stackEl(p).text, /demo\.2 dropped its own queue\./);
+  assert.equal(reads(), 1);
+  assert.equal(p.fetched.filter((u) => u.startsWith('/api/stack')).length, 1);
+  keydown(p, 's', dialog(p).children[0]!);
+  keydown(p, 's', dialog(p).children[0]!);
+  await settle();
+  assert.equal(reads(), 1, 'once');
+});
+
+test('a task in no stack has no line, no button, and no key for one in its question', () => {
+  const p = withQuestions();
+  p.run("key('a');");
+  assert.doesNotMatch(dialog(p).text, /In the stack/);
+  assert.equal(button(p, 'stack'), undefined);
+  keydown(p, 's', dialog(p).children[0]!);
+  assert.equal(p.fetched.some((u) => u.startsWith('/api/stack')), false);
+});
+
+test('the comment is said to leave out points about the stack, where it leaves any out', () => {
+  const p = withQuestions();
+  const b = { id: 4, round: 1, commit: 'c0ffee1234', status: 'written', line: '', text: '## Where I disagree\n\n- [stack] x\n- y\n', questions: 0, bySection: [], written: '', read: true, advisor: null, nothing: false, offered: true, comment: '## Where I disagree\n\n- y\n', points: [], look: null, askable: false, unread: [], forDocs: null };
+  p.run(`B.tasks = ${JSON.stringify([{ ...taskView('demo.1'), briefing: b }])}; key('a');`);
+  assert.match(dialog(p).text, /The points the author fixed, and those about the stack, are left out/);
+});

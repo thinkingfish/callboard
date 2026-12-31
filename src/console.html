@@ -607,6 +607,7 @@ const OPENERS = (() => {
     'idea-ask': (id) => on(ideaById(id), (x) => loadIdea().then(() => { if (!DLG) openIdeaAsk(x); })),
     brief: (id) => on(task(id), () => openBrief(id)),
     briefing: (id) => on(task(id), () => openBriefing(id)),
+    stack: (id) => on((task(id) || {}).stack, () => openStack(id)),
     title: (id) => on(task(id), () => openTitle(id)),
     name: (id) => on(task(id), () => openName(id)),
     initiative: (id) => on(stream(id), () => openInitiative(id)),
@@ -3834,6 +3835,126 @@ function codeDiffView(qn) {
   return { id: 'diff', label: 'diff', title: 'Show the code change this body describes (d)', el, draw };
 }
 
+/**
+ * The overview of the stack a task is in, from GET /api/stack: what changed
+ * since you read it, the order of the PRs as they stand, and the page the
+ * advisor keeps. Asked for when it first shows, and again once the board has
+ * another version, another overview in its place, or another order or state of
+ * the PRs. A version before you is your read of it; one that comes when its
+ * dialog is closed, or another view shows, is none. The advisor's drawing is
+ * an image, in which nothing runs or loads: it is never part of the page.
+ */
+function stackOverview(id) {
+  const el = h('div', { class: 'stack-view', hidden: true, tabindex: '0', 'aria-label': `The overview of ${id}'s stack` });
+  // What is shown, as the board had it when it was asked for; undefined before the first answer, or after one that failed.
+  let shown;
+  // What changed in the version shown, which the console says only until your read of it is recorded.
+  let changed = null;
+  let asking = false;
+  // The overview and version drawn, and those your read was recorded of.
+  let drawn = null;
+  let read = null;
+  const record = () => {
+    if (!drawn || drawn.version === null || el.hidden || !DLG || !DLG.el.contains(el)) return;
+    const which = `${drawn.id} ${drawn.version}`;
+    if (which === read) return;
+    read = which;
+    runAction('stack', ['read', id, drawn.id, String(drawn.version)]);
+  };
+  const now = () => { const s = (task(id) || {}).stack; return s ? [s.id, s.version, s.state].join(' ') : undefined; };
+  const drawing = (svg, alt) => {
+    const img = h('img', { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, alt });
+    const box = h('div', { class: 'drawing' }, img);
+    const size = h('button', { type: 'button', class: 'small', title: 'Show the drawing at its own size, or fitted to the view', onclick: () => { const full = box.className === 'drawing'; box.className = full ? 'drawing full' : 'drawing'; size.textContent = full ? 'fit' : 'full size'; } }, 'full size');
+    return h('div', null, h('div', { class: 'buttons' }, size), box);
+  };
+  const body = (s) => [
+    ...(s.changed ? [heading('what changed since you read it'), ...s.changed.whys.map((w) => h('div', { class: 'hold' }, w)),
+      ...s.changed.changes.map((c) => h('div', null, h('div', { class: 'dim' }, c.section), h('div', { class: 'diff' }, c.lines.map((l) => h('div', { class: l.sign === '+' ? 'add' : 'del' }, `${l.sign === '+' ? '+' : '−'} ${l.text}`))))),
+      ...(s.changed.drawn && s.changed.svg ? [h('details', { class: 'file' }, h('summary', null, 'the drawing before'), drawing(s.changed.svg, 'The design as drawn before'))] : [])] : []),
+    heading('the order of the PRs'), h('pre', { class: 'order' }, s.order.join('\n')),
+    s.version === null ? h('div', { class: 'dim' }, `The overview is not written yet.${s.work ? ` ${s.work}.` : ''}`)
+      : h('div', { class: 'detail' }, `Overview ${s.id}, version ${s.version}, written ${s.written}.${s.work ? ` ${s.work}.` : ''}`),
+    ...(s.text ? [MD.render(s.text)] : []),
+    ...(s.svg ? [drawing(s.svg, 'The finished design')] : []),
+  ];
+  const draw = async (again) => {
+    if (asking || (!again && shown !== undefined && (now() === undefined || shown === now()))) return record();
+    asking = true;
+    const asked = now();
+    if (shown === undefined) el.replaceChildren(h('div', { class: 'dim' }, 'Reading the overview…'));
+    const r = await getJson(`/api/stack?task=${encodeURIComponent(id)}`);
+    asking = false;
+    if (!r || !r.ok) {
+      shown = undefined;
+      drawn = null;
+      el.replaceChildren(h('div', { class: 'bad' }, `The overview could not be read: ${(r && r.error) || 'no answer from the console'}. Show it again to try again.`));
+      return;
+    }
+    const s = r.stack;
+    if (s.changed || `${s.id} ${s.version}` !== read) changed = s.changed;
+    shown = asked || '';
+    el.replaceChildren(...body({ ...s, changed }));
+    drawn = { id: s.id, version: s.version };
+    record();
+    // The board moved on while this was read.
+    if (now() !== undefined && now() !== asked) draw();
+  };
+  return { el, draw };
+}
+
+/** :stack: a stack's overview on its own, the advisor beside it. In an approval dialog, s shows it in place of the body. */
+function openStack(id) {
+  const t = task(id);
+  if (!t) return say(`no open task ${id}`, 'bad');
+  if (!t.stack) return say(`${id} is in no stack: it waits for no other task, and none waits for it`, 'dim');
+  const view = stackOverview(id);
+  view.el.hidden = false;
+  const oid = t.stack.id;
+  const panel = askPanel(`overview:${oid}`);
+  const err = h('div', { class: 'err bad', role: 'alert' });
+  const ask = h('button', { type: 'button', onclick: async () => {
+    ask.disabled = true;
+    err.textContent = '';
+    const r = await runAction('stack', ['ask', id]);
+    ask.disabled = false;
+    if (!r || !r.ok) err.textContent = (r && (r.error || r.output)) || 'callboard stack ask failed';
+    else view.draw(true);
+  } }, 'Ask for an update');
+  const place = h('div', { class: 'detail' });
+  const d = { kind: 'stack', again: ['stack', id], ws: taskWs(id), task: id, el: null, asks: panel, keep: () => {}, busy: false };
+  d.refreshAdvice = () => {
+    // A link joined the stack to another: its overview is the one to read and ask about now, with the question you were writing.
+    const { stack } = task(id) || t;
+    if (stack && stack.id !== oid) {
+      const text = panel.box.value();
+      panel.box.dropDraft();
+      const next = openStack(id);
+      if (text.trim()) next.asks.box.set(text);
+      return;
+    }
+    place.textContent = (stack || t.stack).place.replace(/ [^.]*: s$/, '');
+    panel.refresh();
+    view.draw();
+  };
+  d.keys = (e) => {
+    if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    return false;
+  };
+  d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `The stack of ${id}`, tabindex: '-1' },
+    h('h2', null, tidHead(id), ' · the stack it is in'),
+    place,
+    beside([view.el], panel.el),
+    err,
+    h('div', { class: 'buttons' }, ask, h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close')),
+    h('div', { class: 'help-line' }, 'The advisor writes the overview and brings it up to date as the plan and the PRs change; nothing waits for it, and it is never posted. ' +
+      'Esc leaves the text box; Esc again, or Close, closes this. In the dialog: i or c writes a question for the advisor. In a terminal: ', `callboard stack show ${id}`, '.'));
+  showDialog(d);
+  d.refreshAdvice();
+  view.el.focus();
+  return d;
+}
+
 const shortSha = (sha) => String(sha || '').slice(0, 10);
 const lineCounts = (f) => (f.binary ? [h('span', { class: 'dim' }, 'binary')] : [h('span', { class: 'add' }, `+${f.added}`), ' ', h('span', { class: 'del-n' }, `−${f.removed}`)]);
 
@@ -3894,8 +4015,9 @@ function openDialog(item) {
   const draft = draftFor(qn, item.task) || {};
   const ready = doc && qn.pr && qn.pr.choice ? readyChoice(qn.pr.choice, draft.ready, () => keep()) : null;
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value(), ...(ready && ready.changed() ? { ready: ready.flag() } : {}) });
+  const stack = doc && t && t.stack ? stackOverview(item.task) : null;
   const body = doc ? Editor({ label: 'PR body', value: typeof draft.body === 'string' ? draft.body : doc.text, original: doc.text, rows: 18, onInput: keep,
-    preview: true, opens: 'preview', kept: typeof draft.body === 'string', views: [codeDiffView(qn)] }) : null;
+    preview: true, opens: 'preview', kept: typeof draft.body === 'string', views: [codeDiffView(qn), ...(stack ? [{ id: 'stack', label: 'stack', title: 'Show the overview of the stack this PR is in (s)', el: stack.el, draw: () => stack.draw() }] : [])] }) : null;
   const comment = Editor({
     label: doc ? 'Comment' : 'Your answer', value: draft.comment || '', rows: doc ? 4 : 8, onInput: () => { keep(); sync(); },
     placeholder: doc ? `What ${who} should change. Send comment, and ${who} revises the body and asks you again.` : `Your answer to ${who}.`,
@@ -3928,6 +4050,7 @@ function openDialog(item) {
   const briefingEl = h('div', { class: 'report', tabindex: '0', 'aria-label': `The briefing on ${item.task}` });
   const briefingTop = h('div', { class: 'briefing-top' }, heading('what the advisor says'), briefingEl);
   const advisorLine = h('div', { class: 'detail advisor-line', role: 'status' });
+  const stackEl = h('div', { class: 'detail stack-line', hidden: true });
   const postsLine = h('div', { class: 'detail posts-line' });
   // The briefing this form shows and Approve names, which Callboard then posts on the PR; null when it shows none that would go there.
   let shown = null;
@@ -3938,12 +4061,14 @@ function openDialog(item) {
     const now = task(item.task);
     const b = now ? now.briefing : null;
     const asked = ((B && B.attention) || []).map((i) => i.question).find((x) => x && x.id === qn.id) || qn;
+    stackEl.textContent = stack && now && now.stack ? now.stack.place : '';
+    stackEl.hidden = !stackEl.textContent;
     advisorLine.textContent = asked.advisor || '';
     advisorLine.hidden = !asked.advisor;
     const says = !!(b && b.text && !b.nothing);
     const look = b && b.look && b.look.question === qn.id ? b.look : null;
     shown = says && b.offered ? b.id : null;
-    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.${b.comment ? ' The points the author fixed are left out: the comment is shown below the points.' : ''}` : '';
+    postsLine.textContent = shown ? `Approve also posts the advisor's briefing B${shown}, above, as a comment on the PR, where anyone who can read the repository sees it.${b.comment ? ` The points the author fixed${/^\W*\[stack\]/m.test(b.text) ? ', and those about the stack,' : ''} are left out: the comment is shown below the points.` : ''}` : '';
     postsLine.hidden = !shown;
     const points = b ? b.points : [];
     for (const u of keepUnread(earlier, b)) reads(...u);
@@ -3978,7 +4103,7 @@ function openDialog(item) {
     doc && qn.title ? h('div', { class: 'detail' }, `PR title: ${qn.title}`) : '',
     doc && qn.written ? h('div', { class: 'hold' }, qn.written) : '',
     doc && qn.pr ? h('div', { class: 'detail' }, qn.pr.line) : '',
-    doc ? [advisorLine, briefingTop, beside(main, [hold.el, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
+    doc ? [stackEl, advisorLine, briefingTop, beside(main, [hold.el, panel.el])] : panel ? beside(main, [hold.el, panel.el]) : main,
     check ? check.el : '',
     progress,
     err,
@@ -3993,13 +4118,14 @@ function openDialog(item) {
         : qn.outside ? `Send answer records your answer. ${who} runs outside Callboard, so also reply in its terminal: Callboard cannot type it there.`
         : `Send answer types your answer into ${who}'s session.${panel ? ' Beside it is the advisor that has taken in this task: ask it there before you answer, and it answers beside your answer.' : ''}`,
     ` While your answer goes, the line above the buttons says what it waits on, and Cancel cancels it. Esc leaves a text box; Esc again, or Cancel, closes this and keeps your drafts; Esc while your answer goes closes this too, and the question's pane then says how it stands. ` +
-      (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, e shows your edits once you have made some, and c edits the comment; p, d, or e again goes to the text box.' : 'Type your answer in the box. After Esc, i or c returns to it.')));
+      (doc ? 'The body opens rendered, as GitHub shows it. In the dialog: i edits it, p shows it rendered again, d shows the code change it describes, ' + (stack ? 's shows the overview of the stack this PR is in, ' : '') + 'e shows your edits once you have made some, and c edits the comment; the same key again goes to the text box.' : 'Type your answer in the box. After Esc, i or c returns to it.')));
   showDialog({ kind: 'answer', again: ['answer', item.key], ws: item.workspace || taskWs(item.task), item, qn, who, doc, body, comment, ready, posts: () => shown, el, err, next, progress, sync, keep, attach, busy: false, at: S.focus, checking: false, track: null, lost: null, finished: false,
     refreshAdvice: () => { if (check) check.draw(); if (panel) panel.refresh(); if (hold) hold.draw(); if (doc) drawBriefing(); }, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); (body || comment).focus(); return true; }
     if (e.key === 'c') { e.preventDefault(); comment.focus(); return true; }
     if (e.key === 'p' && body) { e.preventDefault(); body.toggle('preview'); return true; }
     if (e.key === 'd' && body) { e.preventDefault(); body.toggle('diff'); return true; }
+    if (e.key === 's' && stack) { e.preventDefault(); body.toggle('stack'); return true; }
     if (e.key === 'e' && body) { e.preventDefault(); body.toggle('edits'); return true; }
     return false;
   } });
@@ -5220,7 +5346,7 @@ function openName(id) {
 // something carries: the briefing, a solo task's report, the PR-body
 // approval dialog, an idea's answer dialog, and a task's brief. key names
 // what you read, as kind:id (briefing:demo.1, report:R3, pr-body:Q7,
-// idea:I2, brief:demo.1). It lists your questions about it, each with the
+// idea:I2, brief:demo.1, overview:O1). It lists your questions about it, each with the
 // advisor's answer, from the board, and Ask runs callboard advisor consult,
 // which gives the question, in your words, to the advisor session for it,
 // or starts one. The advisor asks the author when it cannot settle
@@ -5401,7 +5527,8 @@ function openBriefing(id) {
     for (const u of keepUnread(earlier, b)) reads(...u);
     for (const k of pointLooks((b && b.points) || [])) reads(null, k);
     ask.hidden = !!b && !b.askable;
-    meta.replaceChildren(...(b ? briefingMeta(id, b) : []));
+    const { stack } = task(id) || t;
+    meta.replaceChildren(...(stack ? [h('div', { class: 'detail stack-line' }, stack.place)] : []), ...(b ? briefingMeta(id, b) : []));
     body.replaceChildren(
       b && b.text ? MD.render(b.text) : h('div', { class: 'dim' }, b ? b.line : `No briefing on ${id}. Ask the advisor beside this, or ask for a briefing.`),
       ...(look ? lookFound(look) : []),
@@ -5412,6 +5539,7 @@ function openBriefing(id) {
   d.refreshAdvice = draw;
   d.keys = (e) => {
     if (e.key === 'i' || e.key === 'c') { e.preventDefault(); panel.focus(); return true; }
+    if (e.key === 's' && (task(id) || t).stack) { e.preventDefault(); closeDialog(); openStack(id); return true; }
     return false;
   };
   d.el = h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Briefing on ${id}`, tabindex: '-1' },
@@ -5810,7 +5938,7 @@ function equalize() {
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'theme', 'fold', 'unfold', 'help', 'q', 'quit',
   'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'move', 'initiative', 'rescan', 'ideas', 'queue',
-  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'advisor', 'memory', 'health', 'instruction', 'digest', 'notice'];
+  'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'stack', 'advisor', 'memory', 'health', 'instruction', 'digest', 'notice'];
 
 function focusedPane() {
   return panesNow()[S.focus] || null;
@@ -5899,6 +6027,7 @@ function names(head, parts = [head, '']) {
   if (head === 'fold' || head === 'unfold') return ['all', ...(S.mode === 'repos' ? B.repos.filter((r) => r.quiet).map((r) => r.key) : B.streams.filter((s) => s.quiet).map((s) => s.id))];
   if (head === 'brief' || head === 'advisor') return [...B.tasks.map((t) => t.id), ...(head === 'advisor' ? (B.ideas || []).map((x) => x.id) : [])];
   if (head === 'briefing') return B.tasks.filter((t) => t.briefing).map((t) => t.id);
+  if (head === 'stack') return B.tasks.filter((t) => t.stack).map((t) => t.id);
   if (head === 'memory') return B.clients.map((x) => x.name);
   if (head === 'title' || head === 'name') return B.tasks.map((t) => t.id);
   if (head === 'move') {
@@ -5971,6 +6100,11 @@ function runCommand(line) {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
       return openBriefing(t);
+    }
+    case 'stack': {
+      const t = args[0] || focusedTask();
+      if (!t) return need('task');
+      return openStack(t);
     }
     case 'digest': {
       // :digest skip D<n> leaves it unread; :digest opens the one attention lists, and :digest D<n> any of this console's.
@@ -6293,6 +6427,7 @@ function key(k) {
   else if (k === ' ' && inSearch) toggleMark();
   else if (k === 'n') newTaskHere();
   else if (k === 'b') askHere();
+  else if (k === 's') runCommand(':stack');
   else if (k === 'h' || k === 'ArrowLeft') S.focus = Math.max(0, S.focus - 1);
   else if (k === 'l' || k === 'ArrowRight') S.focus = Math.min(ps.length - 1, S.focus + 1);
   else if (k === 'j' || k === 'ArrowDown') moveRow(1);
@@ -6341,7 +6476,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (t && t.closest && t.closest('.notice') && noticeKey(e, t)) return;
-  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoain1-9]$/.test(e.key)) e.preventDefault();
+  if (S.pending || ['Tab', 'Enter', 'Backspace', ' ', '?', ':', '/', '-', '=', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Escape'].includes(e.key) || /^[hjklzoains1-9]$/.test(e.key)) e.preventDefault();
   if (S.pending && e.key === 'Shift') return;
   // Shift+Tab arrives as Tab; it goes to the previous view.
   key(e.key === 'Tab' && e.shiftKey ? 'S-Tab' : e.key);
@@ -6781,7 +6916,7 @@ else init();
   --hold: #f0b45a;
   --bad: #f07a6b;
   --sel: #1f2a3a;
-  --well: #0b0e12;
+  --well: #0b0e12; --paper: #ffffff;
   --notice: #a3180f;
   --strike: rgba(240, 122, 107, 0.4);
   --scrim: rgba(0, 0, 0, 0.55);
@@ -6811,7 +6946,7 @@ else init();
   --hold: #7a5d00;
   --bad: #bd2320;
   --sel: #e6dfca;
-  --well: #fdf6e3;
+  --well: #fdf6e3; --paper: #ffffff;
   --notice: #a3180f;
   --strike: rgba(189, 35, 32, 0.4);
   --scrim: rgba(0, 43, 54, 0.3);
@@ -6838,7 +6973,7 @@ else init();
   --hold: #c29300;
   --bad: #e87977;
   --sel: #073642;
-  --well: #00212a;
+  --well: #00212a; --paper: #ffffff;
   --notice: #a3180f;
   --strike: rgba(232, 121, 119, 0.4);
   --scrim: rgba(0, 0, 0, 0.55);
@@ -7081,6 +7216,13 @@ table.pivot tr.total td { font-weight: bold; border-bottom: 1px solid var(--line
 .editor .preview { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; }
 .editor .preview:focus-visible { outline: 1px solid var(--focus); border-color: var(--focus); }
 .codediff { background: var(--well); border: 1px solid var(--line); padding: 6px 8px; overflow: auto; max-height: 60vh; }
+.stack-view { background: var(--well); border: 1px solid var(--line); padding: 6px 12px; overflow: auto; max-height: 60vh; }
+.stack-view:focus-visible { outline: 1px solid var(--focus); border-color: var(--focus); }
+.stack-view .order { margin: 4px 0 10px; }
+/* An SVG has no colors of the theme's: its own background is what its text is read on. */
+.stack-view .drawing { overflow: auto; background: var(--paper); }
+.stack-view .drawing img { display: block; max-width: 100%; }
+.stack-view .drawing.full img { max-width: none; }
 .codediff .files { margin: 6px 0 10px; }
 .codediff .add, .codediff .del-n { font-variant-numeric: tabular-nums; }
 .codediff .add { color: var(--go); }
@@ -7239,6 +7381,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:new</td><td>The new-task form for the focused repository, or the marked search results (n).</td></tr>
       <tr><td>:brief [TASK]</td><td>Edit a task's brief, until a session of it starts (callboard task brief): it opens rendered, and i edits it; after that, tell the author instead. a on a queued task's pane does the same. Beside it, ask the advisor about it.</td></tr>
       <tr><td>:name [TASK] [WORDS]</td><td>Name a task: two to four words, at most 32 characters, shown beside its ID in every pane, heading, and push (callboard task name). Without WORDS, a box to edit it; saved empty, the name is cleared and the title's first words show.</td></tr>
+      <tr><td>:stack [TASK]</td><td>The overview of the stack a task is in (s on a task or its item), which the advisor writes and keeps up to date: what the stack is for, what each PR adds, the finished design, and the order of the PRs as they stand. After a change it opens with what changed since you read it. The advisor is beside it for your questions, and Ask for an update has it gone over now. In a PR body's approval dialog, s shows it in place of the body.</td></tr>
       <tr><td>:briefing [TASK]</td><td>What the advisor says of a converged task: where it disagrees, and the bigger picture; and what it found in the PR's text. The advisor is beside it for your questions (b), with a briefing or without one, and Ask for a briefing asks for one when none is on its way. Opening it records that you read it (callboard briefing read); nothing waits on that. Callboard posts on the PR only the briefing your approval showed and named.</td></tr>
       <tr><td>:digest [D&lt;n&gt;]<br>:digest skip D&lt;n&gt;</td><td>The day's digest that attention lists, or with its number any digest of this console's, read or not: what merged or closed, each with its PR and its briefing in brief, what the briefings say for your judgment, the docs proposals, and the writer's drift. Opening it records your read; for its docs tasks, choose yes, partly, or no and Record, all in one step (callboard digest helped). skip leaves it unread. Nothing waits on either.</td></tr>
       <tr><td>:advisor [TASK|I3]</td><td>What b does, for the named task or idea, or the focused one.</td></tr>

@@ -585,6 +585,20 @@ text. Change it here, not in a harness-specific copy.
   check of the fixes; when a point counts as fixed (`isFixed`); and the comment
   an approval may post, kept with the question. `src/core/points.ts` holds its
   pure rules. `test/advice.ts` sets such a question up for the tests.
+- `src/overview.ts` holds a stack's overview, the advisor's page about the
+  whole stack (`callboard stack`): its members, kept after they close; when an
+  update is due; the stack's files in a session's case, and the reading that
+  says what that session was given, which its answer names (`--from V7`); the
+  versions; and the line that gives a task's place, which Callboard writes from
+  the present state. It is the pool's last kind of work (`src/advisor.ts`), and
+  gives way to a briefing, a question, or a check. `src/core/overview.ts` holds
+  its pure rules: membership, the form, what an SVG may hold, the order, the
+  line, the changes, and the index's limit in bytes. The console shows an SVG
+  only in an `img`, never in the page. A point that starts with `[stack]` stays
+  off the PR, as does everything of the overview (`publicText` in
+  `src/briefingpost.ts`). This file and `src/advisor.ts`, `src/points.ts`, and
+  `src/briefingpost.ts` import each other: use none of the others' constants
+  while a module loads. `test/overviews.ts` sets one up for the tests.
 - `src/writer.ts` is the writer: one standing docs session per workspace
   (lifecycle `writer`, off until the `writer` preference is on), its queue
   of inputs (ideas labeled `docs`, drift in the repositories where its

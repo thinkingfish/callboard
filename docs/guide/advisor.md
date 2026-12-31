@@ -2,7 +2,7 @@
 id: "advisor"
 kind: "extension"
 requires: ["attention"]
-teaches: ["pref set", "pref unset", "briefing show", "briefing submit", "briefing ask", "briefing skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
+teaches: ["pref set", "pref unset", "briefing show", "briefing submit", "briefing ask", "briefing skip", "stack show", "stack ask", "stack skip", "advisor consult", "advisor consults", "advisor status", "advisor memory", "advisor briefings", "digest show", "pref show", "handoff list", "handoff show", "advisor restart", "advisor reply", "advisor checked", "advisor settle", "advisor item", "lanes show", "release", "idea list", "idea add", "probe", "advisor free", "log"]
 for: ["operator"]
 ---
 
@@ -19,6 +19,8 @@ for: ["operator"]
 
    - **Where I disagree** has a doubt about the change or its review, each with its evidence.
    - **The bigger picture** says what the change means for other open tasks or an earlier decision of yours.
+
+   In a stack, a disagreement that starts with `[stack]` says the PR no longer matches the stack’s overview, limits a later PR, or counts on code of a PR beside it. It stays here, never on the PR. See [a stack’s overview](#read-a-stacks-overview).
 
    Often the advisor has nothing to add, and says so in one line. Ask for more whenever you want it.
 
@@ -118,6 +120,23 @@ This measures recorded responses to sampled briefing objections. It can’t tell
 
 The task’s **[converged]** item says what the question waits for. It opens without the answers if the author’s session ends, the task is parked or delivery is off. A point then shows as open, even one the author said they fixed, until the question carries the fix. What the advisor says after its 15 minutes comes to you beside the question.
 
+### Read a stack’s overview
+
+When tasks wait for one another, the advisor writes one page about all of them: what the stack is for, what each PR adds, and the finished design with a diagram. The question about a PR’s text has one line on where that PR stands in the stack.
+
+- **In the console**, press `s` in the question. The overview takes the place of the text, and your edits are kept. Press `s` again to go back. On a task, `s` or `:stack` opens it with the advisor beside it, for your questions.
+- **In a terminal**, run `callboard stack show harvest.3`. For a diagram drawn as an image, it prints the path of an SVG file. If you have installed [timg](https://github.com/hzeller/timg), it draws the image in the terminal too. In tmux small text may be unreadable, so open the console or the file.
+
+**The order at the top is always current.** Callboard draws it from the links and each task’s state: merged, open, in progress or not started. An entry marked **as planned** describes the task’s brief or plan. No advisor has checked it against the task’s present change.
+
+**When it’s written.** If no task of the stack has started, the advisor writes it once your links and briefs have been still for ten minutes, or after an hour if they never are. If one has started, it writes it right away. It goes over the page again after each briefing in the stack, and after a changed link, brief or plan, at most once an hour. Nothing waits for it.
+
+**When it changes after you read it**, the line in the question says so, and the page opens with what changed and why. To see the changes again, run `callboard stack show harvest.3 --since 1`.
+
+- **To have it gone over now**, run `callboard stack ask harvest.3`, or choose **Ask for an update**. Use it when an entry or the diagram looks out of date.
+- **To call off an update**, run `callboard stack skip harvest.3`.
+- **To have none**, set the `advisor` preference to `off` for the tasks. One overview covers one workspace only, and its text is deleted when the stack’s last task closes.
+
 ### Advisor startup
 
 Run `callboard advisor status --workspace orchard`. With or without lanes, an open session shows **unconfirmed** if Callboard hasn’t seen startup confirmation within the timeout (60 seconds by default). Give the watcher ten minutes from session start, or from the launch request if the start time is missing. A matching harness record can confirm the launch even later. If a pass finds no confirmation or matching record for an already unconfirmed launch over ten minutes old, the watcher ends the session and marks the launch failed.
@@ -126,11 +145,11 @@ Run `callboard advisor status --workspace orchard`. With or without lanes, an op
 
 If a confirmed session exits on its own, Callboard moves unfinished work to a fresh session. A briefing gets two such retries before it fails. Work whose session Callboard ended for other work goes to a fresh session too. When a briefing fails for good, the approval of the PR text says so, with `callboard briefing ask harvest.1` to ask for another.
 
-**When the sessions don’t start**, as with no network or with the [agy warning](#choosing-antigravity-for-the-advisor), all the advisor’s work waits: briefings, consults, PR-body checks and memory proposals. Callboard starts no session for five minutes, then tries again. It waits 30 minutes after a second failure in a row and two hours after a third. Sessions that fail together count as one failure. Advisor status gives the reason and the time of the next try. You can wait for the next try.
+**When the sessions don’t start**, as with no network or with the [agy warning](#choosing-antigravity-for-the-advisor), all the advisor’s work waits: briefings, consults, PR-body checks, stack overviews and memory proposals. Callboard starts no session for five minutes, then tries again. It waits 30 minutes after a second failure in a row and two hours after a third. Sessions that fail together count as one failure. Advisor status gives the reason and the time of the next try. You can wait for the next try.
 
 **If you approved your own edit of a PR body**, that approval waits for its check when the advisor is on for the task, even if **[advisor-waiting]** says “No PR waits for the advisor.” To send it without the check, choose **Approve anyway** or repeat the approval command with your edited `--body` file and add `--anyway`. Other approvals can proceed during the outage.
 
-After four failures in a row Callboard stops trying. One **[advisor-waiting]** item for the workspace gives the last reason and lists what waits. Fix the cause. Then run `callboard advisor restart --workspace orchard`, or `callboard briefing ask harvest.1` for one of the briefings: either one starts the count again. Each failure is an `advisor-down` entry in `callboard log advisor-orchard`, with its launch ID and reason.
+After four failures in a row Callboard stops trying. One **[advisor-waiting]** item for the workspace gives the last reason and lists what waits. Fix the cause. Then run `callboard advisor restart --workspace orchard`, `callboard briefing ask harvest.1` for one of the briefings, or `callboard stack ask harvest.1` for a stack’s overview: each starts the count again. Each failure is an `advisor-down` entry in `callboard log advisor-orchard`, with its launch ID and reason.
 
 **At a usage limit**, Callboard ends the sessions that hit it. Their work, and what comes up later, waits for the reset, and Callboard goes on by itself then. A task that closes first drops out. One **[advisor-waiting]** item names the limit, the reset time and what waits; advisor status says the same. As above, only an approval of your own edited PR body waits for the advisor. To go on sooner, set `advisor.harness` to one with quota left and run `callboard advisor restart --workspace orchard`. If the message names no reset time, run that command once the limit has reset.
 
