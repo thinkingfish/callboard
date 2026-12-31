@@ -43,7 +43,7 @@ import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDi
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { everPushed, mayDraft, publishPass, settlePublishes } from './publish.ts';
+import { everPushed, logOnce, mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
 import { readVisibilities } from './policy.ts';
@@ -2344,7 +2344,11 @@ export function settleHandoffs(c: Ctx, task: TaskRow): void {
 function restack(c: Ctx, task: TaskRow, converged: string | null): void {
   if (!moveOf(c.db, task.id)) return;
   noteTrouble(c.db, task);
-  restand(c.db, task, () => void fetchBase(task.repo, task.base));
+  restand(c.db, task, () => {
+    const failed = fetchBase(task.repo, task.base);
+    if (failed) logOnce(c.db, 'stack-waits', `${task.id} is not moved onto ${task.base} yet${failed}`, task.id);
+    return !failed;
+  });
   const slug = githubSlug(remoteOf(task.repo));
   if (converged) settleMove(c.db, task, converged, () => {
     // Nothing there is older where nothing went: work that stays here waits for no answer from GitHub.

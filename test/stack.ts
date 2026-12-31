@@ -5,7 +5,7 @@
 // repository: a push by a path on this machine never shows who put a commit
 // on GitHub, so nothing here pushes that way.
 import { test, type TestContext } from 'node:test';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { prepareWorktree } from '../src/launch.ts';
@@ -25,6 +25,8 @@ export interface Stack {
   /** The files the PR of a task changes, as GitHub shows them: against the merge base with the branch it merges into. */
   shown: (pr: number) => string[];
   ready: () => string[];
+  /** Whether origin answers a fetch from now on; a push goes through either way. */
+  fetches: (on: boolean) => void;
 }
 
 /** demo.1 to demo.<n>, each depending on the one before it, with main on origin; drafts at convergence on unless off is asked. */
@@ -34,7 +36,7 @@ export function stack(t: TestContext, n: number, o: { drafts?: 'off'; author?: u
   e.git('config', '--unset-all', `url.${gh.remote}.pushInsteadOf`);
   const ssh = join(e.dir, 'ssh');
   // git runs it as: ssh [options] git@github.com "git-receive-pack 'acme/demo.git'".
-  writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\nexec git "\${last%% *}" ${JSON.stringify(gh.remote)}\n`.replace('git "${last%% *}"', '"${last%% *}"'), { mode: 0o755 });
+  writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncase "$last" in git-upload-pack*) [ ! -e "$0-no-fetch" ] || exit 1;; esac\nexec git "\${last%% *}" ${JSON.stringify(gh.remote)}\n`.replace('git "${last%% *}"', '"${last%% *}"'), { mode: 0o755 });
   e.git('config', 'core.sshCommand', ssh);
   for (const env of [e.env, process.env]) env['GIT_ALLOW_PROTOCOL'] = 'file:ssh';
   gh.githubAt(gh.remote);
@@ -69,6 +71,7 @@ export function stack(t: TestContext, n: number, o: { drafts?: 'off'; author?: u
       const [base, head] = [`refs/heads/${String(pr['baseRefName'])}`, `refs/heads/${String(pr['headRefName'])}`];
       return git('diff', '--name-only', `${base}...${head}`).split('\n').filter(Boolean);
     },
+    fetches: (on) => (on ? rmSync(`${ssh}-no-fetch`, { force: true }) : writeFileSync(`${ssh}-no-fetch`, '')),
     ready: () => [...e.cb('attention').matchAll(/\[ready\] .*? · (demo\.\d)/g)].map((m) => m[1]!),
   };
 }

@@ -64,8 +64,9 @@ export function lastConverged(db: DB, task: TaskRow): string | null {
 function belowOf(db: DB, m: MoveRow | undefined): { below: Below; task: TaskRow | null } {
   const task = m?.on_task ? q.task(db, m.on_task) ?? null : null;
   if (!task) return { below: 'none', task };
-  if (mergedText(db, task)) return { below: 'merged', task };
-  return { below: task.closed_at ? 'closed' : 'open', task };
+  if (mergedPr(db, task)) return { below: 'merged', task };
+  // A merge that only git shows may be from an old copy of the base: nothing moves until restand has fetched it.
+  return { below: task.closed_at && !mergedInto(db, task) ? 'closed' : 'open', task };
 }
 
 const holdsBranch = (db: DB) => function holds(upper: string, lower: string): boolean {
@@ -126,9 +127,14 @@ export function outText(db: DB, on: string): string {
  * branch, as by hand into one below it, does not count by itself.
  */
 function mergedText(db: DB, t: TaskRow): string | null {
+  const pr = mergedPr(db, t);
+  return pr ? `merged into ${t.base} as PR #${pr.number}` : mergedInto(db, t);
+}
+
+/** A task's PR, if GitHub said that it merged into the task's own base. */
+function mergedPr(db: DB, t: TaskRow): PrRow | undefined {
   const pr = q.pr(db, t.id);
-  if (pr?.state === 'MERGED' && !mergedAway(db, t, pr)) return `merged into ${t.base} as PR #${pr.number}`;
-  return mergedInto(db, t);
+  return pr?.state === 'MERGED' && pr.base_ref === t.base ? pr : undefined;
 }
 
 /** How a task that others wait for is done, closed or merged; null while it is not. The one answer for whether they may start, where they start, and whether their PRs may merge. */
@@ -144,12 +150,19 @@ function linksOf(db: DB, taskId: string): { id: string; done: boolean }[] {
   });
 }
 
-/** Whether a pair task depends on one that is neither closed nor merged. */
-export const waitsOpen = (db: DB, task: TaskRow): boolean => hasAuthor(db, task.id) && linksOf(db, task.id).some((l) => !l.done);
+/** Whether a pair task depends on one that is not closed, and that GitHub does not say merged. */
+export const waitsOpen = (db: DB, task: TaskRow): boolean => hasAuthor(db, task.id) && linksOf(db, task.id).some((l) => {
+  const t = q.task(db, l.id);
+  return t && !t.closed_at && !mergedPr(db, t);
+});
 
-/** Whether a stacked task's PR was merged into another branch than the task's base, so its work is not there. */
+/** The open tasks that wait for this one. */
+export const waitingFor = (db: DB, taskId: string): string[] =>
+  all<{ id: string }>(db, 'SELECT t.id FROM task_after a JOIN tasks t ON t.id = a.task_id WHERE a.after = ? AND t.closed_at IS NULL ORDER BY t.created_at, t.rowid', taskId).map((r) => r.id);
+
+/** Whether the PR of a task that builds on another, or that others wait for, was merged into another branch than the task's base, so its work is not there. */
 export function mergedAway(db: DB, task: TaskRow, pr: PrRow | undefined): boolean {
-  return pr?.state === 'MERGED' && !!pr.base_ref && pr.base_ref !== task.base && moveOf(db, task.id) !== undefined;
+  return pr?.state === 'MERGED' && !!pr.base_ref && pr.base_ref !== task.base && (moveOf(db, task.id) !== undefined || waitingFor(db, task.id).length > 0);
 }
 
 /**
@@ -416,20 +429,32 @@ function checkedOnly(db: DB, below: TaskRow, from: string, to: string): boolean 
 /**
  * Records the next move of a stacked task when what it should stand on
  * changed: the task below converged on another commit, or merged, or the link
- * to it was cleared. fetch brings origin's base up to date first.
+ * to it was cleared. fetch brings origin's base up to date first, and says
+ * whether it could: a task moves to its base only as origin has it now.
  */
-export function restand(db: DB, task: TaskRow, fetch: () => void): void {
+export function restand(db: DB, task: TaskRow, fetch: () => boolean): void {
   const m = moveOf(db, task.id);
   if (!m) return;
   const { below, task: on } = belowOf(db, m);
   const links = linksOf(db, task.id);
-  if (on && (below === 'merged' || !links.some((l) => l.id === on.id))) {
-    fetch();
-    const tip = baseTip(task.repo, task.base);
-    // Merged by hand, with no PR, it is there once its branch is.
-    const merge = below === 'merged' ? q.pr(db, on.id)?.merge_commit ?? (q.pr(db, on.id)?.state === 'MERGED' ? null : gitAt(task.repo, `refs/heads/${on.branch}`)) : null;
-    if (tip && (!merge || holds(task.repo, merge, tip.commit))) addMove(db, task.id, null, tip.commit);
+  /** The base's tip, if it holds the commit; without one, as it is. */
+  const baseWith = (commit: string | null) => {
+    const tip = baseTip(task.repo, task.base)?.commit;
+    return tip && (!commit || holds(task.repo, commit, tip)) ? tip : null;
+  };
+  const cleared = on !== null && !links.some((l) => l.id === on.id);
+  if (on && (below === 'merged' || cleared)) {
+    const merge = below === 'merged' ? q.pr(db, on.id)!.merge_commit : null;
+    if (below === 'merged' && !merge) return;
+    const tip = fetch() ? baseWith(merge) : null;
+    if (tip) addMove(db, task.id, null, tip);
     return;
+  }
+  // Merged by hand, with no PR: it is there once its branch is. What this repository has of the base may be old, or from another repository, so it is asked again after a fetch.
+  const byHand = () => (on && mergedInto(db, on) ? baseWith(gitAt(task.repo, `refs/heads/${on.branch}`)) : null);
+  if (byHand() && fetch()) {
+    const tip = byHand();
+    if (tip) return addMove(db, task.id, null, tip);
   }
   if (below === 'closed') return;
   // A task linked while this one runs: it builds on that one's branch once that is out, unless it stands on another already that the new one does not hold.

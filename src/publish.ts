@@ -30,7 +30,7 @@ import { blocks, checkCommit, gh, githubHead, githubSlug, mayBePublic, privateNa
 import { placesOf, redact, scanText } from './core/privacy.ts';
 import { githubRefPath } from './core/check.ts';
 import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
-import { nextPublish, type Act, type Ask, type Attempt } from './core/publish.ts';
+import { nextPublish, NOT_THERE, type Act, type Ask, type Attempt } from './core/publish.ts';
 import { type CallRow, type Ended, firstLine, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
@@ -903,6 +903,12 @@ interface Found {
   protected?: string | null;
 }
 
+/** Logs what a task waits for once, not in every pass: again only after something else of that kind. */
+export function logOnce(db: DB, kind: string, text: string, task: string): void {
+  const last = one<{ detail: string }>(db, 'SELECT detail FROM events WHERE task_id = ? AND kind LIKE ? ORDER BY id DESC LIMIT 1', task, `${kind.split('-')[0]}%`);
+  if (last?.detail !== text) logEvent(db, kind, text, { task });
+}
+
 /** GitHub could not be read, so what depends on it waits for a later pass; nothing else of the task does. */
 class Unread extends Error {}
 
@@ -1022,16 +1028,17 @@ function factsOf(c: Out, task: TaskRow, x: PublishInput, done: { noted: boolean;
     retargetAttempt: () => attemptOf(last('retarget', { commit: moveOf(c.db, task.id)!.target })),
     rebaseOwed: () => rebaseOwed(c.db, task, commit!),
     belowThere: () => {
+      if (!moveOf(c.db, task.id)) return true;
+      // One that stands on its base again is asked too: this repository's copy of the base may be old, or from elsewhere.
       const below = belowBranch(c.db, task);
-      if (!below) return true;
-      const head = there(below.branch);
+      const head = below && there(below.branch);
       const rest = groundOf(c.db, task, commit!).filter((x) => !head || !isAncestor(task.repo, x, head));
       if (!rest.length) return true;
       // Its base as GitHub has it there now: origin/<base> may be from another repository, which origin named before.
       const base = there(task.base);
       if (!base) return false;
-      // A commit this repository lacks is an ancestor of nothing, itself included.
-      if (!isAncestor(task.repo, base, base)) fetchBase(task.repo, task.base);
+      // Also so that what goes by origin/<base> elsewhere, as whether the task below merged, is put right.
+      if (remoteHead(task.repo, task.base) !== base) fetchBase(task.repo, task.base);
       return rest.every((x) => isAncestor(task.repo, x, base));
     },
     movePending: () => movePending(c.db, task.id),
@@ -1058,10 +1065,9 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
       if (!(e instanceof Unread)) throw e;
       const text = `GitHub could not be read, so ${task.branch} is not published yet: ${firstLine(e.message) ?? 'gh failed'}`;
       c.out(`${task.id}: ${text}`);
-      // Once in the log, not in every pass.
-      if (one<{ detail: string }>(c.db, "SELECT detail FROM events WHERE task_id = ? AND kind LIKE 'publish%' ORDER BY id DESC LIMIT 1", task.id)?.detail !== text) logEvent(c.db, 'publish-waits', text, { task: task.id });
-      return;
+      return logOnce(c.db, 'publish-waits', text, task.id);
     }
+    if (act.do === 'wait' && act.why === NOT_THERE) logOnce(c.db, 'publish-waits', `${task.branch} is not published yet: ${NOT_THERE}`, task.id);
     if (act.do === 'nothing' || act.do === 'wait') return;
     if (act.do === 'note-text') {
       const pr = facts.pr()!;

@@ -602,6 +602,15 @@ failed on 31781d1:
 - With drafts off and nothing ever pushed, an unreachable GitHub ended the
   task's whole pass.
 
+The next round found two of these half fixed. With no PR to go by, a stale
+`origin/main` still made the task below look merged, and where the fetch failed
+the upper branch moved to main past the check of what GitHub has. On the old
+code, two of the tests in `cli-stack-stale` show another task's unpublished work
+reaching GitHub that way. A move now needs a successful fetch, and the check
+covers a task that is back on its base. And a PR merged into some other branch
+counted as merged unless its task was itself stacked; now it has to have gone
+into the task's own base.
+
 While main is merged into an upper branch and not into the one below, GitHub
 also lists main's changes in the upper PR. That ends when the lower task takes
 main in or merges.

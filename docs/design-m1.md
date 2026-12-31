@@ -850,7 +850,8 @@ showed "the author is working" with no session running.
   that start ends the hold.
 - **Done.** A task waited for is done when it is closed (any outcome), or
   when its work is merged into its base. Either its PR merged there, as last
-  polled, or the repository's refs show it:
+  polled, or the repository's refs show it (a PR merged into any other branch
+  does not count):
   the branch tip (or, with the branch gone, the commit of its newest
   round or submission, whichever came later) is an ancestor of the local base branch or of
   `origin/<base>`. So a merge counts once it is pulled or fetched;
@@ -924,7 +925,9 @@ tried; this is what holds.
   depends on in the same repository, with the same base, that has a review. Of
   several, the one whose branch holds the others. Anything else it waits for
   to close or merge. Only an event about the link changes it: a start, a link
-  made or cleared, a merge below.
+  made or cleared, a merge below. It moves to its base only after a fetch of
+  it succeeded, since this repository's copy may be old, or from a repository
+  that origin named before.
 - **A move** (`stack_moves`) says which commit to stand on: the latest one that
   converged below, or, after the merge, the base with the merge in it. It is
   settled only when GitHub shows the task's converged commit, on the right
@@ -957,7 +960,8 @@ tried; this is what holds.
   path on this machine, since only GitHub's branch was checked.
 - **Nothing is pushed before what it builds on**: the cut must be on GitHub, in
   the branch below or the base, both read from the repository the push goes to.
-  So no push publishes another task's work. If GitHub cannot be read, the push
+  So no push publishes another task's work. A task that stands on its base
+  again is asked the same. If GitHub cannot be read, the push
   waits and the rest of the task goes on.
 - **An upper PR is a draft.** It opens as one even if it was approved as ready,
   and that request waits until `stackHold` says nothing. A PR that someone

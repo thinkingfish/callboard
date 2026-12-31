@@ -4,11 +4,11 @@
 // author gets one message, and the developer one [stack] item for the task
 // below, which names those above.
 import type { DB } from './db.ts';
-import { run, all, one, q, type TaskRow } from './store.ts';
+import { run, all, one, q, type PrRow, type TaskRow } from './store.ts';
 import { STACK_NOTE, stackNotePrompt } from './core/prompts.ts';
 import { addHandoff } from './message.ts';
 import { parkState } from './park.ts';
-import { belowBranch, mergedAway } from './stackwork.ts';
+import { belowBranch, mergedAway, waitingFor } from './stackwork.ts';
 import type { AttentionItem } from './view.ts';
 
 interface Trouble {
@@ -79,7 +79,18 @@ export function stackItems(db: DB, client?: string): AttentionItem[] {
       key: `stack:${t.id}:merged-into:${pr.number}`, kind: 'stack', initiative: q.initiative(db, t.initiative_id)!.name, task: t.id, at: pr.state_at,
       text: `PR #${pr.number} of ${t.id} was merged into ${pr.base_ref}, the branch below it, and not into ${t.base}. Callboard does not count ${t.id} as merged: its work reaches ${t.base} only with that branch's own PR, which no longer shows only its own changes.`,
       action: `take the merge out of ${pr.base_ref} and open ${t.branch}'s PR again; or let that PR carry both, and close this task: callboard close ${t.id}`,
+      ...(one(db, 'SELECT 1 FROM tasks WHERE repo = ? AND branch = ?', t.repo, pr.base_ref) ? {} : elsewhere(db, t, pr, client)),
     });
   }
   return out;
+}
+
+/** The same item where the PR went into a branch that is no task's, such as a release branch. */
+function elsewhere(db: DB, t: TaskRow, pr: PrRow, client?: string): Pick<AttentionItem, 'text' | 'action'> {
+  const ids = waitingFor(db, t.id).filter((id) => !client || q.initiative(db, q.task(db, id)!.initiative_id)!.client === client);
+  const who = ids.length ? `, so ${ids.join(' and ')} ${ids.length === 1 ? 'waits' : 'wait'}` : '';
+  return {
+    text: `PR #${pr.number} of ${t.id} was merged into ${pr.base_ref}, and not into ${t.base}. Callboard does not count ${t.id} as merged${who}.`,
+    action: `bring its work into ${t.base} by a merge commit${ids.length ? `; or go on without it: ${ids.map((id) => `callboard task after ${id} --clear ${t.id}`).join('; ')}` : ''}; or, if this is as it should be: callboard close ${t.id}`,
+  };
 }

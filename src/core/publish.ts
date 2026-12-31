@@ -95,6 +95,9 @@ export type Act =
   | { do: 'refuse'; step: 'draft' | 'open'; why: 'destination' | 'private text' }
   | { do: 'refuse'; step: 'body'; why: 'private text' };
 
+/** Why a commit waits whose ground is not on GitHub. */
+export const NOT_THERE = 'GitHub does not have what it builds on';
+
 const nothing = (why: string): Act => ({ do: 'nothing', why });
 const wait = (why: string): Act => ({ do: 'wait', why });
 
@@ -142,7 +145,7 @@ export function nextPublish(f: Ask): Act {
       if (to === 'wait') return wait("the PR's head is not read yet");
       if (to === 'problem') return { do: 'refuse', step: 'push', why: 'destination' };
       if (f.rebaseOwed()) return wait('its author is to rebase it');
-      if (!f.belowThere()) return wait('GitHub does not have what it builds on');
+      if (!f.belowThere()) return wait(NOT_THERE);
       if (!f.descends()) {
         // A rebased branch: only a forced push would take it, and Callboard makes one only for a rebase it asked for, over its own commit.
         if (!f.movePending()) return { do: 'refuse', step: 'push', why: 'force' };
@@ -188,6 +191,6 @@ function openAs(step: 'draft' | 'open', attempt: () => Attempt, f: Ask): Act {
   if (to === 'wait') return wait("the PR's head is not read yet");
   if (to === 'problem') return { do: 'refuse', step, why: 'destination' };
   if (f.rebaseOwed()) return wait('its author is to rebase it');
-  if (!f.belowThere()) return wait('GitHub does not have what it builds on');
+  if (!f.belowThere()) return wait(NOT_THERE);
   return { do: step };
 }

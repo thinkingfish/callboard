@@ -37,6 +37,7 @@ Say `harvest.3` waits for `harvest.2`, in the same repository and with the same 
 - **If it says the branch is the default branch, or that origin also pushes to a path on this machine**, Callboard won’t rewrite the branch. Correct the setting it names, then run `callboard pr retry harvest.3`.
 - **If it says the PR is ready for review**, someone marked an upper PR ready before it could go into the lower branch, where anyone could then merge it. Run the `gh pr ready --undo` command it gives, then `callboard pr retry harvest.3`.
 - **If you see [stack]**, a lower task was parked, closed without a merge or sent back to a new plan, or its PR was closed. The upper author has been told and keeps working. To go on without the lower task, run `callboard task after harvest.3 --clear harvest.2`. To keep it, resume or reopen the lower task.
+- **If [stack] says a PR was merged into another branch than the base**, the tasks that wait for it keep waiting. Bring its work into the base, or clear the link with the command it gives.
 - **To link a task that is already running**, use the same `callboard task after` command. Its author is asked to rebase onto the lower branch. If its PR is already marked ready, Callboard refuses the link and gives the `gh pr ready --undo` command to run first.
 - **To test an upper PR on the base branch as it is now**, run `callboard ci run harvest.3 --after harvest.2`. The result is for information. You can’t merge on it.
 
