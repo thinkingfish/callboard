@@ -618,7 +618,8 @@ when they start.
 **The advisor's second read** found that a branch after another remote's name,
 such as `fork/feat/three`, still passed. The check now takes the names of the
 remotes that the stack's repositories have. A folder that is no remote, as in
-`src/feat/three`, is still let through.
+`src/feat/three`, is still let through. While one of the repositories cannot be
+read, the remotes are not known, and the branch is held after any name (round 16).
 
 ### The hostile SVG, in the console itself
 

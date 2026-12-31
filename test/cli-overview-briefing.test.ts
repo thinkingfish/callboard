@@ -4,7 +4,7 @@
 // session starts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rows, type Seeded } from './helpers.ts';
 import { type OverviewWorld, brief, overviewWorld } from './overviews.ts';
@@ -141,6 +141,37 @@ test('a briefing whose public part names a task with no PR yet is refused, and o
   // The pass checks it again, for a session that cannot read the database.
   assert.equal(rows(w.e, "SELECT 1 FROM briefings WHERE status = 'written'").length, 0);
   assert.equal(submit(points(STACK, OTHER, '- See src/feat/two.\n')).status, 0);
+});
+
+test('a briefing stored while a repository of the stack cannot be read holds a branch after any name, and lets other text through', (t) => {
+  const w = overviewWorld(t, 2);
+  w.converge(1, 'retry.ts', 'one\n');
+  w.tick();
+  // demo.2 is in another repository.
+  const [there, away] = [join(w.e.dir, 'other'), join(w.e.dir, 'other-away')];
+  w.e.git('clone', '-q', w.e.repo, there);
+  w.sql("UPDATE tasks SET repo = ? WHERE id = 'demo.2'", there);
+  const b = rows<{ id: number; advisor: string }>(w.e, "SELECT id, advisor FROM briefings WHERE task_id = 'demo.1'")[0]!;
+  const file = join(w.e.dir, 'briefing.md');
+  const submit = (text: string) => {
+    writeFileSync(file, text);
+    return w.e.cbRaw({ CALLBOARD_PARTICIPANT: b.advisor }, 'briefing', 'submit', '--task', 'demo.1', '--file', file);
+  };
+  const stored = () => rows<{ text: string | null }>(w.e, "SELECT text FROM briefings WHERE task_id = 'demo.1' AND status = 'written'");
+  // The command finds no such remote; by the pass there is one, and the repository is away.
+  assert.equal(submit(points('- See fork/feat/two.\n')).status, 0);
+  w.e.git('-C', there, 'remote', 'add', 'fork', join(w.e.dir, 'fork.git'));
+  renameSync(there, away);
+  w.tick();
+  assert.deepEqual(stored(), []);
+  assert.match(rows<{ reason: string }>(w.e, 'SELECT reason FROM rejected_signals').map((r) => r.reason).join('\n'), /names feat\/two, which has no PR yet/);
+  renameSync(away, there);
+  w.tick();
+  assert.deepEqual(stored(), [], 'nor once the repository is back');
+  renameSync(there, away);
+  assert.equal(submit(points(OTHER)).status, 0);
+  w.tick();
+  assert.equal(stored().length, 1);
 });
 
 test('a one-word title of a task with no PR never reaches the comment', (t) => {

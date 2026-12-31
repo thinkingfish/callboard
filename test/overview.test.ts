@@ -316,11 +316,14 @@ test('a branch is held in each way Git and GitHub write it, and another branch o
 });
 
 test('a branch is held after the name of each remote there is, and after no other name', () => {
-  const b = (s: string, remotes: string[]) => namesHeld(`## The bigger picture\n${s}`, [{ id: 'demo.3', branch: 'feat/three', title: 'Add the third thing' }], remotes);
+  const b = (s: string, remotes: string[] | null) => namesHeld(`## The bigger picture\n${s}`, [{ id: 'demo.3', branch: 'feat/three', title: 'Add the third thing' }], remotes);
   const remotes = ['origin', 'fork', 'team/mirror', 'a.b+c'];
   for (const s of ['fork/feat/three', 'team/mirror/feat/three', 'a.b+c/feat/three', 'main..fork/feat/three', 'remotes/team/mirror/feat/three', 'refs/remotes/team/mirror/feat/three', 'origin/feat/three', 'upstream/feat/three']) assert.deepEqual(b(`See ${s}.`, remotes), ['feat/three'], s);
   for (const s of ['src/feat/three', 'src/fork/feat/three', 'xfork/feat/three', 'axb+c/feat/three', 'fork/feat/three-b', 'fork/other/feat/three', 'fork/feat/three.ts']) assert.deepEqual(b(`See ${s}.`, remotes), [], s);
   assert.deepEqual(b('See fork/feat/three.', ['origin']), []);
+  // With the remotes not known, any name before it may be one's; the branch in a longer name, and other text, is no more held than before.
+  for (const s of ['fork/feat/three', 'team/mirror/feat/three', 'src/feat/three', 'main..fork/feat/three']) assert.deepEqual(b(`See ${s}.`, null), ['feat/three'], s);
+  for (const s of ['fork/feat/three-b', 'fork/my-feat/three', 'src/three', 'feat/three.ts']) assert.deepEqual(b(`See ${s}.`, null), [], s);
 });
 
 test('a title of one word, and the short name the developer gave, are held as a full title is', () => {
