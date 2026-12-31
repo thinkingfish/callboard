@@ -22,7 +22,7 @@ import { agyStartupError, agyTranscript, agyTurns, carriesMarker, combineJudgeme
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
-import { fetchBase, startWaiting } from './launch.ts';
+import { fetchBase, launcherRuns, startWaiting } from './launch.ts';
 import { baseTip, commitAt, tryMerge } from './conflicts.ts';
 import type { Clash } from './core/conflicts.ts';
 import { recordPass, recordTmux, releaseScratch, sweep, trackMemory } from './gate.ts';
@@ -1255,6 +1255,8 @@ export function reconcileLaunches(c: Ctx): void {
   const open = all<LaunchRow>(c.db, "SELECT * FROM launches WHERE status IN ('requested', 'started', 'unconfirmed', 'ambiguous') ORDER BY id");
   const timeout = launchTimeout(c.db);
   for (const launch of open) {
+    // callboard start takes no tick lock: while it still asks tmux for the session, the launch is its to record.
+    if (launch.status === 'requested' && launcherRuns(launch)) continue;
     const p = q.participant(c.db, launch.participant_id)!;
     const info = c.adapter.inspect(launch.adapter_ref);
 

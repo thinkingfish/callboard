@@ -22,6 +22,10 @@
 //                                   /exit, and has not ended any yet.
 // launch-prepared                   a launch made its worktree, and has not
 //                                   recorded itself yet.
+// launch-recorded                   a launch recorded itself, and has not
+//                                   asked for its session yet.
+// workspace-checked                 workspace set found that the name is no
+//                                   former one, and has not saved it yet.
 
 export type CrashPoint = 'after-launch' | 'before-send' | 'after-send' | 'after-log-unlink' | 'rename-before-commit' | 'rename-after-commit' | 'rename-between-moves';
 
@@ -33,7 +37,7 @@ export function crashPoint(point: CrashPoint, role?: string): void {
   process.exit(70);
 }
 
-export type PausePoint = 'close-checked' | 'launch-prepared';
+export type PausePoint = 'close-checked' | 'launch-prepared' | 'launch-recorded' | 'workspace-checked';
 
 let hook: ((point: PausePoint) => void) | null = null;
 

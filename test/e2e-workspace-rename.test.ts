@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from '../src/spawn.ts';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureAdvisor } from '../src/advisor.ts';
 import { openDb } from '../src/db.ts';
@@ -117,4 +117,61 @@ test('a rename that commits while a start is under way stops the start, which wo
   assert.match(late.stderr, /demo\.1\.author \(L1, (starting|running)\): callboard park demo\.1/);
   await e.tickUntil('the author up in its lane', () => confirmed(e, `${task}.author`));
   assert.ok(existsSync(join(e.home, 'spool', 'globex')));
+});
+
+test('between a start\'s record and its session, neither a rename nor a pass takes the launch for dead', async (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme', { author: [{ match: 'You are the author', do: [] }] });
+  const task = basicInitiative(e, { profileDir: prof });
+  e.cb('plan', task, '--template', 'fakepair');
+  t.after(() => onPausePoint(null));
+  const cb = (...args: string[]) => spawnSync(join(ROOT, 'bin', 'callboard'), args, { cwd: e.repo, env: e.env, encoding: 'utf8' });
+  let pass: ReturnType<typeof cb> | null = null;
+  let rename: ReturnType<typeof cb> | null = null;
+  let between: string | undefined;
+  onPausePoint((p) => {
+    if (p !== 'launch-recorded' || pass) return;
+    pass = cb('tick');
+    between = launches(e, `${task}.author`).at(-1)?.status;
+    rename = cb('workspace', 'rename', 'acme', 'globex');
+  });
+  const out = e.cb('start', task, '--role', 'author');
+  onPausePoint(null);
+  assert.equal(pass!.status, 0, pass!.stderr);
+  assert.equal(between, 'requested', 'the pass leaves it to the start');
+  assert.notEqual(rename!.status, 0, rename!.stdout);
+  assert.match(rename!.stderr, /demo\.1\.author \(L1, starting\): callboard park demo\.1/);
+  assert.match(out, /started /);
+  assert.match(e.cb('workspace', 'list'), /^acme:/m);
+  await e.tickUntil('the author up', () => confirmed(e, `${task}.author`));
+  assert.equal(launches(e, `${task}.author`).length, 1);
+});
+
+test('the writer takes no input while its folder has still to move, and takes it once it has', async (t) => {
+  const e = setup(t);
+  const prof = e.profile('acme');
+  writeFileSync(join(prof, 'writer.script.json'), JSON.stringify([{ match: "the developer's request, in their words", do: [{ cb: ['writer', 'close', '{input}', '--because', 'No doc says otherwise.'] }] }]));
+  basicInitiative(e, { profileDir: prof });
+  for (const [k, v] of [['writer.harness', 'fake'], ['advisor', 'off'], ['writer', 'on']] as const) e.cb('pref', 'set', '--workspace', 'acme', k, v);
+  // One input done first, so the writer has its folder.
+  e.cb('writer', 'ask', '--workspace', 'acme', 'Say how to start the watcher.');
+  const input = (id: number) => rows<{ status: string }>(e, 'SELECT status FROM writer_inputs WHERE id = ?', id)[0]?.status;
+  await e.tickUntil('the first input done, and its session ended', () => input(1) === 'closed' && e.sessions().length === 0);
+  writeFileSync(join(e.home, 'writers', 'acme', 'kept.md'), 'kept\n');
+  e.cb('writer', 'ask', '--workspace', 'acme', 'Say how to stop the watcher.');
+  assert.equal(e.cbRaw({ CALLBOARD_CRASH_AT: 'rename-after-commit' }, 'workspace', 'rename', 'acme', 'globex').status, 70);
+  const to = join(e.home, 'writers', 'globex');
+  mkdirSync(to);
+  writeFileSync(join(to, 'mine.md'), 'in the way\n');
+  const before = rows(e, 'SELECT id FROM launches').length;
+  const waiting = JSON.stringify(rows(e, 'SELECT * FROM writer_inputs WHERE id = 2'));
+  e.cb('tick');
+  e.cb('tick');
+  assert.equal(JSON.stringify(rows(e, 'SELECT * FROM writer_inputs WHERE id = 2')), waiting, 'the input waits as it did');
+  assert.equal(input(2), 'waiting');
+  assert.equal(rows(e, 'SELECT id FROM launches').length, before);
+  assert.deepEqual(readdirSync(to), ['mine.md']);
+  rmSync(join(to, 'mine.md'));
+  await e.tickUntil('the second input taken and done', () => input(2) === 'closed');
+  assert.ok(existsSync(join(to, 'kept.md')) && !existsSync(join(e.home, 'writers', 'acme')));
 });

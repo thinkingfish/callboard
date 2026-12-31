@@ -4,7 +4,7 @@
 // table filled for two workspaces, one named like the other's memory-maker.
 import { type TestContext, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { movedPath, RENAME_COLUMNS, renameKey, renamePrompt, renameTitle, standingId, standingIds } from '../src/core/rename.ts';
 import { ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
@@ -54,7 +54,7 @@ const NO_NAME: Record<string, string> = {
   ideas: 'title brief brief_path blocker_kind blocker first_discussed source status drop_reason',
   initiatives: 'goal progress lifecycle',
   launch_waits: 'via requested_by requested_agent reason short_since',
-  launches: 'status adapter_ref harness_session cause prefs temp_dir requested_by requested_agent',
+  launches: 'status adapter_ref harness_session cause prefs temp_dir requested_by requested_agent launcher',
   messages: 'to_agent spool_name text sent_text status reason decided_by',
   notified: 'kind how',
   participants: 'role harness model permission_mode agent_name profile context_json status adapter adapter_ref adapter_tag harness_session state typed_hook hold_since',
@@ -131,7 +131,11 @@ test('a standing ID, a key, a path, a title, and a prompt under the new name', (
   assert.deepEqual(standingIds(['advisor-x-memory', 'advisor-x-memory-memory'], 'x-memory', 'x'), [['advisor-x-memory', 'advisor-x'], ['advisor-x-memory-memory', 'advisor-x-memory']]);
 
   const ids = new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme.advisor', 'advisor-globex.advisor']]);
-  const key = (k: string) => renameKey(k, 'acme', 'globex', ids);
+  const seats = { initiative: new Map([['advisor-acme', 'advisor-globex']]), task: new Map([['advisor-acme', 'advisor-globex'], ['advisor-acme-2', 'advisor-globex-2']]), participant: new Map([['advisor-acme.advisor', 'advisor-globex.advisor']]) };
+  const key = (k: string) => renameKey(k, 'acme', 'globex', seats);
+  assert.equal(key('stopped:advisor-acme-2:x'), 'stopped:advisor-globex-2:x');
+  assert.equal(key('policy:initiative::advisor-acme:check.full:2026'), 'policy:initiative::advisor-globex:check.full:2026');
+  assert.equal(key('policy:initiative::advisor-acme-2:check.full:2026'), 'policy:initiative::advisor-acme-2:check.full:2026');
   assert.equal(key('advisor-full:acme'), 'advisor-full:globex');
   assert.equal(key('writer-repo:acme:/src/acme'), 'writer-repo:globex:/src/acme');
   assert.equal(key('policy:repo:acme:github.com/acme/app:check.full:2026'), 'policy:repo:globex:github.com/acme/app:check.full:2026');
@@ -201,7 +205,7 @@ function fill(db: DB, client: string, n: number): void {
       const f = forms[c.name];
       if (c.type === 'INTEGER' || c.type === 'REAL') values[c.name] = 900 + n;
       else if (f === 'name' || f === 'scope') values[c.name] = client;
-      else if (f === 'id') values[c.name] = idFor(table, c.name);
+      else if (f === 'initiative' || f === 'task' || f === 'participant') values[c.name] = idFor(table, c.name);
       else if (f === 'key') values[c.name] = `refusals_dismissed:lane:advisor-${client}.advisor`;
       else if (f === 'path') values[c.name] = join(process.env['CALLBOARD_HOME']!, 'advisors', client, 'cases', 'x');
       else if (f === 'unsent') values[c.name] = `You are advisor-${client}.advisor`;
@@ -293,10 +297,11 @@ test('a live or launching session of any role refuses it, each with its own way 
   delete up[`s${launch('demo.4.author')}`];
   ensureMemoryMaker(db, 'acme');
   launch('advisor-acme-memory.advisor');
-  for (const k of [1, 2]) {
+  for (const k of [1, 2, 3]) {
     const p = ensureAdvisor(db, 'acme', k);
     run(db, 'INSERT INTO advisor_sessions (participant, client, item, launch_id, assigned_at) VALUES (?, ?, ?, ?, ?)', p.id, 'acme', k === 1 ? 'standby' : 'briefing:demo.1', launch(p.id), at);
   }
+  run(db, "INSERT INTO briefings (task_id, round, client, status, commit_sha, advisor, created_at) VALUES ('demo.2', 1, 'acme', 'briefing', 'c0ffee', 'advisor-acme-3.advisor', ?)", at);
   run(db, "INSERT INTO prefs (layer, client, scope, key, value, set_at) VALUES ('client', '', 'acme', 'writer', 'on', ?)", at);
   launch(ensureWriter(db, 'acme').id);
 
@@ -310,6 +315,7 @@ test('a live or launching session of any role refuses it, each with its own way 
   assert.match(line('advisor-acme-memory.advisor'), /memory-maker: it ends by itself/);
   assert.match(line('advisor-acme.advisor'), /on standby: callboard pref set --workspace acme advisor\.standby 0; the next pass then ends it/);
   assert.match(line('advisor-acme-2.advisor'), /advisor\.standby 0, then callboard advisor free advisor-acme-2\.advisor/);
+  assert.match(line('advisor-acme-3.advisor'), /an advisor: it is writing the briefing on demo\.2\. Let it finish, then try again; to keep the pool from starting another: callboard pref set --workspace acme advisor\.standby 0$/);
   assert.match(line('writer-acme.writer'), /callboard pref set --workspace acme writer off; it finishes its input/);
   // What was set comes back as it was set, and what was not is unset again.
   assert.match(text!, /callboard pref unset --workspace <new> advisor\.standby\n {2}callboard pref set --workspace <new> writer on$/);
@@ -325,4 +331,71 @@ test('a live or launching session of any role refuses it, each with its own way 
   run(db, 'DELETE FROM launches');
   assert.throws(() => renameWorkspace(context(db), 'acme', 'globex'), /1 signal/);
   setSetting(db, 'unrelated', 'acme');
+});
+
+test('an ordinary initiative that has the ID of another workspace\'s second advisor task, or would, is left alone, with all that names it', (t) => {
+  const { db } = home(t, 'acme', 'other');
+  ensureAdvisor(db, 'acme', 1);
+  ensureAdvisor(db, 'acme', 2);
+  const at = '2026-12-01T09:00:00.000Z';
+  // Initiatives and tasks have IDs of their own: these are other's, and one of acme's own.
+  for (const [id, client] of [['advisor-acme-2', 'other'], ['advisor-globex-2', 'other'], ['advisor-acme-memory', 'acme']] as const) {
+    run(db, 'INSERT INTO initiatives (id, name, client, created_at) VALUES (?, ?, ?, ?)', id, 'Advisor 2 for workspace acme', client, at);
+    run(db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, '/r', ?, 'main', 'Advisor for workspace acme', ?)", `${id}.1`, id, id, at);
+    run(db, "INSERT INTO participants (id, task_id, role, harness, model, permission_mode, worktree, agent_name, profile, status) VALUES (?, ?, 'author', 'fake', '', '', '/w', 'a', '/p', 'planned')", `${id}.1.author`, `${id}.1`);
+    run(db, "INSERT INTO repos (initiative_id, path) VALUES (?, '/r')", id);
+    run(db, "INSERT INTO ideas (client, initiative, title, first_discussed, status, created_at, updated_at) VALUES (?, ?, 'x', '2026-12-01', 'open', ?, ?)", client, id, at, at);
+    run(db, "INSERT INTO notified (key, kind, at, how) VALUES (?, 'policy', ?, 'pushed')", `policy:initiative::${id}:check.full:${at}`, at);
+    run(db, "INSERT INTO handoffs (task_id, to_participant, trigger_key, kind, branch, base_round, prompt, status, created_at) VALUES (?, ?, 'k', 'k', 'b', 0, ?, 'pending', ?)", `${id}.1`, `${id}.1.author`, `Queue it with callboard task add ${id}, in initiative ${id}.`, at);
+  }
+  const tables = ['repos', 'ideas', 'notified', 'handoffs'];
+  const theirs = () => JSON.stringify([
+    all(db, "SELECT * FROM initiatives WHERE id NOT IN ('advisor-acme', 'advisor-globex') ORDER BY id").map((r) => ({ ...(r as object), client: null })),
+    all(db, "SELECT * FROM tasks WHERE id LIKE '%.1' ORDER BY id"), all(db, "SELECT * FROM participants WHERE role = 'author' ORDER BY id"),
+    ...tables.map((x) => all<Record<string, unknown>>(db, `SELECT * FROM ${x} ORDER BY rowid`).map((r) => ({ ...r, client: null }))),
+  ]);
+  const before = theirs();
+  assert.deepEqual(renameProblems(context(db), 'acme', 'globex'), []);
+  renameWorkspace(context(db), 'acme', 'globex');
+  finishRename(db);
+  assert.equal(theirs(), before);
+  assert.deepEqual(all<{ id: string }>(db, "SELECT id FROM tasks WHERE id NOT LIKE '%.1' ORDER BY id").map((r) => r.id), ['advisor-globex', 'advisor-globex-2']);
+});
+
+test('a name too long for a folder or a tmux session is refused before anything changes', (t) => {
+  const { dir, db } = home(t, 'acme');
+  ensureAdvisor(db, 'acme', 1);
+  mkdirSync(join(dir, 'advisors', 'acme'), { recursive: true });
+  const before = JSON.stringify([...everything(db)]);
+  for (const n of [65, 256]) assert.throws(() => renameWorkspace(context(db), 'acme', 'x'.repeat(n)), /at most 64/);
+  assert.equal(JSON.stringify([...everything(db)]), before);
+  assert.equal(pendingRename(db), null);
+  assert.ok(existsSync(join(dir, 'advisors', 'acme')));
+  renameWorkspace(context(db), 'acme', 'x'.repeat(64));
+  assert.equal(finishRename(db), null);
+});
+
+test('a folder that cannot be looked at is not taken for one that is gone: planning refuses it, and an unfinished move waits for it', { skip: process.getuid?.() === 0 ? 'root reads everything' : false }, (t) => {
+  const { dir, db } = home(t, 'acme');
+  ensureAdvisor(db, 'acme', 1);
+  const parent = join(dir, 'advisors');
+  mkdirSync(join(parent, 'acme'), { recursive: true });
+  writeFileSync(join(parent, 'acme', 'kept.md'), 'kept\n');
+  const locked = (f: () => void) => {
+    chmodSync(parent, 0o000);
+    try {
+      f();
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+  };
+  const before = JSON.stringify([...everything(db)]);
+  locked(() => assert.throws(() => renameWorkspace(context(db), 'acme', 'globex'), /cannot look at .*advisors.*EACCES/s));
+  assert.equal(JSON.stringify([...everything(db)]), before);
+
+  renameWorkspace(context(db), 'acme', 'globex');
+  locked(() => assert.match(finishRename(db)?.moves.map((m) => m.why).join() ?? 'nothing left to move', /EACCES/));
+  assert.ok(pendingRename(db), 'the workspace is still held');
+  assert.equal(finishRename(db), null);
+  assert.equal(readFileSync(join(parent, 'globex', 'kept.md'), 'utf8'), 'kept\n');
 });

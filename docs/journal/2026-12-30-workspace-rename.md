@@ -161,7 +161,9 @@ In this order, each with its reason and what to run:
 1. An agent or a delegate. `workspace` is already the developer's lane.
 2. An `<old>` that does not exist, or the same name twice.
 3. A `<new>` that does not match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`: it becomes
-   a folder, a task ID, and part of a tmux session name.
+   a folder, a task ID, and part of a tmux session name. For the same
+   reason it has at most 64 characters: past what a folder's name may hold,
+   the rename would commit and its folders could never move.
 4. A `<new>` that is a workspace, or another workspace's former name.
 5. A `<new>` whose standing IDs exist. Workspace `acme`'s memory-maker and
    workspace `acme-memory`'s first advisor share an ID.
@@ -329,11 +331,12 @@ Each step starts with its failing test.
 `callboard workspace rename <old> <new>` and `callboard workspace forget
 <old>` do what the plan says.
 
-The command-line tests and the schedule's were written before the code and
-failed on it. The tests of the rules, of every table, and with sessions were
-written after the code they cover, which departs from the plan. For the
-guards against a crossing start and an unfinished move, taking each guard
-out shows that a test needs it (the table below).
+The command-line tests, the schedule's, and those of the review's fixes were
+written before the code and failed on it. The rest were written after the
+code they cover, which departs from the plan. Nothing made a failing test
+first impractical there: the code for several steps was written in one go.
+To show that each test can fail, the part it covers was then taken out or
+broken, one at a time, in a copy (the table below).
 
 What the tests found:
 
@@ -345,11 +348,42 @@ What the tests found:
   launch held standby back by itself. The test now also runs a pass with no
   launch waiting.
 
-| Taken out | What then fails |
+| Taken out or broken | What then fails |
 |---|---|
 | The launch's second look at its workspace | The crossing start starts a session |
 | The fence on waiting launches | `L1` is recorded while a folder has still to move |
 | The fence on the advisor | Standby starts while a folder has still to move |
+| The fence on the writer | Its waiting input fails, as its launch is refused |
+| The look at live sessions | The rename goes through with sessions up |
+| The look at signals in the spool | The rename goes through with one left there |
+| An advisor counted as busy | The refusal says to free one that writes a briefing |
+| The order standing IDs change in | A row is given an ID another still has |
+| The rule for titles | The advisor's task keeps the old name |
+| The old name's spool folder | A late signal is rejected as nobody's |
+| The rule that an agent learns only its own workspace's new name | It is told another's |
+| The error from a folder that cannot be looked at | The move counts as done |
+
+What the implementation's review found, each fixed with a test that failed
+first:
+
+- **A start between its record and its session.** The rename's first look at
+  the sessions found the launch recorded and no session, took it for one that
+  a crash cut short, and failed it. Then nothing refused the rename, and the
+  start went on under the old name. A pass did the same to any start it
+  crossed. A launch now records the process that asks for its session
+  (`launches.launcher`), and while that process runs, a pass leaves the
+  launch alone and a rename counts it as starting.
+- **IDs of different tables mixed.** Initiatives and tasks each have IDs of
+  their own, so another workspace's initiative may be called
+  `advisor-acme-2`, like `acme`'s second advisor task. The rename changed it
+  too. Each table's IDs now have a map of their own, and a prompt is changed
+  only in the workspace's own tasks.
+- **A folder that cannot be looked at** counted as gone, so its move was
+  dropped. Only what is not there counts as gone now. Otherwise the rename is
+  refused, or the move stays on the list with its reason.
+- **A name too long** for a folder (see "What it refuses").
+- **`workspace set <old>` crossing a rename** could make the old name anew.
+  It now looks at the former names and saves in one transaction.
 
 Changes from the plan, all small:
 
@@ -367,17 +401,21 @@ The tests are in `test/workspace-rename.test.ts` (the rules, every table,
 every kind of session), `test/cli-workspace-rename.test.ts` (refusals, the
 old name, crashes, a folder that cannot move), and
 `test/e2e-workspace-rename.test.ts` (real sessions ended by the printed
-commands alone, and a start that crosses a rename in a lane).
+commands alone, starts that cross a rename or a pass, and the writer while its
+folder has still to move).
 
-Not covered: a command from an older Callboard running beside the rename,
-and a preference written under the old name in the instant the rename
-commits.
+Not covered: a command from an older Callboard running beside the rename; a
+preference written under the old name in the instant the rename commits; and
+a prompt, not sent yet, of the workspace's own that names an ordinary
+initiative with the ID of one of its standing tasks, which would read as the
+task.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:writing-plans`: its scope and self-review steps shaped the
   plan. Its file location and hand-off to subagents do not apply here.
-- `superpowers:receiving-code-review`: each of the plan's four review
-  findings was checked against the code before the plan changed.
-- `superpowers:test-driven-development`: followed for the command line and
-  the schedule, not for the rest (see Outcome).
+- `superpowers:receiving-code-review`: each review finding was checked
+  against the code before anything changed.
+- `superpowers:test-driven-development`: followed for the command line, the
+  schedule, and the review's fixes, not for the rest (see Outcome).
+- `review-exchange`: the rounds with the reviewer.

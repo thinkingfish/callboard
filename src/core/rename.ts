@@ -7,98 +7,105 @@
  * How a column holds a workspace's name:
  * - name: the name itself.
  * - scope: the name, in the rows whose layer is client (a preference's or a delegation's).
- * - id: an ID, which may be one of the workspace's standing ones (advisor-<name>, writer-<name>, and what is made from them).
+ * - initiative, task, participant: an ID of that table, which may be one of the workspace's standing ones (advisor-<name>, writer-<name>, and what is made from them).
  * - key: a key made of parts joined by colons, one of which may be the name or a standing ID.
  * - path: a path, which may lie in the workspace's advisor or writer folder.
  * - title: a name Callboard made for a standing initiative or task.
  * - unsent: a prompt, which still counts only while it waits to be sent.
  */
-export type Form = 'name' | 'scope' | 'id' | 'key' | 'path' | 'title' | 'unsent';
+export type Form = 'name' | 'scope' | IdKind | 'key' | 'path' | 'title' | 'unsent';
+
+/** The tables whose IDs a standing seat's rows have. Each has IDs of its own: an initiative may be called what another workspace's task is. */
+export type IdKind = 'initiative' | 'task' | 'participant';
+export const ID_KINDS: readonly IdKind[] = ['initiative', 'task', 'participant'];
 
 const NAME = { client: 'name' } as const;
 
 export const RENAME_COLUMNS: Record<string, Record<string, Form>> = {
-  acks: { task_id: 'id' },
-  advisor_checks: { ...NAME, task_id: 'id', advisor: 'id' },
-  advisor_consults: { ...NAME, task_id: 'id', advisor: 'id' },
-  advisor_memory_log: { ...NAME, task_id: 'id' },
+  acks: { task_id: 'task' },
+  advisor_checks: { ...NAME, task_id: 'task', advisor: 'participant' },
+  advisor_consults: { ...NAME, task_id: 'task', advisor: 'participant' },
+  advisor_memory_log: { ...NAME, task_id: 'task' },
   advisor_notes: { ...NAME },
-  advisor_proposals: { ...NAME, proposed_by: 'id', task_id: 'id' },
-  advisor_questions: { task_id: 'id', asked_by: 'id', answered_by: 'id' },
-  advisor_sessions: { ...NAME, participant: 'id', task_id: 'id', case_dir: 'path' },
-  background_cpu: { participant_id: 'id' },
-  briefings: { ...NAME, task_id: 'id', advisor: 'id', case_dir: 'path' },
-  ci_runs: { task_id: 'id', after_task: 'id' },
+  advisor_proposals: { ...NAME, proposed_by: 'participant', task_id: 'task' },
+  advisor_questions: { task_id: 'task', asked_by: 'participant', answered_by: 'participant' },
+  advisor_sessions: { ...NAME, participant: 'participant', task_id: 'task', case_dir: 'path' },
+  background_cpu: { participant_id: 'participant' },
+  briefings: { ...NAME, task_id: 'task', advisor: 'participant', case_dir: 'path' },
+  ci_runs: { task_id: 'task', after_task: 'task' },
   cleanup_findings: { ...NAME },
   clients: { name: 'name' },
   delegate_handoffs: { ...NAME },
-  delegate_notes: { task_id: 'id' },
+  delegate_notes: { task_id: 'task' },
   delegations: { ...NAME, scope: 'scope' },
-  derivations: { source_task: 'id', by_participant: 'id', task_id: 'id' },
+  derivations: { source_task: 'task', by_participant: 'participant', task_id: 'task' },
   digest_cuts: { ...NAME },
-  digest_tasks: { task_id: 'id' },
+  digest_tasks: { task_id: 'task' },
   digests: { ...NAME },
-  docs_checked: { task_id: 'id' },
-  docs_checks: { task_id: 'id' },
-  docs_converged: { task_id: 'id' },
-  docs_decisions: { task_id: 'id' },
-  docs_reads: { task_id: 'id' },
-  draft_prs: { task_id: 'id' },
-  events: { task_id: 'id', participant_id: 'id' },
+  docs_checked: { task_id: 'task' },
+  docs_checks: { task_id: 'task' },
+  docs_converged: { task_id: 'task' },
+  docs_decisions: { task_id: 'task' },
+  docs_reads: { task_id: 'task' },
+  draft_prs: { task_id: 'task' },
+  events: { task_id: 'task', participant_id: 'participant' },
   former_workspaces: { ...NAME },
-  github_calls: { task_id: 'id' },
-  handoff_notes: { task_id: 'id', participant_id: 'id' },
-  handoffs: { task_id: 'id', to_participant: 'id', prompt: 'unsent' },
-  hook_events: { participant_id: 'id' },
-  ideas: { ...NAME, initiative: 'id', blocker_ref: 'id', proposed_by: 'id' },
-  initiatives: { id: 'id', name: 'title', ...NAME },
-  launch_waits: { participant_id: 'id' },
-  launches: { participant_id: 'id' },
-  messages: { task_id: 'id', from_participant: 'id', to_participant: 'id' },
-  notified: { key: 'key', task_id: 'id' },
-  participants: { id: 'id', task_id: 'id', worktree: 'path' },
-  predictions: { task_id: 'id' },
+  github_calls: { task_id: 'task' },
+  handoff_notes: { task_id: 'task', participant_id: 'participant' },
+  handoffs: { task_id: 'task', to_participant: 'participant', prompt: 'unsent' },
+  hook_events: { participant_id: 'participant' },
+  ideas: { ...NAME, initiative: 'initiative', blocker_ref: 'task', proposed_by: 'participant' },
+  initiatives: { id: 'initiative', name: 'title', ...NAME },
+  launch_waits: { participant_id: 'participant' },
+  launches: { participant_id: 'participant' },
+  messages: { task_id: 'task', from_participant: 'participant', to_participant: 'participant' },
+  notified: { key: 'key', task_id: 'task' },
+  participants: { id: 'participant', task_id: 'task', worktree: 'path' },
+  predictions: { task_id: 'task' },
   prefs: { ...NAME, scope: 'scope' },
-  private_checks: { task_id: 'id' },
-  prs: { task_id: 'id', recorded_by: 'id' },
-  publishes: { task_id: 'id' },
-  questions: { ...NAME, task_id: 'id', raised_by: 'id' },
-  readers: { task_id: 'id' },
-  rejected_signals: { ...NAME, spool_name: 'key', task_id: 'id', participant_id: 'id' },
-  relays: { task_id: 'id' },
+  private_checks: { task_id: 'task' },
+  prs: { task_id: 'task', recorded_by: 'participant' },
+  publishes: { task_id: 'task' },
+  questions: { ...NAME, task_id: 'task', raised_by: 'participant' },
+  readers: { task_id: 'task' },
+  rejected_signals: { ...NAME, spool_name: 'key', task_id: 'task', participant_id: 'participant' },
+  relays: { task_id: 'task' },
   repo_folders: { ...NAME },
-  reports: { task_id: 'id', by_participant: 'id' },
-  repos: { initiative_id: 'id' },
-  round_change_acks: { task_id: 'id' },
-  rounds: { task_id: 'id' },
-  says: { participant_id: 'id' },
-  schedule_runs: { task_id: 'id' },
-  schedules: { initiative_id: 'id' },
-  scope: { initiative_id: 'id' },
-  session_logs: { task_id: 'id' },
+  reports: { task_id: 'task', by_participant: 'participant' },
+  repos: { initiative_id: 'initiative' },
+  round_change_acks: { task_id: 'task' },
+  rounds: { task_id: 'task' },
+  says: { participant_id: 'participant' },
+  schedule_runs: { task_id: 'task' },
+  schedules: { initiative_id: 'initiative' },
+  scope: { initiative_id: 'initiative' },
+  session_logs: { task_id: 'task' },
   settings: { key: 'key' },
-  skill_uses: { participant_id: 'id' },
+  skill_uses: { participant_id: 'participant' },
   standing: { ...NAME },
   standing_log: { ...NAME },
-  standing_uses: { task_id: 'id' },
-  submissions: { task_id: 'id', by_participant: 'id' },
-  take_backs: { item_key: 'key', task_id: 'id' },
-  task_after: { task_id: 'id', after: 'id' },
-  tasks: { id: 'id', initiative_id: 'id', repo: 'path', title: 'title', derived_from: 'id' },
-  tracked: { task_id: 'id' },
-  tracked_worktrees: { participant_id: 'id' },
-  typing_claims: { participant_id: 'id' },
+  standing_uses: { task_id: 'task' },
+  submissions: { task_id: 'task', by_participant: 'participant' },
+  take_backs: { item_key: 'key', task_id: 'task' },
+  task_after: { task_id: 'task', after: 'task' },
+  tasks: { id: 'task', initiative_id: 'initiative', repo: 'path', title: 'title', derived_from: 'task' },
+  tracked: { task_id: 'task' },
+  tracked_worktrees: { participant_id: 'participant' },
+  typing_claims: { participant_id: 'participant' },
   usage_models: { ...NAME },
-  verdict_overrides: { task_id: 'id' },
-  worknotes: { ...NAME, task_id: 'id' },
-  writer_inputs: { ...NAME, task_id: 'id' },
+  verdict_overrides: { task_id: 'task' },
+  worknotes: { ...NAME, task_id: 'task' },
+  writer_inputs: { ...NAME, task_id: 'task' },
   writer_memory_log: { ...NAME },
   writer_notes: { ...NAME },
-  writer_repos: { ...NAME, task_id: 'id' },
+  writer_repos: { ...NAME, task_id: 'task' },
 };
 
 /** The names a rename may give: the workspace's folders, its standing tasks' IDs, and its tmux sessions are named for it. */
 export const NEW_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/** The longest such name. A folder's name may have 255 bytes, and a session's scratch folder is named by its tmux session, which adds the home's tag, the seat, and the launch. */
+export const NEW_NAME_MAX = 64;
 
 /**
  * A standing ID of workspace `from` under its new name. The caller passes
@@ -129,13 +136,20 @@ export function standingIds(ids: readonly string[], from: string, to: string): [
 /** The keys that hold a workspace's name at a fixed place, by what stands before it; what follows is the end or a colon. */
 const NAMED_KEYS = ['advisor-full:', 'writer-repo:', 'memory_maker_problem:', 'policy:repo:', 'policy:client::'];
 
+/** The one kind of key that names an initiative; the IDs in any other are a task's or a participant's. */
+const INITIATIVE_KEY = 'policy:initiative:';
+
+/** The new ID of each of the workspace's standing rows, by table. */
+export type RenamedIds = Record<IdKind, ReadonlyMap<string, string>>;
+
 /** A key under the workspace's new name: the name where that kind of key holds it, and any part that is one of its standing IDs. */
-export function renameKey(key: string, from: string, to: string, ids: ReadonlyMap<string, string>): string {
+export function renameKey(key: string, from: string, to: string, ids: RenamedIds): string {
   for (const before of NAMED_KEYS) {
     const old = before + from;
     if (key === old || key.startsWith(`${old}:`)) return before + to + key.slice(old.length);
   }
-  return key.split(':').map((part) => ids.get(part) ?? part).join(':');
+  const at = (part: string) => (key.startsWith(INITIATIVE_KEY) ? ids.initiative.get(part) : ids.task.get(part) ?? ids.participant.get(part)) ?? part;
+  return key.split(':').map(at).join(':');
 }
 
 /** A path under a folder that moves, at its new place; any other as it is. */

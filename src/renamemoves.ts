@@ -2,7 +2,7 @@
 // (src/rename.ts commits it): its folders' moves, which a crash or a file in
 // the way can leave undone, the hold on the workspace until they are done,
 // and its former names, which go on working.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type DB, getSetting, logEvent, setSetting } from './db.ts';
 import { all, one, run } from './store.ts';
@@ -20,6 +20,18 @@ export interface PendingRename {
   to: string;
   at: string;
   moves: (Move & { why?: string })[];
+}
+
+/** Whether something is at a path. Only what is not there counts as absent: a path that cannot be looked at throws, so its folder is never taken for one that is gone. */
+export function present(path: string, look: (p: string) => unknown = lstatSync): boolean {
+  try {
+    look(path);
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw e;
+  }
 }
 
 /** The rename whose folders are still to move, if any. There is at most one: no other starts before it is done. */
@@ -69,7 +81,7 @@ export function finishRename(db: DB): PendingRename | null {
   const left: PendingRename['moves'] = [];
   for (const { from, to, why } of r.moves) {
     try {
-      if (existsSync(from)) {
+      if (present(from)) {
         mkdirSync(dirname(to), { recursive: true });
         renameSync(from, to);
         crashPoint('rename-between-moves');

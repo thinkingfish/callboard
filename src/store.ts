@@ -120,6 +120,8 @@ export interface LaunchRow {
   temp_dir: string | null;
   requested_by: 'developer' | 'delegate' | 'callboard' | null;
   requested_agent: string | null;
+  /** The process asking for its session (launcherRuns, src/launch.ts); it says something only while the launch is requested. */
+  launcher: string | null;
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;

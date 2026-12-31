@@ -3,12 +3,12 @@
 // made from it, or a path under its folders (src/core/rename.ts says which),
 // and records the folders to move. The moves follow it, and any pass or
 // command finishes them (src/renamemoves.ts).
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { type DB, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
 import type { Ctx } from './engine.ts';
-import { movedPath, NEW_NAME, RENAME_COLUMNS, renameKey, renamePrompt, renameTitle, standingId, standingIds } from './core/rename.ts';
+import { ID_KINDS, type IdKind, movedPath, NEW_NAME, NEW_NAME_MAX, RENAME_COLUMNS, renameKey, type RenamedIds, renamePrompt, renameTitle, standingId, standingIds } from './core/rename.ts';
 import { laneDirName } from './core/lanes.ts';
 import { callboardHome } from './paths.ts';
 import { crashPoint } from './faults.ts';
@@ -20,7 +20,7 @@ import { shellWord } from './prefs.ts';
 import { originOf } from './rejected.ts';
 import { readSpool } from './spool.ts';
 import { plural } from './view.ts';
-import { type Move, pendingRename, RENAME_SETTING, renameLeftText, RENAME_ACTION, workspaceNow } from './renamemoves.ts';
+import { type Move, pendingRename, present, RENAME_SETTING, renameLeftText, RENAME_ACTION, workspaceNow } from './renamemoves.ts';
 
 /** The folders that take a workspace's name as it is, and the standing initiative each is for. */
 const HOMES = [
@@ -32,7 +32,7 @@ const HOMES = [
 function realHome(path: string): string {
   let at = path;
   const rest: string[] = [];
-  while (!existsSync(at) && dirname(at) !== at) {
+  while (!present(at, statSync) && dirname(at) !== at) {
     rest.unshift(basename(at));
     at = dirname(at);
   }
@@ -52,22 +52,25 @@ function movesFor(db: DB, from: string, to: string): Move[] {
   return [...homes, ...lanes].filter((m) => m.from !== m.to);
 }
 
-/** Every ID of the workspace's own standing initiatives, their tasks, and their participants. */
-function ownStandingIds(db: DB, client: string): string[] {
-  return all<{ id: string }>(db, `WITH ini AS (SELECT id FROM initiatives WHERE client = ? AND lifecycle IN (?, ?)), t AS (SELECT id FROM tasks WHERE initiative_id IN ini)
-    SELECT id FROM ini UNION SELECT id FROM t UNION SELECT id FROM participants WHERE task_id IN t`, client, ADVISOR_LIFECYCLE, WRITER_LIFECYCLE).map((r) => r.id);
+/** The IDs of the workspace's own standing initiatives, their tasks, and their participants, by table: an ordinary initiative may have the ID of a standing task. */
+function ownStandingIds(db: DB, client: string): Record<IdKind, string[]> {
+  const ini = 'SELECT id FROM initiatives WHERE client = ? AND lifecycle IN (?, ?)';
+  const task = `SELECT id FROM tasks WHERE initiative_id IN (${ini})`;
+  const ids = (sql: string) => all<{ id: string }>(db, sql, client, ADVISOR_LIFECYCLE, WRITER_LIFECYCLE).map((r) => r.id);
+  return { initiative: ids(ini), task: ids(task), participant: ids(`SELECT id FROM participants WHERE task_id IN (${task})`) };
 }
 
 /** The most advisor slots looked for under the new name: as many as a pool's slot numbers go. */
 const MAX_SLOT = 64;
 
-/** The IDs the new name would use that something else has. */
+/** The IDs the new name would use that something else of the same table has. */
 function takenIds(db: DB, from: string, to: string): string[] {
-  const own = new Set(ownStandingIds(db, from));
-  const wanted = new Set([...[...own].map((id) => standingId(id, from, to)), writerIds(to).task, memoryMakerIds(to).task,
-    ...Array.from({ length: MAX_SLOT }, (_, k) => advisorIds(to, k + 1).task)]);
-  const there = (id: string) => ['initiatives', 'tasks', 'participants'].some((t) => !!one(db, `SELECT 1 FROM ${t} WHERE id = ?`, id));
-  return [...wanted].filter((id) => !own.has(id) && there(id));
+  const own = ownStandingIds(db, from);
+  const seats = [writerIds(to), memoryMakerIds(to), ...Array.from({ length: MAX_SLOT }, (_, k) => advisorIds(to, k + 1))];
+  return ID_KINDS.flatMap((kind) => {
+    const wanted = new Set([...own[kind].map((id) => standingId(id, from, to)), ...seats.map((x) => x[kind])]);
+    return [...wanted].filter((id) => !own[kind].includes(id) && !!one(db, `SELECT 1 FROM ${kind}s WHERE id = ?`, id));
+  });
 }
 
 /** Why the names or the folders do not allow it: these do not pass with time. */
@@ -76,22 +79,31 @@ function nameProblems(db: DB, from: string, to: string): string[] {
   if (!q.client(db, from)) return [now ? `workspace ${from} is ${now} now: callboard workspace rename ${shellWord(now)} <new>` : `no workspace ${from}`];
   if (from === to) return [`${from} is its name already`];
   if (!NEW_NAME.test(to)) return [`${JSON.stringify(to)} is not a name a workspace can take: use letters, digits, '.', '_', and '-', with a letter or a digit first. Folders and tmux sessions are named for it`];
+  if (to.length > NEW_NAME_MAX) return [`${to} has ${to.length} characters; a name a workspace can take has at most ${NEW_NAME_MAX}`];
   if (q.client(db, to)) return [`${to} is a workspace already; pick another name`];
   const holder = workspaceNow(db, to);
   if (holder && holder !== from) return [`${to} is a former name of workspace ${holder}, and still works for it. Pick another name, or free that one: callboard workspace forget ${shellWord(to)}`];
   const taken = takenIds(db, from, to);
   if (taken.length) return [`workspace ${to} would need the ID ${taken[0]} for its advisor or writer, which is in use; pick another name`];
-  const moves = movesFor(db, from, to);
-  const full = moves.filter((m) => existsSync(m.to) && !(readdirOrFile(m.to)?.length === 0));
-  if (full.length) return full.map((m) => `${m.to} is there already and is not empty; look at what it holds, move it away, and try again`);
-  return homeProblems(db, from, to);
+  try {
+    const full = movesFor(db, from, to).filter((m) => present(m.to) && !(readdirOrFile(m.to)?.length === 0));
+    if (full.length) return full.map((m) => `${m.to} is there already and is not empty; look at what it holds, move it away, and try again`);
+    // Whether each folder is there to move is asked now too, so one that cannot be looked at refuses the rename.
+    for (const m of movesFor(db, from, to)) present(m.from);
+    return homeProblems(db, from, to);
+  } catch (e) {
+    const { code, path } = e as NodeJS.ErrnoException;
+    if (!code || !path) throw e;
+    return [`Callboard cannot look at ${path} (${code}), so it cannot tell what has to move; fix that, and try again`];
+  }
 }
 
 /** A folder's entries, or null for what is no folder. */
 function readdirOrFile(path: string): string[] | null {
   try {
     return readdirSync(path);
-  } catch {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOTDIR' && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     return null;
   }
 }
@@ -202,11 +214,13 @@ export function renameProblems(c: Ctx, from: string, to: string): string[] {
 
 /** Changes every row of the workspace to the new name. Rows of any other workspace stay as they are, whatever text they hold. */
 function renameRows(db: DB, from: string, to: string, moves: readonly Move[]): void {
-  const ids = standingIds(ownStandingIds(db, from), from, to);
-  const map = new Map(ids);
+  const own = ownStandingIds(db, from);
+  const ids = { initiative: standingIds(own.initiative, from, to), task: standingIds(own.task, from, to), participant: standingIds(own.participant, from, to) };
+  const map: RenamedIds = { initiative: new Map(ids.initiative), task: new Map(ids.task), participant: new Map(ids.participant) };
+  const inPrompts = new Map([...map.task, ...map.participant]);
   // The rows a function decides are read first and written one by one: few have a path, a key, or a title.
-  const rewrite = (table: string, column: string, where: string, f: (v: string) => string) => {
-    for (const r of all<{ id: number; v: string }>(db, `SELECT rowid AS id, ${column} AS v FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`)) {
+  const rewrite = (table: string, column: string, where: string, f: (v: string) => string, ...values: string[]) => {
+    for (const r of all<{ id: number; v: string }>(db, `SELECT rowid AS id, ${column} AS v FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`, ...values)) {
       const v = f(r.v);
       if (v !== r.v) run(db, `UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, v, r.id);
     }
@@ -217,19 +231,25 @@ function renameRows(db: DB, from: string, to: string, moves: readonly Move[]): v
       else if (form === 'scope') run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND layer = 'client'`, to, from);
       else if (form === 'key') rewrite(table, column, '1', (v) => renameKey(v, from, to, map));
       else if (form === 'path') rewrite(table, column, '1', (v) => movedPath(v, moves));
-      else if (form === 'unsent') rewrite(table, column, "status = 'pending'", (v) => renamePrompt(v, map, moves));
+      else if (form === 'unsent') {
+        // Another workspace's prompt that has such an ID means something else by it.
+        const ours = "status = 'pending' AND task_id IN (SELECT t.id FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client IN (?, ?))";
+        rewrite(table, column, ours, (v) => renamePrompt(v, inPrompts, moves), from, to);
+      }
       else if (form === 'title') {
         // Only a standing seat's own row: the developer may have given a task the same title.
-        for (const [id] of ids) {
+        for (const [id] of ids[table === 'initiatives' ? 'initiative' : 'task']) {
           const v = one<{ v: string }>(db, `SELECT ${column} AS v FROM ${table} WHERE id = ?`, id)?.v;
           if (v !== undefined) run(db, `UPDATE ${table} SET ${column} = ? WHERE id = ?`, renameTitle(v, from, to), id);
         }
       }
     }
   }
-  for (const [a, b] of ids) {
-    for (const [table, columns] of Object.entries(RENAME_COLUMNS)) {
-      for (const [column, form] of Object.entries(columns)) if (form === 'id') run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, b, a);
+  for (const kind of ID_KINDS) {
+    for (const [a, b] of ids[kind]) {
+      for (const [table, columns] of Object.entries(RENAME_COLUMNS)) {
+        for (const [column, form] of Object.entries(columns)) if (form === kind) run(db, `UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, b, a);
+      }
     }
   }
 }
@@ -262,7 +282,7 @@ export function renameWorkspace(c: Ctx, from: string, to: string): string[] {
     // Parents and children change one after another; the commit checks every reference.
     db.exec('PRAGMA defer_foreign_keys = ON');
     const at = now();
-    const moves = movesFor(db, from, to).filter((m) => existsSync(m.from));
+    const moves = movesFor(db, from, to).filter((m) => present(m.from));
     renameRows(db, from, to, movesFor(db, from, to));
     run(db, 'DELETE FROM former_workspaces WHERE name = ?', to);
     run(db, 'INSERT INTO former_workspaces (name, client, renamed_at) VALUES (?, ?, ?)', from, to, at);

@@ -20,6 +20,7 @@ import { partCtx, taskCtx } from './engine.ts';
 import { briefingFile, callboardBin, callboardHome, expandHome } from './paths.ts';
 import { checksDirFor } from './check.ts';
 import { crashPoint, pausePoint } from './faults.ts';
+import { processMark, processRuns } from './ticklock.ts';
 import { pendingRename, RENAME_ACTION, renameHolds, renameLeftText } from './renamemoves.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
@@ -845,10 +846,10 @@ function launchIn(
       const switches = parseSwitches(q.task(db, p.task_id)!);
       const refusal = switchRefusal(p, switches, servers);
       if (refusal) throw new SwitchRefused(refusal);
-      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at)
-                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?)`,
+      const r = run(db, `INSERT INTO launches (participant_id, status, adapter_ref, harness_session, prefs, temp_dir, requested_by, requested_agent, requested_at, launcher)
+                         VALUES (?, 'requested', '', ?, ?, ?, ?, ?, ?, ?)`,
         // A lane's temp files are in its scratch, recorded below once the session has its name.
-        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now());
+        p.id, sessionId, renderPrefs(tctx.prefs, tctx), laned ? null : sessionTempDir(p.harness, tmp, p.worktree, sessionId), by.by, by.by === 'delegate' ? by.agent : null, now(), processMark());
       const ref = `cb${homeTag()}-${p.task_id.replaceAll('.', '-')}-${p.role}-L${r.lastId}`;
       // A task's session may write its repository's check records (callboard check); outside a lane, its harness's sandbox is told so.
       const checks = advisor || writer ? null : checksDirFor(root);
@@ -911,9 +912,34 @@ function launchIn(
     const briefed = inline && !laned ? '' : ' (the briefing already goes in a file)';
     return { participant: p.id, launch: null, outcome: `blocked: ${e.message}. Shorten those${briefed}, then run: ${again}` };
   }
+  launching.add(made.launchId);
+  try {
+    return askForSession(db, adapter, p, text, made);
+  } finally {
+    launching.delete(made.launchId);
+  }
+}
+
+/** The launches this process has recorded and not yet had an answer on. */
+const launching = new Set<number>();
+
+/**
+ * Whether the process that recorded a launch is still asking tmux for its
+ * session. Until it has its answer, that there is no session says nothing.
+ * This process's own marks are told by `launching`: its pid lives on after a
+ * launch that ended.
+ */
+export function launcherRuns(l: LaunchRow): boolean {
+  if (!l.launcher) return false;
+  return parseInt(l.launcher, 10) === process.pid ? launching.has(l.id) : processRuns(l.launcher, Date.parse(l.requested_at));
+}
+
+/** Asks the adapter for a recorded launch's session, and records how that went. */
+function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: string, made: { launchId: number; cmd: LaunchCommand; file: string | null; scratch: string | null }): StartResult {
   const { launchId, cmd, file, scratch } = made;
   const launch = one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', launchId)!;
   let tag: string;
+  pausePoint('launch-recorded');
   try {
     if (file) {
       mkdirSync(dirname(file), { recursive: true });
@@ -926,6 +952,7 @@ function launchIn(
     if (e instanceof TmuxTimeout) {
       // It may be coming up, and would read its briefing file and write its scratch: the launch stays requested, which
       // refuses another, until a pass tmux answers finds the session or records that none started (reconcileLaunches).
+      run(db, 'UPDATE launches SET launcher = NULL WHERE id = ?', launchId);
       logEvent(db, 'launch-unanswered', `L${launchId} ${p.role}: ${cause}; the next pass that tmux answers looks for ${launch.adapter_ref}`, { task: p.task_id, participant: p.id });
       return { participant: p.id, launch: launchId, outcome: `started ${launch.adapter_ref}, perhaps: ${cause}. Callboard looks for the session once tmux answers; do not start it again meanwhile` };
     }

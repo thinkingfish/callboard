@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, sym
 import { join, relative } from 'node:path';
 import { ensureAdvisor, ensureMemoryMaker } from '../src/advisor.ts';
 import { type DB, openDb } from '../src/db.ts';
+import type { Ctx } from '../src/engine.ts';
+import { onPausePoint } from '../src/faults.ts';
+import { renameWorkspace } from '../src/rename.ts';
 import { run } from '../src/store.ts';
 import { ensureWriter } from '../src/writer.ts';
 import { advance, basicInitiative, type Env, rows, setup } from './helpers.ts';
@@ -297,4 +300,32 @@ test('a schedule due while a folder has still to move waits, and queues its run 
   rmSync(blocker);
   e.cb('tick');
   assert.equal(rows(e, "SELECT id FROM schedule_runs WHERE status = 'queued'").length, 1);
+});
+
+test('a rename cannot come between workspace set\'s look at the former names and its save', (t) => {
+  const e = acme(t);
+  t.after(() => onPausePoint(null));
+  // Another process's connection, there before the command begins; it does not wait for a lock.
+  const other = openDb(join(e.home, 'callboard.db'));
+  t.after(() => other.close());
+  other.exec('PRAGMA busy_timeout = 0');
+  const adapter = { sessions: () => new Map(), status: () => null } as unknown as Ctx['adapter'];
+  let crossed = '';
+  onPausePoint((p) => {
+    if (p !== 'workspace-checked') return;
+    try {
+      renameWorkspace({ db: other, adapter, out: () => {} }, 'acme', 'globex');
+      crossed = 'renamed';
+    } catch (err) {
+      crossed = (err as Error).message;
+    }
+  });
+  const set = e.cbRaw({}, 'workspace', 'set', 'acme', '--fake', e.dir);
+  onPausePoint(null);
+  assert.deepEqual(rows<{ name: string }>(e, 'SELECT name FROM clients').map((r) => r.name), ['acme'], 'one workspace, not an empty second one');
+  assert.match(crossed, /locked/);
+  assert.equal(set.status, 0, set.out);
+  // And in the other order: the rename first, and set names the workspace as it is now.
+  e.cb('workspace', 'rename', 'acme', 'globex');
+  assert.match(e.cbRaw({}, 'workspace', 'set', 'acme', '--fake', e.dir).out, /acme was renamed to globex/);
 });

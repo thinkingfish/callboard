@@ -367,7 +367,9 @@ text. Change it here, not in a harness-specific copy.
   while a pass runs, so `say`, `park`, `close`, and `tick` take it between
   passes, and the watcher lock, which keeps one watcher at a time. Its
   holder reports each step it starts (`progress`), which tells a slow holder
-  from a stuck one.
+  from a stuck one. `callboard start` takes neither lock: its launch records
+  its process (`processMark`), and a pass leaves a requested launch alone
+  while that process runs (`launcherRuns` in `src/launch.ts`).
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`). Each reason a launch waits is a shortage

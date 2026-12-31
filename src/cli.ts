@@ -99,7 +99,7 @@ import { dismissRejection } from './rejected.ts';
 import { prTextProblems } from './core/prtext.ts';
 import { finishRename, formerNames, type PendingRename, pendingRename, RENAME_ACTION, renameLeftText, workspaceNow } from './renamemoves.ts';
 import { renameWorkspace, RenameRefused } from './rename.ts';
-import { crashPoint } from './faults.ts';
+import { crashPoint, pausePoint } from './faults.ts';
 import { namedBriefing, offeredBriefing } from './briefingpost.ts';
 
 const USAGE = `callboard — coordinate local agent sessions
@@ -3243,15 +3243,21 @@ function dispatch(argv: string[], given: CliIo): void {
         return;
       }
       if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR] | workspace rename <old> <new> | workspace forget <old> | workspace list');
-      // A script that still has the old name would make a second workspace, empty, and fill it.
-      const nowCalled = workspaceNow(db, name);
-      if (nowCalled) die(`${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`);
       const a = args(rest.slice(2), { claude: { type: 'string' }, codex: { type: 'string' }, fake: { type: 'string' } });
       const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
-      run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
-               ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
-               codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
-        name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+      // A script that still has the old name would make a second workspace, empty, and fill it. Looked at and saved in one
+      // transaction: a rename that came between would leave the name free of both.
+      const nowCalled = tx(db, () => {
+        const renamed = workspaceNow(db, name);
+        if (renamed) return renamed;
+        pausePoint('workspace-checked');
+        run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
+                 codex_profile = COALESCE(excluded.codex_profile, codex_profile), fake_profile = COALESCE(excluded.fake_profile, fake_profile)`,
+          name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
+        return null;
+      });
+      if (nowCalled) die(`${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`);
       assignColors(db);
       say(`workspace ${name} saved`);
       return;
