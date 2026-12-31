@@ -6622,3 +6622,59 @@ test('the message box takes no typing while a message goes, through redraws too,
   apply(p, BOARD);
   assert.equal(box().value, 'a follow-up');
 });
+
+test("a draft storage refuses is the page's own: it opens again with it, and sending it takes away what this form had stored, never another tab's", async () => {
+  const board = { ...BOARD, attention: [{ ...item('digest', 'digest:D4', '-', null), digest: digestView() }], tasks: BOARD.tasks.map((t) => ({ ...t, brief: 'the brief', state: 'queued', ownTitle: t.id })) };
+  const long = 'a text longer than storage takes';
+  for (const [cmd, label, key, shown] of [['brief demo.1', 'Brief', 'callboard.brief.demo.1', (v: string) => v], ['title demo.1', 'Title of demo.1', 'callboard.title.demo.1', (v: string) => ({ title: v })]] as const) {
+    const store = memoryStore();
+    const full = { ...store, setItem: (k: string, v: string) => { if (v.includes(long)) throw new Error('QuotaExceededError'); store.setItem(k, v); } };
+    const open = (storage: Store): Page => { const p = loadPage({ storage }); apply(p, board); p.run(`runCommand(':${cmd}'); render();`); return p; };
+    const again = (p: Page): void => { p.run(`closeDialog(); runCommand(':${cmd}'); render();`); };
+    const stored = () => JSON.parse(store.data.get(key) ?? 'null');
+    // Another tab wrote between the short draft and the refused one.
+    const [a, b] = [open(full), open(store)];
+    type(input(a, label), 'short');
+    type(input(b, label), 'theirs');
+    type(input(a, label), long);
+    const reply = heldAction(a);
+    button(a, 'Save')!.fire('click');
+    await reply({ ok: true, output: 'done' });
+    assert.deepEqual(stored(), shown('theirs'), `${cmd}: the other tab's stays`);
+    // One tab: the longer text is what opens again, and the shorter one goes with it once it is sent.
+    store.data.clear();
+    const p = open(full);
+    type(input(p, label), 'short');
+    type(input(p, label), long);
+    again(p);
+    assert.equal(input(p, label).value, long, `${cmd}: opened again`);
+    assert.deepEqual(stored(), shown('short'));
+    const send = heldAction(p);
+    button(p, 'Save')!.fire('click');
+    await send({ ok: true, output: 'done' });
+    assert.equal(stored(), null, `${cmd}: nothing older is left`);
+    p.run(`runCommand(':${cmd}'); render();`);
+    assert.notEqual(input(p, label).value, long, `${cmd}: nor in the page`);
+    // Refused, then short enough again: storage has it, and the page no longer waits to reload over it.
+    type(input(p, label), long);
+    assert.equal(p.run('Drafts.allStored()'), false);
+    type(input(p, label), 'short');
+    assert.deepEqual([p.run('Drafts.allStored()'), stored()], [true, shown('short')]);
+  }
+});
+
+test('while two forms of one page hold drafts of the same thing, the first one sent leaves the second, though storage refused it', async () => {
+  const store = memoryStore();
+  const p = loadPage({ storage: { ...store, setItem: (k: string, v: string) => { if (v.includes('second')) throw new Error('QuotaExceededError'); store.setItem(k, v); } } });
+  apply(p, { ...BOARD, ideas: IDEAS, advice: NO_ADVICE });
+  p.run("runCommand(':advisor I3'); render();");
+  type(areas(p)[0]!, 'first');
+  const reply = heldAction(p);
+  button(p, 'Ask')!.fire('click');
+  p.run("closeDialog(); runCommand(':advisor I3'); render();");
+  type(areas(p)[0]!, 'second');
+  await reply({ ok: true, output: 'C1 asked' });
+  assert.equal(store.data.has('callboard.ask.idea:I3'), false, 'the first went');
+  p.run("closeDialog(); runCommand(':advisor I3'); render();");
+  assert.equal(areas(p)[0]!.value, 'second');
+});

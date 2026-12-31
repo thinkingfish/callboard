@@ -359,23 +359,42 @@ function diffSummary(a, b) {
 // allows, so it survives a redraw and a reload; when it does not, for this
 // page only. Each form keeps its draft under its own key.
 
+/** Each draft as this page last kept it. */
 const memDrafts = {};
+/** The drafts storage refused, or could not take at all: only this page has them, and storage may still hold an older one. */
+const REFUSED = new Set();
+/** Each draft's text as this page last got it into storage: what there is this page's, while it still reads the same. */
+const PUT = {};
 const Drafts = {
-  load(key) {
+  /** The text storage has under the key, or null; null too where there is no storage. */
+  stored(key) {
     try {
-      const v = localStorage.getItem(key);
+      return localStorage.getItem(key) || null;
+    } catch {
+      return null;
+    }
+  },
+  load(key) {
+    const v = REFUSED.has(key) ? null : Drafts.stored(key);
+    try {
       if (v) return JSON.parse(v);
     } catch {
-      /* no storage here: the page's own copy below */
+      /* not a draft: the page's own copy below */
     }
     return memDrafts[key] === undefined ? null : memDrafts[key];
   },
+  /** Keeps it, and says whether storage took it. */
   save(key, value) {
     memDrafts[key] = value;
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      const v = JSON.stringify(value);
+      localStorage.setItem(key, v);
+      PUT[key] = v;
+      REFUSED.delete(key);
+      return true;
     } catch {
-      /* kept for this page only */
+      REFUSED.add(key);
+      return false;
     }
   },
   /**
@@ -391,41 +410,44 @@ const Drafts = {
       return held.length === 0;
     }
   },
-  /** What is kept under the key now, as text: in storage, else in this page. */
-  raw(key) {
-    try {
-      const v = localStorage.getItem(key);
-      if (v) return v;
-    } catch {
-      /* no storage here */
-    }
-    return memDrafts[key] === undefined ? null : JSON.stringify(memDrafts[key]);
-  },
   /**
    * One form's hold on its draft: value, what was kept when it opened; save
-   * and drop. A drop takes away only what this form kept, never what another
-   * tab, or the same dialog opened again meanwhile, wrote there since.
+   * and drop. It knows apart what it has in storage and what it has in this
+   * page, which differ once storage refused a text. A drop takes away only
+   * those, never what another tab, or the same dialog opened again
+   * meanwhile, wrote there since.
    */
   own(key) {
-    let mine = Drafts.raw(key);
+    const page = () => (memDrafts[key] === undefined ? null : JSON.stringify(memDrafts[key]));
+    const there = Drafts.stored(key);
+    // Opened on a text storage refused: what storage has is another's, unless this page put it there.
+    let inStorage = !REFUSED.has(key) || there === PUT[key] ? there : null;
+    let inPage = page();
     return {
       value: Drafts.load(key),
-      save(value) { Drafts.save(key, value); mine = Drafts.raw(key); },
+      save(value) {
+        if (Drafts.save(key, value)) inStorage = PUT[key];
+        inPage = page();
+      },
       drop() {
-        if (Drafts.raw(key) === mine) Drafts.drop(key);
-        // Another's stays in storage; this page's copy of its own goes, unless that is another form's here.
-        else if (mine !== null && JSON.stringify(memDrafts[key]) === mine) delete memDrafts[key];
-        mine = null;
+        if (inStorage !== null && Drafts.stored(key) === inStorage) Drafts.unstore(key);
+        if (inPage !== null && page() === inPage) { delete memDrafts[key]; REFUSED.delete(key); }
+        inStorage = inPage = null;
       },
     };
   },
-  drop(key) {
-    delete memDrafts[key];
+  unstore(key) {
+    delete PUT[key];
     try {
       localStorage.removeItem(key);
     } catch {
       /* nothing stored */
     }
+  },
+  drop(key) {
+    delete memDrafts[key];
+    REFUSED.delete(key);
+    Drafts.unstore(key);
   },
 };
 

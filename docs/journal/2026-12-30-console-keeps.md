@@ -92,6 +92,8 @@ selected, but out of sight. It has a test now.
   itself. Another tab's draft stays, and so does one written in the same
   dialog, opened again before the first reply. The review found four ways to
   lose one while drops went by the key alone.
+  A text storage refuses is held in the page, apart from what storage has:
+  it opens again there, and gives the form no claim on what is stored.
 - **A launch plan waits for the dialog you have open.** It comes up once that
   closes, also after a reload.
 
