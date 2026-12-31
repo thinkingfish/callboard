@@ -544,15 +544,19 @@ function textApproved(db: DB, task: TaskRow, url: string): void {
 }
 
 /**
- * The approval whose text a PR not known to carry one has, as GitHub was last
- * read, or null: an edit or a restore arrived though its answer was lost, or,
- * in a poll begun since the approval, the developer set it by hand.
+ * The approval whose text the PR has, as GitHub was last read, though it is
+ * not on record as carrying it, or null: in a poll begun since the latest
+ * approval, the developer set that one by hand; or, on a draft no approval is
+ * known to be on, an edit or a restore arrived though its answer was lost.
  */
 function carriesApproved(db: DB, task: TaskRow, pr: PrRow, latest: { qn: QuestionRow; doc: DocumentRow } | undefined): number | null {
-  if (pr.title === null || pr.body === null || !unapproved(db, pr)) return null;
+  if (pr.title === null || pr.body === null) return null;
+  const draft = unapproved(db, pr);
+  if (!draft && pr.body_question === latest?.qn.id) return null;
   const text = { title: pr.title, body: pr.body };
   const has = (a: { qn: QuestionRow; doc: DocumentRow }) => textAmong(text, [{ title: prTitle(task, a.qn), body: a.doc.text }]);
   if (latest && (pr.polled_at ?? '') >= latest.qn.answered_at! && has(latest)) return latest.qn.id;
+  if (!draft) return null;
   const on = bodyOnPr(db, pr);
   return on && has(on) ? on.qn.id : null;
 }
@@ -911,6 +915,7 @@ export function publishPass(c: Out, task: TaskRow, x: PublishInput): void {
     if (act.do === 'note-text') {
       const pr = facts.pr()!;
       tx(c.db, () => {
+        if (!unapproved(c.db, pr)) logEvent(c.db, 'publish', `PR #${pr.number} carries the title and body you approved in Q${facts.found.carried!}`, { task: task.id });
         setBodyQuestion(c.db, task, pr, facts.found.carried!);
         textApproved(c.db, task, pr.url);
       });

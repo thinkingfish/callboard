@@ -24,7 +24,7 @@ export interface Facts {
   draftAllowedNow: boolean;
   /** The PR on record, as last read; unread before the first read. */
   pr: 'none' | 'unread' | 'draft' | 'ready' | 'closed' | 'merged';
-  /** GitHub has an approved text on the PR, though no answer to Callboard said so. */
+  /** GitHub has an approved text on the PR that is not on record: no answer to Callboard said so, or the developer set it by hand. */
   hasApprovedText: boolean;
   /** The converged commit has changes beyond the base. */
   hasCommits: boolean;

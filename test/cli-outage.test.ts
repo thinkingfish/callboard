@@ -28,6 +28,21 @@ const on = (from: Case['from'], name: string, fn: Case['fn']) => cases.push({ fr
 const approve = (e: Env, id: number) => e.cb('answer', `Q${id}`, '--approve');
 const opened = (e: Env) => rows(e, 'SELECT 1 FROM prs').length === 1;
 
+on('open', 'an approved text set by hand on the PR, as [publish] offers, clears the failure with no retry', async ({ e, gh, s }) => {
+  gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
+  const q = s.askPrBody(B);
+  approve(e, q.id);
+  await e.tickUntil('the failure', () => count(e, 'publish') === 1);
+  gh.set(7, { title: 'Change feat/demo', body: B });
+  await e.tickUntil('the text seen', () => count(e, 'publish') === 0);
+  assert.equal(count(e, 'pr-body-edited'), 0, "the developer's own edit is no one else's");
+  assert.deepEqual(rows(e, 'SELECT body_question FROM prs').map((r) => ({ ...(r as object) })), [{ body_question: q.id }]);
+  assert.equal(calls(gh, 'pr edit'), 1);
+  // Edited after that, it is asked about.
+  gh.editBody(7, 'Someone else wrote this.\n');
+  await e.tickUntil('the edit seen', () => count(e, 'pr-body-edited') === 1);
+});
+
 on('asked', "an open under a new approval is guarded by what an earlier approval's lost open found", async ({ e, gh, s }) => {
   gh.failAfter('create', 'HTTP 502: Bad Gateway');
   gh.failList('headRefOid', 'HTTP 502: Bad Gateway');
