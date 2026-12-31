@@ -1,0 +1,320 @@
+// The overview of a stack over its life: when a session is asked for one,
+// what it is given and answers for, and how the developer reads it
+// (docs/journal/2026-12-30-stack-briefings.md). No session starts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { advance, rows } from './helpers.ts';
+import { SVG, brief, linkOf, overviewWorld, page } from './overviews.ts';
+
+const TWO = ['demo.1', 'demo.2'];
+
+test('a planned stack gets its overview once the plan is still for ten minutes, from the briefs', (t) => {
+  const w = overviewWorld(t, 2);
+  w.tick();
+  assert.equal(w.overview()?.status, 'open');
+  assert.match(w.e.cb('stack', 'show', 'demo.2'), /not written yet/);
+  w.later(9);
+  assert.deepEqual(w.given(), { own: 0, after: 0 });
+  w.later(2);
+  assert.deepEqual(w.given(), { own: 1, after: 0 });
+  assert.equal(w.overview()!.case_task, 'demo.1', 'the lowest open task, as none has a change');
+  const p = w.prompts();
+  assert.equal(p.length, 1);
+  assert.match(p[0]!.prompt, /callboard stack submit --from V1 /);
+  assert.match(p[0]!.prompt, /stack\/index\.md/);
+  assert.match(w.file('index.md'), /demo\.2/);
+  assert.equal(w.file('demo.2/brief.md').trim(), 'Go on.');
+  assert.match(w.file('members.md'), /demo\.1[\s\S]*demo\.2/);
+});
+
+test('a stack that is still being arranged waits an hour at most, and starts one session however many links are made', (t) => {
+  const w = overviewWorld(t, 6);
+  w.tick();
+  for (let i = 0; i < 5; i++) {
+    linkOf(w.e, 'demo.6', `demo.${i === 4 ? 4 : i + 1}`);
+    if (i === 3) w.e.cb('task', 'after', 'demo.6', '--clear', 'demo.1');
+    w.later(8);
+  }
+  assert.deepEqual(w.given(), { own: 0, after: 0 }, 'each change starts the ten minutes anew');
+  w.e.cb('task', 'brief', 'demo.6', '--brief', 'Go on, twice.');
+  w.later(8);
+  w.e.cb('task', 'brief', 'demo.6', '--brief', 'Go on, three times.');
+  w.later(8);
+  w.e.cb('task', 'brief', 'demo.6', '--brief', 'Go on, four times.');
+  w.later(8);
+  assert.deepEqual(w.given(), { own: 1, after: 0 }, 'an hour after the first link, it is due however new the last change is');
+});
+
+test('a move in the queue does not start the ten minutes anew', (t) => {
+  const w = overviewWorld(t, 2);
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/alone', '--title', 'Alone', '--brief', 'x');
+  w.tick();
+  w.later(8);
+  w.e.cb('task', 'move', 'demo.2', 'last');
+  w.later(3);
+  assert.deepEqual(w.given(), { own: 1, after: 0 });
+});
+
+test('a stack grown from a task that has started is due at once', (t) => {
+  const w = overviewWorld(t, 1);
+  w.converge(1, 'one.txt', 'one\n');
+  w.tick();
+  assert.equal(w.overview(), undefined, 'a task alone has none');
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/two', '--title', 'Task 2', '--brief', 'Go on.', '--after', 'demo.1');
+  w.tick();
+  assert.equal(w.given().own, 1);
+  assert.match(w.file('demo.1/change.patch'), /one\.txt/);
+});
+
+test('the overview handed in is what the developer reads, with the order drawn above it, and their read is recorded', (t) => {
+  const w = overviewWorld(t, 2);
+  w.written(TWO);
+  const { e } = w;
+  e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'stack', 'show', 'demo.1');
+  assert.equal(w.overview()!.read_version, null, "an agent's read is not theirs");
+  const text = e.cb('stack', 'show', 'demo.2');
+  assert.match(text, /Work that builds on other work starts/);
+  assert.match(text, /main\n└─ demo\.1 +part 1 +not started\n +└─ demo\.2 +part 2 +not started +← this PR/);
+  assert.match(text, /queue \(demo\.1\) -> branch \(demo\.2\)/);
+  assert.equal(w.overview()!.read_version, 1);
+  assert.match(e.cb('stack', 'show', 'demo.2'), /^In the stack, 2 of 2: on "part 1" \(not started\); adds "part 2"\./m);
+});
+
+test('an answer that names no reading, breaks the form, or comes from another session is refused', (t) => {
+  const w = overviewWorld(t, 2);
+  w.tick();
+  w.later(11);
+  assert.notEqual(w.submit(page(['demo.1'])).status, 0, 'demo.2 has no entry');
+  assert.equal(w.versions().length, 0);
+  w.submit(page(TWO), { from: 9 });
+  w.submit(page(TWO), { seat: 'demo.1.author' });
+  w.same();
+  assert.equal(w.versions().length, 0, 'and there is nothing yet for "same" to keep');
+  assert.equal(w.overview()!.work, 'given');
+  assert.equal(w.submit(page(TWO)).status, 0);
+  assert.equal(w.versions().length, 1);
+});
+
+test('what changed since the developer read it opens the page, by section, with the reason', (t) => {
+  const w = overviewWorld(t, 2);
+  w.written(TWO);
+  w.e.cb('stack', 'show', 'demo.1');
+  w.e.cb('stack', 'ask', 'demo.1');
+  w.tick();
+  const r = w.submit(page(TWO, { purpose: 'Work that builds on other work starts early.' }), { why: 'The purpose was too long.' });
+  assert.equal(r.status, 0, r.out);
+  assert.equal(w.versions().length, 2);
+  const text = w.e.cb('stack', 'show', 'demo.1');
+  assert.match(text, /What changed since you read it[\s\S]*The purpose was too long\.[\s\S]*- Work that builds on other work starts before that is merged\.[\s\S]*\+ Work that builds on other work starts early\./);
+  assert.doesNotMatch(w.e.cb('stack', 'show', 'demo.1'), /What changed since/);
+  assert.match(w.e.cb('stack', 'show', 'demo.1', '--since', '1'), /The purpose was too long\./);
+});
+
+test('only what a session was given counts as taken in: a commit, a brief, or a plan since stays marked, after submit and after same', (t) => {
+  const w = overviewWorld(t, 3);
+  w.converge(1, 'one.txt', 'one\n');
+  w.tick();
+  w.converge(1, 'one.txt', 'one, again\n');
+  assert.equal(w.submit(page(['demo.1', 'demo.2', 'demo.3'])).status, 0);
+  assert.match(w.e.cb('stack', 'show', 'demo.1'), /adds "part 1", as planned/, 'the commit came after the reading');
+
+  brief(w, 'demo.1', null); // Its session is then free to read the latest commit.
+  w.e.cb('stack', 'ask', 'demo.1');
+  w.tick();
+  w.e.cb('task', 'brief', 'demo.3', '--brief', 'Something else now.');
+  w.tick();
+  const kept = w.same();
+  assert.equal(kept.status, 0, kept.out);
+  assert.equal(w.versions().length, 1);
+  assert.doesNotMatch(w.e.cb('stack', 'show', 'demo.1'), /as planned/, 'that reading held the commit');
+  const before = w.given().own;
+  w.later(61);
+  assert.equal(w.given().own, before + 1, 'the brief is still to be taken in');
+  assert.match(w.file('index.md'), /demo\.3[\s\S]*NEW since the overview: [^\n]*brief/);
+  w.same();
+  w.later(61);
+  assert.equal(w.given().own, before + 1, 'and then nothing is');
+});
+
+test('after a briefing of a member, its session checks the overview, once the points are closed', (t) => {
+  const w = overviewWorld(t, 2);
+  const s = w.converge(1, 'one.txt', 'one\n');
+  w.written(TWO);
+  w.tick();
+  const b = brief(w, 'demo.1', null);
+  const own = w.given().own;
+  w.later(5);
+  assert.equal(w.given().after, 0, 'the question for the text may still wait for this session');
+  s.askPrBody('## TL;DR\nOne.\n');
+  w.tick();
+  const k = rows<{ id: number; advisor: string }>(w.e, "SELECT id, advisor FROM advisor_checks WHERE purpose = 'look' ORDER BY id DESC LIMIT 1")[0]!;
+  assert.equal(w.given().after, 0);
+  w.advisor(['advisor', 'checked', `K${k.id}`, '--none'], k.advisor);
+  w.tick();
+  assert.deepEqual(w.given(), { own, after: 1 });
+  assert.equal(w.prompts().at(-1)!.to, rows<{ advisor: string }>(w.e, 'SELECT advisor FROM briefings WHERE id = ?', b)[0]!.advisor, 'the session that wrote the briefing');
+  assert.equal(w.same().status, 0);
+  w.later(120);
+  assert.deepEqual(w.given(), { own, after: 1 }, 'one check a briefing');
+});
+
+test('a briefing whose session is gone by then makes an update due, under the hourly limit', (t) => {
+  const w = overviewWorld(t, 2);
+  const s = w.converge(1, 'one.txt', 'one\n');
+  w.written(TWO);
+  w.converge(1, 'one.txt', 'one, again\n');
+  w.tick();
+  brief(w, 'demo.1', null);
+  w.sql("DELETE FROM launch_waits WHERE participant_id LIKE 'advisor-%'");
+  w.sql("UPDATE participants SET status = 'ended' WHERE id LIKE 'advisor-%'");
+  s.askPrBody('## TL;DR\nOne.\n');
+  w.later(16);
+  const own = w.given().own;
+  assert.equal(w.given().after, 0);
+  w.later(61);
+  assert.deepEqual(w.given(), { own: own + 1, after: 0 });
+});
+
+test('no session starts for a rebase, a poll, or time alone', (t) => {
+  const w = overviewWorld(t, 2);
+  w.converge(1, 'one.txt', 'one\n');
+  w.written(TWO);
+  const said = w.given();
+  for (let i = 0; i < 4; i++) w.later(61);
+  assert.deepEqual(w.given(), said);
+});
+
+test('two overviews that a link joins go on as the older one, and an answer for the other is asked for again', (t) => {
+  const w = overviewWorld(t, 2);
+  const add = (branch: string, ...after: string[]) => w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', branch, '--title', branch, '--brief', 'x', ...after);
+  w.written(TWO);
+  add('feat/a');
+  add('feat/b', '--after', 'demo.3');
+  w.tick();
+  w.later(11);
+  const second = w.overviews()[1]!;
+  assert.equal(second.work, 'given');
+  linkOf(w.e, 'demo.3', 'demo.2');
+  w.submit(page(['demo.3', 'demo.4']), { seat: second.advisor! });
+  assert.equal(w.overviews()[1]!.status, 'replaced');
+  assert.equal(w.overviews()[1]!.replaced_by, w.overviews()[0]!.id);
+  assert.equal(w.versions().length, 1);
+  assert.equal(w.overview()!.advisor, second.advisor);
+  assert.match(w.prompts().at(-1)!.prompt, /joined/);
+  const all = ['demo.1', 'demo.2', 'demo.3', 'demo.4'];
+  assert.equal(w.submit(page(all), { seat: second.advisor! }).status, 0);
+  assert.equal(w.versions().length, 2);
+});
+
+test('it ends with its last open member: the texts and the readings go, and the rows stay', (t) => {
+  const w = overviewWorld(t, 2);
+  w.written(TWO);
+  w.e.cb('close', 'demo.2', '--abandon', '--reason', 'no');
+  w.tick();
+  assert.equal(w.overview()?.status, 'open', 'demo.1 is still open');
+  w.e.cb('close', 'demo.1', '--abandon', '--reason', 'no');
+  w.tick();
+  assert.equal(w.overview(), undefined);
+  assert.deepEqual(w.versions().map((v) => v.text), [null]);
+  assert.equal(w.readings().length, 0);
+});
+
+test('a question or a briefing takes the session of an overview when the pool is full', (t) => {
+  const w = overviewWorld(t, 2, { max: 1 });
+  w.tick();
+  w.later(11);
+  assert.equal(w.overview()!.work, 'given');
+  w.e.cb('task', 'add', 'demo', '--repo', w.e.repo, '--branch', 'feat/alone', '--title', 'Alone', '--brief', 'x');
+  w.e.cb('advisor', 'consult', 'brief:demo.3', 'Why?');
+  w.tick();
+  assert.equal(rows<{ advisor: string | null }>(w.e, 'SELECT advisor FROM advisor_consults')[0]!.advisor, 'advisor-acme.advisor');
+  assert.equal(w.overview()!.work, 'due', 'and the overview waits again');
+  assert.doesNotMatch(w.e.cb('attention'), /advisor-full/);
+});
+
+test('the developer can ask for an update at once, and call one off', (t) => {
+  const w = overviewWorld(t, 2);
+  w.tick();
+  w.e.cb('stack', 'ask', 'demo.2');
+  w.tick();
+  assert.equal(w.given().own, 1);
+  assert.match(w.e.cb('stack', 'skip', 'demo.1'), /called off/);
+  assert.equal(w.overview()!.work, null);
+  w.tick();
+  assert.equal(w.given().own, 1);
+  assert.notEqual(w.e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'stack', 'ask', 'demo.1').status, 0, 'an agent cannot');
+});
+
+test('with the advisor off, none is written and nothing says that one is to come', (t) => {
+  const w = overviewWorld(t, 2);
+  w.e.cb('pref', 'set', '--workspace', 'acme', 'advisor', 'off');
+  w.tick();
+  w.later(61);
+  assert.deepEqual(w.given(), { own: 0, after: 0 });
+  assert.doesNotMatch(w.e.cb('attention'), /overview/i);
+});
+
+test('an SVG is taken with the text, refused for what it holds, and shown by its path, its address, and timg where that is installed', (t) => {
+  const w = overviewWorld(t, 2);
+  w.tick();
+  w.later(11);
+  const text = page(TWO, { design: 'Drawn apart.' });
+  const bad = w.submit(text, { svg: SVG.replace('<text', '<script>1</script><text') });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.out, /<script>/);
+  assert.notEqual(w.submit(page(TWO), { svg: SVG }).status, 0, 'one diagram, not two');
+  assert.equal(w.submit(text, { svg: SVG }).status, 0);
+  const shown = w.e.cb('stack', 'show', 'demo.1');
+  const path = /(\S+\.svg)/.exec(shown)?.[1];
+  assert.ok(path && existsSync(path), shown);
+  assert.equal(readFileSync(path, 'utf8'), SVG);
+
+  // On a terminal, timg draws it; one that cannot draw an SVG leaves the path.
+  const bin = join(w.e.dir, 'gh-bin');
+  const log = join(w.e.dir, 'timg.log');
+  const timg = (code: number) => writeFileSync(join(bin, 'timg'), `#!/bin/sh\necho "$*" >> ${log}\nexit ${code}\n`, { mode: 0o755 });
+  timg(0);
+  w.e.cb('stack', 'show', 'demo.1');
+  assert.equal(existsSync(log), false, 'output that is no terminal gets none');
+  w.e.cbRaw({ CALLBOARD_TEST_TTY: '1' }, 'stack', 'show', 'demo.1');
+  assert.equal(readFileSync(log, 'utf8').trim(), path);
+  timg(1);
+  const failed = w.e.cbRaw({ CALLBOARD_TEST_TTY: '1' }, 'stack', 'show', 'demo.1');
+  assert.equal(failed.status, 0);
+  assert.match(failed.out, /timg could not draw it/);
+});
+
+test('a task in no stack has nothing of this in its case, its prompt, or its attention', (t) => {
+  const w = overviewWorld(t, 1);
+  w.converge(1, 'one.txt', 'one\n');
+  w.tick();
+  const dir = join(w.e.home, 'advisors', 'acme', 'cases', 'demo.1');
+  assert.ok(existsSync(join(dir, 'case.md')));
+  assert.equal(existsSync(join(dir, 'stack')), false);
+  assert.doesNotMatch(readFileSync(join(dir, 'case.md'), 'utf8'), /The stack/);
+  assert.notEqual(w.e.cbRaw({}, 'stack', 'show', 'demo.1').status, 0);
+});
+
+test('a linked task of another workspace is no member, and is not named', (t) => {
+  const w = overviewWorld(t, 2);
+  w.sql("INSERT INTO clients (name) VALUES ('other')");
+  w.sql("INSERT INTO initiatives (id, name, client, lifecycle, created_at) VALUES ('hidden', 'Hidden', 'other', 'active', '2026-12-01T09:00:00.000Z')");
+  w.sql("INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES ('hidden.1', 'hidden', ?, 'secret', 'main', 'Secret plan', '2026-12-01T09:00:00.000Z')", w.e.repo);
+  w.sql("INSERT INTO task_after (task_id, after, at) VALUES ('demo.2', 'hidden.1', '2026-12-01T09:00:00.000Z')");
+  w.tick();
+  w.later(11);
+  assert.deepEqual(rows<{ task_id: string }>(w.e, 'SELECT task_id FROM overview_tasks ORDER BY task_id').map((r) => r.task_id), TWO);
+  const all = w.file('index.md') + w.file('members.md') + w.e.cb('stack', 'show', 'demo.2');
+  assert.doesNotMatch(all, /hidden|secret/i);
+  assert.match(w.file('index.md'), /a task of another workspace/);
+});
+
+test('the time an advance skips counts, however few passes ran', (t) => {
+  const w = overviewWorld(t, 2);
+  w.tick();
+  advance(w.e, 3 * 60 * 60_000);
+  w.tick();
+  assert.equal(w.given().own, 1);
+});

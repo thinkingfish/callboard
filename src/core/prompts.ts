@@ -711,6 +711,7 @@ export const SIGNAL_WORDS: Readonly<Record<string, { what: string; command: stri
   'advisor-ask': { what: "question for the task's author", command: 'callboard advisor ask' },
   'advisor-reply': { what: "answer to the developer's question", command: 'callboard advisor reply' },
   'advisor-checked': { what: "findings on the PR's text", command: 'callboard advisor checked' },
+  'stack-overview': { what: "answer on the stack's overview", command: 'callboard stack submit or same' },
   'advisor-propose': { what: 'proposal for the memory', command: 'callboard advisor propose' },
   'writer-task': { what: 'docs task', command: 'callboard writer task' },
   'writer-close': { what: 'reason to close the input', command: 'callboard writer close' },

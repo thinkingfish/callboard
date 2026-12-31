@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INDEX_LIMIT, type IndexMember, type StackMember, isStackPoint, membership, namesHeld, orderTree, overviewChanges, overviewProblems, parseOverview, placeLine,
+  INDEX_LIMIT, type IndexMember, type StackMember, isStackPoint, membership, namesHeld, orderTree, overviewChanges, overviewPage, overviewProblems, parseOverview, placeLine,
   stackIndex, svgProblems, withoutStackPoints,
 } from '../src/core/overview.ts';
 
@@ -269,4 +269,22 @@ test('the index of 100 members is at most 24 KiB, with the purpose, this PR\'s e
   assert.match(r.text, /\/case\/stack\/overview\.md/);
   assert.match(r.text, /\/case\/stack\/members\.md/);
   assert.ok(!r.shown.has('demo.1') && r.shown.has('demo.99'));
+});
+
+const LINE = [m('demo.1', null), m('demo.2', 'demo.1'), m('demo.3', 'demo.2')];
+
+test('where no overview is to come, the line says nothing of one', () => {
+  const line = placeLine({ members: LINE, me: 'demo.2', open: null, written: false, changed: false });
+  assert.doesNotMatch(line, /overview/i);
+  assert.match(line, /^In the stack, 2 of 3: .*\.$/);
+});
+
+test('the page has an entry for each member there is now, marked where no session checked it, and none for one that left', () => {
+  const text = ['## What it is for', '', 'Why.', '', '## What each PR adds', '', '- demo.1 (one): adds one.', '- demo.2 (two): adds two.', '- demo.9 (nine): adds nine.', '', '## The finished design', '', '```', 'one (demo.1) -> two (demo.2)', '```'].join('\n');
+  const shown = overviewPage(text, [{ ...LINE[0]!, planned: true }, LINE[1]!, LINE[2]!]);
+  assert.match(shown, /- demo\.1 \([^)]*\): [^\n]*as planned/);
+  assert.match(shown, /- demo\.2 \([^)]*\): (?!.*as planned)/);
+  assert.match(shown, /- demo\.3 \([^)]*\): the overview has no entry for it yet/);
+  assert.doesNotMatch(shown, /demo\.9 \(/);
+  assert.match(shown, /## The finished design/);
 });

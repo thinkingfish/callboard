@@ -90,6 +90,8 @@ import {
   ADVISOR_LIFECYCLE, advisorSignalProblem, approvedAnyway, askBriefing, checkText, checksBody, consult, consultsText, isMemoryMaker, itemOf, readBriefing, itemText, memoryText,
   docsNoteProblem, evidenceText, freeAdvisor, requestCheck, restartAdvisor, showBriefing, skipBriefing, statusLines,
 } from './advisor.ts';
+import { answerProblem, askStack, readStack, showStack, skipStack } from './overview.ts';
+import { svgProblems } from './core/overview.ts';
 import {
   WRITER_LIFECYCLE, checkTaskAsk, launchOf, requestDocs, restartWriter, retryInput, dismissInput, trackRepo, untrackRepo, writerMemoryText, writerSignalProblem, writerStatusLines, type TaskAsk,
 } from './writer.ts';
@@ -365,9 +367,16 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   briefing read <task> [B<n>] [K<n>]    record that you read the briefing, or the findings K<n>, without printing it (the console's)
   briefing skip <task>                  call off one that is not written yet; a question that waits for the advisor, or for the
                                         author's answers to its points, comes to you at once
+  stack show <task> [--since <version>]  the overview of the stack a task is in, which the advisor writes and keeps up to date: what the
+                                        stack is for, what each PR adds, the finished design, and the order of the PRs as they
+                                        stand; after a change, what changed since you read it, or since a version. A drawing
+                                        is a file; with timg installed it shows in the terminal too
+  stack ask <task>                      ask for an update of it now
+  stack read <task> <version>           record that you read a version, without printing it (the console's)
+  stack skip <task>                     call off the update under way
   advisor consult <kind:id> "<question>" | --file F|-
                                         ask the advisor about what you read: briefing:<task>, brief:<task>, report:R<n>,
-                                        pr-body:Q<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
+                                        pr-body:Q<n>, overview:O<n>, or idea:I<n>. It goes to the advisor session for it, or a fresh one;
                                         the advisor asks the author when it cannot settle something itself.
                                         briefing:<task> needs no briefing: ask before it is written, or with none coming
   advisor consults <kind:id>            your questions about it and the advisor's answers, kept while it exists
@@ -414,6 +423,9 @@ the workspace's one memory, which the workspace's memory-maker alone writes from
   briefing submit --task T (--file F | --nothing)
                                         the advisor's briefing: "Where I disagree", "The bigger picture", or both, at most
                                         250 words; or that it has nothing to add
+  stack submit --from V<n> --why "<what changed, and why>" --file F [--svg F]
+                                        the advisor hands in a stack's overview, from what Callboard gave it (V<n>)
+  stack same --from V<n>                or says that the present one still holds
   briefing docs --task T --file F       after it, when the docs need a change: its note for the docs
 
 Writer (keeps a workspace's docs current: one session per workspace at most, off until you turn it on. It takes one input at a
@@ -1400,6 +1412,8 @@ export const LANES: Record<string, LaneEntry> = {
     other: DEV,
   },
   // A briefing is the developer's to read and to ask for; only the advisor submits one, and its note for the docs.
+  // A stack's overview is the developer's to read, ask for, and call off; the advisor that has it hands it in, or keeps it.
+  stack: { subs: { submit: SIGNAL, same: SIGNAL, show: { ...DEV_READ, names: 'id' } }, other: DEV },
   briefing: { subs: { submit: SIGNAL, docs: SIGNAL, show: { ...DEV_READ, names: 'id' } }, other: DEV },
   // The daily digest is the developer's: it spans a workspace's tasks, and its reads and answers are the developer's own.
   digest: { subs: { show: DEV_READ, list: DEV_READ }, other: DEV },
@@ -1640,7 +1654,7 @@ function itemScope(args: string[], who: Agent & { client: string }, db: DB): Ret
     client = null;
   }
   // Not echoed: what the agent named may be another workspace's identifier.
-  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, or ideas`, names: named('item', ref) };
+  if (client !== who.client) return { refuse: `you can read only your own workspace's items (workspace ${who.client}): name one of its briefings, briefs, reports, PR bodies, overviews, or ideas`, names: named('item', ref) };
   return args;
 }
 
@@ -2625,6 +2639,39 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
   }
 }
 
+/** stack submit and stack same: the overview of a stack, from the advisor session that has it. Checked here where the database can be read, so it hears at once, and again in the pass. */
+function stackSignal(argv: string[]): void {
+  const [, sub, ...rest] = argv as [string, string, ...string[]];
+  const a = args(rest, { from: { type: 'string' }, why: { type: 'string' }, file: { type: 'string' }, svg: { type: 'string' } });
+  const v = a.values;
+  const same = sub === 'same';
+  if (!v.from || !/^V\d+$/i.test(v.from) || a.positionals.length || (same ? v.file !== undefined || v.svg !== undefined || v.why !== undefined : !v.file || !v.why)) {
+    die('usage: stack submit --from V<n> --why "<what changed, and why>" --file F [--svg F] | stack same --from V<n>');
+  }
+  const participant = process.env['CALLBOARD_PARTICIPANT'] || null;
+  if (!participant) die(`stack ${sub}: only a workspace's advisor runs this. To have an update: callboard stack ask <task>`);
+  const read = (f: string): string => {
+    try {
+      return readFileSync(f, 'utf8').trim();
+    } catch (e) {
+      die(`cannot read ${f}: ${(e as Error).message}`);
+    }
+  };
+  const handed = same ? null : { text: read(v.file!), svg: v.svg === undefined ? null : read(v.svg), why: v.why! };
+  let problem: string | null = handed?.svg ? svgProblems(handed.svg).join(' ') || null : null;
+  try {
+    const rdb = openDbReadOnly(dbPath());
+    try {
+      problem = answerProblem(rdb, participant, v.from, handed) ?? problem;
+    } finally {
+      rdb.close();
+    }
+  } catch { /* ingest checks it */ }
+  if (problem) die(`stack ${sub}: nothing is recorded. ${problem}`);
+  writeSpool('stack-overview', { participant, launch: process.env['CALLBOARD_LAUNCH'] || null, at: now(), from: v.from, ...(handed ?? { same: true }) });
+  process.stdout.write(`${same ? 'your word that the overview still holds' : 'the overview'} queued; Callboard stores it on its next pass. End your turn.\n`);
+}
+
 /**
  * advisor ask, answer, propose, reply, checked, and briefing submit and docs (the
  * advisor's), and remember, forget, and decline (the memory-maker's):
@@ -3285,6 +3332,7 @@ function dispatch(argv: string[], given: CliIo): void {
   if ((cmd === 'advisor' && ['ask', 'answer', 'propose', 'remember', 'forget', 'decline', 'reply', 'checked', 'settle'].includes(rest[0] ?? '')) || (cmd === 'briefing' && (rest[0] === 'submit' || rest[0] === 'docs'))) {
     return advisorSignal(argv);
   }
+  if (cmd === 'stack' && (rest[0] === 'submit' || rest[0] === 'same')) return stackSignal(argv);
   // The writer's signals: through the spool, like every signal.
   if (cmd === 'writer' && ['task', 'close', 'remember', 'forget'].includes(rest[0] ?? '')) {
     return writerSignal(argv);
@@ -4061,7 +4109,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (sub === 'consult' || sub === 'consults' || sub === 'item') {
         const b = args(rest.slice(1), { file: { type: 'string' } });
         const [ref, ...words] = b.positionals;
-        if (!ref) die(`usage: advisor ${sub} <kind:id>${sub === 'consult' ? ' ("<question>" | --file F|-)' : ''}; kind:id is briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, or idea:I<n>`);
+        if (!ref) die(`usage: advisor ${sub} <kind:id>${sub === 'consult' ? ' ("<question>" | --file F|-)' : ''}; kind:id is briefing:<task>, brief:<task>, report:R<n>, pr-body:Q<n>, overview:O<n>, or idea:I<n>`);
         try {
           if (sub === 'item' || sub === 'consults') {
             say(sub === 'item' ? itemText(db, ref) : consultsText(db, ref));
@@ -4175,6 +4223,23 @@ function dispatch(argv: string[], given: CliIo): void {
           return;
         }
         say(digestHelped(db, d, pos.slice(1)));
+      } catch (e) {
+        die((e as Error).message);
+      }
+      return;
+    }
+    case 'stack': {
+      const a = args(rest, { since: { type: 'string' } });
+      const [sub, task, ...extra] = a.positionals;
+      const version = a.values.since === undefined ? undefined : Number(/^v?(\d+)$/i.exec(a.values.since)?.[1] ?? NaN);
+      const read = sub === 'read' ? Number(extra.shift() ?? NaN) : 0;
+      if (!task || extra.length || !['show', 'ask', 'skip', 'read'].includes(sub ?? '') || Number.isNaN(read) || (version !== undefined && (sub !== 'show' || Number.isNaN(version)))) {
+        die('usage: stack show <task> [--since <version>] | stack ask <task> | stack read <task> <version> | stack skip <task>');
+      }
+      try {
+        if (sub === 'show') {
+          showStack(db, task, { developer: !process.env['CALLBOARD_PARTICIPANT'], ...(version === undefined ? {} : { since: version }), terminal: !!process.stdout.isTTY || process.env['CALLBOARD_TEST_TTY'] === '1', say });
+        } else say(sub === 'ask' ? askStack(db, task) : sub === 'read' ? readStack(db, task, read) : skipStack(db, task));
       } catch (e) {
         die((e as Error).message);
       }

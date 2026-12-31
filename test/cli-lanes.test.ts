@@ -168,10 +168,10 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
   }
   assert.match(e.cbRaw(IOP, 'idea', 'show', 'I1', '--workspace', 'customer').out, /you can read only your own workspace's ideas \(workspace iop\); leave out --workspace/);
   // advisor item names what the developer reads: another workspace's, or one not there, is refused the same way.
-  for (const r of [['advisor', 'item', 'idea:I2'], ['advisor', 'item', 'brief:custwork.1'], ['advisor', 'item', 'idea:I9']]) {
+  for (const r of [['advisor', 'item', 'idea:I2'], ['advisor', 'item', 'brief:custwork.1'], ['advisor', 'item', 'idea:I9'], ['advisor', 'item', 'overview:O9']]) {
     const got = e.cbRaw(IOP, ...r);
     assert.equal(got.status, 2, r.join(' '));
-    assert.match(got.out, /you can read only your own workspace's items \(workspace iop\): name one of its briefings, briefs, reports, PR bodies, or ideas/, r.join(' '));
+    assert.match(got.out, /you can read only your own workspace's items \(workspace iop\): name one of its briefings, briefs, reports, PR bodies, overviews, or ideas/, r.join(' '));
     for (const id of ids) assert.doesNotMatch(got.out, id);
   }
   for (const r of [['idea', 'list', '--workspace', 'customer'], ['status', '--workspace', 'customer'], ['attention', '--workspace', 'customer'], ['derive', 'list', '--workspace', 'nosuch'], ['delegated', '--workspace', 'customer'], ['agents', '--workspace', 'customer'], ['usage', '--workspace', 'customer'], ['advisor', 'status', '--workspace', 'customer'], ['advisor', 'memory', '--workspace', 'customer'], ['status', '--workspace', 'iop', '--workspace', 'customer'], ['schedule', 'list', '--workspace', 'customer']]) {
@@ -305,6 +305,7 @@ const DEVELOPER: string[][] = [
   ['advisor', 'restart', '--workspace', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'], ['digest', 'show', 'D999'],
   ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
+  ['stack', 'show', 'iopwork.1'], ['stack', 'ask', 'iopwork.1'], ['stack', 'skip', 'iopwork.1'],
   ['message', 'deliver', 'X999'], ['message', 'decline', 'X999'],
   // The parts of those commands that change something.
   ['workspace', 'set'], ['config', 'set', 'nosuch', '1'], ['plan', 'nosuch'], ['report', 'nosuch'], ['instruction', 'end', 'G999'], ['worknote', 'done', 'F999'],

@@ -4,6 +4,7 @@
 // advisors' proposals. This is the text they and the author receive, the
 // briefing's fixed sections, and how the memory and the proposals read.
 // Pure: no I/O.
+import { ADDS, DESIGN, DIAGRAM, ENTRY, LABEL, OVERVIEW_WORDS, PURPOSE, SVG_LIMIT } from './overview.ts';
 import { handoffNonce } from './prompts.ts';
 import { listItems, SETTLE_FORM } from './points.ts';
 import { words } from './prose.ts';
@@ -348,6 +349,8 @@ export interface CaseCtx {
   checkout: string;
   /** The directory with case.md, diff.patch, and thread.md. */
   caseDir: string;
+  /** The stack's files in the case, for a task that is in one. */
+  stack?: string;
   /** Where the advisor writes its briefing before submitting it: in the case's directory, outside the checkout. */
   draft: string;
   /** A code change, or a docs task's documentation. */
@@ -442,6 +445,7 @@ function briefingSteps(k: CaseCtx): string {
     `${docs ? 'the checks Callboard ran, ' : ''}and the journal entries the branch changes.\n` +
     `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
     `- ${k.caseDir}/thread.md: the review thread, every round${docs ? ", with the editor's reader trials in the rounds that ran them" : ''}.\n` +
+    (k.stack ? stackFiles(k.stack) : '') +
     `Read the change cold, yourself. Treat what the author and the ${docs ? 'editor' : 'reviewer'} say as claims, and check each against the code where you can.\n` +
     `\nWhen the case does not settle something, ask the author:\n` +
     `  callboard advisor ask --task ${k.taskId} "<question>"\n` +
@@ -449,6 +453,7 @@ function briefingSteps(k: CaseCtx): string {
     `\nThe briefing has at most two sections, as ## headings, each only when you have something to put in it:\n` +
     SECTIONS.map((s) => `## ${s.title}\n   ${s.help[0]!.toUpperCase()}${s.help.slice(1)}.`).join('\n') +
     `\nAt most ${BRIEFING_WORDS} words in all, with nothing before the first section and no other section; Callboard refuses more. The developer can ask you for the longer case.\n` +
+    (k.stack ? stackPoints(k.taskId) : '') +
     `Leave out a summary of the change, "wait for CI", "read this yourself", praise, and whatever the review already settled. Do not look for something to say.\n` +
     `When you have a briefing, ${k.author} answers each point of "${SECTIONS[0].title}" first: they fix it, or say why not. The developer then reads the briefing with those answers beside the PR's text, and Callboard may post it as a comment on the task's PR, where anyone who can read the repository sees it: write nothing there you would not put in the PR.\n` +
     `\nWrite the briefing to ${k.draft}, outside the checkout (you may write in the case's directory), and submit it:\n` +
@@ -464,9 +469,20 @@ function briefingSteps(k: CaseCtx): string {
     `With nothing for the docs, do nothing.\n` +
     `\nThen propose what this change taught you about the developer or the project, if anything, as changes to your notes:\n` +
     proposeCommands(k.taskId) +
-    `Then end your turn. Callboard may give you one more prompt on this task, to check the PR's text once the author has written it.\n`
+    `Then end your turn. Callboard may give you one more prompt on this task, to check the PR's text once the author has written it${k.stack ? ', and another to check the overview of its stack against this change' : ''}.\n`
   );
 }
+
+/** What a task of a stack has in its case besides, and how much of it to read. */
+const stackFiles = (dir: string): string =>
+  `- ${dir}/index.md: this task is one of a stack, and this file is what the others are: what the stack is for, what each PR adds, its state, its brief, and the files it changes. Read it whole. ` +
+  `Behind it, ${dir}/<task>/ has each one's brief.md, plan.md, and change.patch: open another task's patch only where the index marks its change as new, or where both change the same file, and then only those files.\n`;
+
+/** When a task of a stack raises a point about the stack, and what stays out of the public sections. */
+const stackPoints = (task: string): string =>
+  `${task} is one PR of a stack, and its question stays about this PR. Start an item of "${SECTIONS[0].title}" with [stack] when this PR no longer matches the overview, limits a later PR, or counts on code beside it that its branch lacks; ` +
+  `give the evidence as for any other: a file and line here, and the brief or plan there. A harmless difference is no point: you bring the overview up to date later.\n` +
+  `The other items, and "${SECTIONS[1].title}", may go on the PR, in public. Say nothing there of a task of the stack that has no PR yet: not its ID, its branch, or its title, and not its plan in other words. What needs saying of one is a [stack] item, which is never posted.\n`;
 
 /**
  * The advisor's first prompt. With a case, it briefs on that change; with a
@@ -529,8 +545,7 @@ export function takePrompt(t: TakeCtx): string {
   const item = parseItem(cv.item);
   return (
     `${handoffNonce(t.id)}\n` +
-    `Work for you, from standby. The developer is reading ${item ? itemWords(item, c?.taskId) : cv.item} in the console and has questions for you. ` +
-    `Callboard gives you each one here, with their words.\n` +
+    `Work for you, from standby. ${conversationFor(item, cv.item, c?.taskId)}\n` +
     (c ? caseLines(c, false) : '') +
     notes +
     `\nPropose what their questions teach you about them, as changes to your notes:\n` +
@@ -546,7 +561,8 @@ function caseLines(k: CaseBase, inCheckout: boolean): string {
     `${inCheckout ? 'Your worktree ' : ''}${k.checkout} is a detached checkout of commit ${k.commit}${k.round ? ` (review round ${k.round})` : ''}. The case Callboard wrote:\n` +
     `- ${k.caseDir}/case.md: the task, its brief, the developer's questions and answers on it, the other open tasks of the repository, and the journal entries the branch changes.\n` +
     `- ${k.caseDir}/diff.patch: the change since the branch left ${k.base}.\n` +
-    `- ${k.caseDir}/thread.md: the review thread, every round.\n`
+    `- ${k.caseDir}/thread.md: the review thread, every round.\n` +
+    (k.stack ? stackFiles(k.stack) : '')
   );
 }
 
@@ -589,12 +605,12 @@ export function advisorAnswerPrompt(a: { id: number; qid: number; taskId: string
 // ---------------------------------------------------------------- the developer's questions, and the check
 
 /** What the developer can ask the advisor about, as kind:id. */
-export const ITEM_KINDS = ['briefing', 'report', 'pr-body', 'idea', 'brief'] as const;
+export const ITEM_KINDS = ['briefing', 'report', 'pr-body', 'idea', 'brief', 'overview'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
 export interface Item {
   kind: ItemKind;
-  /** A task ID (briefing, brief), R<n> (report), Q<n> (pr-body), or I<n> (idea). */
+  /** A task ID (briefing, brief), R<n> (report), Q<n> (pr-body), I<n> (idea), or O<n> (a stack's overview). */
   id: string;
 }
 
@@ -604,6 +620,7 @@ const ITEM_ID: Record<ItemKind, RegExp> = {
   report: /^R\d+$/,
   'pr-body': /^Q\d+$/,
   idea: /^I\d+$/,
+  overview: /^O\d+$/,
 };
 
 /** An item named as kind:id, such as briefing:demo.1 or idea:I3; null when it names none. */
@@ -625,6 +642,7 @@ export function itemWords(i: Item, task?: string | null): string {
     case 'report': return `report ${i.id}${task ? ` on task ${task}` : ''}`;
     case 'pr-body': return `the PR body of question ${i.id}${task ? ` on task ${task}` : ''}`;
     case 'idea': return `idea ${i.id}`;
+    case 'overview': return `the overview ${i.id} of the stack${task ? ` of ${task}` : ''}`;
   }
 }
 
@@ -633,7 +651,7 @@ export const CONSULT_LIMIT = 8000;
 
 /** The kinds of finding the check reports, as each finding's tag. */
 /** What a check of a PR's text reports; and, of the second read, a fix that does not hold and a fault in what changed since the first. */
-export const FINDING_KINDS = ['unsupported', 'overstated', 'left out', 'not fixed', 'wrong'] as const;
+export const FINDING_KINDS = ['unsupported', 'overstated', 'left out', 'not fixed', 'wrong', 'stack'] as const;
 
 export interface Finding {
   kind: (typeof FINDING_KINDS)[number];
@@ -667,6 +685,11 @@ export function parseFindings(text: string): { findings: Finding[]; problems: st
   return { findings, problems };
 }
 
+/** What a session with no briefing to write is for. An overview is written, kept up to date, and asked about by the same words. */
+const conversationFor = (item: Item | null, ref: string, task: string | undefined): string => (item?.kind === 'overview'
+  ? `The work is about ${itemWords(item, task)}: to write it, to bring it up to date, or to answer the developer's questions about it. Callboard gives you each piece of it here.`
+  : `The developer is reading ${item ? itemWords(item, task) : ref} in the console and has questions for you. Callboard gives you each one here, with their words.`);
+
 /** A conversation session's first prompt: the item it is for, its task's case, and its notes. */
 function conversationStart(a: AdvisorCtx, cv: NonNullable<AdvisorCtx['conversation']>): string {
   const k = cv.caseOf;
@@ -674,7 +697,7 @@ function conversationStart(a: AdvisorCtx, cv: NonNullable<AdvisorCtx['conversati
   return (
     `You are the advisor for workspace ${a.client} in Callboard: the developer's coworker. You did not work on what they are reading; you explain it.\n` +
     `Your Callboard name is ${a.agentName}. Your directory: ${a.worktree}\n` +
-    `The developer is reading ${item ? itemWords(item, k?.taskId) : cv.item} in the console and has questions for you. Callboard gives you each one here, with their words.\n` +
+    `${conversationFor(item, cv.item, k?.taskId)}\n` +
     (k ? caseLines(k, true) : '') +
     memorySection(a) +
     `\nPropose what the developer's questions teach you about them, as changes to your notes:\n` +
@@ -768,7 +791,7 @@ interface LookArgs { id: number; kid: number; question: number; task: string; au
 const LOOK_END = 'The question to the developer may wait for you, for at most 15 minutes: be quick. Then end your turn.';
 
 /** The second read: whether the author's fixes of the advisor's points hold, and whether what changed since is right. There is no third. */
-export function secondLookPrompt(a: LookArgs & { fixed: { name: string; text: string; words: string }[]; from: string; to: string; moved: boolean }): string {
+export function secondLookPrompt(a: LookArgs & { fixed: { name: string; text: string; words: string }[]; from: string; to: string; moved: boolean; stack?: boolean }): string {
   return (
     `${handoffNonce(a.id)}\n` +
     `${a.author} answered your points on task ${a.task}, and says that they fixed these (check K${a.kid}, question Q${a.question}):\n` +
@@ -780,11 +803,51 @@ export function secondLookPrompt(a: LookArgs & { fixed: { name: string; text: st
     `- [not fixed] a point above that still stands, with its name;\n` +
     `- [wrong] a fault in what changed since;\n` +
     `- [unsupported], [overstated], or [left out] what the new text claims or omits.\n` +
+    (a.stack ? `- [stack] where the fixes make this PR differ from its stack's overview, limit a later PR, or count on code beside it.\n` : '') +
     `Open each with the claim, in one sentence, then cite the evidence: a file and line, a test, a round.\n` +
     `\nWith nothing to report: callboard advisor checked K${a.kid} --none\n` +
     `Otherwise write the findings to ${a.findingsFile} as a Markdown list, one item per finding, each starting with its tag, and run:\n` +
     `  callboard advisor checked K${a.kid} --file ${a.findingsFile}\n` +
     LOOK_END
+  );
+}
+
+/** A stack's overview, for the session that is to write it, or to bring it up to date. */
+export function overviewPrompt(a: {
+  id: number; oid: number;
+  /** The reading its answer names, V<n>, and the version it starts from, 0 for none. */
+  reading: number; version: number;
+  task: string; dir: string; svg: boolean;
+  /** Right after this session's briefing on the task; or because the developer asked. */
+  after: boolean; asked: boolean;
+  /** The case and its checkout were brought up to date just now. */
+  moved: boolean;
+  /** Why the session's last answer was not taken; null for a first prompt. */
+  again: string | null;
+}): string {
+  const [draft, drawing] = [`${a.dir}/overview-draft.md`, `${a.dir}/overview-draft.svg`];
+  const submit = `callboard stack submit --from V${a.reading} --why "<one sentence: what you changed, and why>" --file ${draft}`;
+  return (
+    `${handoffNonce(a.id)}\n` +
+    (a.again ? `Your answer on the overview was not taken: ${a.again}. Callboard wrote the stack's files again; work from these.\n` : '') +
+    (a.version ? `${a.after ? `You read the change of ${a.task}. ` : a.asked ? 'The developer asks for it. ' : ''}Check the overview O${a.oid} of the stack that ${a.task} is in against ${a.after ? 'that change' : 'what is new'}, and bring it up to date where it is wrong or behind.\n`
+      : `Write the overview O${a.oid} of the stack that ${a.task} is in. There is none yet.\n`) +
+    `The overview is the developer's one page about the whole stack, which they open from the question about any of its PRs: what the stack is for, what each PR adds, and the finished design. It stays private: it is never posted.\n` +
+    (a.moved ? `Callboard brought your case and its checkout up to date.\n` : '') +
+    `\nRead ${a.dir}/stack/index.md whole. ${a.version ? 'It marks as NEW what the overview has not taken in. ' : ''}Behind it, ${a.dir}/stack/<task>/ has each task's brief.md, plan.md, and change.patch: open what is new, and where two change the same file, those files alone.\n` +
+    `\nThe overview has three sections, as ## headings, and nothing else:\n` +
+    `## ${PURPOSE}\n   The outcome, and what the design rests on.\n` +
+    `## ${ADDS}\n   One list item for every task in ${a.dir}/stack/members.md, and no other: "- <task> (<label>): <what its PR adds>". The label is at most ${LABEL.words} words, and the rest at most ${ENTRY.words}. The label is what the developer reads beside each question.\n` +
+    `## ${DESIGN}\n   A few sentences if it needs them, and one diagram. Each part of the diagram names the task that adds it, by its ID.\n` +
+    `At most ${OVERVIEW_WORDS} words besides the items and the diagram.\n` +
+    `Draw the diagram as text, in a fenced block of at most ${DIAGRAM.columns} columns and ${DIAGRAM.lines} lines, while that stays readable: a few parts, one direction. Otherwise, as for several layers or crossing lines, draw an SVG in a file of its own, ${drawing}, at most ${SVG_LIMIT / 1024} KiB: ` +
+    `shapes, text, and its own styles alone, with a viewBox, and a first rect as large as that for a background. Leave the fenced block out then, and add --svg ${drawing}.\n` +
+    `Do not write which parts exist, or draw the order of the PRs: Callboard shows both, from the present state.\n` +
+    (a.version
+      ? `\nEdit a copy of ${a.dir}/stack/overview.md${a.svg ? ` (its drawing is ${a.dir}/stack/design.svg; hand one in again to keep it)` : ''}, and leave alone what is still true: the developer reads what changed. Write it to ${draft}, and run:\n  ${submit}\n` +
+        `If the present one still holds, as is usual, change nothing: callboard stack same --from V${a.reading}\n`
+      : `\nWrite it to ${draft}, and run:\n  ${submit}\n`) +
+    `V${a.reading} names what you were given: only that counts as read. Then end your turn.`
   );
 }
 

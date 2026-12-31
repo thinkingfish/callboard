@@ -418,15 +418,15 @@ const clip = (s: string, n: number) => ([...s].length <= n ? s : `${[...s].slice
 /**
  * A PR's place in its stack, in one line of at most 240 characters: what it
  * stands on, what is beside it, what it adds, and what comes later. open says
- * how to open the overview: a key, or a command.
+ * how to open the overview: a key, or a command; null to say nothing of one.
  */
-export function placeLine(a: { members: readonly StackMember[]; me: string; open: string; written: boolean; changed: boolean }): string {
+export function placeLine(a: { members: readonly StackMember[]; me: string; open: string | null; written: boolean; changed: boolean }): string {
   const by = new Map(a.members.map((m) => [m.id, m]));
   const mine = by.get(a.me)!;
   const [down, up] = [below(a.members, a.me), above(a.members, a.me)];
   const beside = a.members.map((m) => m.id).filter((id) => id !== a.me && !down.includes(id) && !up.includes(id));
   const chain = straight(a.members);
-  const end = !a.written ? `The overview is not written yet: ${a.open}` : a.changed ? `Overview, changed since you read it: ${a.open}` : `Overview: ${a.open}`;
+  const end = a.open === null ? '' : !a.written ? `The overview is not written yet: ${a.open}` : a.changed ? `Overview, changed since you read it: ${a.open}` : `Overview: ${a.open}`;
   const say = (chars: number, countBeside: boolean): string => {
     const near = (ids: string[]) => {
       const m = by.get(ids[0]!)!;
@@ -438,11 +438,24 @@ export function placeLine(a: { members: readonly StackMember[]; me: string; open
       `adds "${clip(nameOf(mine), chars)}"${mine.planned ? ', as planned' : ''}`,
       up.length ? `later ${near(up)}` : '',
     ].filter(Boolean);
-    return `In the stack${chain ? `, ${chain.indexOf(a.me) + 1} of ${chain.length}` : ''}: ${parts.join('; ')}. ${end}`.replace(/\s+/g, ' ');
+    return `In the stack${chain ? `, ${chain.indexOf(a.me) + 1} of ${chain.length}` : ''}: ${parts.join('; ')}. ${end}`.replace(/\s+/g, ' ').trimEnd();
   };
   let line = say(LABEL.chars, false);
   for (let chars = LABEL.chars; line.length > PLACE_LIMIT && chars > 6; chars -= 2) line = say(chars, true);
   return line;
+}
+
+/** An overview as the page shows it, in Markdown: an entry for each member there is now, marked where no session checked it against the member's change. */
+export function overviewPage(text: string, members: readonly StackMember[]): string {
+  const o = parseOverview(text);
+  return [
+    `## ${PURPOSE}`, '', o.purpose, '', `## ${ADDS}`, '',
+    ...members.map((m) => {
+      const e = o.entries.get(m.id);
+      return e ? `- ${m.id} (${e.label}): ${e.text}${m.planned ? ' *(as planned: no session has checked this against its present change)*' : ''}` : `- ${m.id} (${m.title}): the overview has no entry for it yet`;
+    }),
+    '', `## ${DESIGN}`, '', ...(o.design ? [o.design, ''] : []), ...(o.diagram === null ? [] : ['```', o.diagram, '```', '']),
+  ].join('\n').trimEnd();
 }
 
 // ---------------------------------------------------------------- what changed

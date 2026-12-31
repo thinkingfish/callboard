@@ -69,7 +69,7 @@ import { runOfTask, scheduledCtx, schedulePass } from './schedule.ts';
 import { closeAnswered, closeMerged, exitTyped, finishLeftCloses } from './close.ts';
 import { adviceOpens, adviceTakenBack, adviceWait, heldByAdvice, ingestSettle, inheritAdvice, offer } from './points.ts';
 import {
-  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, approvalUnderWay,
+  ADVISOR_KINDS, advise, briefingDue, briefingOf, ensureAdvisorHandoffs, ingestAdvisorAnswer, ingestAdvisorAsk, ingestBriefing, ingestBriefingDocs, ingestChecked, ingestDecline, ingestMemory, ingestPropose, ingestReply, ingestStack, approvalUnderWay,
 } from './advisor.ts';
 
 export interface Ctx {
@@ -166,6 +166,7 @@ function ingestSignal(c: Ctx, name: string, kind: string, data: Record<string, u
   else if (kind === 'advisor-decline') ingestDecline(c, data, name);
   else if (kind === 'advisor-reply') ingestReply(c, data);
   else if (kind === 'advisor-checked') ingestChecked(c, data);
+  else if (kind === 'stack-overview') ingestStack(c, data);
   else if (kind === 'writer-task') ingestWriterTask(c, data);
   else if (kind === 'writer-close') ingestWriterClose(c, data);
   else if (kind === 'writer-memory') ingestWriterMemory(c, data);
