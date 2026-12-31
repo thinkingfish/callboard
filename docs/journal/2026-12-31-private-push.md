@@ -72,8 +72,9 @@ nothing: it asks GitHub to test commits it has.
 
 ## Known limits
 
-- One more check, and one more dismissal, for a stacked task above one whose
-  name the developer dismissed.
+- A name in a task's commits holds the tasks stacked on it too. Each needs its
+  own dismissal, and its author is told to ask the developer, also while the
+  author below is removing the name.
 - A name in a commit's author or committer is not looked for, and a git
   command that fails while the check reads counts as nothing found. Both were
   so before, and are proposed as ideas.
