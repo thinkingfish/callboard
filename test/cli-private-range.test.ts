@@ -4,8 +4,8 @@
 // out. No session: tasks converge seeded, with a fake gh and a bare origin.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import type { Env } from './helpers.ts';
 import { rows } from './helpers.ts';
 import { exec, promptsOf, stack, type Stack } from './stack.ts';
@@ -167,4 +167,73 @@ test('a check made with an older range counts only where it read as much; what t
   exec(s.e, `UPDATE private_checks SET read_from = NULL, hits_json = '[{"place":"another","name":"Umbrella"}]'`);
   ticks(s, 1);
   assert.match(s.e.cb('attention'), /\[private-name\]/);
+});
+
+/** Makes each git command whose arguments hold a text fail, as it does when its output is too long or an object cannot be read; null lets all through. */
+function failing(s: Stack): (args: string | null) => void {
+  const bin = join(s.e.dir, 'git-bin');
+  const real = (s.e.env['PATH'] ?? process.env['PATH'])!;
+  const file = join(bin, 'fail');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nif [ -e '${file}' ]; then case "$*" in *"$(cat '${file}')"*) echo 'fatal: unable to read Umbrella' >&2; exit 128;; esac; fi\nPATH='${real}' exec git "$@"\n`, { mode: 0o755 });
+  s.e.env['PATH'] = `${bin}${delimiter}${real}`;
+  return (args) => (args === null ? rmSync(file, { force: true }) : writeFileSync(file, args));
+}
+
+for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log --format=%H'], ['where origin is', 'remote get-url origin']] as const) {
+  test(`while git cannot read ${what}, no check is recorded as clean, the push waits and says why, and it goes once git can`, (t) => {
+    const s = named(t);
+    const a = s.start(1);
+    const fail = failing(s);
+    fail(args);
+    a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+    ticks(s);
+    assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+    assert.deepEqual(places(s.e, 'demo.1'), []);
+    const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+    assert.notEqual(own.status, 0, own.out);
+    assert.match(own.out, /could not read/);
+    assert.doesNotMatch(own.out, /No private names found|not pushed anywhere/);
+    const log = s.e.cb('log', 'demo.1');
+    assert.equal(log.match(/could not be checked for private names/g)?.length, 1, log);
+    assert.match(s.e.cb('attention'), /\[private-name\][^]*could not be checked for private names/);
+    for (const text of [log, own.out, s.e.cb('attention', '--workspace', 'acme')]) assert.doesNotMatch(text, /Umbrella/i);
+    // Its author hears nothing of it: there is nothing to remove.
+    assert.deepEqual(promptsOf(s.e, 'demo.1', 'private'), []);
+    fail(null);
+    ticks(s);
+    // Whether a draft may open before the approval is settled when the round is first seen, and with no origin to read it may not.
+    if (args.startsWith('remote')) {
+      s.e.cb('answer', `Q${a.askPrBody().id}`, '--approve');
+      ticks(s);
+    }
+    assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'));
+    assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
+    assert.equal(s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1').status, 0);
+  });
+}
+
+test('while git cannot say where a branch left its base, every commit is read', (t) => {
+  const s = named(t);
+  const c = onMain(s.e, 'plan.md', 'for Umbrella\n');
+  const a = s.start(1);
+  a.commit('one.md', '1\n');
+  failing(s)('merge-base');
+  const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(own.status, 1, own.out);
+  assert.ok(own.out.includes(`plan.md:1 in commit ${c.slice(0, 7)}`));
+});
+
+test('a merge whose changes cannot be read either way is not taken for clean', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  a.commit('one.md', '1\n');
+  onMain(s.e, 'other.md', '2\n');
+  s.e.git('-C', a.worktree, 'merge', '-q', '--no-edit', 'main');
+  const fail = failing(s);
+  // Read against its first parent instead, as with an older git.
+  fail('show --remerge-diff');
+  assert.equal(s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1').status, 0);
+  fail('--unified=0');
+  assert.equal(s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1').status, 2);
 });

@@ -54,13 +54,22 @@ left origin's base. With no `origin/<base>` it says to fetch first. On a stack,
 or where GitHub has no such base, it names where the task's own commits start,
 and says to ask the developer about a name below them.
 
+**A read that fails is not a clean one.** The check took a failed `rev-list`,
+diff, or log for empty output, and the push went out unread. It now throws
+(`Unscanned`), so that no caller can take it for a result: nothing is
+recorded, the push waits, the log and attention say why, and `private-check`
+exits 2. The lead asked for this here, not as a later idea. The same holds
+where git cannot give origin's address, which had read as "no origin". A merge
+base that git cannot give already made the check read every commit.
+
 **All push paths.** First pushes, later ones, and forced ones after a rebase go
 through `publishPass`, so they share the check. `callboard ci run` pushes
 nothing: it asks GitHub to test commits it has.
 
 ## Results
 
-- `test/cli-private-range.test.ts`: six cases, each failing before the fix.
+- `test/cli-private-range.test.ts`: twelve cases. All but one failed before the
+  fix they are for; the one where `merge-base` fails holds what was so already.
 - The simulator's scenario runs as a plain test, and I399 is gone from
   `test/sim/known.ts`. Seed 142 with `--closing` passes.
 - Three changes to the simulator: its origin now has `main`, and its author
@@ -79,9 +88,10 @@ nothing: it asks GitHub to test commits it has.
 - A name in a task's commits holds the tasks stacked on it too. Each needs its
   own dismissal, and its author is told to ask the developer, also while the
   author below is removing the name.
-- A name in a commit's author or committer is not looked for, and a git
-  command that fails while the check reads counts as nothing found. Both were
-  so before, and are proposed as ideas.
+- A name in a commit's author or committer is not looked for. That was so
+  before, and is proposed as an idea.
+- A commit whose changes or messages come to more than 64 MB cannot be read, so
+  its push waits until the developer steps in.
 
 ## Appendix: Skills Invoked
 

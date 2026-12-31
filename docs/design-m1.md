@@ -3374,7 +3374,11 @@ fetches it when it differs, and checks again if GitHub lacks the commit read
 from. What GitHub said is kept (`base_there:` in settings) while
 `origin/<base>` stays at the commit it disagreed with, so the next pass, the
 author's prompt, and `private-check` go by it too. While that head cannot be
-fetched, the push waits. Commits that only
+fetched, the push waits. When git cannot read the commits, a commit's changes, the
+messages, or origin's address (`Unscanned`), no result is recorded and
+nothing is pushed. The log and a `[private-name]` item say why, and each pass
+tries again. `private-check` then exits 2. A merge base git cannot give makes
+the check read every commit. Commits that only
 another branch of origin holds are read again: too much, never too little.
 `callboard ci run` pushes nothing. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`

@@ -37,7 +37,7 @@ import { DOC_LIMIT, QUESTION_KINDS, closesWithNoPr, isQuestionKind } from './cor
 import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
-import { blocks, checkCommit, githubHead, githubSlug, hitsOf, rewriteFrom } from './privacy.ts';
+import { blocks, checkCommit, githubHead, githubSlug, hitsOf, rewriteFrom, Unscanned } from './privacy.ts';
 import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteInBase, noteStacks, owedRebase, restand, scopedFrom, settleMove, stackRange } from './stackwork.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
@@ -621,7 +621,7 @@ export function hasAuthor(db: DB, taskId: string): boolean {
   return !!one(db, "SELECT 1 FROM participants WHERE task_id = ? AND role = 'author'", taskId);
 }
 
-/** The setting that names a submitted commit whose private-name check still waits for GitHub. */
+/** The setting that names a submitted commit whose private-name check still waits for GitHub, or for git to read it. */
 const CHECK_OWED = 'private-check-owed:';
 
 /** Makes the private-name check a submission could not wait for. */
@@ -634,13 +634,13 @@ function checkOwed(c: Ctx, task: TaskRow): void {
   });
 }
 
-/** Runs a step that may need GitHub; false when GitHub has not answered yet, so a later pass runs it again. */
+/** Runs a step that may need GitHub; false when GitHub has not answered yet, or git could not read what the private-name check needs, so a later pass runs it again. */
 function whenAnswered(fn: () => void): boolean {
   try {
     fn();
     return true;
   } catch (e) {
-    if (e instanceof GithubPending) return false;
+    if (e instanceof GithubPending || e instanceof Unscanned) return false;
     throw e;
   }
 }
@@ -717,8 +717,8 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   try {
     checkCommit(c.db, task, commit);
   } catch (e) {
-    // GitHub has not said yet whether the repository is public: a later pass checks it (checkOwed).
-    if (e instanceof GithubPending) setSetting(c.db, `${CHECK_OWED}${task.id}`, commit);
+    // GitHub has not said yet whether the repository is public, or git could not read the commits: a later pass checks it (checkOwed).
+    if (e instanceof GithubPending || e instanceof Unscanned) setSetting(c.db, `${CHECK_OWED}${task.id}`, commit);
     else logEvent(c.db, 'error', `private-name check of ${commit.slice(0, 10)}: ${(e as Error).message}`, { task: task.id });
   }
   c.out(`submission S${r.lastId} recorded for ${task.id}${warning ? ` (${warning})` : ''}`);
@@ -1148,7 +1148,7 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: TaskSnapshot): void {
   const state = bodyState(c, task, snap);
   const converged = snap.converged;
   // Whether the advisor reads this convergence is known before its question asks.
-  if (state === 'open' && converged) readDue(c, task, snap);
+  if (state === 'open' && converged) whenAnswered(() => readDue(c, task, snap));
   const pr = q.pr(c.db, task.id);
   const merged = pr?.state === 'MERGED' && unapproved(c.db, pr) ? pr : null;
   for (const qn of all<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status IN ('open', 'waiting') ORDER BY id", task.id)) {
