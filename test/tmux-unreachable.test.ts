@@ -47,18 +47,21 @@ function alive(pid: number): boolean {
 
 /** A server with one session, launch 1, that echoes what is typed. */
 function server(t: TestContext): Lost {
+  // Before tempDir's own: hooks run in the order they are added, and a server is reached only while its socket's directory is there.
+  let end = () => {};
+  t.after(() => end());
   const dir = tempDir(t);
   const was = process.env['TMUX_TMPDIR'];
   process.env['TMUX_TMPDIR'] = dir;
   const tm = (...args: string[]) => spawnSync('tmux', ['-u', '-L', SERVER, ...args], { encoding: 'utf8' });
   const a = new TmuxAdapter(SERVER);
   const pids: number[] = [];
-  t.after(() => {
+  end = () => {
     tm('kill-server');
     for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
     if (was === undefined) delete process.env['TMUX_TMPDIR'];
     else process.env['TMUX_TMPDIR'] = was;
-  });
+  };
   const tag = a.launch(REF, 1, { argv: ['cat'], env: {}, unset: [], cwd: dir, pace: { settleMs: 20, pasteMs: 20 } });
   const pid = Number(tm('display-message', '-p', '#{pid}').stdout);
   assert.ok(pid > 0);

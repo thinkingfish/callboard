@@ -1,12 +1,17 @@
 // What the leftovers check reports of a test directory a run left behind
 // (leftIn in test/leftovers.ts): every path by name, a spool entry's text,
-// and nothing a link points to.
+// and nothing a link points to; and the tmux servers it finds still running
+// (tmuxListeners in test/tmux-server.ts), whether or not their socket files
+// are there.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { leftIn } from './leftovers.ts';
+import { spawnSync } from '../src/spawn.ts';
 import { tempDir } from './base.ts';
+import { noSockets } from './sockets.ts';
+import { testServer, tmuxListeners } from './tmux-server.ts';
 
 test('a left directory is listed by name, with the text of its spool entries, cut at 2 KiB', (t) => {
   const dir = join(tempDir(t), 'cb-e2e-x');
@@ -51,4 +56,49 @@ test('at most 40 paths are listed', (t) => {
   mkdirSync(dir);
   for (let i = 0; i < 60; i++) writeFileSync(join(dir, `f${String(i).padStart(2, '0')}`), '');
   assert.equal(leftIn(dir).length, 40);
+});
+
+test('a tmux server that runs on is found by its socket path, with its process ID, once the socket file is gone, and not once it has ended', async (t) => {
+  if (noSockets(t)) return;
+  const dir = tempDir(t);
+  const uid = process.getuid?.() ?? 0;
+  const socket = join(dir, `tmux-${uid}`, 'cb-gone');
+  const r = spawnSync('tmux', ['-L', 'cb-gone', 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { env: { ...process.env, TMUX_TMPDIR: dir }, encoding: 'utf8' });
+  const pid = Number(r.stdout);
+  assert.ok(pid > 0, r.stderr);
+  const here = () => tmuxListeners((path) => path.startsWith(`${dir}/`));
+  try {
+    assert.deepEqual(here(), [{ path: socket, pid }]);
+    rmSync(socket);
+    assert.deepEqual(here(), [{ path: socket, pid }]);
+  } finally {
+    process.kill(pid, 'SIGKILL');
+  }
+  while (here().length) await new Promise((ok) => setTimeout(ok, 10));
+});
+
+test('the check fails for a server whose socket file is gone, a test home\'s or one in the run\'s root, and names each with its process ID', (t) => {
+  if (noSockets(t)) return;
+  const pids: number[] = [];
+  t.after(() => pids.forEach((pid) => process.kill(pid, 'SIGKILL')));
+  const [root, homes] = [tempDir(t), tempDir(t)];
+  const uid = process.getuid?.() ?? 0;
+  const start = (dir: string, name: string) => {
+    const r = spawnSync('tmux', ['-L', name, 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { env: { ...process.env, TMUX_TMPDIR: dir }, encoding: 'utf8' });
+    const pid = Number(r.stdout);
+    assert.ok(pid > 0, r.stderr);
+    pids.push(pid);
+    const socket = join(dir, `tmux-${uid}`, name);
+    rmSync(socket);
+    return `${socket} (pid ${pid})`;
+  };
+  const tag = 'cb0f14-';
+  const [own, home] = [start(root, 'cb-gone'), start(homes, testServer(tag))];
+  writeFileSync(join(root, 'tags.txt'), `${tag}\n`);
+  const env: NodeJS.ProcessEnv = { ...process.env, CALLBOARD_TEST_TMP: root, TMUX_TMPDIR: homes };
+  for (const k of ['NODE_TEST_CONTEXT', 'TMUX']) delete env[k];
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-reporter=tap', join(import.meta.dirname, 'leftovers.check.ts')], { env, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /tmux servers \(tmux -L\) left by the suite/);
+  for (const s of [own, home]) assert.ok(r.stdout.includes(s), `${s} in:\n${r.stdout}`);
 });

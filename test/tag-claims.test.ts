@@ -6,10 +6,11 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { spawnSync } from '../src/spawn.ts';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, freeHomeDir, tempDir } from './helpers.ts';
-import { claimFile, claimHolder, claimTag, holdingTag, releaseTag, sweepRun, tagOf } from './tmux-server.ts';
+import { claimFile, claimHolder, claimTag, holdingTag, releaseTag, serverSocket, sweepRun, tagOf, testServer } from './tmux-server.ts';
+import { noSockets } from './sockets.ts';
 
 /** Claims made in this test go to a tmux directory of its own. */
 function ownClaims(t: TestContext): string {
@@ -226,4 +227,29 @@ test('of eight processes that make homes hashing to one tag at once, exactly one
   assert.equal(claimHolder(tag), holders[0]!.dir, 'the one claim names its directory');
   assert.equal(new Set(got.map((g) => g.tag)).size, 8, 'every home holds a tag of its own');
   for (const g of got) assert.equal(claimHolder(g.tag), g.dir);
+});
+
+test('a home does not take a tag whose tmux server runs on with its socket file gone', (t) => {
+  if (noSockets(t)) return;
+  let pid = 0;
+  t.after(() => void (pid && process.kill(pid, 'SIGKILL')));
+  ownClaims(t);
+  const base = tempDir(t);
+  const [taken, free] = [join(base, 'cb-e2e-a'), join(base, 'cb-e2e-b')];
+  const tag = tagOf(join(taken, 'home'));
+  const r = spawnSync('tmux', ['-L', testServer(tag), 'new-session', '-d', '-P', '-F', '#{pid}', 'cat'], { encoding: 'utf8' });
+  pid = Number(r.stdout);
+  assert.ok(pid > 0, r.stderr);
+  // As a cleanup of /tmp leaves it: Callboard would find tmux unreachable at that path for as long as the server runs.
+  rmSync(serverSocket(testServer(tag)));
+  const tries = [taken, free];
+  const got = freeHomeDir(new Set(), () => {
+    const d = tries.shift()!;
+    mkdirSync(d);
+    return d;
+  });
+  t.after(() => releaseTag(got.tag, got.dir));
+  assert.equal(got.dir, free);
+  assert.ok(!existsSync(taken));
+  assert.equal(claimHolder(tag), null, 'and its claim was let go of');
 });

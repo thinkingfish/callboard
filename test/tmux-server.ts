@@ -24,7 +24,7 @@
 // once.
 import { spawnSync } from '../src/spawn.ts';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve, sep } from 'node:path';
 import { defaultHome } from '../src/paths.ts';
@@ -42,6 +42,43 @@ export function serverSocket(server: string): string {
 /** Whether a tmux server named with -L is running. */
 export function serverRunning(server: string): boolean {
   return spawnSync('tmux', ['-L', server, 'list-sessions'], { stdio: 'ignore' }).status === 0;
+}
+
+/** The sockets processes listen on at paths `at` accepts, from the kernel's list, which keeps a socket under the path it was bound to once its file is gone; none where there is no such list. */
+function listening(at: (path: string) => boolean): { path: string; inode: string }[] {
+  let text: string;
+  try {
+    text = readFileSync('/proc/net/unix', 'utf8');
+  } catch {
+    return [];
+  }
+  // Num RefCount Protocol Flags Type St Inode Path; the flag marks a socket that listens, not one of its connections.
+  return text.split('\n').map((l) => /^\S+ \S+ \S+ (\S+) \S+ \S+ +(\d+) (\/.*)$/.exec(l))
+    .flatMap((m) => (m && m[1] === '00010000' && at(m[3]!) ? [{ path: m[3]!, inode: m[2]! }] : []));
+}
+
+/** A tmux server that runs: the path it listens on, and its process ID, or null when no process this one may look into has the socket. */
+export interface Listener {
+  path: string;
+  pid: number | null;
+}
+
+/** The tmux servers listening on paths `at` accepts, whether or not their socket files are still there. */
+export function tmuxListeners(at: (path: string) => boolean): Listener[] {
+  const found = listening((path) => /\/tmux-\d+\/[^/]+$/.test(path) && at(path));
+  if (!found.length) return [];
+  const pids = new Map<string, number>();
+  for (const p of readdirSync('/proc')) {
+    if (!/^\d+$/.test(p)) continue;
+    try {
+      for (const fd of readdirSync(`/proc/${p}/fd`)) {
+        try {
+          pids.set(readlinkSync(`/proc/${p}/fd/${fd}`), Number(p));
+        } catch { /* closed meanwhile */ }
+      }
+    } catch { /* it has exited, or is another user's */ }
+  }
+  return found.map(({ path, inode }) => ({ path, pid: pids.get(`socket:[${inode}]`) ?? null }));
 }
 
 /** Kills a test's tmux server, with every session on it, and removes its socket file, which tmux leaves behind. */
@@ -106,9 +143,16 @@ export function takenTags(): Set<string> {
   return taken;
 }
 
-/** Whether a test home may take this tag: no real home has it, and no other test's server is named for it. */
+/**
+ * Whether a test home may take this tag: no real home has it, and no other
+ * test's server is named for it. A server that runs on with its socket file
+ * gone counts: Callboard sees it listen, and would rightly say, for as long
+ * as it runs, that tmux cannot be reached (socketListening in
+ * src/adapters/tmux.ts).
+ */
 export function tagFree(tag: string, taken: Set<string>): boolean {
-  return !taken.has(tag) && !existsSync(serverSocket(testServer(tag)));
+  const socket = serverSocket(testServer(tag));
+  return !taken.has(tag) && !existsSync(socket) && !listening((path) => path === socket).length;
 }
 
 /**
