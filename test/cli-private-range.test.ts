@@ -79,12 +79,30 @@ test("a push goes only once GitHub's base holds what the check left out as publi
   // As after main was rewritten on GitHub to take the name out: this repository's copy still has it.
   s.e.git('update-ref', 'refs/remotes/origin/main', c);
   s.fetches(false);
-  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  const a = s.start(1);
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
   ticks(s);
   assert.deepEqual(places(s.e, 'demo.1'), [[`plan.md:1 in commit ${c.slice(0, 7)}`]]);
   assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
   assert.equal(s.there('main'), main);
   assert.match(s.e.cb('attention'), /\[private-name\]/);
+  // The author gets out of it while this repository's copy is still the old one: the check it runs finds what held the push,
+  assert.ok(promptsOf(s.e, 'demo.1', 'private')[0]!.prompt.includes(`git reset --soft ${main}`));
+  const check = () => s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(check().status, 1);
+  assert.ok(check().out.includes(`git reset --soft ${main.slice(0, 12)}`), check().out);
+  // also on a new commit that still stands on it,
+  a.commit('one.md', '2\n');
+  assert.equal(check().status, 1, check().out);
+  // and is clean once the advice was followed.
+  s.e.git('-C', a.worktree, 'reset', '-q', '--soft', main);
+  s.e.git('-C', a.worktree, 'rm', '-q', '-f', 'plan.md');
+  s.e.git('-C', a.worktree, 'commit', '-qm', 'The change');
+  assert.equal(check().status, 0, check().out);
+  a.submit();
+  a.review('converged');
+  ticks(s);
+  assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'));
 });
 
 test('where GitHub has no such base, nothing is taken as published', (t) => {
@@ -92,11 +110,22 @@ test('where GitHub has no such base, nothing is taken as published', (t) => {
   const c = onMain(s.e, 'plan.md', 'for Umbrella\n');
   s.e.git('update-ref', 'refs/remotes/origin/main', c);
   s.e.git('--git-dir', s.gh.remote, 'update-ref', '-d', 'refs/heads/main');
-  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  const a = s.start(1);
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
   ticks(s);
   assert.equal(s.there('feat/demo'), null);
   assert.deepEqual(places(s.e, 'demo.1'), [[`plan.md:1 in commit ${c.slice(0, 7)}`]]);
   assert.match(s.e.cb('attention'), /\[private-name\]/);
+  // No commit there to reset to or fetch: the author keeps to the task's own, and asks about the rest.
+  const [told] = promptsOf(s.e, 'demo.1', 'private');
+  a.commit('one.md', '2\n');
+  const again = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(again.status, 1, again.out);
+  for (const text of [told!.prompt, again.out]) {
+    assert.match(text, new RegExp(`git reset --soft ${c.slice(0, 12)}`));
+    assert.match(text, new RegExp(`The commits up to ${c.slice(0, 12)} are not this task's own`));
+    assert.doesNotMatch(text, /git fetch origin main/);
+  }
 });
 
 test("while GitHub's base cannot be fetched and holds nothing known here, the push waits, and goes once it can", (t) => {

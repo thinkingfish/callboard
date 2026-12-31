@@ -907,9 +907,9 @@ export interface ConvergedArgs {
   drafting?: boolean;
   /** private: where a private name is, never the name. */
   places?: string[];
-  /** private: the commit an older commit's rewrite resets to: where the branch left origin's base, or, on a stack, where the task's own commits start. */
+  /** private: the commit an older commit's rewrite resets to: where the branch left origin's base, or, with notOwn, where the task's own commits start. */
   fork?: string;
-  /** private: on a stack, the commit up to which the branch's commits are other tasks'. */
+  /** private: on a stack, or where GitHub has no such base, the commit up to which the branch's commits are not the task's. */
   notOwn?: string;
   /** private: the origin, and whether it is public or Callboard cannot tell. */
   remote?: string;
@@ -928,7 +928,7 @@ const PRIVATE_CHECK = (t: TaskCtx, file?: string) => `callboard private-check --
 export const resetText = (base: string, from: string | null) =>
   from ? `git reset --soft ${from}` : `git fetch origin ${base}, then git reset --soft $(git merge-base origin/${base} HEAD)`;
 
-/** What the author of a stacked task does about a private name in a commit below its own. */
+/** What an author does about a private name in a commit below the task's own. */
 export const notOwnText = (taskId: string, upTo: string) =>
   `The commits up to ${upTo.slice(0, 12)} are not this task's own, though a push publishes them too: do not rewrite them. ` +
   `If the name is in one of them, ask the developer with callboard ask --task ${taskId} "<which commit>", then stop and wait.`;

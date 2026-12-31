@@ -131,6 +131,23 @@ function commitDiff(repo: string, sha: string, parents: number): string {
 /** The branch of origin's whose commits count as published, as last fetched. */
 const originBase = (t: TaskRow) => `refs/remotes/origin/${t.base}`;
 
+/** Where checkedThere keeps what GitHub has of a base that this repository's copy does not show: "<the copy's commit> <GitHub's, or none>". */
+const thereKey = (t: TaskRow, remote: string | null) => `base_there:${remote}/${t.base}`;
+
+/**
+ * What of its base origin holds, for a check: this repository's copy, or,
+ * while that is still at the commit GitHub was found to disagree with, what
+ * GitHub said. So the author's own check, the prompt, and the next pass go by
+ * what held the push, and a fetch that moves the copy ends it. held is null
+ * when origin has nothing of it; missing: GitHub said it has no such branch.
+ */
+function heldBase(db: DB, t: TaskRow): { held: string | null; missing: boolean } {
+  const copy = git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() || null;
+  const [at, there] = getSetting(db, thereKey(t, remoteOf(t.repo)), '').split(' ');
+  if (!copy || at !== copy || !there) return { held: copy, missing: false };
+  return there === 'none' ? { held: null, missing: true } : { held: there, missing: false };
+}
+
 /**
  * The commit up to which a push of `commit` publishes nothing new: where it
  * left what origin holds (`held`, a ref or commit), or null when git finds
@@ -183,11 +200,10 @@ function namesKey(names: readonly string[]): string {
 
 /**
  * Checks what a push of one commit of a task's branch would publish, once per
- * commit, list of names, and range, and records the result. held: what origin
- * has already, its base as last fetched unless the caller read it from
- * GitHub; null for nothing. Null when no names are marked private.
+ * commit, list of names, and range, and records the result. Null when no
+ * names are marked private.
  */
-export function checkCommit(db: DB, t: TaskRow, commit: string, held: string | null = originBase(t)): PrivateCheckRow | null {
+export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow | null {
   const names = privateNamesFor(db, t);
   if (!names.length) return null;
   const key = namesKey(names);
@@ -199,7 +215,7 @@ export function checkCommit(db: DB, t: TaskRow, commit: string, held: string | n
   // that a push would publish now, so a dismissal stays.
   const same = had && had.names_key === key && had.remote === remote ? had : null;
   if (same && !mayBePublic(vis.visibility)) return same;
-  const from = publishedTo(t.repo, held, commit);
+  const from = publishedTo(t.repo, heldBase(db, t).held, commit);
   if (same && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
   const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, from, commit, t.branch, names) : [];
   // Read again over other commits: what the developer dismissed stays so unless there is more.
@@ -229,7 +245,8 @@ export function hitsOf(row: PrivateCheckRow): Hit[] {
  * Whether the check of a commit stands by what GitHub has now, before a push:
  * its base must hold what the check left out as published. Where it does not,
  * as after its history was rewritten, or origin names another repository, the
- * commit is checked again, leaving out only what it does hold. head: its
+ * commit is checked again, leaving out only what it does hold, and so is
+ * every check until the base is fetched (heldBase). head: its
  * base's head there, or null when it has no such branch. False while that
  * head is not in this repository, so nothing here tells, and when the new
  * check blocks.
@@ -238,16 +255,25 @@ export function checkedThere(db: DB, t: TaskRow, commit: string, head: () => str
   const row = checkCommit(db, t, commit);
   if (!row || !mayBePublic(row.visibility as Visibility) || row.read_from === '') return true;
   const base = head();
-  if (base && git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() !== base) fetch();
+  const copy = () => git(t.repo, ['rev-parse', '--verify', '--quiet', originBase(t)])?.trim() ?? '';
+  if (base && copy() !== base) fetch();
   if (base && git(t.repo, ['cat-file', '-e', `${base}^{commit}`]) === null) return false;
-  return !blocks(checkCommit(db, t, commit, base));
+  setSetting(db, thereKey(t, row.remote), copy() === base ? '' : `${copy()} ${base ?? 'none'}`);
+  return !blocks(checkCommit(db, t, commit));
 }
 
-/** Where the commits to rewrite for a private name start, and, on a stack, the commit up to which they are not the task's own. from: null while nothing here says what origin has of its base. */
+/**
+ * Where the commits to rewrite for a private name start, and the commit up to
+ * which they are not the task's own: on a stack, or where GitHub has no such
+ * base, so that a push would publish all that came before the task. from:
+ * null while nothing here says what origin has of its base.
+ */
 export function rewriteFrom(db: DB, t: TaskRow, commit: string): { from: string | null; notOwn: string | null } {
   const measured = measuredFrom(db, t, commit);
   if (measured !== t.base) return { from: measured, notOwn: measured };
-  return { from: publishedTo(t.repo, originBase(t), commit), notOwn: null };
+  const { held, missing } = heldBase(db, t);
+  const own = missing ? forkPoint(t.repo, t.base, commit) : null;
+  return { from: own ?? publishedTo(t.repo, held, commit), notOwn: own };
 }
 
 /** A check that holds back a push: names found, and the developer has not said it is fine. */
@@ -277,7 +303,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
   const head = git(cwd, ['rev-parse', 'HEAD'])?.trim();
   if (!head) return { code: 2, text: `${cwd} is not a git checkout; run callboard private-check in your worktree` };
   const { from, notOwn } = rewriteFrom(db, t, head);
-  const hits = scanBranch(t.repo, publishedTo(t.repo, originBase(t), head), head, t.branch, names);
+  const hits = scanBranch(t.repo, publishedTo(t.repo, heldBase(db, t).held, head), head, t.branch, names);
   for (const f of files) {
     let text: string;
     try {
@@ -287,7 +313,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     }
     hits.push(...scanText(f, text, names));
   }
-  const checked = redact(`each commit of ${t.branch} that origin/${t.base} does not hold, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
+  const checked = redact(`each commit of ${t.branch} that origin/${t.base}, as last known here, does not hold, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
   const where = redact(vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`, names);
   return {

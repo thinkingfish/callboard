@@ -37,7 +37,11 @@ way: it holds commits GitHub no longer has, as after main was rewritten to
 remove a name. `nextPublish` has a new condition, `scanHolds`, before a push
 and a forced one. It reads the base's head on GitHub, fetches it when it
 differs, and checks again if GitHub lacks what the check left out. The read is
-made only where names are marked private and origin may be public. While the
+made only where names are marked private and origin may be public. What GitHub
+said is kept until `origin/<base>` moves. The first version kept it only in the
+check's record: the author's prompt and `private-check` still went by the old
+copy, so the check came out clean for the very commit that was held (review
+round 1). While the
 head is not here and cannot be fetched, the push waits, and the log says why.
 
 **A check records where it read from.** `private_checks.read_from`. A check
@@ -46,9 +50,9 @@ are made again. A dismissal is kept unless the new check finds more.
 
 **The author is told a reset that works.** The prompt named the local fork
 point, and resetting there leaves the name in. It now names where the branch
-left origin's base. With no `origin/<base>` it says to fetch first. On a stack
-it names the task's own first commit, and says to ask the developer about a
-name below it.
+left origin's base. With no `origin/<base>` it says to fetch first. On a stack,
+or where GitHub has no such base, it names where the task's own commits start,
+and says to ask the developer about a name below them.
 
 **All push paths.** First pushes, later ones, and forced ones after a rebase go
 through `publishPass`, so they share the check. `callboard ci run` pushes

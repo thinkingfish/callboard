@@ -3371,7 +3371,10 @@ read too much. One that holds commits GitHub has no longer, as after a
 rewrite of the base, would make it read too little. So before each push, a
 forced one too, Callboard asks GitHub for the base's head (`checkedThere`),
 fetches it when it differs, and checks again if GitHub lacks the commit read
-from. While that head cannot be fetched, the push waits. Commits that only
+from. What GitHub said is kept (`base_there:` in settings) while
+`origin/<base>` stays at the commit it disagreed with, so the next pass, the
+author's prompt, and `private-check` go by it too. While that head cannot be
+fetched, the push waits. Commits that only
 another branch of origin holds are read again: too much, never too little.
 `callboard ci run` pushes nothing. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
