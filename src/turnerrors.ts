@@ -84,14 +84,18 @@ export function goesOnAt(db: DB, p: ParticipantRow): { e: TurnError; at: string 
   return { e: e!, at };
 }
 
+/** Whether a prompt to go on is still for the error its session's last turn ended on: not once the session has gone on. */
+export function goOnStands(db: DB, h: HandoffRow): boolean {
+  return h.trigger_key === `${GO_ON}:${goesOnAt(db, q.participant(db, h.to_participant)!)?.e.spool}`;
+}
+
 /** Asks each session whose turn ended on an error to go on, once its pause is over. */
 export function goOnPass(c: Ctx): void {
   const db = c.db;
   const procs = lazyProcs(c);
   // One not typed yet that something else has overtaken.
   for (const h of all<HandoffRow>(db, "SELECT * FROM handoffs WHERE kind = ? AND status = 'pending'", GO_ON)) {
-    const due = goesOnAt(db, q.participant(db, h.to_participant)!);
-    if (due && h.trigger_key === `${GO_ON}:${due.e.spool}`) continue;
+    if (goOnStands(db, h)) continue;
     run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'superseded: the session has gone on' WHERE id = ?", h.id);
     logEvent(db, 'handoff-cancelled', `H${h.id} cancelled: the session has gone on`, { task: h.task_id, participant: h.to_participant });
   }

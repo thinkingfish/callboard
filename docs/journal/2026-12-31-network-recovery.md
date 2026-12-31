@@ -108,6 +108,14 @@ network with a hook on the remote, whose words git prints after `remote: `. Such
 line is the server's answer, so it no longer counts as an outage. The fixtures now
 fail before the push reaches the remote, as a dead network does.
 
+## What round 5 found
+
+**A prompt to go on that had waited** was typed on the first pass that could,
+before anything checked that its session had not finished a turn since. That could
+restart finished work. It held for any task's session whose prompt could not be
+typed at once, not only at the advisor's limit. `sendHandoff` now checks that the
+error still stands (`goOnStands`).
+
 ## Not verified
 
 - **agy's quota menu.** Its words were seen, its layout was not kept.

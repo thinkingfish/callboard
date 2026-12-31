@@ -402,7 +402,7 @@ function turn(w: ReturnType<typeof world>, participant: string, event: 'UserProm
   run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES (?, ?, ?, ?, 'fake', ?, ?, '{}')", `${event}${l.id}-${iso()}`, iso(), l.id, participant, event, `s${l.id}`);
 }
 
-test('a session that runs on is given nothing before the reset: a batch for the memory, a question, or a prompt to go on; each goes once after it', (t) => {
+for (const recovered of [false, true]) test(`a session that runs on is given nothing before the reset: a batch for the memory, a question, or a prompt to go on; each goes once after it${recovered ? ', but none to go on where a turn has ended well since' : ''}`, (t) => {
   const w = world(t, 'demo.1', 'demo.2', 'demo.3');
   const memory = 'advisor-acme-memory.advisor';
   const propose = () => run(w.db, "INSERT INTO advisor_proposals (client, action, because, source, proposed_by, proposed_at, status) VALUES ('acme', 'add', 'x', 'advisor', 'a', ?, 'waiting')", iso());
@@ -435,6 +435,8 @@ test('a session that runs on is given nothing before the reset: a batch for the 
 
   w.advance(70 * 60 * MIN);
   const refs = Object.fromEntries(w.launches().map((l) => [l.participant_id, l.adapter_ref]));
+  // Seen on the very pass that first finds the reset over.
+  if (recovered) turn(w, 'advisor-acme-3.advisor', 'Stop');
   pass();
-  for (const p of [memory, 'advisor-acme-2.advisor', 'advisor-acme-3.advisor']) assert.equal(w.typed.slice(1).filter((x) => x.ref === refs[p]).length, 1, p);
+  for (const p of [memory, 'advisor-acme-2.advisor', 'advisor-acme-3.advisor']) assert.equal(w.typed.slice(1).filter((x) => x.ref === refs[p]).length, recovered && p === 'advisor-acme-3.advisor' ? 0 : 1, p);
 });

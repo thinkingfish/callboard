@@ -117,6 +117,24 @@ test('a turn that ends well starts the count again, and a prompt the session got
   assert.equal(w.typed.length, 2);
 });
 
+test('a prompt to go on that could not be typed at once is not typed after a turn has ended well', (t) => {
+  for (const recovered of [false, true]) {
+    const w = world(t);
+    const adapter = w.c.adapter as unknown as { deliver: (ref: string, text: string) => { accepted: boolean; detail: string } };
+    const deliver = adapter.deliver;
+    adapter.deliver = () => ({ accepted: false, detail: 'copy mode' });
+    w.fails();
+    w.pass();
+    w.advance(5 * MIN);
+    tick(w.c);
+    assert.equal(all(w.db, "SELECT 1 FROM handoffs WHERE kind = 'go-on' AND status = 'pending'").length, 1);
+    adapter.deliver = deliver;
+    if (recovered) w.hook('Stop', {});
+    tick(w.c);
+    assert.equal(w.typed.length, recovered ? 0 : 1);
+  }
+});
+
 test('nothing is typed where delivery is off, or into a parked task', (t) => {
   const w = world(t);
   w.fails();

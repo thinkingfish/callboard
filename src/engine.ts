@@ -3,7 +3,7 @@
 // is, and (only for initiatives with delivery on) deliver handoffs.
 import { pauseStart } from './startagain.ts';
 import { advisorAtLimit, noteStarted } from './advisordown.ts';
-import { goOnPass } from './turnerrors.ts';
+import { goOnPass, goOnStands } from './turnerrors.ts';
 import { execFileSync } from './spawn.ts';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -2647,6 +2647,8 @@ export function sendHandoff(c: Ctx, task: TaskRow, h: HandoffRow): boolean {
     setHold(c, h, `waiting: ${spent}`);
     return false;
   }
+  // It may have waited days, and the session gone on since: goOnPass cancels it.
+  if (h.kind === P.GO_ON && !goOnStands(c.db, h)) return false;
   // A preference set since the session last heard from Callboard reaches it here, and only here.
   // deliverable() checked that the latest launch is the confirmed one we type into.
   // The advisor and the writer work for the developer across the workspace's tasks: no task's preferences reach them.
