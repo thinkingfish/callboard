@@ -1561,7 +1561,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
 
 /** Scrolls the picked row into view: after you open a view or move, never on a background refresh. */
 function revealPick() {
-  const pick = $('panes').querySelector('.pick');
+  const pick = $('panes').querySelector('.pane.focus .pick') || $('panes').querySelector('.pick');
   if (pick && pick.scrollIntoView) pick.scrollIntoView({ block: 'nearest' });
 }
 
@@ -1724,7 +1724,13 @@ function schedulePanes(list) {
 
 const writerTone = (i) => (i.status === 'failed' ? 'bad' : i.status === 'working' ? (i.reason ? 'hold' : 'go') : i.status === 'waiting' ? '' : 'dim');
 
+/** The docs task picked in a writer's pane: the one j and k moved to, else the first that is open; null with none. */
+const pickedStart = (starts) => (starts && starts.length ? (starts.includes(S.ag.start) ? S.ag.start : starts[0]) : null);
+
 function writerPane(w, view) {
+  // The docs tasks it started that are still open, which Enter opens; the agents view picks among them.
+  const starts = (w.started || []).map((i) => i.task).filter((id) => task(id));
+  const pick = view === 'agents' ? pickedStart(starts) : null;
   const working = w.queue.find((i) => i.status === 'working');
   return {
     key: `${view}:writer:${w.client}`, kind: 'item', title: `writer · ${w.client}`, ws: w.client,
@@ -1739,14 +1745,17 @@ function writerPane(w, view) {
       (() => {
         const started = w.started || [];
         return [heading(`docs tasks it started (${started.length})`),
-          started.length ? started.map((i) => h('div', null, taskOpener(i.task), h('span', { class: 'dim' }, `${i.stage ? ` · ${i.stage}` : ''} · for ${i.id}`)))
-            : h('div', { class: 'dim' }, 'None yet: it starts one for each input it decides needs docs.')];
+          started.length ? started.map((i) => h('div', { class: i.task === pick ? 'start pick' : 'start' }, taskOpener(i.task), h('span', { class: 'dim' }, `${i.stage ? ` · ${i.stage}` : ''} · for ${i.id}`)))
+            : h('div', { class: 'dim' }, 'None yet: it starts one for each input it decides needs docs.'),
+          pick ? h('div', { class: 'dim' }, `${starts.length > 1 ? 'j and k pick one; ' : ''}Enter opens ${pick}`) : ''];
       })(),
       heading('tracks for drift'),
       w.tracked.length ? w.tracked.map((r) => h('div', { class: r.untracked ? 'dim' : '' }, `${r.repo}: ${r.untracked ? 'untracked by you' : `${r.why}; ${r.result || 'not checked yet'}`}`))
         : h('div', { class: 'dim' }, 'Nothing yet: each repository where a task of this workspace merges is tracked from then on.'),
       row('memory', `${plural(w.notes, 'note')}: callboard writer memory --workspace ${w.client} --log`, 'dim'),
     ],
+    starts: view === 'agents' ? starts : undefined,
+    enter: pick ? () => openTask(pick, 'streams') : null,
     act: () => say(`callboard writer status --workspace ${w.client} shows it all; callboard writer ask --workspace ${w.client} "<request>" asks for docs`, 'fx'),
   };
 }
@@ -2203,7 +2212,10 @@ function openAgentRow(r) {
   S.ag.open = null;
   if (s && s.kind === 'writer') {
     const i = panesNow().findIndex((p) => p.key === `agents:writer:${s.client}`);
-    if (i >= 0) { S.focus = i; S.only = false; return say(`the writer's pane for ${s.client}`, 'dim'); }
+    if (i >= 0) {
+      S.focus = i; S.only = false;
+      return say(`the writer's pane for ${s.client}: ${pickedStart(focusedPane().starts) ? 'Enter opens the docs task picked, and ' : ''}1 returns to the sessions`, 'dim');
+    }
     return say(`callboard writer status --workspace ${s.client} shows the writer`, 'dim');
   }
   if (s) {
@@ -2230,6 +2242,13 @@ function pickedAgentRow() {
  */
 function agentsKey(k) {
   const p = focusedPane();
+  // The docs tasks the writer started: j and k pick one, which Enter opens (the pane's enter).
+  if (p && p.starts && (k === 'j' || k === 'ArrowDown' || k === 'k' || k === 'ArrowUp')) {
+    const next = p.starts[p.starts.indexOf(pickedStart(p.starts)) + (k === 'j' || k === 'ArrowDown' ? 1 : -1)];
+    if (!next) return false;
+    S.ag.start = next;
+    return 'moved';
+  }
   if (!p || p.key !== 'agents:sessions') return false;
   const rows = agentRowsShown();
   const at = rows.indexOf(pickedAgentRow());
@@ -6788,6 +6807,7 @@ table.agents { border-collapse: collapse; width: 100%; }
 table.agents th { color: var(--dim); font-weight: normal; text-align: left; font-size: 11px; padding: 0 8px 2px 0; white-space: nowrap; }
 table.agents td { padding: 1px 8px 1px 0; vertical-align: top; white-space: nowrap; }
 table.agents td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 18ch; }
+.start.pick { background: var(--sel); box-shadow: inset 2px 0 0 var(--focus); padding-left: 6px; }
 table.agents tr.agent { cursor: pointer; }
 table.agents tr.agent:hover td, table.agents tr.pick td { background: var(--sel); }
 table.agents tr.pick td:first-child { box-shadow: inset 2px 0 0 var(--focus); }

@@ -6176,3 +6176,23 @@ test('a on a finished or no-go task in workstreams opens its latest report, to r
   assert.equal(p.run('S.cmd'), 'ack demo.1');
 });
 
+test("from the writer's pane in agents, j and k pick a docs task it started that is open, and Enter opens it; the writer row's message says 1 returns to the sessions", () => {
+  const p = withBoard();
+  const writer = { ...WRITER, started: [...WRITER.started, { ...WRITER.started[1]!, id: 'W3', task: 'demo.1' }] };
+  p.run(`B.agents = ${JSON.stringify(STANDING)}; B.writers = [${JSON.stringify(writer)}]; runCommand(':agents'); render();`);
+  agentTrs(p).find((e) => e.text.startsWith('writer-acme '))!.fire('click', ev());
+  assert.equal(p.run('S.msg'), "the writer's pane for acme: Enter opens the docs task picked, and 1 returns to the sessions");
+  const pane = () => p.panes()[Number(p.run('S.focus'))]!;
+  const picked = () => pane().all().filter((e) => e.className === 'start pick').map((e) => e.text);
+  assert.deepEqual(picked().map((x) => x.split(' ')[0]), ['demo.2'], 'the closed one is not offered');
+  p.run("key('j');");
+  assert.deepEqual(picked().map((x) => x.split(' ')[0]), ['demo.1']);
+  p.run("key('k'); key('j'); key('Enter');");
+  assert.deepEqual([p.run('S.mode'), p.run('S.level'), p.run('S.task')], ['streams', 2, 'demo.1']);
+  // 1 does go back to the sessions.
+  p.run("runCommand(':agents'); render();");
+  agentTrs(p).find((e) => e.text.startsWith('writer-acme '))!.fire('click', ev());
+  p.run("key('1');");
+  assert.equal(focused(p), 'agents:sessions');
+});
+
