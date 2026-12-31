@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2026-12-30
 updated: 2026-12-31
-prs: []
+prs: [238]
 ---
 
 # The console keeps what you typed and selected
