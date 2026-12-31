@@ -2,7 +2,7 @@
 id: "workspace"
 kind: "core"
 requires: []
-teaches: ["workspace list", "template list", "status", "idea list", "agents", "usage", "pref set", "plan", "attention", "lanes show", "workspace rename", "workspace forget", "pref unset", "pref confirm", "pref show", "initiative edit"]
+teaches: ["workspace list", "watch", "tick", "template list", "status", "idea list", "agents", "usage", "pref set", "plan", "attention", "lanes show", "workspace rename", "workspace forget", "pref unset", "pref confirm", "pref show", "initiative edit"]
 for: ["evaluator", "newcomer"]
 ---
 
@@ -59,13 +59,15 @@ Only a workspace or repository can set this preference. Repository `off` overrid
 
 ### Check a repository before publishing
 
-**Upgrading?** Restart an older watcher first. It reads the old rows and can miss a new `off`. Inspect every affected workspace before enabling drafts. Verify the destination even after a rename with no warning. Callboard can miss a different repository reusing the same URL.
+**Upgrading?** An older watcher reads the old rows and can miss a new `off`. Press Ctrl-C in its terminal. Before restarting, check the destinations below and finish any repairs. Run `callboard watch` in the same terminal with the upgraded version and your usual options. Inspect every affected workspace before enabling drafts. Verify the destination even after a rename with no warning. Callboard can miss a different repository reusing the same URL.
 
 **Setting any repository preference confirms a changed origin**, even setting drafts to `off`. Run `git -C PATH remote -v` and check both fetch and push destinations first.
 
-**Wrong destination?** Run neither `pref set` nor `pref confirm`. A changed-origin hold already keeps drafts off. Don’t assume there’s a hold if only a separate push URL changed. Correct any separate wrong push URL first with `git -C PATH remote set-url --push origin PUSH_URL`. For a wrong origin URL, restore the verified address with `git -C PATH remote set-url origin URL`. If origin is missing, use `git -C PATH remote add origin URL`. Check both destinations again and stop if either is still wrong. Restoring the recorded origin ends its hold and can reactivate early publication.
+**Wrong destination?** Run neither `pref set` nor `pref confirm`. A changed-origin hold already keeps drafts off. Don’t assume there’s a hold if only a separate push URL changed. Restoring the recorded origin ends its hold and can reactivate early publication. **To keep drafts off, press Ctrl-C in the watcher’s terminal before changing either URL.** Leave the watcher stopped and don’t run `callboard tick` during the repair.
 
-**Right destination?** To withhold drafts, set the override, then compare the repository setting with the task’s effective values (including the initiative).
+Correct any separate wrong push URL first with `git -C PATH remote set-url --push origin PUSH_URL`. For a wrong origin URL, restore the verified address with `git -C PATH remote set-url origin URL`. If origin is missing, use `git -C PATH remote add origin URL`. Check both destinations again and stop if either is still wrong. If you stopped the watcher, set drafts to `off` and verify the setting as shown below before restarting it with `callboard watch` and your usual options.
+
+**Right destination?** An `off` set for the old address stays there. If you run `pref confirm` and the new address has no override, a workspace `on` applies and later eligible rounds publish early. To withhold drafts, set the override below. This also confirms the new address. Compare the repository setting with the task’s effective values (including the initiative).
 
 ```sh
 callboard pref set --workspace orchard --repo PATH pr.draft-at-convergence off --because "Wait for approval before publishing commits"

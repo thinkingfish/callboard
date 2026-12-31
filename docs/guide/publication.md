@@ -44,7 +44,7 @@ for: ["operator"]
 
    A clean check that sends the original approval keeps its choices. **If the question came back**, inspect the new diff and saved file first. Plain `--approve` takes the author’s original text. To use your edit copy the entire “approve your edited text” command including the quoted `--body` path, `--anyway` (skips another check) and any explicit `--draft` or `--ready` (defaults in step 1).
 
-   Neither your comment nor your briefing selection carries into that command. Optionally append `--comment "I updated the example"` for the author. Independently check Attention’s current offer. Read `callboard briefing show harvest.1 B12` for that number and `callboard briefing show harvest.1` for point outcomes and any shortened posting preview. Append `--briefing B12` only if offered and intended for everyone with repository access (step 2). Omit it to request no post.
+   Neither your comment nor your briefing selection carries into that command. Optionally append `--comment "I updated the example"` for the author. Read the question in Attention again. If you can post a briefing on the PR, the number after `--briefing` can differ from your earlier choice. If it now says `--briefing B12`, read `callboard briefing show harvest.1 B12` for that briefing and `callboard briefing show harvest.1` for point outcomes and any shortened posting preview. Append `--briefing B12` only if offered and intended for everyone with repository access (step 2). Omit it to request no post.
 
    The item and the dialog then say which commit the text was written for, which one it would now describe, and what differs. Press `d` to inspect the diff. Press `i` to edit or comment for a replacement.
 

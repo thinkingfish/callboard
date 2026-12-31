@@ -66,11 +66,11 @@ If a message still says **delivering**, [check what holds it up and whether you 
 
    For **[launch-unconfirmed]** the watcher can still confirm startup. Inspect the named session and recheck current status. If confirmed, don’t retry.
 
-   For **[launch-ambiguous]**, read the session’s launch ID with `tmux show-options -v -t '=SESSION:' @callboard_launch`. Copy `=SESSION` from the item’s attach command and add the colon. Keep any `-L SERVER` immediately after `tmux`. An answer of `12` means L12. If you can’t verify the ID, don’t abandon or retry while the session runs. Follow the searches below. Let the agent finish or save its work and exit. Proceed only once the session and any processes it left are gone. If you’re a delegate and can’t confirm that, ask the developer.
+   For **[launch-ambiguous]**, read the session’s launch ID with `tmux show-options -v -t '=SESSION:' @callboard_launch`. Copy `=SESSION` from the item’s attach command and add the colon. Keep any `-L SERVER` immediately after `tmux`. An answer of `12` means L12.
 
-   If the ID matches the launch you abandon, Callboard ends the session, and its unsaved work is lost. If it is another, the session keeps running, and the agent that `retry` starts could write in the same worktree beside it.
+   **Whether the ID matches, differs or can’t be read, don’t abandon or retry while the session runs.** If you abandon too early and the ID matches, Callboard ends the session, and its unsaved work is lost. If the ID differs, the session keeps running, and the agent that `retry` starts could write in the same worktree beside it.
 
-   Find the worktree with `callboard plan show harvest.1`. Follow [Before you resume](attention.md#before-you-resume) for participant environment and working-directory searches. Have the developer check outside the lane if needed. Empty searches can miss work. Stop if any process or session remains unexplained. Let your agent finish or save its work and exit it.
+   Find the worktree with `callboard plan show harvest.1`. Follow [Before you resume](attention.md#before-you-resume) for participant environment and working-directory searches. Have the developer check outside the lane if needed. Empty searches can miss work. Stop if any process or session remains unexplained. Let the agent finish or save its work and exit. Proceed only once the session and any processes it left are gone. If you’re a delegate and can’t confirm that, ask the developer.
 
    Only once safe and still needed, recheck the launch number, run `callboard launch abandon L12` with that current number, then `callboard retry harvest.1.author` with the participant ID. A ready delegate adds `--as orchard-lead` to both for its own launch only.
 5. **If a session or test run outlives a park or close**, check the task first.
