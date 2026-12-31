@@ -351,6 +351,22 @@ test('a signal whose sender or kind is no text is refused, and the ones after it
   assert.equal(statusOf(w.db, 1).status, 'closed');
 });
 
+test("a running writer's signal whose launch is no text or number is refused to the developer, not told to the writer, and the ones after it are taken in (I387)", (t) => {
+  for (const launch of [{ toString: 1 }, { toString: 1, valueOf: 1 }, [1], true]) {
+    const w = world(t);
+    const { from, take, refused, left } = askedWriter(w);
+    run(w.db, "UPDATE participants SET status = 'running', adapter_ref = 'r1' WHERE id = 'writer-acme.writer'");
+    writeSpool('writer-close', { ...from, launch, input: 'W9', because: 'the guide says it' });
+    writeSpool('writer-close', { ...from, input: 'W1', because: 'the guide says it' });
+    take();
+    assert.deepEqual(left(), []);
+    assert.equal(refused().length, 1);
+    assert.equal(rows(w.db, "SELECT 1 FROM handoffs WHERE kind = 'signal-rejected'").length, 0);
+    assert.equal(attention(w.c).filter((i) => i.kind === 'signal-rejected').length, 1);
+    assert.equal(statusOf(w.db, 1).status, 'closed');
+  }
+});
+
 test('a signal origin leaves unanswered past the limit is refused, with the command to send it again, and what waited behind it goes on', (t) => {
   const w = world(t);
   const { from, take, refused, left } = askedWriter(w);
