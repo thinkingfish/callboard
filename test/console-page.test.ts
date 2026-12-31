@@ -6260,3 +6260,83 @@ test('a question stands in a box of its own, in its pane and its dialog, with it
   assert.equal(pr.querySelector('.summary')!.text, 'PR body ready for b-demo.1: the answer dialog');
   assert.match(pr.text, /It took two rounds\./);
 });
+
+test('the message box keeps what you typed in it through a redraw, whatever another tab typed, and when storage takes no more', () => {
+  const storage = memoryStore();
+  const open = (o: LoadOpts): Page => { const p = loadPage(o); apply(p, BOARD); p.run("runCommand(':e demo.1'); render();"); return p; };
+  const box = (p: Page) => p.byId('panes').all().find((e) => e.dataset['say'] === 'demo.1.author')!;
+  const say = (p: Page, text: string): void => { box(p).fire('input', { target: { value: text } }); };
+  const [one, two] = [open({ storage }), open({ storage })];
+  say(one, 'first');
+  say(two, 'second');
+  apply(one, BOARD);
+  assert.equal(box(one).value, 'first');
+  // Emptied here, it stays empty here, and the other tab's draft is still kept.
+  say(one, '');
+  apply(one, BOARD);
+  assert.equal(box(one).value, '');
+  assert.equal(box(open({ storage })).value, 'second');
+  // A longer text that storage refuses, after a shorter one it took.
+  const own = memoryStore();
+  const full = { ...own, setItem: (k: string, v: string) => { if (v.length > 12) throw new Error('QuotaExceededError'); own.setItem(k, v); } };
+  const p = open({ storage: full });
+  say(p, 'short');
+  say(p, 'short, and much longer');
+  apply(p, BOARD);
+  assert.equal(box(p).value, 'short, and much longer');
+  // Sent, or emptied, nothing of it comes back after a reload.
+  say(p, '');
+  assert.equal(box(open({ storage: full })).value, '');
+});
+
+test('a dialog that stays open after its action failed is opened again by a reload, before any other board came', async () => {
+  const fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: false, error: 'the console is stopping' }) });
+  for (const [cmd, label, kind] of [['title demo.1', 'Title of demo.1', 'title'], ['name demo.1', 'Name of demo.1', 'name'], ['initiative demo', 'Name of demo', 'initiative'], ['drop I3', 'Why I3 is dropped', 'idea'], ['edit I3', 'Title', 'idea-edit']] as const) {
+    const tab = tabOf();
+    const board = { ...BOARD, ideas: IDEAS, tasks: BOARD.tasks.map((t) => ({ ...t, ownTitle: t.id, ownName: '' })) };
+    const p = loadPage({ ...tab, fetch, realActions: true });
+    apply(p, board);
+    p.run(`runCommand(':${cmd}'); render();`);
+    type(input(p, label), 'half a thought');
+    button(p, kind === 'idea' ? 'Drop' : 'Save')!.fire('click');
+    const kept = () => JSON.parse(tab.tab.data.get('callboard.place')!).dialog;
+    assert.equal(kept(), null, `${kind}: not while it is on its way`);
+    await settle(); await settle();
+    for (const f of p.timers.splice(0)) f();
+    assert.match(dialog(p).text, /the console is stopping/);
+    const q = loadPage(tab);
+    apply(q, board);
+    assert.equal(q.run('DLG && DLG.kind'), kind);
+    assert.equal(input(q, label).value, 'half a thought');
+  }
+});
+
+test('n in a repository search a reload brought back waits for its results, and says so when they could not be read', async () => {
+  const tab = tabOf();
+  const hits = [{ path: '/w/app', name: 'app', initiatives: [], defaultBranch: 'main', bridge: 3, remote: null, there: true, prs: NO_PRS('none') }];
+  const p = withRepos({ ...tab, hits });
+  p.run("S.search = null; render(); key('/');");
+  await settle(); await settle();
+  p.run("S.searching = false; render(); key(' ');");
+  assert.equal(p.run('S.search.marked.length'), 1);
+  let answer: (v: unknown) => void = () => {};
+  const again = (): Page => {
+    const q = loadPage({ ...tab, fetch: (url) => (url.startsWith('/api/repos') ? new Promise((r) => { answer = (v) => r({ json: () => Promise.resolve(v) }); }) : Promise.resolve({ json: () => Promise.resolve({ ok: false, error: 'no' }) })) });
+    apply(q, NEW_BOARD);
+    return q;
+  };
+  const q = again();
+  q.run("key('n');");
+  assert.match(String(q.run('S.msg')), /still being read/);
+  answer({ ok: true, roots: ['/w'], results: hits });
+  await settle(); await settle();
+  q.run("key('n');");
+  assert.equal(q.run('DLG && DLG.kind'), 'new');
+  q.run('closeDialog(); render();');
+  const r = again();
+  answer({ ok: false, error: 'the disk is gone' });
+  await settle(); await settle();
+  r.run("key('n');");
+  assert.match(String(r.run('S.msg')), /could not be read: the disk is gone.*\/ tries again/);
+  assert.match(r.byId('panes').text, /could not be read: the disk is gone/);
+});

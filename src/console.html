@@ -84,9 +84,28 @@ const screens = {};
 const screenCols = {};
 /** What you typed to each session and have not sent, by participant: a draft like any form's, so a reload keeps it. */
 const SAY_KEY = 'callboard.say.';
+const SAID = new Map();
+/** Each one's draft as storage had it when this page last wrote it: another tab may have written its own since. */
+const SAID_KEPT = new Map();
+// What this page's box holds is read from storage once, when it is first drawn. From then on the page's own text
+// is the one drawn and sent, whatever another tab writes there, and also when storage takes no more.
 const drafts = new Proxy({}, {
-  get: (_, id) => Drafts.load(SAY_KEY + String(id)) || '',
-  set: (_, id, text) => { if (text) Drafts.save(SAY_KEY + id, text); else Drafts.drop(SAY_KEY + id); return true; },
+  get: (_, id) => {
+    if (!SAID.has(id)) {
+      SAID.set(id, Drafts.load(SAY_KEY + String(id)) || '');
+      SAID_KEPT.set(id, SAID.get(id));
+    }
+    return SAID.get(id);
+  },
+  set: (_, id, text) => {
+    const key = SAY_KEY + id;
+    SAID.set(id, text);
+    if (text) {
+      Drafts.save(key, text);
+      SAID_KEPT.set(id, Drafts.load(key));
+    } else if (Drafts.load(key) === SAID_KEPT.get(id)) Drafts.drop(key);
+    return true;
+  },
 });
 const expanded = new Set();
 
@@ -464,7 +483,7 @@ function savePlace() {
     const { mode, level, stream, repo, task, focus, only, ag, use, ideas, search, msg, tone, out } = S;
     // A dialog whose action is on its way is not opened again: the board says how that ended.
     const dialog = !DLG || DLG.busy || !DLG.again ? null : typeof DLG.again === 'function' ? DLG.again() : DLG.again;
-    p = { S: { mode, level, stream, repo, task, focus, only, ag, use, ideas, search: search && { ...search, hits: null }, ...(RUNNING ? {} : { msg, tone, out }) }, here: HERE, convos, expanded: [...expanded], dialog };
+    p = { S: { mode, level, stream, repo, task, focus, only, ag, use, ideas, search: search && { ...search, hits: null, error: null }, ...(RUNNING ? {} : { msg, tone, out }) }, here: HERE, convos, expanded: [...expanded], dialog };
   }
   try {
     sessionStorage.setItem(PLACE_KEY, JSON.stringify(p));
@@ -1504,7 +1523,14 @@ async function fetchSearch(rescan) {
   const n = ++searchSeq;
   const j = await getJson(`/api/repos?q=${encodeURIComponent(sr.q)}${rescan ? '&rescan=1' : ''}`);
   if (n !== searchSeq || S.search !== sr) return;
-  if (!j.ok) { say(`E: cannot search: ${j.error}`, 'bad'); renderCmd(); return; }
+  sr.error = j.ok ? null : j.error;
+  if (!j.ok) {
+    say(`E: cannot search: ${j.error}`, 'bad');
+    renderCmd();
+    // With no results from before, the panes say it too.
+    if (!sr.hits) renderPanes();
+    return;
+  }
   markSpot();
   sr.hits = j.results;
   sr.roots = j.roots;
@@ -3012,7 +3038,7 @@ function emptyText() {
   if (S.mode === 'delegated') return `Nothing is delegated right now${B.client ? ` for workspace ${B.client}` : ''}. callboard delegate add lets an agent take some of your actions.`;
   if (S.level === 2) return `${S.task} is not open any more.`;
   if (S.mode === 'repos' && S.level === 0 && S.search) {
-    if (!S.search.hits) return 'searching…';
+    if (!S.search.hits) return S.search.error ? `The results could not be read: ${S.search.error}. / tries again.` : 'searching…';
     const roots = S.search.roots.length ? `and those under ${S.search.roots.join(', ')}` : 'and, once you set them, those under your roots (callboard pref set repos.roots ~/src)';
     return `No repository matches "${S.search.q}". The search covers every repository Callboard knows ${roots}${B.client ? `, for workspace ${B.client}` : ''}.`;
   }
@@ -3184,6 +3210,8 @@ function relayout() {
 
 let resizeTimer = null;
 if (typeof window !== 'undefined' && window.addEventListener) {
+  // The last word on where you are, however the page goes.
+  window.addEventListener('pagehide', () => savePlace());
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => { metricsCache = null; relayout(); }, 150);
@@ -3582,6 +3610,8 @@ async function runAction(cmd, args, track) {
   }
   RUNNING--;
   redraw();
+  // Once the dialog that sent it has taken the reply: one that stays open is there to come back to again.
+  setTimeout(savePlace, 0);
   return r;
 }
 
@@ -4890,6 +4920,8 @@ function openNewTask(targets, from) {
 function newTaskHere() {
   if (S.mode !== 'repos') return say(`n starts a new task from the repositories view (${viewKey('repos')}): focus a repository, then press n`, 'dim');
   if (S.search) {
+    // A search a reload brought back knows its marks before its results.
+    if (!S.search.hits) return say(S.search.error ? `the results could not be read: ${S.search.error}. / tries again` : 'the results are still being read: press n again once they show', S.search.error ? 'bad' : 'dim');
     const marked = S.search.marked.map((p) => S.search.hits.find((x) => x.path === p)).filter(Boolean);
     const p = focusedPane();
     const hits = marked.length ? marked : p && p.hit ? [p.hit] : [];

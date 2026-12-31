@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2026-12-30
-updated: 2026-12-30
+updated: 2026-12-31
 prs: []
 ---
 
@@ -50,10 +50,15 @@ selected, but out of sight. It has a test now.
   next one still there, else the one before.
 - **It is in `sessionStorage`**, so each tab has its own place, and a new tab
   starts afresh. Drafts stay in `localStorage`, as before.
+- **The message box under a session is the page's own.** It is read from
+  storage once. After that a redraw puts back what this page holds, so
+  another tab's draft for the same session never replaces it, nor an older
+  text when storage is full. The review found this.
 - **A form keeps only what you changed**, so a value that changed elsewhere
   since is not put back.
 - **A dialog whose action is on its way is not opened again** by a reload:
-  the board says how that ended, and the draft is kept.
+  the board says how that ended, and the draft is kept. Once the action
+  settles and the dialog stays open, it is one to open again.
 - **A page older than the console reloads by itself**, once for each version
   of the console, after ten seconds without a key, click, or scroll. It does
   not while a dialog, question, search, or command line is open, a message
