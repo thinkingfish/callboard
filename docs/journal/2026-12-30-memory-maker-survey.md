@@ -61,6 +61,15 @@ and no attention item covers proposals.
   memory-maker that does not run. One at work gets no item. A batch that may
   not have arrived is said to be that, with the handoff to resolve: while
   that is uncertain, no other batch is made (found in review, round 1).
+- **Do not trust "working" or a live launch alone** (found by the advisor,
+  after round 5). Three cases gave no item: a batch that was typed and never
+  arrived, since Callboard's own record of typing it puts the session at work;
+  a launch that fails and is tried again at once, or is ambiguous, since it
+  never has an idle state; and a session that exited with no way to start
+  another, since its launch stays confirmed. `stalled` in `src/advisor.ts`
+  tells the first two from a session at work: only a hook since the batch was
+  typed shows a turn. The earlier test missed the first case because it wrote
+  the batch's row by hand, without the record a real send leaves.
 
 Rejected: pasting over the survey. agy's release notes say a paste closes it
 and lands in the input box, but Callboard could not first see whether a
@@ -78,6 +87,9 @@ change (`8177199`) and pass after it:
 - `test/advisor-memory.test.ts`: the survey skipped (no key was pressed), and
   the attention item (there was none). The case of a batch that may not have
   arrived also fails on `62b3c1a`, which said that the turn settled nothing.
+  The lost batch, the launch that does not start, and the session that cannot
+  be replaced fail on `25146a3`: no attention item. The lost batch goes
+  through the real `sendHandoff`.
 - `test/e2e-agy.test.ts`: a fake agy that shows the survey in a real lane.
 
 Not verified: that `0` closes the survey in a real agy, and that the setting
@@ -89,4 +101,5 @@ fails, the attention item says so after two hours.
 
 - `superpowers:systematic-debugging`: the cause, before any fix.
 - `engineering-journal`: this entry.
-- `superpowers:receiving-code-review`, `review-exchange`: the answer to round 1.
+- `superpowers:receiving-code-review`, `review-exchange`: the answers to
+  round 1 and to the advisor.

@@ -14,8 +14,8 @@ import {
   advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
 } from '../src/advisor.ts';
 import { setPref } from '../src/prefs.ts';
-import { q, run } from '../src/store.ts';
-import type { Ctx } from '../src/engine.ts';
+import { q, run, type HandoffRow } from '../src/store.ts';
+import { eventState, sendHandoff, type Ctx } from '../src/engine.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention } from '../src/view.ts';
 import { tempDir } from './helpers.ts';
@@ -470,13 +470,83 @@ test('a batch that may not have reached the idle memory-maker is said to be that
   assert.equal(proposalsHeld(c)[0]!.action, resolve);
   pane.screen = EMPTY_BOX;
 
-  // Typed, with no sign that it arrived.
-  batch(db, 'sent', null);
-  assert.match(proposalsHeld(c)[0]!.text, /: H5, the last proposal batch for fake-advisor-acme-memory, was typed, with no sign that it arrived\.$/);
-  assert.equal(proposalsHeld(c)[0]!.action, resolve);
-
   // Not typed yet.
   batch(db, 'pending', null);
   assert.match(proposalsHeld(c)[0]!.text, /: H5, the last proposal batch for fake-advisor-acme-memory, is not typed yet\.$/);
   assert.equal(proposalsHeld(c)[0]!.action, 'callboard handoff show H5');
+});
+
+test('a batch Callboard typed that never arrived is told, though its own record of typing it leaves the session at work', (t) => {
+  const { db, c } = pool(t);
+  memoryMakerOnAgy(db, c, EMPTY_BOX);
+  let typed = 0;
+  Object.assign(c.adapter, { deliver: () => ({ accepted: true, detail: 'typed', n: ++typed }) });
+  propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(5) });
+  driveAdvisor(c, 'acme'); // Makes the batch.
+  const h = () => db.prepare("SELECT * FROM handoffs WHERE kind = 'memory-proposals'").get() as unknown as HandoffRow;
+  if (h().status === 'pending') assert.ok(sendHandoff(c, q.task(db, 'advisor-acme-memory')!, h()));
+  assert.equal(typed, 1);
+  assert.equal(h().status, 'sent');
+  assert.equal(eventState(db, q.participant(db, MM)!).state, 'working');
+  assert.deepEqual(proposalsHeld(c), [], 'typed a moment ago');
+
+  // Hours later, no hook has come.
+  const sent = hoursAgo(4);
+  run(db, "UPDATE settings SET value = '' WHERE key = 'receipts_since'"); // The home is older than the send.
+  run(db, 'UPDATE handoffs SET sending_at = ?, sent_at = ?', sent, sent);
+  run(db, "UPDATE hook_events SET at = ? WHERE event = 'delivered'", sent);
+  const items = proposalsHeld(c);
+  assert.equal(items.length, 1, 'one attention item says that the batch may be lost');
+  const id = `H${h().id}`;
+  assert.match(items[0]!.text, new RegExp(`: ${id}, the last proposal batch for fake-advisor-acme-memory, was typed, with no sign that it arrived\\.$`));
+  assert.match(items[0]!.action, new RegExp(`^look in its session: tmux .*'=r3'; if .* input box, press Enter there; if it arrived, callboard handoff resolve ${id} --delivered; if it was lost, callboard handoff resolve ${id} --resend$`));
+  assert.match(statusLines(c, 'acme').join('\n'), new RegExp(`1 proposal waits: ${id}, .* no sign that it arrived`));
+
+  // Any later hook of the session's own shows it at work, and a receipt that the batch came.
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h4', ?, 3, ?, 'agy', 'PreToolUse', 's3', '{}')", hoursAgo(3), MM);
+  assert.deepEqual(proposalsHeld(c), [], 'at work');
+  run(db, "DELETE FROM hook_events WHERE spool_name = 'h4'");
+  run(db, 'UPDATE handoffs SET received_at = ?', hoursAgo(4));
+  assert.deepEqual(proposalsHeld(c), [], 'received');
+});
+
+test('a memory-maker that never gets to its first turn is told: one that fails to start again and again, and one whose launch is ambiguous', (t) => {
+  const { db, c } = pool(t);
+  memoryMakerOnAgy(db, c, EMPTY_BOX);
+  propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(5) });
+  run(db, "UPDATE launches SET status = 'ended' WHERE id = 3");
+  const launch = (id: number, status: string, cause: string | null) => {
+    run(db, "INSERT INTO launches (id, participant_id, status, cause, adapter_ref, requested_at, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, MM, status, cause, `r${id}`, hoursAgo(0.1), hoursAgo(0.1));
+    run(db, 'UPDATE participants SET status = ? WHERE id = ?', status === 'started' ? 'launching' : status, MM);
+  };
+  launch(6, 'started', null);
+  assert.deepEqual(proposalsHeld(c), [], 'a first try is under way');
+  run(db, "UPDATE launches SET status = 'failed', cause = 'it did not start: no sign that it runs 10m after it was launched' WHERE id = 6");
+  for (const status of ['started', 'unconfirmed']) {
+    launch(7, status, null);
+    const items = proposalsHeld(c);
+    assert.equal(items.length, 1, `one attention item while the next try is ${status}`);
+    assert.match(items[0]!.text, /: the memory-maker's session does not start \(L6: no sign that it runs 10m after it was launched\), and Callboard is trying again with L7\.$/);
+    assert.match(items[0]!.action, /^look in its session: tmux .*'=r7'/);
+    assert.match(statusLines(c, 'acme').join('\n'), /1 proposal waits: the memory-maker's session does not start/);
+    run(db, 'DELETE FROM launches WHERE id = 7');
+  }
+
+  launch(8, 'ambiguous', 'launch reported 2 different sessions: a, b');
+  const [ambiguous] = proposalsHeld(c);
+  assert.match(ambiguous!.text, /: Callboard cannot tell which session is the memory-maker's \(launch reported 2 different sessions: a, b\), and gives it nothing\.$/);
+  assert.match(ambiguous!.action, /^look in its session: tmux .*'=r8'; then callboard launch abandon L8, and a fresh one starts on the next pass$/);
+});
+
+test('a memory-maker that exited and cannot be replaced is told, though its launch stays confirmed', (t) => {
+  const { db, c } = pool(t);
+  memoryMakerOnAgy(db, c, EMPTY_BOX);
+  propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(5) });
+  run(db, "UPDATE hook_events SET event = 'SessionEnd'");
+  run(db, "UPDATE participants SET status = 'offline', state = 'exited' WHERE id = ?", MM);
+  run(db, "INSERT INTO settings (key, value) VALUES ('memory_maker_problem:acme', 'the memory-maker cannot start: no profile')");
+  const items = proposalsHeld(c);
+  assert.equal(items.length, 1, 'one attention item says why no session takes them');
+  assert.match(items[0]!.text, /: the memory-maker cannot start: no profile\.$/);
+  assert.match(statusLines(c, 'acme').join('\n'), /memory-maker: the memory-maker cannot start: no profile/);
 });
