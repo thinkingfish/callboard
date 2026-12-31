@@ -380,14 +380,23 @@ const Drafts = {
       /* kept for this page only */
     }
   },
-  /** Whether storage holds each draft as this page last kept it: not one it refused, or one another tab wrote over since. */
+  /**
+   * Whether storage holds each text of this page's as the page holds it: each
+   * draft it kept, and each message box's text, one a reload brought back
+   * included. Not one storage refused, or one another tab wrote over since.
+   */
   allStored() {
+    const held = [...Object.entries(memDrafts), ...[...SAID].filter(([, text]) => text).map(([id, text]) => [SAY_KEY + id, text])];
     try {
-      return Object.keys(memDrafts).every((key) => localStorage.getItem(key) === JSON.stringify(memDrafts[key]));
+      return held.every(([key, value]) => localStorage.getItem(key) === JSON.stringify(value));
     } catch {
-      return Object.keys(memDrafts).length === 0;
+      return held.length === 0;
     }
   },
+  /** The draft as it stands now, for dropSent. */
+  now: (key) => JSON.stringify(Drafts.load(key)),
+  /** Forgets the draft that was sent, as it stood then; one written since, in a dialog opened again meanwhile, stays. */
+  dropSent(key, sent) { if (sent === null || Drafts.now(key) === sent) Drafts.drop(key); },
   /** Forgets this page's own copy, and leaves storage as it is. */
   letGo(key) { delete memDrafts[key]; },
   drop(key) {
@@ -425,7 +434,18 @@ function keptFields(key, fields, after) {
     for (const type of ['input', 'change']) fields[n].addEventListener(type, keep);
   }
   el.hidden = !changed().length;
-  return { el, drop: () => Drafts.drop(key) };
+  let sent = null;
+  return {
+    el,
+    /** While what they hold is on its way: they take no typing, which would go with the draft. */
+    lock: (on) => {
+      if (on) sent = Drafts.now(key);
+      for (const n of names) if (fields[n].tagName === 'SELECT') fields[n].disabled = on; else fields[n].readOnly = on;
+      undo.disabled = on;
+      if (!on && after) after();
+    },
+    drop: () => Drafts.dropSent(key, sent),
+  };
 }
 
 // ---------------------------------------------------------------- where you are
@@ -710,6 +730,8 @@ function Editor(o) {
   // The text box's own button only when there is another view to leave it for.
   if (views.length === 1) views[0].button.hidden = true;
   let current = 'edit';
+  // The draft as it stood when the text was sent.
+  let sent = null;
   // Where the cursor was in the text box when another view replaced it.
   let caret = null;
 
@@ -768,9 +790,9 @@ function Editor(o) {
     value: () => area.value,
     set: (text) => { area.value = text; keepDraft(); changed(); },
     /** Forgets the kept draft: after the text was saved where it belongs. */
-    dropDraft: () => { if (o.draft) Drafts.drop(o.draft); },
+    dropDraft: () => { if (o.draft) Drafts.dropSent(o.draft, sent); },
     /** Read only while on is true: the text is on its way. */
-    lock: (on) => { area.readOnly = on; if (reset) reset.disabled = on; },
+    lock: (on) => { if (on && o.draft) sent = Drafts.now(o.draft); area.readOnly = on; if (reset) reset.disabled = on; },
     /** The text box, with its cursor where you left it. */
     focus: () => { api.show('edit'); area.focus(); },
     /** The view showing: the text box, or the view in its place, so a dialog's keys (i, p) work at once. */
@@ -1408,9 +1430,13 @@ function messageDialog(m) {
   const finish = async (run) => {
     if (d.busy) return;
     d.busy = true;
+    ed.lock(true);
+    kept.lock(true);
     err.textContent = '';
     const r = await run();
     d.busy = false;
+    ed.lock(false);
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard message failed' : 'callboard message failed'; return; }
     ed.dropDraft();
     kept.drop();
@@ -1945,8 +1971,10 @@ function ideaDialog(o) {
     const p = o.check ? o.check(value()) : null;
     if (p) { err.textContent = p; return; }
     d.busy = true;
+    (ed || kept).lock(true);
     const r = await o.save(value());
     d.busy = false;
+    (ed || kept).lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || `${o.what} failed` : `${o.what} failed`; return; }
     if (kept) kept.drop(); else ed.dropDraft();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
@@ -2049,8 +2077,12 @@ function editIdeaDialog(x) {
     else if (brief.changed() && brief.value().trim()) args.push(`--brief=${brief.value()}`);
     if (args.length === 2) { err.textContent = 'Nothing changed.'; return; }
     d.busy = true;
+    kept.lock(true);
+    brief.lock(true);
     const out = await runAction('idea', args);
     d.busy = false;
+    kept.lock(false);
+    brief.lock(false);
     if (!out || !out.ok) { err.textContent = out ? out.error || out.output || 'callboard idea edit failed' : 'callboard idea edit failed'; return; }
     kept.drop();
     brief.dropDraft();
@@ -2105,7 +2137,7 @@ function openIdeaAnswer(x) {
   const dropB = button('Drop', '', 'drop');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Cancel');
   // Stale: the idea was answered, edited, or dropped elsewhere since the dialog opened (applyBoard marks it).
-  const sync = () => { const off = !!(DLG && (DLG.busy || DLG.stale)) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
+  const sync = () => { answer.lock(!!(DLG && DLG.busy)); const off = !!(DLG && (DLG.busy || DLG.stale)) || !answer.value().trim(); answerB.disabled = off; queueB.disabled = off; dropB.disabled = off; };
   const brief = x.briefPath ? h('div', null, 'The brief is the document at ', h('code', null, x.briefPath), '.')
     : !x.hasBrief ? h('div', { class: 'dim' }, 'No brief yet.')
     : full ? MD.render(full.brief || '') : h('div', { class: 'dim' }, 'The brief could not be read.');
@@ -2151,13 +2183,14 @@ async function submitIdeaAnswer(how) {
   const asked = `--question=${d.x.blocker || ''}`;
   const r = await runAction('idea', how === 'drop' ? ['drop', d.x.id, `--reason=${text}`, asked] : ['answer', d.x.id, text, asked]);
   d.busy = false;
+  // Recorded, though you closed the dialog meanwhile.
+  if (r && r.ok) d.answer.dropDraft();
   if (DLG !== d) return;
   if (!r || !r.ok) {
     d.err.textContent = r ? r.error || r.output || `${what} failed` : `${what} failed`;
     d.sync();
     return;
   }
-  d.answer.dropDraft();
   DLG = null;
   $('dialog').hidden = true;
   $('dialog').replaceChildren();
@@ -4016,7 +4049,7 @@ function openReport(rep) {
 function openDigest(dg) {
   const err = h('div', { class: 'err bad', role: 'alert' });
   const d = { kind: 'digest', again: ['digest', dg.id], ws: dg.client, dg, el: null, err, keep: () => {
-    if (Object.keys(picked).length) say(`D${dg.id}: your answers about its docs are kept, not recorded: :digest D${dg.id} opens it again`, 'hold');
+    if (!d.busy && Object.keys(picked).length) say(`D${dg.id}: your answers about its docs are kept, not recorded: :digest D${dg.id} opens it again`, 'hold');
   }, busy: false };
   // One opened again is read already.
   if (!dg.read) runAction('digest', ['read', `D${dg.id}`]);
@@ -4028,11 +4061,14 @@ function openDigest(dg) {
   Object.assign(chosen, picked);
   const record = h('button', { type: 'button', class: 'primary', onclick: () => save() }, 'Record');
   const cancel = h('button', { type: 'button', onclick: () => { closeDialog(); render(); } }, 'Close');
-  const sync = () => { record.disabled = d.busy || !Object.keys(picked).length; };
+  const choices = [];
+  // While your answers go they stay as sent: one changed now would go with the draft, unrecorded.
+  const sync = () => { record.disabled = d.busy || !Object.keys(picked).length; for (const b of choices) b.disabled = d.busy; };
   const answers = dg.docs.map((x) => {
     const btns = ['yes', 'partly', 'no'].map((v) => h('button', {
       type: 'button', 'data-task': x.task, class: chosen[x.task] === v ? 'chosen' : '',
       onclick: () => {
+        if (d.busy) return;
         picked[x.task] = v;
         chosen[x.task] = v;
         Drafts.save(key, picked);
@@ -4040,6 +4076,7 @@ function openDigest(dg) {
         sync();
       },
     }, v));
+    choices.push(...btns);
     return row(x.task, [h('span', null, `${x.title} `), ...btns], 'dim');
   });
   async function save() {
@@ -4047,15 +4084,17 @@ function openDigest(dg) {
     d.busy = true;
     err.textContent = '';
     sync();
+    const sent = Drafts.now(key);
     const r = await runAction('digest', ['helped', `D${dg.id}`, ...dg.docs.filter((x) => picked[x.task]).map((x) => `${x.task}=${picked[x.task]}`)]);
     d.busy = false;
+    // Recorded, though you closed the dialog meanwhile.
+    if (r && r.ok) Drafts.dropSent(key, sent);
     if (DLG !== d) return;
     if (!r || !r.ok) {
       err.textContent = r ? r.error || r.output || 'callboard digest helped failed' : 'callboard digest helped failed';
       sync();
       return;
     }
-    Drafts.drop(key);
     for (const t of Object.keys(picked)) delete picked[t];
     closeDialog();
     render();
@@ -4705,6 +4744,10 @@ function openNewTask(targets, from) {
     if (DLG && DLG.kind === 'new') drawDialogWs(DLG);
     // Once sent, the tasks go where the form said then: what decides that waits for a refusal.
     for (const x of [ini, newId, newWorkspace]) x.disabled = NT.busy;
+    // The rest takes no typing meanwhile: it would go with the draft once the task is added.
+    for (const x of [newName, newGoal, title, tname, branch, base]) x.readOnly = NT.busy;
+    for (const x of [readers, tracks, brief]) x.lock(NT.busy);
+    for (const x of [tpl, swap, after]) x.disabled = NT.busy;
     binds.textContent = c ? `Its sessions run as workspace ${c}, under: ${profilesOf(c)}. callboard workspace set changes that, never this form.` : '';
     const t = template();
     swapBox.hidden = !t || t.shape !== 'pair';
@@ -4992,8 +5035,10 @@ function openBrief(id) {
     if (!ed.value().trim()) { err.textContent = 'The brief is empty: a task needs one to start.'; return; }
     if (!ed.changed()) { err.textContent = 'Nothing changed.'; return; }
     d.busy = true;
+    ed.lock(true);
     const r = await runAction('task', ['brief', id, `--brief=${ed.value()}`]);
     d.busy = false;
+    ed.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task brief failed' : 'callboard task brief failed'; return; }
     ed.dropDraft();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
@@ -5015,8 +5060,10 @@ function openTitle(id) {
     if (d.busy) return;
     if (!input.value.trim()) { err.textContent = 'Write the title: one sentence on what the task does.'; return; }
     d.busy = true;
+    kept.lock(true);
     const r = await runAction('task', ['title', id, input.value.trim()]);
     d.busy = false;
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task title failed' : 'callboard task title failed'; return; }
     kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
@@ -5044,8 +5091,10 @@ function openInitiative(id) {
     if (d.busy) return;
     if (!name.value.trim()) { err.textContent = 'Write the name: a workstream needs one.'; return; }
     d.busy = true;
+    kept.lock(true);
     const r = await runAction('initiative', ['edit', id, `--name=${name.value.trim()}`, `--goal=${goal.value.trim()}`]);
     d.busy = false;
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard initiative edit failed' : 'callboard initiative edit failed'; return; }
     kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
@@ -5074,8 +5123,10 @@ function openName(id) {
     if (v.length > NAME_MAX) { err.textContent = `The name is ${v.length} characters: keep it to two to four words, at most ${NAME_MAX}.`; return; }
     if (v === (t.ownName || '')) { err.textContent = 'Nothing changed.'; return; }
     d.busy = true;
+    kept.lock(true);
     const r = await runAction('task', ['name', id, v]);
     d.busy = false;
+    kept.lock(false);
     if (!r || !r.ok) { err.textContent = r ? r.error || r.output || 'callboard task name failed' : 'callboard task name failed'; return; }
     kept.drop();
     if (DLG === d) { DLG = null; $('dialog').hidden = true; $('dialog').replaceChildren(); }
@@ -5134,7 +5185,7 @@ function askPanel(key, o = {}) {
   const err = h('div', { class: 'ask-err bad', role: 'alert' });
   const send = h('button', { type: 'button', onclick: () => submit() }, 'Ask');
   let busy = false;
-  const sync = () => { send.disabled = busy || !box.value().trim(); };
+  const sync = () => { box.lock(busy); send.disabled = busy || !box.value().trim(); };
   const draw = () => {
     const xs = consultsOf(key);
     list.replaceChildren(...(xs.length ? xs.map(consultRow) : [h('div', { class: 'dim' }, 'No questions to the advisor about it yet.')]));

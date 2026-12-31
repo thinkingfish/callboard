@@ -6396,6 +6396,15 @@ test('a page does not reload itself while text it holds is not what storage has:
   say(two, 'second');
   assert.equal(reloads(one), 0, 'a reload would put "second" in its place');
   assert.equal(reloads(two), 1, 'its own text is the one kept');
+  // The same for text a reload brought back, which this page never wrote itself.
+  const three = tabOf();
+  say(start(three), 'first');
+  const back = start(three);
+  say(start({ storage: three.storage, tab: memoryStore() }), 'second');
+  assert.equal(reloads(back), 0, 'still holds "first"');
+  back.run("runCommand(':e demo.1'); render();");
+  say(back, '');
+  assert.equal(reloads(back), 1);
   // Emptied here: it holds no text to lose.
   one.run("runCommand(':e demo.1'); render();");
   say(one, '');
@@ -6408,4 +6417,64 @@ test('a page does not reload itself while text it holds is not what storage has:
   type(areas(p)[1]!, 'a comment');
   p.run('closeDialog(); render();');
   assert.equal(reloads(p), 0);
+});
+
+/** An answer the test gives an action when it likes. */
+function heldAction(p: Page): (r: unknown) => Promise<void> {
+  p.run('var answer = null; runAction = (cmd, args) => { capture(cmd, args); return new Promise((r) => { answer = r; }); };');
+  return async (r) => { p.run(`answer(${JSON.stringify(r)});`); await settle(); await settle(); };
+}
+
+test("a digest's answers are fixed while they are recorded; refused, they can be changed, and closed meanwhile, only what was not recorded is kept", async () => {
+  const tab = tabOf();
+  const read = (p: Page, v: string) => dialog(p).all().find((e) => e.tagName === 'BUTTON' && e.attrs['data-task'] === 'demo.2' && e.text === v)!;
+  const p = withDigest(tab);
+  p.run("key('a');");
+  const reply = heldAction(p);
+  read(p, 'yes').fire('click');
+  button(p, 'Record')!.fire('click');
+  assert.equal(read(p, 'partly').disabled, true);
+  read(p, 'partly').fire('click');
+  assert.equal(read(p, 'yes').className, 'chosen', 'what was sent still shows');
+  await reply({ ok: false, error: 'the lock is held' });
+  assert.equal(read(p, 'partly').disabled, false);
+  read(p, 'partly').fire('click');
+  button(p, 'Record')!.fire('click');
+  assert.deepEqual(p.sent.at(-1), { cmd: 'digest', args: ['helped', 'D4', 'demo.2=partly'] });
+  // Closed while it goes: nothing says it was not recorded, and once it is, nothing is kept.
+  p.run('closeDialog();');
+  assert.doesNotMatch(String(p.run('S.msg')), /not recorded/);
+  assert.ok([...tab.storage.data.keys()].includes('callboard.digest.D4'), 'kept until it is known');
+  await reply({ ok: true, output: 'done' });
+  assert.equal([...tab.storage.data.keys()].includes('callboard.digest.D4'), false);
+});
+
+test('a dialog whose save is on its way takes no more typing, which would go with its draft; a refusal gives the boxes back', async () => {
+  const board = { ...BOARD, ideas: IDEAS, attention: [messageItem], tasks: BOARD.tasks.map((t) => ({ ...t, brief: 'the brief', state: 'queued', ownTitle: t.id, ownName: '' })) };
+  for (const [cmd, label, send] of [['title demo.1', 'Title of demo.1', 'Save'], ['name demo.1', 'Name of demo.1', 'Save'], ['initiative demo', 'Goal of demo', 'Save'], ['drop I3', 'Why I3 is dropped', 'Drop'],
+    ['split I3', 'Stages', 'Split'], ['edit I3', 'Source', 'Save'], ['brief demo.1', 'Brief', 'Save'], ['', "X3's text", 'Deliver'], ['', 'Why you decline it', 'Decline']] as const) {
+    const p = loadPage();
+    apply(p, board);
+    p.run(cmd ? `runCommand(':${cmd}'); render();` : "runCommand(':attention'); S.focus = 0; render(); key('a');");
+    const reply = heldAction(p);
+    type(input(p, label), 'half a thought');
+    button(p, send)!.fire('click');
+    assert.equal(input(p, label).readOnly, true, `${label}: on its way`);
+    await reply({ ok: false, error: 'no' });
+    assert.equal(input(p, label).readOnly, false, `${label}: refused`);
+  }
+});
+
+test('an idea answered after you closed its dialog keeps no draft of the answer', async () => {
+  const tab = tabOf();
+  const p = loadPage(tab);
+  apply(p, { ...BOARD, ideas: IDEAS });
+  p.run("runCommand(':ideas'); S.ideas.pick = 'I3'; render(); key('a');");
+  const reply = heldAction(p);
+  type(areas(p)[0]!, 'the second one');
+  button(p, 'Answer')!.fire('click');
+  assert.equal(areas(p)[0]!.readOnly, true);
+  p.run('closeDialog();');
+  await reply({ ok: true, output: 'done' });
+  assert.equal([...tab.storage.data.keys()].includes('callboard.answer.I3'), false);
 });

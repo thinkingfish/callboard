@@ -85,6 +85,11 @@ selected, but out of sight. It has a test now.
 - **The page does not reload itself while it holds text that storage does
   not**, in any view: a draft storage refused, or one another tab wrote over.
   The briefing found this too.
+- **What you sent stays as sent.** While a dialog's action is on its way its
+  boxes and choices take no change, since the draft goes once it is recorded.
+  Only the draft that was sent goes, also when you closed the dialog
+  meanwhile. The review found this in the digest; the other dialogs had it
+  too.
 
 ## What changed on the page
 
