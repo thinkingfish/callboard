@@ -189,6 +189,18 @@ onReady('a run that goes on too long shows as [ci]', (h) => {
   assert.match(ciItems(e).join('\n'), /run 9501[\s\S]*has run for 3\dm/);
 });
 
+onReady('a stacked run that goes on too long shows as [ci] too, and says no merge waits for it', (h) => {
+  const { e } = h;
+  ticks(e, 2);
+  advance(e, 32 * MIN);
+  ticks(e, 1);
+  const items = ciItems(e);
+  assert.equal(items.length, 1);
+  assert.match(items[0]!, /run 9501, asked for on PR #2 after PR #1's [0-9a-f]{12}, has run for 3\dm \d\ds, where it usually takes 5m 00s; it takes one of the 2 places for such runs in acme\/demo\./);
+  assert.match(items[0]!, /gh run cancel 9501 --repo acme\/demo/);
+  assert.doesNotMatch(items[0]!, /the merge waits|ask again/);
+});
+
 onReady('with delivery off, a conflict that a failed run met shows as [ci], since no prompt reaches the author', (h) => {
   const { e, gh } = h;
   mainMoves(h);

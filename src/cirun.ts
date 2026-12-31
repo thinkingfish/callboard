@@ -197,7 +197,7 @@ function mootBy(db: DB, r: CiRunRow): string | null {
   return null;
 }
 
-/** Whether a stacked run may yet count for the base's new tip, which it is then not dropped for: the tip has the tested base as its one parent, or is not read yet. Only where Callboard reads tips (readTips). */
+/** Whether a stacked run may yet count for the base's new tip, which it is then not dropped for: the tip has the tested base as its one parent, or is not read yet. Only where Callboard reads tips (readTip). */
 function mayCount(db: DB, r: CiRunRow, pr: PrRow): boolean {
   if (r.after_commit === null || pr.base_ref !== r.base_ref || !pr.base_oid || !ciDecides(db, q.task(db, r.task_id)!)) return false;
   return ['may', 'unread'].includes(stackedOn({ base: r.base, tree: null, outcome: null }, tipIs(db, r.repo, pr.base_oid)));

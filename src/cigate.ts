@@ -9,6 +9,7 @@ import { type CiJob, type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts
 import { duration } from './core/check.ts';
 import { askedFor, askedPass, refusal, underWay, unmade } from './cirun.ts';
 import type { AskedRun } from './core/cirun.ts';
+import { RUNS_AT_ONCE } from './core/retest.ts';
 import { hasCommits, isAncestor } from './followup.ts';
 import type { Convergence } from './core/predict.ts';
 import { factsOf } from './policy.ts';
@@ -200,6 +201,13 @@ function askedTrouble(db: DB, task: TaskRow, on: Convergence, pr: PrRow): Troubl
   const again = `ask again: callboard ci run ${task.id}`;
   const item = (r: AskedRun, state: string, since: string, text: string, action: string): Trouble => ({ key: `ci:${task.id}:${on.commit.slice(0, 10)}:asked:${r.run ?? r.askedAt}:${state}`, at: since, text: `${text}; the merge waits for it.`, action });
   const look = (run: string) => `look at it: gh run view ${run} --repo ${pr.repo}, then `;
+  if (long?.after && over) {
+    return {
+      key: `ci:${task.id}:${on.commit.slice(0, 10)}:asked:${long.run}:running`, at: long.sentAt!,
+      text: `CI's run ${long.run}, asked for on PR #${pr.number} after PR #${long.afterPr}'s ${long.after.slice(0, 12)}, ${hasRun(long.sentAt!, over.usual)}; it takes one of the ${RUNS_AT_ONCE} places for such runs in ${pr.repo}.`,
+      action: `${look(long.run!)}cancel it there: gh run cancel ${long.run} --repo ${pr.repo}`,
+    };
+  }
   if (long && over) return item(long, 'running', long.sentAt!, `CI's run ${long.run}, asked for on ${at}, ${hasRun(long.sentAt!, over.usual)}`, `${look(long.run!)}cancel it there (gh run cancel ${long.run} --repo ${pr.repo}) and ${again}`);
   const r = decides ?? unmade(db, pr);
   if (!r) return undefined;
