@@ -153,18 +153,45 @@ callboard answer Q1 "Per operation."
 
 ## Demo 4: reviewer launch failure and interruptions
 
-A harness rejection: an invalid sandbox mode makes Codex exit at launch.
+Use the built-in pair in a workspace without [lanes](guide/lanes.md).
+The invalid sandbox mode below should make Codex exit at launch.
+In a lane, Callboard overrides that mode.
 
 ```sh
 callboard initiative add demo-d --workspace orchard --name "Demo D" --goal "Launch failure" --repo .
 callboard task add demo-d --repo . --branch demo/d --brief-file docs/demo/brief-a.md
 callboard plan demo-d.1 --reviewer-permission bogus
 callboard start demo-d.1
-callboard tick && callboard log demo-d.1    # launch-failed with Codex’s error, then launch-again with the next try
-callboard plan demo-d.1 --reviewer-permission ''   # only the failed role is re-planned
-callboard retry demo-d.1.reviewer
-callboard tick && callboard attention    # cleared once startup is confirmed
+callboard status demo-d.1
 ```
+
+Give the watcher time to see the exit. If the reviewer still shows
+`launching`, check status after another pass (run `callboard tick` if
+you’re stepping through by hand). Look for `failed` on the reviewer’s
+line, the error about `bogus`, and
+`starts again by itself at … (try 2 of 4), or now with: callboard retry demo-d.1.reviewer`.
+A quiet Attention is expected. The reviewer failed before taking a prompt,
+so Callboard has scheduled another try. In `callboard log demo-d.1`, look
+for `launch-failed` with the error, then `launch-again` with the next try.
+
+Check that the author is running and note its launch number, such as `L4`. During the
+pause, clear the bad setting and retry only the reviewer.
+
+```sh
+callboard plan demo-d.1 --role reviewer --reviewer-permission ''
+callboard retry demo-d.1.reviewer
+callboard status demo-d.1
+```
+
+Check status again as the watcher runs. Look for `running` and a new
+`confirmed` launch for the reviewer. The author should still have the
+same launch number. If the reviewer has to wait for resources, follow
+[Waiting, step 4](guide/waiting.md#steps).
+
+The [automated test](../test/e2e-launch.test.ts#L54) simulates an
+unavailable model. It removes that failure before retrying and checks
+that the author launched only once. It doesn’t exercise Codex’s sandbox
+setting.
 
 Interrupt Callboard after the reviewer starts and before its session is
 recorded:
@@ -565,7 +592,7 @@ Numbers in Demo refer to the demos above. Numbers in Walkthrough refer to steps 
 | `preview starts nothing, roles can be reversed, a missing profile blocks without fallback` | 1 | 1, 15 |
 | `exchange runs to convergence without a relay, forwarding only explicit context` | 2, 5 | 2, 5, 20 |
 | `a question pauses only its task; the answer resumes the pending exchange` | 3 | 3 |
-| `reviewer launch failure surfaces while the author works; retry fills only the reviewer` | 4 | 23 |
+| `a reviewer that failed to start is said to start again by itself while the author works; retry fills only the reviewer` | 4 | 23 |
 | `lost startup acknowledgment: unconfirmed, then reconciled without a duplicate` | 4 | 23 |
 | `interrupted after the reviewer starts: restart reconciles one reviewer; ambiguous evidence holds` | 4 | 21 |
 | `interrupted after a prompt is sent: restart finds the evidence and never resends` | 4 | 17 (restart) |
