@@ -62,7 +62,7 @@ Look for an item when any of the following applies.
 - **The sender was told and the same reason came up again.** The repeat appears even if another notice goes out.
 - **No session can be told.** The sender is unknown, external or ended, the task is closed or delivery is off. Ending the session or disabling delivery exposes pending notices. Sent notices stay hidden.
 - **The refusal always comes to you.** This includes a refused `handoff-note` or any signal from an advisor or writer.
-- **A session tried commands it can’t run**, such as a developer command. The item names the commands after two refusals from the same session, or after one if Callboard doesn’t know the session.
+- **A session tried commands it can’t run**, such as a developer command. The item names the commands after two refusals from the same session, or after one if Callboard doesn’t know the session. A refused command that only reads, such as `callboard log`, stays refused and shows in `callboard log <task>`, but doesn’t count.
 
 Read the reason before asking anyone to retry.
 

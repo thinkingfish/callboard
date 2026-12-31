@@ -210,6 +210,8 @@ export const LANE_REFUSALS_TO_ATTEND = 2;
 /**
  * A command the CLI refused to a session Callboard launched: it is logged,
  * and once one session has been refused repeatedly, the developer is told.
+ * A refused read changed nothing and showed nothing, so it is logged under a
+ * kind of its own and never counts (but for a session Callboard does not know).
  * The item reuses a rejected signal keyed on the session, so dismissing it
  * (callboard signal dismiss) works as for any other; refusals after that
  * raise it again.
@@ -219,7 +221,9 @@ function ingestRefused(c: Ctx, d: Record<string, unknown>): void {
   const p = pid ? q.participant(c.db, pid) : undefined;
   const command = String(d['command'] ?? '');
   const who = p ? `${p.agent_name} (${p.role} on ${p.task_id})` : `a session claiming to be participant ${pid || '(none)'}`;
-  logEvent(c.db, 'lane-refused', `${who} ran callboard ${command}; refused: ${String(d['reason'] ?? '')}`, { task: p?.task_id ?? null, participant: pid || null });
+  const read = p !== undefined && d['lane'] === 'read';
+  logEvent(c.db, read ? 'read-refused' : 'lane-refused', `${who} ran callboard ${command}; refused: ${String(d['reason'] ?? '')}`, { task: p?.task_id ?? null, participant: pid || null });
+  if (read) return;
   const key = `lane:${pid}`;
   const prev = one<{ at: string; dismissed: number }>(c.db, 'SELECT at, dismissed FROM rejected_signals WHERE spool_name = ?', key);
   // After a dismissal, only refusals since it count again.

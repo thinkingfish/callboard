@@ -293,7 +293,8 @@ const DEVELOPER: string[][] = [
   ['task', 'add'], ['template', 'set', 'scratch'], ['pref', 'set', 'notes', 'x'], ['pref', 'unset', 'notes'], ['config', 'show'],
   ['plan', 'show', 'iopwork.1'], ['start'], ['retry', 'nosuch'], ['launch', 'abandon', 'L999'], ['assign'], ['release', 'nosuch'],
   ['answer', 'Q999', 'yes'], ['answered', 'Q999'], ['verdict'], ['cap', 'iopwork.1', '9'], ['ack', 'iopwork.1'], ['close'],
-  ['reopen', 'iopwork.1'], ['handoff', 'list'], ['signal', 'dismiss', '999'], ['console', '--port', 'none'], ['probe', 'nosuch'],
+  ['reopen', 'iopwork.1'], ['handoff', 'list'], ['handoff', 'show', 'H999'], ['handoff', 'resolve', 'H999'], ['digest', 'list'], ['digest', 'skip', 'D999'], ['advisor', 'briefings'], ['lanes', 'run', 'iop'],
+  ['signal', 'dismiss', '999'], ['console', '--port', 'none'], ['probe', 'nosuch'],
   ['log', 'iopwork.1'], ['report', 'show', 'iopwork.1'], ['relay', 'show', 'iopwork.1'], ['relay', 'done', 'iopwork.1', 'x'],
   ['shadow', 'prompt', 'iopwork.1'], ['shadow', 'relayed', 'iopwork.1', 'x'], ['tick'], ['watch', '--port', '1'],
   ['derive', 'accept', 'D999'], ['derive', 'reject', 'D999'], ['cleanup', 'session', 'not-a-session'], ['gc'],
@@ -305,6 +306,8 @@ const DEVELOPER: string[][] = [
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'], ['digest', 'show', 'D999'],
   ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
   ['message', 'deliver', 'X999'], ['message', 'decline', 'X999'],
+  // The parts of those commands that change something.
+  ['workspace', 'set'], ['config', 'set', 'nosuch', '1'], ['plan', 'nosuch'], ['report', 'nosuch'], ['instruction', 'end', 'G999'], ['worknote', 'done', 'F999'],
   // A delegate's own record: the lists too, which a session that holds no delegation never reads.
   ['instruction', 'list'], ['worknote', 'list'], ['delegate', 'handoff', 'nosuch'],
 ];
@@ -339,9 +342,9 @@ test('refusals are logged, and repeated ones from one session raise an attention
   const events = () => rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind = 'lane-refused' AND participant_id = 'iopwork.1.author'").map((x) => x.detail);
   assert.deepEqual(events(), ["fake-author (author on iopwork.1) ran callboard delivery on; refused: delivery on: this is the developer's action; raise it with callboard ask --task iopwork.1 \"<what you need and why>\" instead"]);
   assert.doesNotMatch(e.cb('attention'), /was refused/, 'one refusal is logged, not raised');
-  assert.equal(e.cbRaw(IOP, 'status', '--workspace', 'customer').status, 2);
+  assert.equal(e.cbRaw(IOP, 'cap', 'iopwork.1', '9').status, 2);
   e.cb('tick');
-  const item = /Iop Work · iopwork\.1[^\n]*\n\s+fake-author \(author on iopwork\.1\) was refused 2 commands that a session cannot run: callboard delivery on, callboard status\. A session reads only its own workspace's work and sends signals only for its own task\.[^\n]*\n\s+→ callboard signal dismiss (\d+)/;
+  const item = /Iop Work · iopwork\.1[^\n]*\n\s+fake-author \(author on iopwork\.1\) was refused 2 commands that a session cannot run: callboard delivery on, callboard cap\. A session reads only its own workspace's work and sends signals only for its own task\.[^\n]*\n\s+→ callboard signal dismiss (\d+)/;
   const shown = item.exec(e.cb('attention'));
   assert.ok(shown, e.cb('attention'));
   assert.match(e.cb('attention', '--workspace', 'iop'), item);
@@ -357,6 +360,46 @@ test('refusals are logged, and repeated ones from one session raise an attention
   assert.equal(e.cbRaw(IOP, 'cap', 'iopwork.1', '3').status, 2);
   e.cb('tick');
   assert.match(e.cb('attention'), /fake-author \(author on iopwork\.1\) was refused 2 commands that a session cannot run: callboard tick, callboard cap\./);
+});
+
+test('a refused read is logged and raises no item, however often: only refused changes count (I466)', (t) => {
+  const { e } = twoWorkspaces(t);
+  // What authors ran to learn their own task's settings, and other commands that only read.
+  const reads = [
+    ['log', 'iopwork.1'], ['log', 'iopwork.1'], ['config'], ['config', 'show'], ['pref'], ['ci'], ['task'], ['workspace', 'list'], ['report', 'show', 'iopwork.1'],
+    ['handoff', 'list'], ['delegate', 'list'], ['digest'], ['status', '--workspace', 'customer'], ['pref', 'show', '--workspace', 'customer'],
+  ];
+  for (const r of reads) assert.equal(e.cbRaw(IOP, ...r).status, 2, r.join(' '));
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /was refused/);
+  const kinds = rows<{ kind: string; n: number }>(e, "SELECT kind, COUNT(*) AS n FROM events WHERE kind IN ('lane-refused', 'read-refused') GROUP BY kind");
+  assert.deepEqual(kinds.map((k) => [k.kind, k.n]), [['read-refused', reads.length]]);
+  assert.match(e.cb('log', 'iopwork.1', '-n', '99'), /read-refused .*ran callboard log; refused: log: this is the developer's action/);
+  // Two changes still raise it, and name only the changes. A bare command that acts is one.
+  assert.equal(e.cbRaw(IOP, 'tick').status, 2);
+  e.cb('tick');
+  assert.doesNotMatch(e.cb('attention'), /was refused/);
+  assert.equal(e.cbRaw(IOP, 'config', 'set', 'idle-after', '5').status, 2);
+  e.cb('tick');
+  assert.match(e.cb('attention'), /was refused 2 commands that a session cannot run: callboard tick, callboard config set\./);
+});
+
+test('pref list is pref show and initiative alone is initiative list, for a session its own workspace\'s; a refused pref names what the session can run (I466)', (t) => {
+  const { e } = twoWorkspaces(t);
+  assert.equal(e.cbRaw(IOP, 'pref', 'list').out, e.cbRaw(IOP, 'pref', 'show').out);
+  assert.equal(e.cb('pref', 'list'), e.cb('pref', 'show'));
+  const own = e.cbRaw(IOP, 'pref', 'list', '--for', 'iopwork.1');
+  assert.equal(own.status, 0, own.out);
+  assert.match(own.out, /check\.full/);
+  assert.equal(e.cbRaw(IOP, 'pref', 'list', '--workspace', 'customer').status, 2);
+  const mine = e.cbRaw(IOP, 'initiative');
+  assert.equal(mine.status, 0, mine.out);
+  assert.match(mine.out, /iopwork/);
+  assert.doesNotMatch(mine.out, /custwork/);
+  assert.match(e.cb('initiative'), /custwork/);
+  for (const r of [['pref'], ['pref', 'set', 'notes', 'x']]) {
+    assert.match(e.cbRaw(IOP, ...r).out, /What is in effect for your task: callboard pref show --for iopwork\.1/, r.join(' '));
+  }
 });
 
 test('a session Callboard does not know, or of a closed task, reads nothing and may still signal', (t) => {

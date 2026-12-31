@@ -1358,7 +1358,10 @@ checks them:
   Delegations).
 - **Refusals are recorded.** Each refusal writes a `refused` entry to the
   spool, which a sandboxed agent can write. The next pass logs it as a
-  `lane-refused` event with the participant. After two refusals from one
+  `lane-refused` event with the participant. A refused read, whether of
+  a developer command that only reads (`reads` in `LANES`, or a command
+  alone that prints its usage) or of another workspace's work, is logged as
+  `read-refused` instead and counts toward nothing. After two refusals from one
   session, attention shows a `[signal-rejected]` item under that
   session's initiative and task, so `--workspace` for that workspace shows it
   too. `callboard signal dismiss` clears the item, and two more refusals
