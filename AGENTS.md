@@ -448,8 +448,15 @@ text. Change it here, not in a harness-specific copy.
   PR (`.github/merge-checked.sh`), with no push. It keeps each request in
   `ci_runs`, sends it, finds its run by the request's ID when the answer was
   lost, and reads what each job says it checked; `askedFor` says when such a
-  run speaks for CI in place of the PR's own. Nothing asks by itself.
+  run speaks for CI in place of the PR's own.
   `src/core/cirun.ts` holds the rules and the `Check` line's words.
+- `src/retest.ts` asks for such runs by itself, where CI runs the full check
+  (`check.full`): when a base branch moves, for each PR that is ready to
+  merge, and for the second in the order of approval after the first
+  (a stacked run). `nextRetests` in `src/core/retest.ts` decides which, once
+  for each head, base, and commit merged first; `stackedOn` there says when a
+  stacked result counts on the base's new tip. `base_commits` keeps what
+  each such tip is.
 - `src/lanes.ts` gathers what a workspace's bubblewrap lane binds
   (`lanes.enabled`, `callboard lanes show`) and wraps a launch in it, and
   the narrower lane an advisor on agy always starts in (`agyLaneFor`): agy's
@@ -699,11 +706,16 @@ stands. CI runs everything either way.
   (`.github/workflows/check.yml`), and when the `Check` line says CI
   passed on the PR's head merged with its base, both as last polled, the
   lead confirms both still hold with the command the line gives, and
-  runs nothing. A pass on an older base does not count; CI runs again on
-  the PR's next push, or without one when the developer, or a lead with a
-  `converged` delegation, asks: `callboard ci run <task>`. The latest run on
-  the head and base decides. One asked for with `--after <task>`, which
-  merges that task's PR first, is only reported. CI starts only once the PR is open, when Callboard
+  runs nothing. A pass on an older base does not count. Where `check.full` is
+  `ci`, Callboard has CI test each PR that is ready to merge again by itself
+  when its base moves, and the line says what that waits for. It asks once
+  for each head and base, whatever comes of it. To try again, the developer,
+  or a lead with a `converged` delegation, runs `callboard ci run <task>`,
+  as they do elsewhere. The latest run on
+  the head and base decides. One that merges another PR first
+  (`--after <task>`, or by itself for the next PR in order) is only
+  reported, until the base's new tip is exactly what it merged first.
+  Go by what the line says. CI starts only once the PR is open, when Callboard
   first pushes a pair task's branch, so a round's
   checks above are unchanged.
 - The merge need not wait for CI on a head that only closes the journal.

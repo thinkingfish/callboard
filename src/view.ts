@@ -27,7 +27,8 @@ import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBack
 import { blockingCheck, hitsOf } from './privacy.ts';
 import { placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
-import { ciTrouble } from './cigate.ts';
+import { ciPassFor, ciTrouble } from './cigate.ts';
+import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
 import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
@@ -276,7 +277,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       if (stand.needs) out.push(`    Needs   ${stand.needs}`);
       const coming = pr ? null : draftComing(c.db, t);
       // What the lead's check before merging can reuse: the recorded check of the head a merge would take.
-      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassed(pr), asked: askedFor(c.db, pr) } : null;
+      const open = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? { number: pr.number, repo: pr.repo, head: pr.head_oid, base: pr.base_oid, baseRef: pr.base_ref, polledAt: pr.polled_at, ci: ciJobs(pr), passed: ciPassFor(c.db, t) ?? ciPassed(pr), asked: askedFor(c.db, pr), retest: snap.solo ? null : retestLine(c, t, pr) } : null;
       // A solo task has none, but where someone asked CI for a run on it.
       const checked = (snap.solo && !open?.asked.any) || pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? null : mergeCheck(t.repo, t.branch, t.base, open, ciChoice(c.db, t));
       // Its reads may be older than the poll interval while GitHub is slow.
@@ -812,8 +813,12 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
+  const polled = q.pr(c.db, t.id);
   const ci = ciItem(c, t);
-  if (ci) items.push({ ...base, kind: 'ci', ...ci });
+  // A refusal is told once: by the repository's item where that names this PR, else by the PR's own.
+  if (ci && !(ci.refused && polled && inRefusedItem(c, t, polled))) items.push({ ...base, kind: 'ci', key: ci.key, at: ci.at, text: ci.text, action: ci.action });
+  const refused = polled && refusedItem(c, t, polled);
+  if (refused) items.push({ ...base, kind: 'ci', ...refused });
   const unsure = unsureWrite(c.db, t.id);
   if (unsure) {
     items.push({

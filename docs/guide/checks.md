@@ -37,8 +37,8 @@ for: ["operator"]
 
    After **Re-run failed jobs**, jobs that didn’t run again still count. Suppose attempt 1’s `build` passed without a notice and `test` failed. Attempt 2 reruns only `test`, which passes with a notice. The original `build` still lacks a notice, so the run cannot replace the local check.
 
-   Two jobs with the same display name still count as two jobs. If two jobs shared the name `build` and the latest attempt for that name reran only one, which one it replaced is **unclear**. If the head and base still match, choose **Re-run all jobs** or check the merge locally. If either moved, check the current merge locally. A push to the PR branch starts a fresh run. A change to the target alone doesn’t.
-6. **If release advanced**, a run naming the old tip cannot verify the new combination. A rerun checks the original merge again. Ask CI to test the new combination with [`callboard ci run harvest.1`](#ask-ci-to-test-the-current-target), or run the indicated check on the PR merged locally with the current **release** tip. This holds for a commit that only changes the journal too. After the next push to the PR branch, reassess CI against both live commits.
+   Two jobs with the same display name still count as two jobs. If two jobs shared the name `build` and the latest attempt for that name reran only one, which one it replaced is **unclear**. If the head and base still match, choose **Re-run all jobs** or check the merge locally. If either moved, check the current merge locally. A push to the PR branch starts a fresh run. A change to the target alone starts one only where [CI runs the full check](#choose-where-the-full-check-runs) and the PR is ready to merge.
+6. **If release advanced**, a run naming the old tip cannot verify the new combination. A rerun checks the original merge again. If the line says Callboard asks CI by itself, wait for that. Otherwise ask CI to test the new combination with [`callboard ci run harvest.1`](#ask-ci-to-test-the-current-target), or run the indicated check on the PR merged locally with the current **release** tip. This holds for a commit that only changes the journal too. After the next push to the PR branch, reassess CI against both live commits.
 7. **If the record covers the PR head**, confirm the same head still stands. For full scope, follow the line’s ancestry check that the head contains the current base. For quick scope, confirm the measured base still matches. If it moved, let the watcher poll again and read the new scope and file list. Reuse a clean covering pass only when the live conditions on the new line hold.
 
 ## Choose where the full check runs
@@ -64,20 +64,21 @@ callboard pref set --repo PATH check.full ci --because "WHY"
 
 - **While CI runs**, `callboard status` shows how it stands on the task’s **Check** line. The PR body and the advisor wait. If CI fails, the author gets the failed jobs and tests.
 - **If attention shows `[ci]`**, CI didn’t start, is taking far too long, ended without a usable result or can’t be read. With delivery off, the item also shows a failure, a conflict or a commit Callboard hasn’t pushed, because no prompt reaches the author. Turn delivery on and Callboard carries on. For the others, follow the item to rerun or repair the run. Or check out the converged commit and run `callboard check --task harvest.1`. A full pass there also lets the task go on.
-- **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. See step 6.
+- **If CI passed on an older target tip**, the task goes on, but the PR can’t merge on that run. Once you’ve approved its title and body, and its journal entry is closed if it has one, Callboard asks CI to test it on the new tip by itself, in the order you approved the PRs. It also tests the second PR on top of the first, so that result is often there when the first merges. The **Check** line shows the result, or what the run waits for.
+- **If such a run fails**, the author is told, with the target it failed on. If it was cancelled, can’t be found or takes far too long, or GitHub refused to start it, `[ci]` gives you the command that tries again. Callboard doesn’t repeat it for the same commits.
 - **To go back**, run `callboard pref unset --repo PATH check.full`. Turning drafts off has the same effect. So does turning delivery off for a task with no PR open yet, since no draft would open. The **Check** line says so.
 
 Look again when you get a new machine, the repository changes between public and private, or the suite grows. Callboard asks you after three months. `callboard pref show --repo PATH` shows how long CI and your machine have taken.
 
 ## Ask CI to test the current target
 
-When the target moves, CI’s pass on the PR no longer shows what a merge would produce. `callboard ci run harvest.1` asks GitHub to run the check workflow on the PR’s branch, merged in the runner with the target as it is now. Nothing is pushed. You can run it, or a lead whose `converged` [delegation](delegation.md) covers the task. Callboard never starts one on its own.
+When the target moves, CI’s pass on the PR no longer shows what a merge would produce. Where [CI runs the full check](#choose-where-the-full-check-runs), Callboard asks for a new run by itself. Elsewhere, or to try again, ask yourself. `callboard ci run harvest.1` asks GitHub to run the check workflow on the PR’s branch, merged in the runner with the target as it is now. Nothing is pushed. You can run it, or a lead whose `converged` [delegation](delegation.md) covers the task.
 
 - **Read the result** on the task’s **Check** line. GitHub doesn’t list this run among the PR’s own checks. If every job passed and named the commits you asked about, the run counts like the PR’s own, and the line gives the commands that confirm both commits before you merge. The latest run on those commits decides, so a later failure replaces an earlier pass. To repeat a run that has ended, use the command again: Callboard doesn’t see a rerun started on GitHub after that.
 - **If the branch or the target moves again**, or the PR closes, Callboard cancels the run. Ask again for the new commits.
-- **To see whether two PRs work together**, run `callboard ci run harvest.1 --after harvest.2`. It merges `harvest.2`’s PR first. The line reports the result, but you can’t merge on it.
+- **To see whether two PRs work together**, run `callboard ci run harvest.1 --after harvest.2`. It merges `harvest.2`’s PR first. The line reports the result, but you can’t merge on it. Where CI runs the full check, it counts once `harvest.2` has merged, if the target is then exactly what the run tested.
 - **If the run failed**, was cancelled or can’t be found, the line says so. Run the command again to retry. If GitHub’s answer to the request was lost, Callboard looks for the run by an ID in its title. If none is listed after 5 minutes, it asks once more.
-- **If GitHub refused**, the line gives its reason. Most often the workflow doesn’t accept requests yet.
+- **If GitHub refused**, the line gives its reason. Most often the workflow doesn’t accept requests yet. Callboard then asks for none in that repository by itself until one you ask for starts.
 
 At most two of these runs are in progress in a repository. Others wait their turn.
 

@@ -253,6 +253,8 @@ export interface PolledPr {
   passed?: CiPass | null;
   /** The runs of CI asked for on the head and base as polled (askedFor); none when left out. */
   asked?: AskedFor;
+  /** What a run Callboard asks for by itself waits for (retestLine); none when left out. */
+  retest?: string | null;
 }
 
 /**
@@ -336,7 +338,7 @@ function mergeLine(repo: string, branch: string, taskBase: string, pr: PolledPr 
     const decides = pr.asked?.decides;
     const ci = decides ? askedSentence(decides, target)
       : ciSentence(pr.ci ?? [], target, pr.passed ? sparedBy(repo, pr.passed, head, at, base, byCi) : null) ?? (byCi ? 'CI has not started on it as last polled.' : null);
-    return [line, ci, ...(pr.asked?.also ?? []).map((r) => askedSentence(r, target))].filter(Boolean).join(' ');
+    return [line, ci, ...(pr.asked?.also ?? []).map((r) => askedSentence(r, target)), pr.retest].filter(Boolean).join(' ');
   }
   const tip = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])?.trim();
   if (!tip) return null;

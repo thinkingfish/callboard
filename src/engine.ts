@@ -54,6 +54,7 @@ import { standingWords } from './core/check.ts';
 import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
 import { ciHold, ciPassFor, failedChecks, noteCiTasks } from './cigate.ts';
 import { watchRuns } from './cirun.ts';
+import { retestPass } from './retest.ts';
 import { collectUsage } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
@@ -2123,7 +2124,7 @@ function ensureFollowUps(c: Ctx, task: TaskRow, snap: ReturnType<typeof taskSnap
       const failed = failedChecks(c.db, task, pr);
       if (failed) {
         current.add(failed.key);
-        createFollowUp(c, task, ctx, failed.key, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing: failed.failing }));
+        createFollowUp(c, task, ctx, failed.key, 'checks', author, n, pr.head_oid, (t, id) => P.checksPrompt(t, { id, number: pr.number, url: pr.url, repo: pr.repo, head: pr.head_oid!, failing: failed.failing, base: failed.base }));
       }
       if (pr.mergeable === 'CONFLICTING') {
         // The PR's base as polled: it may have been retargeted from the task's. A retarget is told again, at the same head.
@@ -2546,6 +2547,8 @@ function pass(ctx: Ctx): void {
     settlePosts(c);
     dropOthersDrafts(c);
     watchPrs(c);
+    // On what the polls saw, before the requests are sent.
+    retestPass(c);
     // After the polls, which say whether a request is still about the PR as it is.
     watchRuns(c);
   } catch (e) {
