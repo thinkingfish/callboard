@@ -849,14 +849,16 @@ showed "the author is working" with no session running.
   delegation's action. The developer may still start a held task, and
   that start ends the hold.
 - **Done.** A task waited for is done when it is closed (any outcome), or
-  when its work is merged into its base as the repository's refs show it:
+  when its work is merged into its base. Either its PR merged there, as last
+  polled, or the repository's refs show it:
   the branch tip (or, with the branch gone, the commit of its newest
   round or submission, whichever came later) is an ancestor of the local base branch or of
   `origin/<base>`. So a merge counts once it is pulled or fetched;
   Callboard does not fetch. Only a task with work recorded (a submission,
   a round, or a report) can have merged, since an empty branch is in its
-  base from the start. A squash merge leaves no ancestry; it counts once
-  the task is closed.
+  base from the start. A squash merge leaves no ancestry; its PR shows it.
+  Readiness, where a task starts, and whether its PR may merge all ask the
+  same function (`doneText` in `src/stackwork.ts`).
 - **`start`** does not refuse a task whose dependencies are open; it notes
   which ones are.
 
@@ -931,8 +933,12 @@ tried; this is what holds.
 - **The cut** is where the task's own commits start: of the commits known of the
   tasks it stood on, and the fork from the base, the last one the branch holds.
   It is read from git each time. Every measure of a task's change goes from it
-  (`measuredFrom`): diffs, the scope of a check, the private-name scan.
-- **A rebase is owed** when the branch does not stand on the move's commit. The
+  (`measuredFrom`): diffs, the scope of a check, the private-name scan. After
+  a merge of the base into an upper branch, two such commits may hold neither
+  the other. Then the cut is unknown and a check is a full one.
+- **A rebase is owed** when the branch does not stand on the move's commit, or
+  still holds a commit known from below that is not on the branch it stands on
+  now, nor on the base. The
   author of a converged task gets a prompt of its own (`restack:`), one that
   answers findings gets it with them, and `submit` refuses a commit that owes
   one. A journal's close below asks for none.
@@ -943,9 +949,19 @@ tried; this is what holds.
 - **The forced push** is the only one Callboard makes: for a pending move, on
   the task's own branch, with `--force-with-lease` naming the commit to be
   replaced. That commit is one git confirmed Callboard pushed there
-  (`publishes.confirmed`), or one the developer named (`pr retry --over`).
+  (`publishes.confirmed`), or one the developer named (`pr retry --over`). That
+  leave is for the repository, the branch, and the new commit of the push that
+  failed, and for no other. Nothing is forced on the task's base or on the
+  repository's default branch, which is read just before; if GitHub does not
+  name one, nothing is forced. Nor is anything while origin also pushes to a
+  path on this machine, since only GitHub's branch was checked.
 - **Nothing is pushed before what it builds on**: the cut must be on GitHub, in
-  the branch below or the base. So no push publishes another task's work.
+  the branch below or the base, both read from the repository the push goes to.
+  So no push publishes another task's work. If GitHub cannot be read, the push
+  waits and the rest of the task goes on.
+- **An upper PR is a draft.** It opens as one even if it was approved as ready,
+  and that request waits until `stackHold` says nothing. A PR that someone
+  marked ready is not moved into the branch below.
 - **Merges go from the bottom up.** The `Check` line, `[converged]`, `ack`, a
   delegate's close, and a scheduled merge all ask `stackHold`. A PR merged into
   the branch below does not count as merged.

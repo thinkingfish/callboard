@@ -1,5 +1,5 @@
 // Whether a task's work is merged into its base: the decision, apart from the
-// database and git that src/queue.ts (mergedInto) reads it from. Pure: the
+// database and git that src/merged.ts (mergedInto) reads it from. Pure: the
 // caller answers each question about refs, and none is asked unless needed.
 
 /**

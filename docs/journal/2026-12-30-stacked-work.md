@@ -556,7 +556,7 @@ unless another kind is named.
 | --- | --- | --- |
 | 1 | Yes | `test/stack-three.ts` takes a stack of three through a change below, a conflict, and three merges, in four orders, and compares each open PR's file list with its task's own file after every step (`cli-stack-order`, `cli-stack-conflict`) |
 | 2 | Yes | The same runs count converged rounds for each task: only the changed task and the one with a conflict have a second. `test/carry.test.ts` refuses a changed line, message, mode, or cut |
-| 3 | Yes | `cli-stack-work` and `cli-stack-writes`: someone else's commit stays, also when it is the same commit Callboard was about to push, until the developer names it. `publish-decision` checks every combination of the facts |
+| 3 | Yes, after a fix | `cli-stack-force`: the default branch, a second push URL, another repository, and another commit are each refused. `cli-stack-work` and `cli-stack-writes`: someone else's commit stays, also when it is the same commit Callboard was about to push, until the developer names it. `publish-decision` checks every combination of the facts |
 | 4 | Yes | A private name holds the push of the task below, and nothing of the one above reaches GitHub |
 | 5 | Mostly | See below |
 | 6 | Yes | `test/migration.test.ts` upgrades every fixture with a linked task and an old push: no move, and no right to replace a commit |
@@ -578,6 +578,33 @@ gained a field. A push row says where it went.
   now made again, as an interrupted push is.
 - `callboard journal` gave an entry of the task below the number of the PR
   above.
+
+**What the review of the code found.** Seven gaps, each now with a test that
+failed on 31781d1:
+
+- The plan ruled out forcing the base and the default branch, and the code did
+  not check. Now it does, and an answer that names no default branch counts
+  as a no.
+- A forced push went to every push URL of origin, also to an unchecked copy on
+  this machine. And `--over` was good for any repository and any later commit.
+- With drafts off, an upper PR approved as ready opened ready, and so could be
+  merged into the branch below. It opens as a draft now, and the request
+  waits.
+- After main was merged into an upper branch and its link cleared, the unknown
+  cut counted as clean, so the dropped task's work stayed. The same unknown
+  cut kept the branch from ever being pushed while the link stood, and gave a
+  scope where the plan promised a full check.
+- The base was read from `origin/main`, which may be from a repository origin
+  named before.
+- "Merged" had two meanings: git's for readiness, GitHub's for holds. A task
+  merged by hand held the one above for good, and a squash merge in another
+  repository kept it from starting. There is one answer now.
+- With drafts off and nothing ever pushed, an unreachable GitHub ended the
+  task's whole pass.
+
+While main is merged into an upper branch and not into the one below, GitHub
+also lists main's changes in the upper PR. That ends when the lower task takes
+main in or merges.
 
 **Where the code differs from the plan.** The function is `measuredFrom`, with
 `cutOf` and `baseOf` beside it, not one `standsOn`. The notes about trouble
@@ -603,9 +630,11 @@ rely on a deleted base, but a common command closes the upper PR. The `Check`
 line of the lower PR therefore says to keep the branch, and `[pr-closed]` gives
 the commands that bring the PR back, since plain reopening is refused.
 
-**Not tested.** No test kills Callboard between
-two writes of a rebase. Each command and each pass in the tests is a new run on
-the stored state, which is what a restart leaves.
+**Killed part way.** `cli-stack-force` kills Callboard right after it starts
+the base change, and again right after it starts the forced push. Later passes
+end with the right base and the rebased branch, and the base is set once. The
+`gh` and `git` it started were left to finish. A machine that dies with them is
+covered only by the tests of a lost answer.
 
 **Failing first.** The tests that drove each part were run before its code and
 failed for the missing behavior. In one group (`cli-stack-merge`) three of five
@@ -616,7 +645,10 @@ Others were written once the parts existed, to try them together, and passed
 when first run: the four orders of a stack of three, both tests of
 `cli-stack-behind`, the end-to-end test, and in `cli-stack-writes` all but the
 interrupted base change, the private name, and the approved text. They show that
-the parts fit, not that each would catch its bug. For four of the conditions on
+the parts fit, not that each would catch its bug. So did the test in
+`cli-stack-force` for a branch that is its own base: measured against itself it
+has no changes, so no push comes up. The rule itself is tested in
+`publish-decision`. For four of the conditions on
 a push, a run with the condition taken out failed the test meant for it.
 
 ## Outcome
@@ -632,7 +664,7 @@ of its own.
 - `engineering-journal`: this entry.
 - `technical-prose`: the wording of this entry.
 - `review-exchange`: the rounds on the plan.
-- `superpowers:receiving-code-review`: checking each finding on the plan against
+- `superpowers:receiving-code-review`: checking each finding on the plan and on
   the code before answering it.
 - `superpowers:test-driven-development`: each slice. Its rule to look at *why* a
   test fails caught the three tests above that failed on their own mistakes.

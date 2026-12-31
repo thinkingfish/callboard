@@ -9,15 +9,13 @@
 // hold one back (task add --hold, task hold), and a held task is not [ready]
 // until released. A delegate with the ready kind plans and starts a [ready]
 // task; Callboard never starts one by itself.
-import { execFileSync } from './spawn.ts';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { type TaskRow, all, one, q, run } from './store.ts';
-import { mergedDecision } from './core/merged.ts';
 import { isNotStarted, type Prediction } from './core/predict.ts';
 import { type Group, type Link, type Member, type Where, groupsOf, later, move, ordinal, queueOrder, stackText, undrawn } from './core/stacks.ts';
 import { taskName } from './core/names.ts';
 import { type Ctx, hasStarted, taskSnapshot } from './engine.ts';
-import { buildsOnText, linkRunning, outText, standing } from './stackwork.ts';
+import { buildsOnText, doneText, linkRunning, outText, standing } from './stackwork.ts';
 import type { AttentionItem } from './view.ts';
 
 /** The origin a schedule's run records on its task: "schedule <name>". */
@@ -36,44 +34,6 @@ export interface Waited {
   at: string | null;
 }
 
-function gitOk(cwd: string, args: string[]): boolean {
-  try {
-    execFileSync('git', args, { cwd, stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function gitOut(cwd: string, args: string[]): string | null {
-  try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether a task's work is merged into its base, as the repository's refs
- * show it: the local base branch or origin's copy of it, so a merge shows
- * once it is pulled or fetched. A squash merge leaves no ancestry, so it
- * counts only once the task is closed. The decision is mergedDecision.
- */
-export function mergedInto(db: DB, t: TaskRow): string | null {
-  // The latest round, placed by how many rounds were recorded (what a submission's rounds_before counts), not by its number: a round abandoned under its claim leaves a gap in the numbers.
-  const round = one<{ commit_sha: string; k: number }>(db, 'SELECT commit_sha, (SELECT COUNT(*) FROM rounds WHERE task_id = ?) AS k FROM rounds WHERE task_id = ? ORDER BY n DESC LIMIT 1', t.id, t.id);
-  const sub = q.latestSubmission(db, t.id);
-  return mergedDecision({
-    round: round ? { n: round.k, commit: round.commit_sha } : null,
-    submission: sub ? { commit: sub.commit_sha, roundsBefore: sub.rounds_before } : null,
-    report: !!q.currentReport(db, t.id),
-  }, t.base, {
-    branchTip: () => gitOut(t.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${t.branch}^{commit}`]),
-    has: (ref) => gitOk(t.repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]),
-    isAncestor: (commit, ref) => gitOk(t.repo, ['merge-base', '--is-ancestor', commit, ref]),
-  });
-}
-
 /** How a view scoped to one workspace names a task of another, which it never identifies. */
 export const OTHER_WORKSPACE_TASK = 'a task of another workspace';
 
@@ -86,9 +46,7 @@ export function waited(db: DB, taskId: string, client?: string): Waited[] {
   return afterOf(db, taskId).map((id) => {
     const t = q.task(db, id);
     if (!t) return { id, done: 'deleted', at: null };
-    const w: Waited = t.closed_at
-      ? { id, done: t.outcome ? `closed as ${t.outcome}` : 'closed', at: t.closed_at }
-      : { id, done: mergedInto(db, t), at: null };
+    const w: Waited = { id, done: doneText(db, t), at: t.closed_at };
     if (client === undefined || q.initiative(db, t.initiative_id)?.client === client) return w;
     return { id: OTHER_WORKSPACE_TASK, done: w.done ? 'done' : null, at: null };
   });
@@ -268,7 +226,7 @@ export function standOf(db: DB, iq: InitiativeQueue, id: string, next: string | 
   const mine = q.task(db, id)!.initiative_id;
   const needs = undrawn([g], iq.links.filter((l) => l.task === id)).flatMap((l) => {
     const o = q.task(db, l.after)!;
-    if (mergedInto(db, o)) return [];
+    if (doneText(db, o)) return [];
     if (client !== undefined && q.initiative(db, o.initiative_id)?.client !== client) return [OTHER_WORKSPACE_TASK];
     if (o.initiative_id !== mine) return [`${o.id}, of initiative ${o.initiative_id}`];
     return [`${o.id}${iq.groups.some((x) => x.tasks.length > 1 && x.tasks.includes(o.id)) ? ', in another stack' : ''}`];

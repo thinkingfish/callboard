@@ -940,6 +940,8 @@ export interface FakeGh {
   comments: (n: number) => { body: string; url: string }[];
   /** Make gh api's read of a branch head fail with this message (not a 404), or work again with null. */
   failRef: (msg: string | null) => void;
+  /** The repository's default branch from now on, main at first; null: GitHub's answer does not name it. */
+  defaultBranch: (name: string | null) => void;
   /** Make gh api graphql (the lookup of comment and review authors' types) fail with this message, or work again with null. */
   failGraphql: (msg: string | null) => void;
   /** gh api's read of a check run's annotations fails with this text; null: it answers again. */
@@ -1175,6 +1177,7 @@ export function fakeGh(e: Env, o: { origin?: string; here?: boolean } = {}): Fak
     comments: (n) => ((read(n)['comments'] ?? []) as { body?: string; url?: string }[]).filter((x) => x.url).map((x) => ({ body: x.body ?? '', url: x.url! })),
     failEdit: (msg) => toggle('fail-edit', msg),
     failRef: (msg) => toggle('fail-ref', msg),
+    defaultBranch: (name) => writeFileSync(join(dir, 'default-branch'), JSON.stringify(name)),
     failGraphql: (msg) => toggle('fail-graphql', msg),
     failAnnotations: (msg) => toggle('fail-annotations', msg),
     failRun: (msg) => toggle('fail-run', msg),

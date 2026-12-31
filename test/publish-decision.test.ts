@@ -54,6 +54,7 @@ const VALUES: { [K in keyof Facts]: readonly Facts[K][] } = {
   rebaseOwed: either,
   belowThere: either,
   movePending: either,
+  forceable: either,
   ours: either,
   atBottom: either,
 };
@@ -110,8 +111,8 @@ const RULES: Record<string, (f: Ask, a: Act) => boolean> = {
   'no commit with a private name leaves': (f, a) => !writes(a) || a.do === 'retarget' || !f.converged() || !f.privateCommit(),
   'no text with a private name leaves': (f, a) => !(opens(a) || a.do === 'set-text') || !f.privateText(),
   'never a push that needs force': (f, a) => a.do !== 'push' || f.descends(),
-  'a forced push is only of a commit that needs one, while a move is pending, over a commit Callboard put there': (f, a) =>
-    a.do !== 'force-push' || (!f.descends() && f.movePending() && f.ours()),
+  'a forced push is only of a commit that needs one, while a move is pending, over a commit Callboard put there, on a branch that may be rewritten': (f, a) =>
+    a.do !== 'force-push' || (!f.descends() && f.movePending() && f.forceable() && f.ours()),
   'nothing goes to GitHub before what it builds on is there': (f, a) => !(['push', 'force-push'].includes(a.do) || opens(a)) || f.belowThere(),
   'nothing goes to GitHub while a rebase is owed': (f, a) => !(['push', 'force-push'].includes(a.do) || opens(a)) || !f.rebaseOwed(),
   'a PR moves only from a base it is to leave': (f, a) => a.do !== 'retarget' || (f.pr() !== 'none' && f.base() === 'retarget'),
@@ -131,7 +132,7 @@ const RULES: Record<string, (f: Ask, a: Act) => boolean> = {
   'a text GitHub has is noted, not set again': (f, a) => step(a) !== 'body' || !f.hasApprovedText(),
   'a text is noted only where GitHub has it': (f, a) => a.do !== 'note-text' || (allowed(f) && f.pr() !== 'none' && f.hasApprovedText()),
   'a body approved before Callboard published opens no PR': (f, a) => step(a) !== 'open' || f.approval() === 'yes',
-  'a refusal is for what is so': (f, a) => a.do !== 'refuse' || (a.why === 'force' ? !f.descends() && !(f.movePending() && f.ours()) : a.why === 'base' ? f.base() === 'changed' : a.why === 'destination' ? f.destination() === 'problem' : f.privateText()),
+  'a refusal is for what is so': (f, a) => a.do !== 'refuse' || (a.why === 'force' ? !f.descends() && !(f.movePending() && f.ours()) : a.why === 'protected' ? !f.descends() && f.movePending() && !f.forceable() : a.why === 'base' ? f.base() === 'changed' : a.why === 'destination' ? f.destination() === 'problem' : f.privateText()),
 
   // A function that always waits would keep all of the above. What nothing stands in the way of is done, or refused where the developer must see why.
   'a text GitHub has is noted, whatever else waits': (f, a) =>
@@ -192,7 +193,7 @@ test('the decision keeps every rule in every case', (t) => {
   });
   assert.deepEqual([...acts].sort(), [
     'draft', 'force-push', 'note-text', 'nothing', 'open', 'push', 'ready', 'refuse body: private text', 'refuse draft: destination', 'refuse draft: private text',
-    'refuse open: destination', 'refuse open: private text', 'refuse push: destination', 'refuse push: force', 'refuse retarget: base', 'retarget', 'set-text', 'wait',
+    'refuse open: destination', 'refuse open: private text', 'refuse push: destination', 'refuse push: force', 'refuse push: protected', 'refuse retarget: base', 'retarget', 'set-text', 'wait',
   ]);
   t.diagnostic(`${paths} paths, ${cases} cases with the rules' own questions`);
 });

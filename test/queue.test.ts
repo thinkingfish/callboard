@@ -15,7 +15,8 @@ import { buildBoard } from '../src/board.ts';
 import { attention, statusText } from '../src/view.ts';
 import { launchGate } from '../src/gate.ts';
 import { setPref } from '../src/prefs.ts';
-import { addAfter, mergedInto, moveTask } from '../src/queue.ts';
+import { mergedInto } from '../src/merged.ts';
+import { addAfter, moveTask } from '../src/queue.ts';
 import { setHeld } from '../src/tasks.ts';
 import { ROOT, fileTempDir, meminfo } from './helpers.ts';
 

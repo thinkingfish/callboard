@@ -36,16 +36,16 @@ import { latestConverged } from './core/codediff.ts';
 import { checkScope, docsBlocks, docsCtx, openChecks, recordChecked, recordObservedSkill, templateOfTask } from './docs.ts';
 import { docsReturnText } from './core/docs.ts';
 import { blocks, checkCommit, forkPoint, githubHead, githubSlug, hitsOf } from './privacy.ts';
-import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteStacks, owedRebase, restand, settleMove, stackRange } from './stackwork.ts';
+import { atBottom, baseOf, belowBranch, cutOf, measuredFrom, measuredRef, mergedAway, moveOf, noteStacks, owedRebase, restand, scopedFrom, settleMove, stackRange } from './stackwork.ts';
 import { placesOf, redact } from './core/privacy.ts';
 import { dropOthersDrafts, linearHistory, othersDraft, parsePrUrl, samePr, unapproved, watchPrs } from './prwatch.ts';
 import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDiff } from './followup.ts';
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { mayDraft, publishPass, settlePublishes } from './publish.ts';
+import { everPushed, mayDraft, publishPass, settlePublishes } from './publish.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
-import { GithubPending, githubBudget, githubStep, writeOf } from './github.ts';
+import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
 import { readVisibilities } from './policy.ts';
 import { recordFolders } from './repository.ts';
 import { progress } from './ticklock.ts';
@@ -583,7 +583,7 @@ function ingestSubmit(c: Ctx, name: string, d: Record<string, unknown>): void {
   // The rounds signed after it, by number: a round abandoned under its claim leaves a gap in the numbers, not in the count.
   const signed = thread.slice(rounds).map((r) => r.n);
   const later = signed.length ? `; submitted before round${signed.length > 1 ? `s ${signed.join(', ')}` : ` ${signed[0]}`}, signed before this pass read it` : '';
-  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, measuredFrom(c.db, task, commit), baseOf(c.db, task).want, false, ciPassFor(c.db, task))));
+  const checked = standingWords(standingWith(task.repo, commit, needView(task.repo, commit, scopedFrom(c.db, task, commit), baseOf(c.db, task).want, false, ciPassFor(c.db, task))));
   logEvent(c.db, 'submission', `S${r.lastId}: ${revision} (${commit.slice(0, 10)}) with ${resolved.length} input(s)${plan ? ', as a plan' : ''}${rebaseOf ? `, rebasing ${rebaseOf.slice(0, 10)}` : ''}${later}; ${checked}${warning ? `; ${warning}` : ''}`, { task: task.id, participant: by?.id });
   // Recorded first: a crash before the check's result leaves an ordinary submission, which is reviewed.
   if (on) carryOver(c, task, r.lastId, on, { commit, plan, rebaseOf, note: String(d['note'] ?? '') });
@@ -1733,7 +1733,7 @@ function submittedOf(c: Ctx, subs: readonly SubmissionRef[]): P.Submitted[] {
  * against its merge base with the task's base.
  */
 function atCommit(c: Ctx, t: P.TaskCtx, task: TaskRow, commit: string): P.TaskCtx {
-  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, measuredFrom(c.db, task, commit), baseOf(c.db, task).want, false, ciPassFor(c.db, task)), baseRef: measuredRef(c.db, task, commit) };
+  return { ...t, check: checkCommandAt(task.repo, commit), need: needView(task.repo, commit, scopedFrom(c.db, task, commit), baseOf(c.db, task).want, false, ciPassFor(c.db, task)), baseRef: measuredRef(c.db, task, commit) };
 }
 
 /** Whether a review request says all a covered submission adds: its note, its inputs, and, for the one under review, its rebase. */
@@ -2346,7 +2346,17 @@ function restack(c: Ctx, task: TaskRow, converged: string | null): void {
   noteTrouble(c.db, task);
   restand(c.db, task, () => void fetchBase(task.repo, task.base));
   const slug = githubSlug(remoteOf(task.repo));
-  if (converged) settleMove(c.db, task, converged, () => (slug && !writeOf(c.db, task.id) ? githubHead(slug, task.branch, task.repo) : slug ? '' : null));
+  if (converged) settleMove(c.db, task, converged, () => {
+    // Nothing there is older where nothing went: work that stays here waits for no answer from GitHub.
+    if (!slug || !everPushed(c.db, task)) return null;
+    if (writeOf(c.db, task.id)) return undefined;
+    try {
+      return githubHead(slug, task.branch, task.repo);
+    } catch (e) {
+      letPending(e);
+      return undefined;
+    }
+  });
 }
 
 export function processTask(c: Ctx, task: TaskRow, delivery: boolean): void {

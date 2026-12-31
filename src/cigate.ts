@@ -15,7 +15,7 @@ import { ciJobs, ciPassed, failingChecks } from './prwatch.ts';
 import { approvedBody, mayDraft, publishProblem } from './publish.ts';
 import { placeOf } from './repository.ts';
 import { needView, standingWith } from './scope.ts';
-import { baseOf, measuredFrom } from './stackwork.ts';
+import { baseOf, measuredFrom, scopedFrom } from './stackwork.ts';
 import { all, one, q, type PrRow, type TaskRow } from './store.ts';
 
 /** The git directories a pass last listed tasks in, so a list no task needs any more is taken away. */
@@ -81,7 +81,7 @@ export function ciHold(db: DB, task: TaskRow, on: Convergence): CiHold | null {
   } else {
     if (standingOf(task.repo, on.commit).kind === 'passed') return null;
     const passed = ciPassFor(db, task);
-    if (approved && standingWith(task.repo, on.commit, needView(task.repo, on.commit, measuredFrom(db, task, on.commit), baseOf(db, task).want, false, passed?.base === pr!.base_oid ? passed : null)).kind === 'passed') return null;
+    if (approved && standingWith(task.repo, on.commit, needView(task.repo, on.commit, scopedFrom(db, task, on.commit), baseOf(db, task).want, false, passed?.base === pr!.base_oid ? passed : null)).kind === 'passed') return null;
   }
   // Nothing beyond the base gets no PR, and so no CI: the developer decides its close instead.
   if (!hasCommits(task.repo, measuredFrom(db, task, on.commit), on.commit)) return null;

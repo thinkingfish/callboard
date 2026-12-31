@@ -11,9 +11,10 @@ import { lastConvergence, planVerdicts } from './core/predict.ts';
 import { type Below, type Dep, type OwedRebase, buildsOn, owed, prBase } from './core/stackwork.ts';
 import { commonGitDir, readStacks, type Stacks, writeStacks } from './check.ts';
 import { baseTip, tryMerge } from './conflicts.ts';
-import { cutAmong } from './cut.ts';
+import { cutAmong, NO_CUT, within } from './cut.ts';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { isAncestor } from './followup.ts';
+import { mergedInto } from './merged.ts';
 import { baseRefFor } from './privacy.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { execFileSync } from './spawn.ts';
@@ -63,9 +64,7 @@ export function lastConverged(db: DB, task: TaskRow): string | null {
 function belowOf(db: DB, m: MoveRow | undefined): { below: Below; task: TaskRow | null } {
   const task = m?.on_task ? q.task(db, m.on_task) ?? null : null;
   if (!task) return { below: 'none', task };
-  const pr = q.pr(db, task.id);
-  // Merged into another branch than its base, as by hand into one below it, its work is not where this one is to go.
-  if (pr?.state === 'MERGED' && !mergedAway(db, task, pr)) return { below: 'merged', task };
+  if (mergedText(db, task)) return { below: 'merged', task };
   return { below: task.closed_at ? 'closed' : 'open', task };
 }
 
@@ -103,7 +102,8 @@ const drafts = (db: DB, t: TaskRow) => q.initiative(db, t.initiative_id)?.delive
 /** Whether another task may start from this one's branch: its PR is open, or, where nothing opens a draft, its review converged. */
 function isOut(db: DB, t: TaskRow): boolean {
   const pr = q.pr(db, t.id);
-  if (pr ? pr.state === 'CLOSED' : drafts(db, t)) return false;
+  // One that merged and is still waited for merged into another branch than the base.
+  if (pr ? pr.state === 'CLOSED' || pr.state === 'MERGED' : drafts(db, t)) return false;
   return lastConverged(db, t) !== null;
 }
 
@@ -114,14 +114,33 @@ export function buildsOnText(db: DB, on: string): string {
 }
 
 /** What must happen on a task below before another can start from its branch. */
-export const outText = (db: DB, on: string): string => `${on}'s ${drafts(db, q.task(db, on)!) ? 'draft PR to open' : 'review to converge'}`;
+export function outText(db: DB, on: string): string {
+  const t = q.task(db, on)!;
+  if (mergedAway(db, t, q.pr(db, on))) return `${on}'s work to reach ${t.base}`;
+  return `${on}'s ${drafts(db, t) ? 'draft PR to open' : 'review to converge'}`;
+}
+
+/**
+ * How a task's work got into its base, or null: its PR merged there, as
+ * GitHub says, or its commits are there, as git does. A PR merged into another
+ * branch, as by hand into one below it, does not count by itself.
+ */
+function mergedText(db: DB, t: TaskRow): string | null {
+  const pr = q.pr(db, t.id);
+  if (pr?.state === 'MERGED' && !mergedAway(db, t, pr)) return `merged into ${t.base} as PR #${pr.number}`;
+  return mergedInto(db, t);
+}
+
+/** How a task that others wait for is done, closed or merged; null while it is not. The one answer for whether they may start, where they start, and whether their PRs may merge. */
+export function doneText(db: DB, t: TaskRow): string | null {
+  return t.closed_at ? (t.outcome ? `closed as ${t.outcome}` : 'closed') : mergedText(db, t);
+}
 
 /** The tasks a task depends on, and which of them closed or merged. */
 function linksOf(db: DB, taskId: string): { id: string; done: boolean }[] {
   return all<{ after: string }>(db, 'SELECT after FROM task_after WHERE task_id = ? ORDER BY at, after', taskId).map(({ after }) => {
     const t = q.task(db, after);
-    const pr = q.pr(db, after);
-    return { id: after, done: !t || !!t.closed_at || (pr?.state === 'MERGED' && !mergedAway(db, t, pr)) };
+    return { id: after, done: !t || doneText(db, t) !== null };
   });
 }
 
@@ -243,6 +262,12 @@ function knownBelow(db: DB, task: TaskRow): string[] {
 /** The commit a stacked task's own changes start from (src/cut.ts); null when git does not tell. */
 export const cutOf = (db: DB, task: TaskRow, commit: string): string | null => cutAmong(task.repo, task.base, knownBelow(db, task), commit);
 
+/** The commits below a commit's own changes: its cut, or, where git does not tell it, each known one that the commit contains. */
+export function groundOf(db: DB, task: TaskRow, commit: string): string[] {
+  const cut = cutOf(db, task, commit);
+  return cut ? [cut] : within(task.repo, task.base, knownBelow(db, task), commit);
+}
+
 /** The git directories a pass last listed stacked tasks in. */
 const LISTED = 'stacks_listed';
 
@@ -269,6 +294,11 @@ export function measuredFrom(db: DB, task: TaskRow, commit: string): string {
   return (moveOf(db, task.id) && cutOf(db, task, commit)) ?? task.base;
 }
 
+/** The same for the scope of a check, which is the full one where git does not tell the cut. */
+export function scopedFrom(db: DB, task: TaskRow, commit: string): string {
+  return moveOf(db, task.id) ? cutOf(db, task, commit) ?? NO_CUT : task.base;
+}
+
 /** The same, as a ref for git commands in a prompt: the cut, or the base or origin's copy of it. */
 export function measuredRef(db: DB, task: TaskRow, revision: string): string {
   const cut = moveOf(db, task.id) && cutOf(db, task, revision);
@@ -290,14 +320,18 @@ export function baseOf(db: DB, task: TaskRow): { want: string; leaving: string[]
  * Whether a commit stands where a move asks: it contains that commit, and its
  * own changes start there, or at a newer commit of the same branch. A commit
  * that merely contains it may also hold work that is no longer below: a task
- * whose link was cleared, or a commit taken back.
+ * whose link was cleared, or a commit taken back. Where git does not tell the
+ * cut, as after a merge of the base into an upper branch, each commit known
+ * from below must be on that branch, or on the base.
  */
 function standsOn(db: DB, task: TaskRow, m: MoveRow, commit: string): boolean {
   if (!holds(task.repo, m.target, commit)) return false;
-  const cut = cutOf(db, task, commit);
-  if (!cut || cut === m.target) return true;
-  const tip = m.on_task ? gitAt(task.repo, `refs/heads/${q.task(db, m.on_task)!.branch}`) : baseTip(task.repo, task.base)?.commit;
-  return !tip || holds(task.repo, cut, tip);
+  const ground = groundOf(db, task, commit);
+  if (ground.length === 1 && ground[0] === m.target) return true;
+  const base = baseTip(task.repo, task.base)?.commit;
+  const tip = m.on_task ? gitAt(task.repo, `refs/heads/${q.task(db, m.on_task)!.branch}`) : base;
+  if (ground.length === 1) return !tip || holds(task.repo, ground[0]!, tip);
+  return ground.every((c) => [tip, base].some((t) => t && holds(task.repo, c, t)));
 }
 
 /** Whether a converged commit must be rebased before it goes anywhere. */
@@ -332,6 +366,7 @@ export function owedRebase(db: DB, task: TaskRow, commit: string): OwedRebase | 
   const why = same ? `${on.id}, which ${task.branch} builds on, changed: its review converged at ${m!.target.slice(0, 10)}.`
     : on ? `${task.id} depends on ${on.id} and now builds on its branch ${on.branch}, at ${m!.target.slice(0, 10)}, where its review converged.`
       : pr?.state === 'MERGED' ? `PR #${pr.number} of ${from!.id}, which ${task.branch} builds on, merged into ${task.base}.`
+        : from && mergedText(db, from) ? `The work of ${from.id}, which ${task.branch} builds on, is in ${task.base} now.`
         : `${task.id} no longer depends on ${from?.id ?? 'another task'}, so ${task.branch} is to stand on ${task.base}, without that task's changes.`;
   const merge = cut ? tryMerge(task.repo, m!.target, commit, cut) : null;
   const commits = same && cut ? git('log', '--reverse', '--format=%h %s', `${cut}..${m!.target}`) : [];
@@ -391,7 +426,8 @@ export function restand(db: DB, task: TaskRow, fetch: () => void): void {
   if (on && (below === 'merged' || !links.some((l) => l.id === on.id))) {
     fetch();
     const tip = baseTip(task.repo, task.base);
-    const merge = below === 'merged' ? q.pr(db, on.id)!.merge_commit : null;
+    // Merged by hand, with no PR, it is there once its branch is.
+    const merge = below === 'merged' ? q.pr(db, on.id)?.merge_commit ?? (q.pr(db, on.id)?.state === 'MERGED' ? null : gitAt(task.repo, `refs/heads/${on.branch}`)) : null;
     if (tip && (!merge || holds(task.repo, merge, tip.commit))) addMove(db, task.id, null, tip.commit);
     return;
   }
@@ -410,15 +446,19 @@ export function restand(db: DB, task: TaskRow, fetch: () => void): void {
 /**
  * Settles the latest move once the converged commit stands where it asks and
  * GitHub has nothing older: the PR, as one poll showed it, or, with no PR, the
- * branch. headThere reads that branch's head; null when there is none.
+ * branch. headThere reads that branch's head: null when there is none, and
+ * undefined when that cannot be told now.
  */
-export function settleMove(db: DB, task: TaskRow, commit: string, headThere: () => string | null): void {
+export function settleMove(db: DB, task: TaskRow, commit: string, headThere: () => string | null | undefined): void {
   const m = moveOf(db, task.id);
   if (!m || m.settled_at || rebaseOwed(db, task, commit) || !standsOn(db, task, m, commit)) return;
   const pr = q.pr(db, task.id);
   if (pr) {
     if (pr.state !== 'OPEN' || !pr.polled_at || pr.polled_at < m.at || pr.head_oid !== commit || pr.base_ref !== baseOf(db, task).want) return;
-  } else if (![commit, null].includes(headThere())) return;
+  } else {
+    const head = headThere();
+    if (head !== null && head !== commit) return;
+  }
   run(db, 'UPDATE stack_moves SET settled_at = ? WHERE id = ?', now(), m.id);
   logEvent(db, 'stack', `${task.id} stands on ${m.on_task ? `${m.on_task}'s branch` : 'its own base'} at ${m.target.slice(0, 10)}, as GitHub shows`, { task: task.id });
 }

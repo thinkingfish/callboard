@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { type DB, now, tx } from './db.ts';
 import { insideTestRoot, nowMs } from './clock.ts';
 import { callboardHome } from './paths.ts';
+import { crashPoint } from './faults.ts';
 import { execFileSync } from './spawn.ts';
 import { progress } from './ticklock.ts';
 import { all, one, run } from './store.ts';
@@ -446,6 +447,7 @@ export function startWrite(db: DB, w: { task: string; step: WriteStep; what: str
   const r = record(db, { key: `write|${w.task}`, task_id: w.task, step: w.step, what: w.what, ctx_json: JSON.stringify(w.ctx) });
   for (const [name, body] of Object.entries(w.files ?? {})) writeFileSync(join(dirOf(r.id), name), body);
   start(r, w.command(dirOf(r.id)));
+  crashPoint('after-write-start', w.step);
   awaitCall(r);
 }
 

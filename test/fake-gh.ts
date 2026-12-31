@@ -189,7 +189,9 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     print(`${JSON.stringify(args.includes('--slurp') ? [page] : page)}\n`);
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+$/.test(b ?? '')) {
     const file = join(dir, 'repo.json');
-    print(existsSync(file) ? readFileSync(file, 'utf8') : '{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}\n');
+    const repo = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> : { allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true };
+    const main = join(dir, 'default-branch');
+    print(`${JSON.stringify({ default_branch: existsSync(main) ? JSON.parse(readFileSync(main, 'utf8')) : 'main', ...repo })}\n`);
   } else if (a === 'api' && /^repos\/[^/]+\/[^/]+\/rules\/branches\/./.test(b ?? '')) {
     const file = join(dir, 'rules.json');
     print(existsSync(file) && policyBranch(b!.replace(/^repos\/[^/]+\/[^/]+\/rules\/branches\//, '')) ? readFileSync(file, 'utf8') : '[]\n');

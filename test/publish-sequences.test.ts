@@ -91,7 +91,7 @@ function facts(s: State): Ask {
     privateCommit: () => false, pushed: () => s.github.head === s.commit, pushAttempt: () => 'none', destination: () => 'ok', descends: () => true,
     draftAttempt: () => of('draft'), openAttempt: () => of('open'), privateText: () => false, textSet: () => pr?.title === APPROVED.title, bodyAttempt: () => 'none',
     readyWanted: () => false, readSince: () => true, headConverged: () => true, readyAttempt: () => 'none', textEdited: () => false,
-    base: () => 'ok', retargetAttempt: () => 'none', rebaseOwed: () => false, belowThere: () => true, movePending: () => false, ours: () => false, atBottom: () => true,
+    base: () => 'ok', retargetAttempt: () => 'none', rebaseOwed: () => false, belowThere: () => true, movePending: () => false, forceable: () => true, ours: () => false, atBottom: () => true,
   };
 }
 

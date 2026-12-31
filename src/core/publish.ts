@@ -63,9 +63,11 @@ export interface Facts {
   belowThere: boolean;
   /** What the task stands on changed, and GitHub does not show it yet. */
   movePending: boolean;
+  /** A forced push reaches only the repository checked, and there the branch is neither the task's base nor the default branch. */
+  forceable: boolean;
   /** The branch's head on GitHub is a commit that a push of Callboard's put there, or one the developer allowed it to replace. */
   ours: boolean;
-  /** It builds on no other task's branch, and GitHub shows that. */
+  /** It builds on no other task's branch, GitHub shows that, and no task it depends on is still to merge. */
   atBottom: boolean;
 }
 
@@ -88,7 +90,7 @@ export type Act =
   /** draft: open the PR with the placeholder text; open: with the approved one. */
   | { do: 'draft' | 'open' | 'set-text' | 'ready' }
   /** Record a failed attempt, for a reason the developer must see. */
-  | { do: 'refuse'; step: 'push'; why: 'destination' | 'force' }
+  | { do: 'refuse'; step: 'push'; why: 'destination' | 'force' | 'protected' }
   | { do: 'refuse'; step: 'retarget'; why: 'base' }
   | { do: 'refuse'; step: 'draft' | 'open'; why: 'destination' | 'private text' }
   | { do: 'refuse'; step: 'body'; why: 'private text' };
@@ -144,6 +146,7 @@ export function nextPublish(f: Ask): Act {
       if (!f.descends()) {
         // A rebased branch: only a forced push would take it, and Callboard makes one only for a rebase it asked for, over its own commit.
         if (!f.movePending()) return { do: 'refuse', step: 'push', why: 'force' };
+        if (!f.forceable()) return { do: 'refuse', step: 'push', why: 'protected' };
         if (!f.ours()) return { do: 'refuse', step: 'push', why: 'force' };
         return { do: 'force-push' };
       }

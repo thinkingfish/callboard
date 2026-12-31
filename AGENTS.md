@@ -575,7 +575,9 @@ text. Change it here, not in a harness-specific copy.
 - `src/queue.ts` holds what a task waits for, the order of an initiative's
   tasks that have not started, and moving one; `src/core/stacks.ts` its pure
   rules: which linked tasks make a stack, the order the views show, and
-  where a move or a wait turned into a place puts a task.
+  where a move or a wait turned into a place puts a task. `src/merged.ts`
+  reads whether a task's branch is in its base; whether a task is done for
+  those that wait for it, by its PR too, is `doneText` in `src/stackwork.ts`.
 - `src/stackwork.ts` holds what a stacked task builds on: the branch below, the
   commit of it to stand on, each move from one to another (`stack_moves`), the
   commit its own changes start from (its cut), the rebase it owes, and why its
