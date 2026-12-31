@@ -374,6 +374,11 @@ text. Change it here, not in a harness-specific copy.
   from a stuck one. `callboard start` takes neither lock: its launch records
   its process (`processMark`), and a pass leaves a requested launch alone
   while that process runs (`launcherRuns` in `src/launch.ts`).
+- `src/core/again.ts` is the one rule for when Callboard tries something
+  again by itself: a call that did not reach GitHub, for as long as it does
+  not; anything else three times more, then whoever sees to it is asked.
+  `src/startagain.ts` starts a session that failed to start again by it: a
+  waiting launch with a time before which it does not start.
 - `src/resources.ts` reads memory from `/proc`; `src/gate.ts` holds the
   launch gate, the cleanup sweep, the watcher's health, and since when tmux
   has not answered (`[tmux]`). Each reason a launch waits is a shortage
@@ -509,6 +514,10 @@ text. Change it here, not in a harness-specific copy.
   prompt (Callboard, a delegate, or the developer), `callboard say`, and
   whether a session stopped on its turn without a signal (attention's
   `[stopped]` item).
+- `src/turnerrors.ts` has a session go on by itself after a turn that ended on
+  an error (`src/agents.ts` reads it from the session's log into a
+  `turn-failed` event), and at a usage limit once it resets;
+  `src/core/turnerrors.ts` tells the kinds apart and reads the reset time.
 - `src/agents.ts` holds the agents view's data: what the watcher reads
   from sessions' transcripts (subagents' too) and rollouts, including each
   response's tokens by class (`usage_calls`) and the skills a Codex
@@ -559,6 +568,11 @@ text. Change it here, not in a harness-specific copy.
   it, are here too. `src/core/advisor.ts` holds its prompt text (the
   memory-maker's too), the briefing's sections, the items and the check's
   findings, and how memory and proposals read.
+- `src/advisordown.ts` holds why none of a workspace's advisor sessions can
+  work now (they do not start, or their account is at a usage limit) and until when, for its briefings, questions,
+  checks, standby, and memory-maker alike. No session starts meanwhile, no PR
+  waits for the advisor, and `advisorStopped` in `src/advisor.ts` is the
+  workspace's one item at a limit, or once Callboard no longer tries by itself.
 - `src/route.ts` gathers what decides whether the advisor reads a converged
   change: its files, against the `advisor` part of `check-scope.json` at the
   merge base, the tasks beside it, and its review. `src/core/routing.ts` holds

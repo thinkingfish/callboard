@@ -206,6 +206,23 @@ export function agySurvey(screen: string): boolean {
     && /^ ?How's the CLI experience so far\? Help us improve:$/.test(lines.at(-2) ?? '');
 }
 
+/**
+ * What agy's recovery menu says when its account's quota is spent, which takes
+ * the place of its input box and which no hook reports; or null when the
+ * screen shows none. Its title at the left edge, the option that names the
+ * reset below it, and no input box after them: a transcript that quotes the
+ * menu has an input box below, or indents it.
+ */
+export function agyQuotaLimit(screen: string): string | null {
+  const lines = screen.split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
+  const at = lines.findLastIndex((l) => /^ ?Quota limit reached\b/.test(l));
+  if (at < 0) return null;
+  const below = lines.slice(at + 1);
+  if (below.length > 12 || below.some((l) => /^ ?>$/.test(l))) return null;
+  const resets = below.map((l) => /^[ >]*(?:\d+\. )?Wait until quota resets (.+)$/.exec(l)?.[1]).find((x) => x);
+  return resets ? `Quota limit reached. Your quota resets ${resets}` : null;
+}
+
 /** The key that skips agy's survey, as its last option says: it rates nothing. */
 export const AGY_SURVEY_KEY = '0';
 

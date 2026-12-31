@@ -552,7 +552,9 @@ CREATE TABLE launch_waits (
   requested_agent TEXT,
   reason         TEXT NOT NULL,     -- why it waits, as of checked_at
   checked_at     TEXT NOT NULL,
-  short_since    TEXT               -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
+  short_since    TEXT,              -- since when a shortage (memory, pressure) has held it, as each pass finds; NULL while only the session limit does, or nothing
+  not_before     TEXT,              -- when the pause after a failed start is over; NULL for any other wait
+  failures       INTEGER NOT NULL DEFAULT 0 -- how many starts in a row failed before it
 );
 
 CREATE TABLE launches (
@@ -569,7 +571,8 @@ CREATE TABLE launches (
   requested_at    TEXT NOT NULL,
   started_at      TEXT,
   resolved_at     TEXT,
-  launcher        TEXT             -- the process asking for its session, while requested (src/ticklock.ts, processMark)
+  launcher        TEXT,            -- the process asking for its session, while requested (src/ticklock.ts, processMark)
+  start_failures  INTEGER NOT NULL DEFAULT 0 -- how many starts in a row failed before it, which Callboard followed by itself (src/startagain.ts); 0 for one asked for
 );
 
 CREATE TABLE messages (

@@ -600,7 +600,7 @@ function sessionView(c: Ctx, part: ParticipantRow, p: Prediction | null, questio
     status: part.status, state: part.state,
     line: sessionLine(c.db, part, bg),
     background: bg ? backgroundText(bg) : null,
-    waiting: p ? waitingFor(c.db, part, p, pending, questions) : '',
+    waiting: p ? waitingFor(c, part, p, pending, questions) : '',
     ref: external ? null : part.adapter_ref,
     attach: !external && part.adapter_ref ? c.adapter.attachCommand(part.adapter_ref) : null,
     external,

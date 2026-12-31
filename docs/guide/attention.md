@@ -133,6 +133,8 @@ A prompt for a session that is still waiting to start is not listed as **[handof
 
    For **[signal-rejected]**, copy the number from the action, as in `callboard signal dismiss 12`. The heading omits that bare number.
 
+   **[launch-failed]** appears once Callboard stops trying by itself. A session that failed to start, before it took a prompt, is started again after 5 minutes, 30 minutes and 2 hours, as when the network is down. Until the fourth failure in a row, `callboard status` says when the next try is, and `callboard retry harvest.1.author` starts it now. Closing or parking the task ends the tries. A session that failed after it took a prompt is listed at once.
+
    For **[launch-failed]**, look in the item text for the launch number. The heading omits it because `callboard retry harvest.1.author` uses the participant ID. For **[launch-unconfirmed]** or **[launch-ambiguous]**, the heading includes **L12** if the action names `callboard launch abandon L12`. Use the suggested attach command to inspect the session. Don’t abandon or retry until you’ve verified that no agent is still working in that worktree. A retry could start a second one. [Waiting, step 4](waiting.md#steps) gives the checks in order.
 
    Clicking the PR opens only GitHub. To open the task, type `:e #198`. It searches open tasks here. If repositories share that number, use the suggested task ID, for example `:e harvest.1` as shown at the bottom. The suggestions omit repository names. Check the **repo** row in each task. For an open question, `:e Q306` opens its task or, without an open task, selects its Attention or Delegated item. An exact workstream or repository name wins over either shortcut.
