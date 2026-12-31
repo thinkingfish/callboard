@@ -263,6 +263,36 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
   The base is read again just before the merge. A solo run, which has no
   review, merges as before.
 
+### CI tests PRs again when their base moves (callboard.252, requested by Yao on 2026-12-29)
+
+Where `check.full` is `ci`, Callboard asks for the runs of `callboard ci run`
+by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
+`2026-12-30-ci-retest.md` has the measurements and the decisions.
+
+- **Which PRs.** One is ready when its task is open, not parked, and
+  delivered, its review stands converged on the PR's head, the PR carries
+  its approved text, is no draft, merges into the task's own base without a
+  conflict, and its own run has ended. A PR into another PR's branch is not.
+- **Which runs.** For each base branch, with the ready PRs in the order of
+  approval: the first on the base; the second after the first; then the
+  others on the base, the second included. At most two are in progress in a
+  repository. One is asked for once for each head, base, and commit merged
+  first, whatever its outcome.
+- **A stacked result** counts on a new tip only when the tip has the tested
+  base as its one parent and exactly the tree every job named. GitHub is
+  asked what a tip is once, or three times while it does not say
+  (`base_commits`). With no match, an ordinary run starts.
+- **What comes of each.** A pass counts for the merge, as the PR's own run
+  does. A failure goes to the author once, with the base named, and is
+  withdrawn if the base moves first. A run that was cancelled, lost,
+  unreadable, or that goes on too long is a `[ci]` item with the command to
+  try again.
+- **A refusal** stops automatic requests in the repository until one on
+  demand starts, with one `[ci]` item for each workspace there. After that,
+  each PR whose request was refused has an item of its own.
+- **Automatic merges** wait for the retest. They ask the developer only when
+  none is coming: delivery is off, the task is parked, or GitHub refused.
+
 ### Check scope (callboard.109, requested by Yao on 2026-12-04)
 
 Which check a change needs follows from what it can break, by one rule
