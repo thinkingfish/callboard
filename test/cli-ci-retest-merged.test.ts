@@ -38,6 +38,32 @@ onReady('a PR that merges between its poll and the request is not asked about, a
   assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'MERGED'").length, 1);
 });
 
+onReady('a request of the other PR after the one that merges so is dropped unsent, holds no place, and an ordinary run takes its turn', async (h) => {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  ticks(e, 1);
+  // Both are ready and open as their polls read them, and #1 merges before those read main's tip: #2 is wanted after #1, on the very main that holds #1.
+  gh.set(2, { isDraft: false });
+  gh.real();
+  const reads = () => gh.calls().filter((c) => c.startsWith('api repos/acme/demo/git/ref/heads/main')).length;
+  const before = reads();
+  gh.hold('api repos/acme/demo/git/ref/heads/main');
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  await e.tickUntil('every poll at main', () => reads() >= before + 3);
+  const moved = squash(h, 1, h.main);
+  branchGone(h);
+  gh.hold(null);
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
+  await e.tickUntil('the merge read', () => rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'MERGED'").length === 1);
+  ticks(e, 4);
+  const after = rows<{ sent_at: string | null; outcome: string | null }>(e, "SELECT sent_at, outcome FROM ci_runs WHERE task_id = 'demo.2' AND after_task = 'demo.1'").map((r) => [r.sent_at, r.outcome]);
+  assert.deepEqual(after, [[null, 'cancelled']], 'asked for once, and dropped unsent');
+  assert.deepEqual(asked(gh), [on('two', moved)]);
+  const views = gh.calls().filter((c) => c === 'pr view https://github.com/acme/demo/pull/1 --json state').length;
+  ticks(e);
+  assert.equal(gh.calls().filter((c) => c === 'pr view https://github.com/acme/demo/pull/1 --json state').length, views, 'and #1 is not asked about again');
+});
+
 onReady('GitHub has no branch of one PR: the others are tested all the same, and the request is dropped once the PR is read as merged', (h) => {
   const { e, gh } = h;
   // As above: no earlier run of #2 stands for the new main.

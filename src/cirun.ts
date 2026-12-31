@@ -218,6 +218,8 @@ function mootBy(db: DB, r: CiRunRow): string | null {
   }
   const first = r.after_task === null ? null : polled(r.after_task);
   if (first && first.state === 'CLOSED') return `PR #${first.number} is closed`;
+  // One already sent may count for the base that holds the merge (stackedOn); one not sent would test that PR merged twice.
+  if (first && first.state === 'MERGED' && r.asked_by === BY_CALLBOARD && !r.sent_at) return `PR #${first.number} is merged`;
   if (first && first.head_oid !== (r.after_head ?? r.after_commit)) return `${first.head_ref} moved`;
   return null;
 }
