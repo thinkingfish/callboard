@@ -81,7 +81,7 @@ import {
 import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
 import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
-import { addSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
+import { addSchedule, editSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
 import { IDEA_NOTE_LIMIT, type IdeaFields, type IdeaRow, acceptIdea, addIdea, answerIdea, checkedAnswer, staleQuestion, unanswerable, dropIdea, editIdea, ideaListText, ideaOf, ideaShowText, ideaView, ideaViews, labelIdea, labelsOf, markDone, reopenIdea, splitIdea } from './ideas.ts';
 import { BLOCKER_KINDS, IDEA_STATUSES, type IdeaStatus, ideaId, isBlockerKind, isIdeaStatus, parseIdeaId } from './core/ideas.ts';
@@ -206,6 +206,12 @@ Setup
                                         unless the run asked you anything (auto-merge-unless-asked)
   schedule list [--workspace W]         each schedule: its cadence, last run, next run, and state
   schedule show <name> [--workspace W]  one schedule, every run it made or skipped, and its brief
+  schedule edit <name> [--workspace W] [--brief-file F] [--every day|week] [--on sun] [--after HH:MM] [--tz UTC]
+                [--title T] [--model M | --no-model] [--start | --no-start] [--catch-up latest|all]
+                                        change a schedule in place: its history and window stay, and a run already
+                                        queued keeps its brief. After a change of time, the next run is the first
+                                        more than half a period after the last one; a due time that has come is
+                                        still run. --no-model goes back to the template's model
   schedule pause|resume <name> [--workspace W]
                                         stop queueing runs, or start again from now; the next run's window
                                         still starts where the last successful run stopped
@@ -2570,9 +2576,17 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
   return id;
 }
 
-const SCHEDULE_USAGE = 'usage: schedule add <name> --initiative I --every day|week [...] --brief-file F | schedule list [--workspace W] | schedule show|pause|resume|rm <name> [--workspace W]';
+const SCHEDULE_USAGE = 'usage: schedule add <name> --initiative I --every day|week [...] --brief-file F | schedule edit <name> [--workspace W] [--brief-file F] [--every day|week] [...] | schedule list [--workspace W] | schedule show|pause|resume|rm <name> [--workspace W]';
 
-/** schedule add, list, show, pause, resume, and rm. */
+/** The options of schedule add that schedule edit refuses, and why. */
+const OPEN_RUN_READS = 'a run still open reads it from the schedule, and was told otherwise';
+const OTHER_SCHEDULE = 'where the work goes and where its history starts make it another schedule: callboard schedule add';
+const NOT_EDITED: Record<string, string> = {
+  pr: OPEN_RUN_READS, template: OPEN_RUN_READS,
+  initiative: OTHER_SCHEDULE, repo: OTHER_SCHEDULE, base: OTHER_SCHEDULE, 'branch-prefix': OTHER_SCHEDULE, reader: OTHER_SCHEDULE, from: OTHER_SCHEDULE,
+};
+
+/** schedule add, edit, list, show, pause, resume, and rm. */
 function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void {
   const [sub] = rest;
   const workspaceOpt = (v: { workspace?: string }) => {
@@ -2616,6 +2630,29 @@ function scheduleCommand(db: DB, rest: string[], say: (s: string) => void): void
     case 'list': {
       const a = viewArgs('schedule list', rest.slice(1), { workspace: { type: 'string' } }, 'One schedule: callboard schedule show <name>. One workspace\'s: callboard schedule list --workspace W');
       say(scheduleListText(db, workspaceOpt(a.values)));
+      return;
+    }
+    case 'edit': {
+      const a = args(rest.slice(1), {
+        workspace: { type: 'string' }, 'brief-file': { type: 'string' }, every: { type: 'string' }, on: { type: 'string' }, after: { type: 'string' }, tz: { type: 'string' },
+        title: { type: 'string' }, model: { type: 'string' }, 'no-model': { type: 'boolean' }, start: { type: 'boolean' }, 'no-start': { type: 'boolean' }, 'catch-up': { type: 'string' },
+        pr: { type: 'string' }, template: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, base: { type: 'string' },
+        'branch-prefix': { type: 'string' }, reader: { type: 'string', multiple: true }, from: { type: 'string' },
+      });
+      const { workspace, ...v } = a.values;
+      const [ref, ...extra] = a.positionals;
+      if (!ref || extra.length) die(SCHEDULE_USAGE);
+      for (const [k, why] of Object.entries(NOT_EDITED)) if (k in v) die(`schedule edit does not change --${k}: ${why}`);
+      if (!Object.keys(v).length) die('name what to change: --brief-file, --every, --on, --after, --tz, --title, --model or --no-model, --start or --no-start, --catch-up');
+      if (v.start && v['no-start']) die('--start and --no-start do not go together');
+      if (v.model !== undefined && v['no-model']) die('--model and --no-model do not go together');
+      if (v['catch-up'] !== undefined && !(CATCH_UPS as readonly string[]).includes(v['catch-up'])) die(`--catch-up is ${CATCH_UPS.join(' or ')}, not "${v['catch-up']}"`);
+      const brief = v['brief-file'] === undefined ? undefined : readBrief(v['brief-file']);
+      const client = workspaceOpt({ workspace });
+      say(attempt(() => editSchedule(db, findSchedule(db, ref, client), {
+        brief, every: v.every, on: v.on, after: v.after, tz: v.tz, title: v.title,
+        model: v['no-model'] ? null : v.model, start: v['no-start'] ? false : v.start, catchUp: v['catch-up'] as CatchUp | undefined,
+      })));
       return;
     }
     case 'show': case 'pause': case 'resume': case 'rm': {

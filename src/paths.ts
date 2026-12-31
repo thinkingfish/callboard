@@ -38,6 +38,15 @@ export function briefingFile(launchId: number): string {
 }
 
 /**
+ * Where a scheduled run's sessions read the whole report of the run before
+ * it, when that is longer than their brief shows. One file per run's task,
+ * written at each launch and removed when the task closes.
+ */
+export function previousReportFile(taskId: string): string {
+  return join(callboardHome(), 'previous-reports', `${taskId}.md`);
+}
+
+/**
  * Whether a file is inside a directory as the filesystem resolves both: a
  * link inside the directory that leads out of it does not count. False when
  * either cannot be resolved.

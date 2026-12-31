@@ -1838,11 +1838,11 @@ function schedulePanes(list) {
       heading(`${s.id} ${s.name} · ${s.state}`),
       row('runs', `${s.cadence} · ${s.template}${s.model ? ` (${s.model})` : ''} · ${s.start ? 'starts itself' : 'waits for you to start it'} · PR ${s.policy}`, s.state === 'active' ? '' : 'dim'),
       row('last', s.last ? s.last.line : 'none yet', s.last ? runTone(s.last.state) || '' : 'dim'),
-      row('next', s.next ? `${s.next.at}${s.next.due ? ' (due now: the watcher queues it on its next pass)' : ''}` : `none while ${s.state}: callboard schedule resume ${s.name}`, s.next ? '' : 'hold'),
+      row('next', s.next ? `${s.next.at}${s.next.note}` : `none while ${s.state}: callboard schedule resume ${s.name}`, s.next ? '' : 'hold'),
       s.skippedInARow >= 2 ? row('skipped', `${s.skippedInARow} due times in a row: its last run is still open`, 'bad') : '',
       s.runs.length > 1 ? s.runs.slice(1).map((r) => h('div', { class: runTone(r.state) }, r.line)) : '',
     ]),
-    act: () => say(`callboard schedule show <name> --workspace ${ws} shows a schedule's runs and brief; pause, resume, and rm change it`, 'fx'),
+    act: () => say(`callboard schedule show <name> --workspace ${ws} shows a schedule's runs and brief; edit, pause, resume, and rm change it`, 'fx'),
   }));
 }
 

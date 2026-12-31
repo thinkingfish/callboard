@@ -5960,6 +5960,8 @@ does not start it.
 callboard schedule add <name> --initiative I --every day|week [--on sun] [--after HH:MM] [--tz UTC] --brief-file F
     [--title T] [--template solo|pair|docs|<saved>] [--repo PATH] [--base B] [--branch-prefix P] [--model M]
     [--pr review|auto-merge|auto-merge-unless-asked] [--start] [--catch-up latest|all] [--from YYYY-MM-DD] [--reader R]...
+callboard schedule edit <name> [--brief-file F] [--every day|week] [--on sun] [--after HH:MM] [--tz UTC]
+    [--title T] [--model M | --no-model] [--start | --no-start] [--catch-up latest|all]
 callboard schedule list|show|pause|resume|rm
 ```
 
@@ -5993,12 +5995,43 @@ callboard schedule list|show|pause|resume|rm
 - **The window.** The brief's `{{since}}`, `{{until}}`, and `{{previous}}`
   are filled for each run: from the end of the last successful run's
   window (or `--from`, else when the schedule was added) to the run's due
-  time, and that run's task, PR, and report (at most 4 KiB of it). A run
+  time, and that run's task, PR, and report (at most 4,096 characters of
+  it; see The whole last report). A run
   succeeds when its task reports done, its PR merges, or it closes as
   finished or converged; one that fails (a no-go, an abandon, a discard)
   leaves its window to the next run, so windows never skip or overlap.
   Keeping findings from repeating is the routine's job. Any other
-  `{{...}}` in the brief is refused when the schedule is added.
+  `{{...}}` in the brief is refused when the schedule is added or edited.
+- **The whole last report.** Where the report is longer than
+  `{{previous}}` shows, the text ends with the path of a file that has all
+  of it, `<home>/previous-reports/<task>.md`, named for the run that reads
+  it. Each launch of the run's sessions puts the file there whole, as the
+  report was given (`previousReport`), in place of any another session still
+  reads, and the session may read that one file: Claude Code gets a `Read` rule, a
+  lane a read-only bind, and Codex reads outside its worktree already.
+  Closing the task removes it. A session cannot use `callboard report show`,
+  which is the developer's. The text and the report behind it are kept on
+  the run when it is queued (`schedule_runs.previous`, `previous_report`),
+  so the brief, the briefing's section, and the file agree at every launch,
+  also after the last run was reopened.
+- **Editing.** `schedule edit` changes the brief, the time, the title, the
+  model, starting, and catching up, in place: the runs and the window stay,
+  and a run already queued keeps its brief. It refuses the PR policy and
+  the template, which a run still open reads from the schedule, and what
+  makes another schedule (where the work goes, `--from`). It is the
+  developer's, as adding is. `schedule show` says when the brief last
+  changed (`brief_changed_at`).
+- **The next due time after a change.** The first due time more than half a
+  period after the last run's (12 hours, or 3.5 days) is the next
+  (`nextDueOf` and `dueBy` in `src/core/schedule.ts`). For a cadence that did
+  not change, those are its due times. After a change of time, two runs are
+  never closer than that, and no run is left out: a new time that has passed
+  before the day's run is due at once. Due times that had come under the old
+  cadence, and that no pass had acted on, are kept (`owed_json`) and run
+  first, so edits in a row lose none. A weekly schedule made daily counts
+  from the edit, since the days before were never due. Resuming drops what
+  was owed. Each run keeps the zone it came due in (`schedule_runs.tz`), so
+  its date stays the one in its task's title and branch.
 - **The briefing.** A run's sessions (worker, author, and reviewer) get a `Scheduled run` section: the
   schedule, the due date, the window, the last successful run, how its PR
   is handled, and that a decision only a human can make goes through

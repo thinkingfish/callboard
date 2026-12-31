@@ -599,8 +599,10 @@ text. Change it here, not in a harness-specific copy.
 - `src/schedule.ts` is `callboard schedule`: a workspace's recurring tasks,
   which the watcher queues from a saved brief at each due time (skipping
   while the last run's task is open), each run's window (`{{since}}`,
-  `{{until}}`, `{{previous}}`), and the merge of an auto-merge run's PR;
-  `src/core/schedule.ts` holds the cadences and due times, the brief's
+  `{{until}}`, `{{previous}}`, and the whole last report in a file), editing
+  one in place, and the merge of an auto-merge run's PR;
+  `src/core/schedule.ts` holds the cadences and due times, what a change of
+  time does to the next one, the brief's
   placeholders, and the briefing's section.
 - `src/briefingpost.ts` decides which briefing may post on a PR Callboard
   opened and handles the private-name check, posting and retries.

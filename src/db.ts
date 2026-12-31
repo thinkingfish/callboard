@@ -1329,6 +1329,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   name          TEXT NOT NULL,
   title         TEXT NOT NULL,       -- each run's task title, before its due date
   brief         TEXT NOT NULL,       -- with {{since}}, {{until}}, and {{previous}}, filled for each run
+  brief_changed_at TEXT,             -- when schedule edit last changed it; NULL: as added
   every         TEXT NOT NULL,       -- day | week
   on_day        INTEGER,             -- week: 0 (Sunday) to 6
   at_min        INTEGER NOT NULL,    -- the time of day, in minutes after midnight in tz
@@ -1343,7 +1344,8 @@ CREATE TABLE IF NOT EXISTS schedules (
   catch_up      TEXT NOT NULL DEFAULT 'latest', -- latest | all
   readers_json  TEXT NOT NULL DEFAULT '[]', -- a docs template's readers, given to each run
   since         TEXT NOT NULL,       -- the first run's {{since}}
-  counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed
+  counts_from   TEXT NOT NULL,       -- only due times after this count: when added, or resumed, or made daily
+  owed_json     TEXT NOT NULL DEFAULT '[]', -- due times ({ at, tz }) that had come when schedule edit changed the cadence, and no pass had acted on
   paused_at     TEXT,
   removed_at    TEXT,
   created_at    TEXT NOT NULL
@@ -1357,6 +1359,7 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   schedule_id INTEGER NOT NULL REFERENCES schedules(id),
   due_at      TEXT NOT NULL,
+  tz          TEXT,                  -- the schedule's zone then, which its due date is read in; NULL: the schedule's now
   since       TEXT NOT NULL,         -- the window it covers, or would have
   until       TEXT NOT NULL,
   missed      INTEGER NOT NULL DEFAULT 0, -- earlier due times it covers too, missed while nothing ran (a skip: skipped with it)
@@ -1368,6 +1371,8 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
   merged_at   TEXT,                  -- when Callboard merged the run's PR
   bare_head   TEXT,                  -- a PR head no check had reported on, and since when: Callboard waits before it merges one
   bare_since  TEXT,
+  previous    TEXT,                  -- queued: what {{previous}} was filled with ('' for no earlier success); NULL: queued before it was kept
+  previous_report INTEGER REFERENCES reports(id), -- the report that text is from, whatever became of its task since
   at          TEXT NOT NULL,
   settled_at  TEXT,
   UNIQUE (schedule_id, due_at)
@@ -1674,6 +1679,13 @@ export function setUp(db: DB): void {
   for (const col of ['repo', 'ref', 'over_sha']) addColumn(db, 'publishes', col, 'TEXT');
   addColumn(db, 'publishes', 'confirmed', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'ci_runs', 'after_head', 'TEXT');
+  // schedule edit: when the brief changed, and what the old times owed; and what each run was told of the run before it.
+  addColumn(db, 'schedules', 'brief_changed_at', 'TEXT');
+  addColumn(db, 'schedules', 'owed_json', "TEXT NOT NULL DEFAULT '[]'");
+  // The zone each run came due in: for earlier ones their schedule's, which nothing could change before this was kept.
+  addColumn(db, 'schedule_runs', 'tz', 'TEXT', 'UPDATE schedule_runs SET tz = (SELECT tz FROM schedules WHERE id = schedule_id)');
+  addColumn(db, 'schedule_runs', 'previous', 'TEXT');
+  addColumn(db, 'schedule_runs', 'previous_report', 'INTEGER REFERENCES reports(id)');
   // Whether the PR is a draft on GitHub, and its title there, as last polled.
   addColumn(db, 'prs', 'draft', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'prs', 'title', 'TEXT');
@@ -1962,13 +1974,18 @@ function relaxQuestions(db: DB): void {
  * Several processes can open the database at once (the watcher and a CLI
  * command right after an upgrade), so the check and the ALTER run in one
  * write transaction, and a column another process added first is accepted.
+ * fill sets what the rows there already hold in it, in that transaction: the
+ * column is never there unfilled, and is filled once.
  */
-export function addColumn(db: DB, table: string, column: string, decl: string): void {
+export function addColumn(db: DB, table: string, column: string, decl: string, fill?: string): void {
   const has = () => (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
   if (has()) return;
   db.exec('BEGIN IMMEDIATE');
   try {
-    if (!has()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+    if (!has()) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+      if (fill) db.exec(fill);
+    }
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
