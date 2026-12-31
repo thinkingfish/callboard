@@ -264,7 +264,7 @@ test("agy's recovery menu at a quota limit counts as one, and a transcript that 
   assert.match(w.items()[0]!.text, shown);
 });
 
-/** What an agy lane needs of the machine, stood in for: the stub starts nothing in it, and CI's runner has no session bus. */
+/** Stands in for what an agy launch needs of the machine (bubblewrap, a session bus and its proxy, agy's profile), so the test does not depend on the host: the stub starts nothing in the lane. */
 function agyLaneHere(t: Cleanup, profile: string): void {
   const set = { CALLBOARD_AGY_PROFILE: profile, CALLBOARD_BWRAP: '/bin/true', CALLBOARD_DBUS_PROXY: '/bin/true', DBUS_SESSION_BUS_ADDRESS: 'tcp:host=localhost,port=1' };
   const before = Object.keys(set).map((k) => [k, process.env[k]] as const);

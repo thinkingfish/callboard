@@ -118,10 +118,12 @@ error still stands (`goOnStands`).
 
 ## What CI found
 
-One case of `test/advisor-down.test.ts` failed there only: it launches an agy
-session, whose lane needs bubblewrap and a session bus. The author's machine has
-both, CI's runner has no session bus. The test now stands in for them, and for
-agy's profile, which it had read from the home of whoever ran it.
+CI reported a failed briefing in one case of `test/advisor-down.test.ts`, which
+passed on the author's machine. Its log gives no reason. The case launches an agy
+session, whose lane needs bubblewrap and a D-Bus session bus. Hiding the bus gave
+the same failure locally, and so did hiding bubblewrap. Which one CI's runner
+lacked, if either, is not confirmed. The test now supplies its own lane
+prerequisites and agy profile, which it had read from the home of whoever ran it.
 
 ## Not verified
 
