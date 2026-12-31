@@ -2412,6 +2412,25 @@ export function skipBriefing(db: DB, taskId: string): string {
 
 const proposalsWait = (n: number) => `${plural(n, 'proposal')} ${n === 1 ? 'waits' : 'wait'}`;
 
+/** The memory-maker's last batch in this launch. */
+function lastBatch(db: DB, p: ParticipantRow, launch: LaunchRow): HandoffRow | undefined {
+  return one<HandoffRow>(db, `SELECT * FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND to_participant = ? AND created_at >= ? ORDER BY id DESC LIMIT 1`, p.task_id, p.id, launch.requested_at);
+}
+
+/**
+ * What stands between a batch and the memory-maker's turn on it, and what
+ * settles that: null once it was received. While whether it was typed is
+ * uncertain, driveMemory makes no other.
+ */
+function undelivered(h: HandoffRow | undefined, p: ParticipantRow, n: number): { why: string; action: string } | null {
+  if (!h || (h.status === 'sent' && h.received_at) || h.status === 'cancelled') return null;
+  const batch = `H${h.id}, which gives ${n === 1 ? 'it' : 'them'} to ${p.agent_name},`;
+  const resolve = `callboard handoff show H${h.id}; then callboard handoff resolve H${h.id} --delivered or --resend`;
+  if (h.status === 'uncertain') return { why: `whether ${batch} was typed is not known, and no other proposal goes there until you settle that`, action: resolve };
+  if (h.status === 'sent') return { why: `${batch} was typed, with no sign that it arrived`, action: resolve };
+  return { why: `${batch} is not typed yet`, action: `callboard handoff show H${h.id}` };
+}
+
 /** How long proposals may wait beside a memory-maker that is not at work on them before the developer is told. */
 const PROPOSALS_FLAG_MS = 2 * 60 * 60_000;
 
@@ -2438,7 +2457,11 @@ export function proposalsHeld(c: Ctx, client?: string): { client: string; partic
       const hooks = deliverable(c, p, { settle: false });
       const info = hooks.ok ? unlessStuck(() => c.adapter.inspect(launch.adapter_ref), null) : null;
       const screen = info ? c.adapter.screenLooksIdle(info) : null;
-      if (typedHold(db, p)) {
+      const last = lastBatch(db, p, launch);
+      const undone = undelivered(last, p, w.n);
+      if (undone && last!.status === 'uncertain') {
+        ({ why, action } = undone); // First: a session that can be typed into again would still get nothing.
+      } else if (typedHold(db, p)) {
         why = `${p.agent_name} is idle, but was typed into, so Callboard types nothing there until it is released`;
         action = `when you are done there: ${releaseCommand(db, p)}`;
       } else if (!hooks.ok) {
@@ -2448,7 +2471,9 @@ export function proposalsHeld(c: Ctx, client?: string): { client: string; partic
         action = `clear what is on its screen: ${c.adapter.attachCommand(launch.adapter_ref)}; or start fresh sessions, the whole advisor pool's too: ${restart}`;
       } else {
         const waiting = all<ProposalRow>(db, "SELECT * FROM advisor_proposals WHERE client = ? AND status = 'waiting' ORDER BY id", w.client);
-        if (nextBatch(db, w.client, p, launch, waiting).due) {
+        if (undone) {
+          ({ why, action } = undone);
+        } else if (nextBatch(db, w.client, p, launch, waiting).due) {
           why = `${p.agent_name} is idle, and Callboard has not given it ${w.n === 1 ? 'it' : 'them'}`;
         } else {
           why = `it ended its turn without settling ${w.n === 1 ? 'it' : 'them'}, and gets ${w.n === 1 ? 'it' : 'them'} again only with the next proposal`;
@@ -2473,11 +2498,13 @@ function memoryMakerLines(c: Ctx, client: string): string[] {
   const out: string[] = [];
   if (p && launch && LIVE.includes(launch.status)) {
     const can = waiting.length ? deliverable(c, p) : null;
-    const idle = !!can?.ok && !one(db, `SELECT 1 FROM handoffs WHERE task_id = ? AND kind = '${MEMORY_KIND}' AND status IN ('pending', 'sending', 'uncertain')`, p.task_id);
-    const held = idle && !nextBatch(db, client, p, launch, waiting).due
+    const last = lastBatch(db, p, launch);
+    const undone = waiting.length ? undelivered(last, p, waiting.length) : null;
+    const held = can?.ok && !undone && !nextBatch(db, client, p, launch, waiting).due
       ? `; it ended its turn without settling ${waiting.length === 1 ? 'it' : 'them'}, so ${waiting.length === 1 ? 'it goes' : 'they go'} to it again with the next proposal, or to a fresh one: callboard advisor restart --workspace ${client}`
       : '';
-    out.push(`  memory-maker ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${can && !can.ok && eventState(db, p).state === 'idle' ? `${proposalsWait(waiting.length)}: ${can.why}` : `settling ${plural(waiting.length, 'proposal')}${held}`}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
+    const why = undone && last!.status === 'uncertain' ? `${undone.why}: ${undone.action}` : can && !can.ok && eventState(db, p).state === 'idle' ? can.why : null;
+    out.push(`  memory-maker ${p.agent_name} (${p.id}): L${launch.id} ${launch.status}, ${p.state} (${launch.adapter_ref}); ${why ? `${proposalsWait(waiting.length)}: ${why}` : `settling ${plural(waiting.length, 'proposal')}${held}`}; attach: ${c.adapter.attachCommand(launch.adapter_ref)}`);
   } else if (p && waitOf(db, p.id)) {
     out.push(`  memory-maker ${p.agent_name}: its launch waits for memory (${waitOf(db, p.id)!.reason})`);
   } else {

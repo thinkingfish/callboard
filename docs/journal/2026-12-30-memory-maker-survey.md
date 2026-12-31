@@ -58,7 +58,9 @@ and no attention item covers proposals.
   not given its proposals. After two hours, an `[advisor-waiting]` item gives
   the oldest proposal's wait, the reason, and what to do. It covers a covered
   input box, a session typed into, a turn that settled nothing, and a
-  memory-maker that does not run. One at work gets no item.
+  memory-maker that does not run. One at work gets no item. A batch that may
+  not have arrived is said to be that, with the handoff to resolve: while
+  that is uncertain, no other batch is made (found in review, round 1).
 
 Rejected: pasting over the survey. agy's release notes say a paste closes it
 and lands in the input box, but Callboard could not first see whether a
@@ -67,10 +69,16 @@ for the same reason.
 
 ## Outcome
 
-Merged by the branch `memory-maker`. The tests that fail before the change
-and pass after it are in `test/harness.test.ts`, `test/agents.test.ts`,
-`test/advisor-memory.test.ts`, and `test/e2e-agy.test.ts`, the last with a
-fake agy that shows the survey in a real lane.
+Merged by the branch `memory-maker`. Tests that fail on the source before the
+change (`8177199`) and pass after it:
+
+- `test/harness.test.ts`: the launch setting, and the survey told from a quote
+  of it.
+- `test/agents.test.ts`: background work in a lane.
+- `test/advisor-memory.test.ts`: the survey skipped (no key was pressed), and
+  the attention item (there was none). The case of a batch that may not have
+  arrived also fails on `62b3c1a`, which said that the turn settled nothing.
+- `test/e2e-agy.test.ts`: a fake agy that shows the survey in a real lane.
 
 Not verified: that `0` closes the survey in a real agy, and that the setting
 keeps it away. agy shows the survey only at times, and the one live survey
@@ -81,3 +89,4 @@ fails, the attention item says so after two hours.
 
 - `superpowers:systematic-debugging`: the cause, before any fix.
 - `engineering-journal`: this entry.
+- `superpowers:receiving-code-review`, `review-exchange`: the answer to round 1.

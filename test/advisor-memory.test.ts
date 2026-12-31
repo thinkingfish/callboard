@@ -11,12 +11,13 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import {
-  advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, proposalsHeld, statusLines,
+  advisorDirs, advisorLabel, advisorOf, advisorStanding, briefingsOnClose, caseDirOf, driveAdvisor, ingestDecline, ingestMemory, ingestPropose, legacyCaseDir, memoryMakerOf, memoryText, memoryView, statusLines,
 } from '../src/advisor.ts';
 import { setPref } from '../src/prefs.ts';
 import { q, run } from '../src/store.ts';
 import type { Ctx } from '../src/engine.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { attention } from '../src/view.ts';
 import { tempDir } from './helpers.ts';
 
 const T0 = '2026-12-01T09:00:00.000Z';
@@ -358,6 +359,15 @@ function memoryMakerOnAgy(db: DB, c: Ctx, first: string): { screen: string; pres
   return pane;
 }
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+/** Attention's items on proposals that wait for the memory-maker. */
+const proposalsHeld = (c: Ctx, client?: string) => attention(c, client).filter((i) => i.kind === 'advisor-waiting' && /for the advisor's memory/.test(i.text));
+/** A batch of proposals as Callboard's row of it stands, given to the memory-maker's session. */
+function batch(db: DB, status: string, received: string | null): void {
+  run(db, "DELETE FROM handoffs WHERE kind = 'memory-proposals'");
+  give(db);
+  run(db, `INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at, received_at, launch_id)
+           VALUES (5, 'advisor-acme-memory', 'memory:L3', 'memory-proposals', ?, '', 0, '', ?, ?, ?, 3)`, MM, status, hoursAgo(4.5), received);
+}
 const batches = (db: DB) => db.prepare("SELECT id FROM handoffs WHERE kind = 'memory-proposals'").all().length;
 
 test("agy's survey over the memory-maker's input box is skipped, once in ten minutes, and the proposals then go to it", (t) => {
@@ -401,9 +411,10 @@ test('proposals that wait over two hours beside an idle memory-maker are told to
   assert.deepEqual(proposalsHeld(c), [], 'not for long');
   run(db, 'UPDATE advisor_proposals SET proposed_at = ?', hoursAgo(5));
   propose(c, A1, { text: 'Asks about retries.', at: hoursAgo(1) });
-  const [item, ...more] = proposalsHeld(c, 'acme');
-  assert.equal(more.length, 0);
-  assert.match(item!.text, /^2 proposals for the advisor's memory wait, the oldest for 5h.*: fake-advisor-acme-memory is idle, and Callboard cannot type into it \(agy's survey covers its input box\)$/);
+  const items = proposalsHeld(c, 'acme');
+  assert.equal(items.length, 1, 'one attention item says that proposals wait');
+  const [item] = items;
+  assert.match(item!.text, /^2 proposals for the advisor's memory wait, the oldest for 5h.*: fake-advisor-acme-memory is idle, and Callboard cannot type into it \(agy's survey covers its input box\)\.$/);
   assert.match(item!.action, /^clear what is on its screen: tmux .*attach -t '=r3'; or start fresh sessions, the whole advisor pool's too: callboard advisor restart --workspace acme$/);
   assert.equal(item!.participant, MM);
   assert.deepEqual(proposalsHeld(c, 'beta'), [], "another workspace's is not shown");
@@ -420,8 +431,7 @@ test('proposals that wait over two hours beside an idle memory-maker are told to
 
   // Given to it, and left unsettled as its turn ended: they wait for the next proposal.
   pane.screen = EMPTY_BOX;
-  give(db);
-  run(db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES ('advisor-acme-memory', 'memory:L3', 'memory-proposals', ?, '', 0, '', 'sent', ?)", MM, hoursAgo(4.5));
+  batch(db, 'sent', hoursAgo(4.5));
   assert.match(proposalsHeld(c)[0]!.text, /it ended its turn without settling them/);
 
   // Typed into: the way out is to release it.
@@ -431,5 +441,36 @@ test('proposals that wait over two hours beside an idle memory-maker are told to
   // No session at all, and none coming.
   run(db, "UPDATE launches SET status = 'ended' WHERE id = 3");
   run(db, "INSERT INTO settings (key, value) VALUES ('memory_maker_problem:acme', 'the memory-maker cannot start: no profile')");
-  assert.match(proposalsHeld(c)[0]!.text, /: the memory-maker cannot start: no profile$/);
+  assert.match(proposalsHeld(c)[0]!.text, /: the memory-maker cannot start: no profile\.$/);
+});
+
+test('a batch that may not have reached the idle memory-maker is said to be that, with how to settle it, never a turn that settled nothing', (t) => {
+  const { db, c } = pool(t);
+  const pane = memoryMakerOnAgy(db, c, EMPTY_BOX);
+  propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(5) });
+  const resolve = 'callboard handoff show H5; then callboard handoff resolve H5 --delivered or --resend';
+
+  // Callboard stopped while typing it. Nothing more goes to the session until the developer settles that, a new proposal neither.
+  batch(db, 'uncertain', null);
+  const [item] = proposalsHeld(c, 'acme');
+  assert.match(item!.text, /: whether H5, which gives it to fake-advisor-acme-memory, was typed is not known, and no other proposal goes there until you settle that\.$/);
+  assert.equal(item!.action, resolve);
+  assert.match(statusLines(c, 'acme').join('\n'), /1 proposal waits: whether H5, .* is not known/);
+  propose(c, A1, { text: 'Asks about retries.' });
+  driveAdvisor(c, 'acme');
+  assert.equal(batches(db), 1);
+  // Whatever covers the input box as well: clearing it alone would not help.
+  pane.screen = SURVEY;
+  assert.equal(proposalsHeld(c)[0]!.action, resolve);
+  pane.screen = EMPTY_BOX;
+
+  // Typed, with no sign that it arrived.
+  batch(db, 'sent', null);
+  assert.match(proposalsHeld(c)[0]!.text, /: H5, which gives them to fake-advisor-acme-memory, was typed, with no sign that it arrived\.$/);
+  assert.equal(proposalsHeld(c)[0]!.action, resolve);
+
+  // Not typed yet.
+  batch(db, 'pending', null);
+  assert.match(proposalsHeld(c)[0]!.text, /: H5, which gives them to fake-advisor-acme-memory, is not typed yet\.$/);
+  assert.equal(proposalsHeld(c)[0]!.action, 'callboard handoff show H5');
 });
