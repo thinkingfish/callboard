@@ -7,7 +7,7 @@
 // GitHub only for what a base's new tip is (readTip), where a stacked run may
 // have tested it. In a repository where CI does not decide it does nothing.
 import { appliesAsked, delivers } from './cigate.ts';
-import { ask, askedFor, BY_CALLBOARD, type CiRunRow, readTip, refusal, tipIs, unmade } from './cirun.ts';
+import { ask, askedFor, BY_CALLBOARD, type CiRunRow, noteMatch, readTip, refusal, tipIs, unmade } from './cirun.ts';
 import { type DB, logEvent } from './db.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { journalState } from './followup.ts';
@@ -117,6 +117,7 @@ export function retestPass(c: Ctx): void {
          AND (outcome IS NULL OR (outcome IN ('passed', 'failed') AND after_tree IS NOT NULL))`, p.task_id, repo, p.head_oid, p.base_ref, tip)) continue;
       try {
         readTip(db, p.repo, tip, p.task_id);
+        noteMatch(db, p, tip);
       } catch (e) {
         if (!(e instanceof GithubPending)) throw e;
       }

@@ -33,7 +33,7 @@ const NO_NAME: Record<string, string> = {
   advisor_sessions: 'item checkout commit_sha',
   base_commits: 'repo commit_sha parents_json tree',
   briefings: 'commit_sha status reason checkout text depth docs_note docs_none docs_dropped audience posted_url post_error brief flagged asked_by why',
-  ci_runs: 'request repo branch head base_ref base after_commit after_head after_tree asked_by run moot outcome why jobs_json error',
+  ci_runs: 'request repo branch head base_ref base after_commit after_head after_tree matched_tip asked_by run moot outcome why jobs_json error',
   cleanup_findings: 'key kind subject detail',
   clients: 'claude_profile codex_profile fake_profile color',
   delegate_handoffs: 'agent seen',

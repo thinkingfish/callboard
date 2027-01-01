@@ -62,7 +62,10 @@ approval. That stays: only a pass is read now.
 - **A run with another PR merged first (`--after`) counts** once main has been
   exactly what it tested, and goes on counting when main moves on. Found while
   fixing the point above: its pass vanished with the next merge, as silently.
-  `base_commits` keeps what each tip was, so the match can still be told.
+  The match is kept on the request (`ci_runs.matched_tip`) when a pass sees that
+  tip on the request's own base branch. Looking it up later in `base_commits`, as the
+  second version did, took another branch's tip for main's, since that table
+  does not say where a commit was the tip. The review found that.
 
 ## Evidence
 
@@ -75,6 +78,7 @@ Each test failed on main's code first:
 | `test/cli-ci-gate.test.ts`, an asked failure, then an asked pass, then a failure | `'waiting' !== 'open'` at the asked pass |
 | The same, on the first version, with the author's prompt delivered | `nobody would be told why it waits again: 'waiting' !== 'open'` |
 | `test/cli-ci-gate.test.ts`, a pass with another PR merged first, on the first version | `'waiting' !== 'open'` once main moved on |
+| The same, on the second version, with another branch's tip what it tested | `not on main: 1 !== 0` |
 
 The second test also starts the PR's old run again, moves main again after the
 pass, and then has a newer run of the PR's own fail. The third starts with a check that held before too: an

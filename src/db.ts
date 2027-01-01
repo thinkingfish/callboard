@@ -460,6 +460,7 @@ CREATE TABLE IF NOT EXISTS ci_runs (
   after_commit TEXT,
   after_head   TEXT,                  -- a run within a stack: the head of that task's PR, whose commits the branch holds up to after_commit, so nothing goes in first
   after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
+  matched_tip  TEXT,                  -- a stacked run that ended: the first tip seen on base_ref that is exactly what it tested; kept when the branch moves on
   asked_by     TEXT NOT NULL,         -- developer, the delegate, or callboard for one a pass asked for by itself
   asked_at     TEXT NOT NULL,
   sent_at      TEXT,
@@ -1758,6 +1759,8 @@ export function setUp(db: DB): void {
   for (const col of ['repo', 'ref', 'over_sha']) addColumn(db, 'publishes', col, 'TEXT');
   addColumn(db, 'publishes', 'confirmed', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'ci_runs', 'after_head', 'TEXT');
+  // A match that an earlier version saw is not known: the run then releases nothing, as before.
+  addColumn(db, 'ci_runs', 'matched_tip', 'TEXT');
   // schedule edit: when the brief changed, and what the old times owed; and what each run was told of the run before it.
   addColumn(db, 'schedules', 'brief_changed_at', 'TEXT');
   addColumn(db, 'schedules', 'owed_json', "TEXT NOT NULL DEFAULT '[]'");

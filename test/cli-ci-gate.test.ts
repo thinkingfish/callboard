@@ -206,7 +206,7 @@ onDraft('a failure asked for before the approval holds nothing that a pass opene
   assert.equal(handoffs(e, 'checks').length, 2, 'the hold that is back is told to the author');
 });
 
-onDraft('a pass with another PR merged first opens the gate once main is what it tested, and main moving on does not close it', async (h) => {
+onDraft('a pass with another PR merged first opens the gate once main, and no other branch, is what it tested, and main moving on does not close it', async (h) => {
   const { e, s, main } = h;
   mainMoves(h, main);
   e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'two', '--brief', 'x');
@@ -224,6 +224,11 @@ onDraft('a pass with another PR merged first opens the gate once main is what it
   h.gh.run({ run, checked: { head: h.head, base: inputs['base']!, after: two, tree }, jobs: [{ id: run * 10, name: 'build', result: 'passed', minutes: 5 }] });
   ticks(e);
   assert.equal(briefings(e), 0, 'nothing has merged yet');
+  // Another branch's tip is exactly what it tested, as another PR's run there had Callboard read: that says nothing of main.
+  inDb(e, `INSERT INTO base_commits (repo, commit_sha, parents_json, tree) VALUES ('acme/demo', '${'a'.repeat(40)}', '["${inputs['base']!}"]', '${tree}')`);
+  ticks(e, 3);
+  assert.equal(briefings(e), 0, 'not on main');
+  assert.match(prLine(e), /checks failing( |$)/);
   const merged = mainMoves(h, inputs['base']!);
   await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
   const id = s.askPrBody().id;
