@@ -48,6 +48,8 @@ for: ["operator"]
 
    **An approval covers only the revision you saw.** If the author submits a newer one before your approval takes effect, you approve again, even if only the journal or the base changed. An approval takes effect when the PR carries its text. While an edited text is still being checked, the same question comes back. Otherwise a new question replaces the one you approved. Either says which revision your approval was for. After an approval took effect, a later revision needs no new one.
 
+   The commands Callboard shows name that revision with `--commit`. One you copied earlier is refused, and records nothing, once the question is for another revision.
+
    Inspect the new diff first. In the console, the form starts from your text, comment and choice of draft or ready. In a terminal, plain `--approve` takes the author’s original text. To use your edit, copy the entire “approve your edited text” command, which carries the `--body` path, your comment, your choice and `--anyway` (skips another check). It names your earlier briefing only while that briefing can still go on the PR. Read the question in Attention again. If you can post a briefing on the PR, the number after `--briefing` can differ from your earlier choice. If it now says `--briefing B12`, read `callboard briefing show harvest.1 B12` for that briefing and `callboard briefing show harvest.1` for point outcomes and any shortened posting preview. Append `--briefing B12` only if offered and intended for everyone with repository access (step 2). Omit it to request no post.
 
    The item and the dialog then say which commit the text was written for, which one it would now describe, and what differs. Press `d` to inspect the diff. Press `i` to edit or comment for a replacement.

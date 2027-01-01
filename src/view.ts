@@ -40,7 +40,7 @@ import { askedFor } from './cirun.ts';
 import { ciJobs, ciPassed, parsePrUrl, prHold, prRef, prSummary, type PrRef, readyCommand, readyWanted, unapproved, unreadSinceClose } from './prwatch.ts';
 import { unreachable } from './core/ghwrites.ts';
 import { unpostedBriefing, unreached, unsent } from './outage.ts';
-import { approvedBody, bodyDrift, checksWord, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
+import { approvedBody, bodyDrift, checksWord, forCommit, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
@@ -1144,7 +1144,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
         ...askedItem(from, qn, [doc ? `The body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''}.` : '', written, `${draft}${posts}`.trim(), (doc && stackLine(c.db, t.id, `callboard stack show ${t.id}`)) || '']), brief: `${from}; the question is in callboard attention`,
         action: doc
-          ? `${held ? `approve ${held.body ? 'your edited text' : 'it again'}: ${held.command}; or ` : ''}read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
+          ? `${held ? `approve ${held.body ? 'your edited text' : 'it again'}: ${held.command}; or ` : ''}read the body in callboard console and press a, or: callboard answer Q${qn.id} --approve${b ? ` --briefing B${b.id}` : ''}${forCommit(qn)} [--body <your edited copy>]; or callboard answer Q${qn.id} --comment "<what to change>"${where}`
           : qn.kind === 'no-pr'
             ? `close it with no PR: callboard answer Q${qn.id} "close it"; or send it back: callboard answer Q${qn.id} "<what you expected>"`
             : `callboard answer Q${qn.id} "<answer>"${where}`,

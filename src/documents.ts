@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type DB, logEvent, now, tx } from './db.ts';
 import { callboardHome } from './paths.ts';
-import { type DocumentRow, type QuestionRow, type TaskRow, q, run } from './store.ts';
+import { one, type DocumentRow, type QuestionRow, type TaskRow, q, run } from './store.ts';
 import { diffSummary, docAnswer } from './core/document.ts';
 import { requestReady } from './publish.ts';
 import { changedSince } from './followup.ts';
@@ -97,14 +97,34 @@ export function replyToDocument(db: DB, qn: QuestionRow, r: DocReply): { answer:
   return { answer, saved };
 }
 
+/** A question that is no longer the one the developer answered: nothing is recorded. */
+export class QuestionMoved extends Error {}
+
+/**
+ * Throws QuestionMoved unless the question is open still, and for the commit
+ * it was for when qn was read. Call it first in the transaction that records
+ * an answer: a pass may have moved the question since, as while a body came
+ * in on standard input.
+ */
+export function stillAsked(db: DB, qn: QuestionRow): void {
+  const at = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', qn.id);
+  const commit = (c: string | null | undefined) => (c ? c.slice(0, 10) : 'no commit');
+  const how = at?.status !== 'open' ? `is ${at?.status ?? 'gone'} now, and was open`
+    : at.commit_sha !== qn.commit_sha ? `is for ${commit(at.commit_sha)} now, and was for ${commit(qn.commit_sha)}` : null;
+  if (how) throw new QuestionMoved(`Q${qn.id} ${how} when this began: nothing was recorded. Read it again: callboard attention`);
+}
+
 /**
  * Answers a question that carries a document, as callboard answer does:
  * the developer's version saved (or the one already saved reused), the
  * question answered through Callboard, and the event logged. how is added
- * to the event, such as "after the advisor's check K3".
+ * to the event, such as "after the advisor's check K3"; first runs in the
+ * same transaction, once it is known that the question still asks (stillAsked).
  */
-export function answerWithDocument(db: DB, qn: QuestionRow, r: DocReply, how = ''): { answer: string; saved: DocumentRow | null } {
+export function answerWithDocument(db: DB, qn: QuestionRow, r: DocReply, how = '', first: () => void = () => {}): { answer: string; saved: DocumentRow | null } {
   return tx(db, () => {
+    stillAsked(db, qn);
+    first();
     const reply = replyToDocument(db, qn, r);
     // An approval records the version approved: the developer's when they changed it, else the asker's copy. Callboard publishes that one.
     const approved = r.approve ? (reply.saved ?? q.documents(db, qn.id)[0] ?? null)?.id ?? null : null;

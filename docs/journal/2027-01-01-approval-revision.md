@@ -48,8 +48,14 @@ one comes before that:
 
 The edited text, the comment, and the choice of draft or ready come back with
 the question: the console's form starts from them, and the command to approve
-again carries them. The console's Approve also names the commit its form showed
-(`answer --approve --commit`), and is refused if the question has moved on.
+again carries them. Every approval command Callboard shows, and the console's
+Approve, names the commit it was shown for (`answer --approve --commit`), and is
+refused if the question has moved on. An answer is recorded only if the question
+is still open, and for the commit it had when the command read it, both checked
+in the transaction that writes (`stillAsked`), and a pass moves only a question
+that is still open. An edited text whose check began before this change has no
+commit on record: a clean check of it sends nothing, and asks again.
+
 While a write to GitHub is in flight nothing lapses, since it may have landed.
 
 There is no exception for a revision that changes only the journal or the base.
@@ -75,7 +81,9 @@ typing or choosing saves as before.
 **Two branches, one directory (I57).** Worktrees are named by the branch with
 `/` made `-`, so `docs/x` and `docs-x` share them. `task add` now refuses the
 second, naming the task that has the first, closed ones included; the console's
-form says so, and a name Callboard picks avoids it. `prepareWorktree` also
+form says so, and a name Callboard picks avoids it. Both are looked at again in
+the transaction that adds the task (`claimBranch`), for a schedule's and the
+writer's tasks too. `prepareWorktree` also
 refuses an author's or reviewer's first start at a path that is no worktree of
 the repository, or has another branch checked out. Only the first start is
 checked: an author started again in the middle of a rebase has a detached HEAD,
@@ -111,6 +119,19 @@ Each test failed before its change:
 | `cli-task-create`, "a branch whose worktree directories…" | `task demo.3 added`, status 0 where 2 is expected |
 | `cli-task-create`, "an author or a reviewer does not start…" | no error thrown |
 | `sim-driver`, "…write all they have to say to a pipe whose reader is late…" | the worker's output is empty |
+
+Review round 1 found five more, each shown by a failing test before its fix:
+
+| Test | Failure before |
+| --- | --- |
+| `cli-stale-text`, "an approval whose body is still being read…" | `Q1 answered`, status 0, though the question had moved |
+| `cli-stale-text`, "a check from before its approval's commit was kept…" | `clean sent`, `Q1 answered approved` |
+| `cli-stale-text`, "a command copied from an item…" | the command names no commit |
+| `console-page`, "a newer revision that goes to review while the advisor checks…" | the dialog closes as if the approval had gone |
+| `cli-task-create`, "two tasks added at the same time…" | `task demo.2 added (branch docs-one…)` beside `docs/one` |
+
+"An approval that comes while a pass moves the question…" is the reverse of the
+first. Its failure is shown with the guard in `settleQuestions` taken out.
 
 "An approval that took effect stays" passed before the change too. It guards
 what must not change.

@@ -4031,6 +4031,34 @@ test('with nothing found, the approval goes by itself: the dialog closes and say
   assert.equal(String(p.run('S.msg')), "Q7: you approved your edited body, which the advisor's check found nothing in; it went to demo.1's author.");
 });
 
+test('the command to send a failed approval again from a terminal names the commit the form showed (I508)', async () => {
+  const p = loadPage();
+  const i = prItem(7, 'pr-body');
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: [{ ...i, question: { ...i.question, commit: 'a'.repeat(40) } }] })}; runCommand(':attention'); render(); key('a');`);
+  p.run("runAction = (cmd, args) => capture(cmd, args).then(() => ({ ok: false, output: 'the database is locked' }));");
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.match(String(p.run('retryText(DLG)')), /callboard answer Q7 --approve --commit a{10}\.$/);
+});
+
+test('a newer revision that goes to review while the advisor checks your edit: the dialog stays, with your text, and says the approval did not go (I508)', async () => {
+  const storage = memoryStore();
+  const p = loadPage({ storage, reply: { ok: true, output: 'Q7: the advisor checks your body before it goes to the author (K1).' } });
+  const board = (attention: unknown, tasks = QBOARD.tasks) => JSON.stringify({ ...QBOARD, attention, tasks, advice: { consults: {}, checks: {} } });
+  p.run(`B = ${board(QBOARD.attention)}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+  const edited = DOC.replace('path', 'file');
+  type(areas(p)[0]!, edited);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  const waiting = [{ ...taskView('demo.1'), thread: [{ label: 'Q7', status: 'waiting', text: 'Approve?' }] }, taskView('demo.2')];
+  p.run(`applyBoard(${board([QBOARD.attention[0], QBOARD.attention[2]], waiting as never)});`);
+  assert.equal(p.run('DLG && DLG.kind'), 'answer');
+  assert.match(dialog(p).text, /Your approval did not go: a newer revision is under review\. Q7 comes back to you for that one once its review converges\. Your text is kept\./);
+  assert.equal(areas(p)[0]!.value, edited);
+  assert.match([...storage.data.values()].join(), /The body was a file/);
+  assert.doesNotMatch(String(p.run('S.msg')), /it went to/);
+});
+
 test('a report shows the advisor beside it, and its pane lists your questions about it', () => {
   const p = withReport();
   p.run(`B.advice = ${JSON.stringify({ consults: { 'report:R2': [consult(4)] }, checks: {} })}; render();`);

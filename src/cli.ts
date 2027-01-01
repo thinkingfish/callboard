@@ -56,7 +56,7 @@ import { type Dimension, type Measure, type Period, type Where, DIMENSIONS, dime
 import { addAfter, afterOf, clearAfter, isTaskHeld, makeLater, moveTask, nextInQueue, queueOf, waited, waitsList } from './queue.ts';
 import type { Where as QueuePlace } from './core/stacks.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from './core/document.ts';
-import { answerWithDocument, storeVersion } from './documents.ts';
+import { answerWithDocument, QuestionMoved, stillAsked, storeVersion } from './documents.ts';
 import { allowOver, askReady, draftRefusal, keepBody, privateInBody, prRemote, prTitle, requestReady, restoreBody, retryPublish } from './publish.ts';
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
@@ -4547,11 +4547,24 @@ function dispatch(argv: string[], given: CliIo): void {
         const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body', open ? prRemote(open) : undefined);
         if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
       }
+      // Each write below checks first that the question is still the one read above.
+      const unlessMoved = <T>(write: () => T): T => {
+        try {
+          return write();
+        } catch (e) {
+          if (e instanceof QuestionMoved) die(e.message);
+          throw e;
+        }
+      };
+      const answering = <T>(write: () => T): T => unlessMoved(() => tx(db, () => {
+        stillAsked(db, qn);
+        return write();
+      }));
       if (cmd === 'answer') {
         // An approved body you edited: the advisor checks it before the approval goes, unless you approve --anyway.
         const asked = doc ? q.documents(db, id)[0] : undefined;
         if (doc && doc.approve && !doc.anyway && doc.body !== null && asked && doc.body !== asked.text && checksBody(db, qn)) {
-          const k = tx(db, () => {
+          const k = answering(() => {
             const mine = q.documents(db, id).filter((v) => v.by === 'developer').at(-1);
             const saved = mine && mine.text === doc.body ? mine : storeVersion(db, id, 'developer', doc.body!, null);
             return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready, doc.briefing), saved };
@@ -4561,24 +4574,24 @@ function dispatch(argv: string[], given: CliIo): void {
             `otherwise its findings show in the console's approval dialog and in: callboard advisor check Q${id}. To approve without the check: add --anyway`);
           return;
         }
-        if (doc) {
-          // A check this answer leaves behind: overridden (--anyway), or made moot by a comment or another body.
-          const k = approvedAnyway(db, qn, doc.anyway ? 'anyway' : 'revised');
-          if (k && doc.anyway) say(`approved without the advisor's check K${k.id}${k.status === 'findings' ? ` and its ${k.count === 1 ? 'finding' : `${k.count} findings`}` : ''}; that is recorded`);
-        }
+        // A check this answer leaves behind: overridden (--anyway), or made moot by a comment or another body.
+        const leftBehind = () => {
+          const k = approvedAnyway(db, qn, doc!.anyway ? 'anyway' : 'revised');
+          if (k && doc!.anyway) say(`approved without the advisor's check K${k.id}${k.status === 'findings' ? ` and its ${k.count === 1 ? 'finding' : `${k.count} findings`}` : ''}; that is recorded`);
+        };
         // Marked under way with the answer, so no pass closes the task at the same time.
         let closing: (() => void) | null = null;
         // A briefing the approval could have named and did not: said, since it stays off the PR.
         const offered = qn.kind === 'pr-body' && (doc ? doc.approve && !doc.briefing : approves(text)) ? offeredBriefing(db, questionTask(qn)) : null;
         const unnamed = offered && `the advisor's briefing B${offered.id} stays here, off the PR: this approval did not name it (--briefing B${offered.id})`;
         if (doc) {
-          const reply = answerWithDocument(db, qn, doc);
+          const reply = unlessMoved(() => answerWithDocument(db, qn, doc, '', leftBehind));
           if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
           if (unnamed) say(unnamed);
         } else {
           // 'open it' typed as the answer to a PR body approves the copy the developer read.
           const approved = qn.kind === 'pr-body' && approves(text) ? (q.documents(db, id)[0]?.id ?? null) : null;
-          tx(db, () => {
+          answering(() => {
             run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
             logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
             if (approved !== null) requestReady(db, qn);
@@ -4615,8 +4628,10 @@ function dispatch(argv: string[], given: CliIo): void {
           ? `Q${id} answered; ${qn.raised_by} reads it in ${handoffCommand(qn.raised_by, qn.client ?? '')}`
           : `Q${id} answered; Callboard delivers it to the asker when that session is idle`);
       } else {
-        run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
-        logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
+        answering(() => {
+          run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
+          logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
+        });
         say(qn.task_id === null ? `Q${id} marked answered` : `Q${id} marked answered; the exchange resumes`);
       }
       return;

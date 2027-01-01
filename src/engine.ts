@@ -1247,7 +1247,7 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: TaskSnapshot): void {
       // One that waits keeps the commit you were last shown it for: back for another, it is news.
       const renew = textToRenew(c, task, { ...qn, status: 'waiting' }, converged);
       if (!renew) {
-        run(c.db, "UPDATE questions SET text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ?", converged.commit, qn.id);
+        run(c.db, "UPDATE questions SET text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ? AND status = 'open'", converged.commit, qn.id);
         offer(c.db, { ...qn, commit_sha: converged.commit });
         continue;
       }

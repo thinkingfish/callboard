@@ -4613,7 +4613,7 @@ function stopFollowing(d) {
 function retryText(d, lower) {
   const s = d.sent || {};
   const button = s.approve ? (s.anyway ? 'Approve anyway' : 'Approve') : d.doc ? 'Send comment' : 'Send answer';
-  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}${s.pick ? ` ${s.pick}` : ''}` : '';
+  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}${s.pick ? ` ${s.pick}` : ''}${d.qn.commit ? ` --commit ${d.qn.commit.slice(0, 10)}` : ''}` : '';
   return `${lower ? 'press' : 'Press'} ${button} to send it again,${terminal ? terminal : ' or answer it in a terminal with callboard answer'}.`;
 }
 
@@ -4660,6 +4660,11 @@ function questionGone(d) {
   // Only a PR body waits for its review.
   const waits = d.doc && st === 'withdrawn' && !later ? questionsOf(d.item.task).filter((x) => x.id > d.qn.id && x.status === 'waiting').at(-1) : null;
   d.next.hidden = !later;
+  // The same question waits for a newer revision: an approval whose text the advisor was checking was for the one before.
+  if (d.checking && st === 'waiting') {
+    d.err.textContent = `Your approval did not go: a newer revision is under review. ${q} comes back to you for that one once its review converges. Your text is kept.`;
+    return;
+  }
   if (later || waits) {
     const to = `Q${later ? later.question.id : waits.id}`;
     d.err.textContent = `${q} was replaced: ${d.who} asks for this PR body again as ${to}${later ? '' : ', which comes to you once its review converges'}. ` +
@@ -5778,7 +5783,7 @@ function checkSection(qn, who, onAnyway) {
     anyway.hidden = !open;
     if (!open) return el.replaceChildren();
     const head = k.status === 'waiting'
-      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. ${k.older ? 'Your approval was for an older revision, so it does not go by itself: approve again.' : `If it finds nothing, your approval goes to ${who} at once.`}`)
+      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. ${k.passed ? `${k.passed === 'older' ? 'Your approval was for an older revision' : 'Callboard did not keep which revision your approval was for'}, so it does not go by itself: approve again.` : `If it finds nothing, your approval goes to ${who} at once.`}`)
       : k.status === 'failed'
         ? h('div', { class: 'bad' }, `The advisor could not check your body (K${k.id}): ${k.reason}. Approve again to check it again, or Approve anyway.`)
         : h('div', { class: 'hold' }, `The advisor's check of your body v${k.version} found ${plural(k.items.length, 'thing')} to look at (K${k.id}). Fix the body and Approve again, or Approve anyway, which is recorded.`);
@@ -6879,7 +6884,7 @@ function applyBoard(board) {
     const now = board.attention.find((i) => i.key === DLG.item.key);
     if (!now) {
       // Your approval went after the advisor's check found nothing: the question is answered, so no conversation stays open for it.
-      if (DLG.checking && task(DLG.item.task) && answerState(DLG) !== 'withdrawn' && recordedMine(DLG) !== 'no') {
+      if (DLG.checking && task(DLG.item.task) && !['waiting', 'withdrawn'].includes(answerState(DLG)) && recordedMine(DLG) !== 'no') {
         const d = DLG;
         d.checking = false;
         // A comment you wrote since has not been sent: the dialog stays with it.

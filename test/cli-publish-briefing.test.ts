@@ -249,7 +249,7 @@ from('asked', 'a PR that merges before the watcher next polls it still carries t
 from('asked', "the terminal's PR-body question gives the approval that posts the briefing on the PR, and says who sees it there", async ({ e, task }) => {
   const shown = e.cb('attention');
   assert.match(shown, /Approving with --briefing B1 also posts that briefing as a comment on the PR, where anyone who can read the repository sees it; without it, it stays here\./);
-  assert.match(shown, /callboard answer Q\d+ --approve --briefing B1 \[--body <your edited copy>\]/);
+  assert.match(shown, /callboard answer Q\d+ --approve --briefing B1 --commit [0-9a-f]{10} \[--body <your edited copy>\]/);
   assert.match(shown, new RegExp(`Read it: callboard briefing show ${task.replace('.', '\\.')}\\.`));
 });
 

@@ -74,6 +74,9 @@ function lapsed(db: DB, qn: QuestionRow): boolean {
   return (qn.answered_at ?? '') >= getSetting(db, 'publishes_since', '') && newerRevision(db, qn.task_id!, qn.commit_sha) !== null;
 }
 
+/** What a command that approves the question names its commit with, so that it is refused once the question is for another: " --commit <sha>", or "". */
+export const forCommit = (qn: QuestionRow | undefined): string => (qn?.commit_sha ? ` --commit ${qn.commit_sha.slice(0, 10)}` : '');
+
 /** The task's approved PR-body questions, the latest first. */
 const approvals = (db: DB, taskId: string) =>
   all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL ORDER BY id DESC", taskId);
@@ -1381,7 +1384,7 @@ export function bodyDrift(db: DB, pr: PrRow | undefined): BodyDrift | null {
 function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
   if (!pr || pr.body_question !== null || !unapproved(db, pr)) return;
   const open = q.openQuestions(db, task.id).find((x) => x.kind === 'pr-body');
-  throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve` : ', and its author has not asked you to'}`);
+  throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve${forCommit(open)}` : ', and its author has not asked you to'}`);
 }
 
 /** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them, and why its branch must stay. */

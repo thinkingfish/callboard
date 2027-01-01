@@ -24,7 +24,7 @@ import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
 import { nextInQueue, notStartedLines, queueLine, queueOf, standOf, type QueueStand } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
-import { newerRevision, questionPr } from './publish.ts';
+import { questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
@@ -39,7 +39,7 @@ import { type IdeaView, ideaViews } from './ideas.ts';
 import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
-import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, briefingLine, briefingsOf, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
+import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, approvalPassed, briefingLine, briefingsOf, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
 import { offeredBriefing, offeredText, publicText, saysNothing } from './briefingpost.ts';
 import { stackNote } from './overview.ts';
 import { findingsText, pointsStand, pointViews, textLeft, textOpen } from './points.ts';
@@ -280,8 +280,8 @@ export interface CheckView {
   items: { kind: string; text: string }[];
   version: number;
   decision: CheckRow['decision'];
-  /** The approval was for an older revision, so it does not go by itself whatever the check finds. */
-  older: boolean;
+  /** Why the approval does not go by itself whatever the check finds: it was for an older revision, or Callboard did not keep which; null when it goes. */
+  passed: 'older' | 'unknown' | null;
   asked: string;
 }
 
@@ -836,7 +836,7 @@ function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
     if (client && k.client !== client) continue;
     checks[`Q${k.question_id}`] = {
       id: k.id, status: k.status, reason: k.reason, findings: k.findings, items: k.findings ? parseFindings(k.findings).findings : [],
-      version: k.version, decision: k.decision, older: newerRevision(c.db, k.task_id, k.commit_sha) !== null, asked: ago(k.requested_at),
+      version: k.version, decision: k.decision, passed: approvalPassed(c.db, k, one<QuestionRow>(c.db, 'SELECT * FROM questions WHERE id = ?', k.question_id)!), asked: ago(k.requested_at),
     };
   }
   return { consults, checks };

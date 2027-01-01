@@ -5,14 +5,15 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { execFileSync } from '../src/spawn.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { basicInitiative, fakeGh, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, beforeStatement, BIN, cbAsync, fakeGh, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
-type Asked = { e: Env; s: Seeded; id: number; first: string; gh: FakeGh };
+type Asked = { t: TestContext; e: Env; s: Seeded; id: number; first: string; gh: FakeGh };
 
 const statusOf = (e: Env, id: number) => rows<{ status: string }>(e, 'SELECT status FROM questions WHERE id = ?', id)[0]!.status;
 const prompts = (e: Env) => rows<{ prompt: string }>(e, "SELECT prompt FROM handoffs WHERE kind = 'pr-body' ORDER BY id").map((h) => h.prompt);
@@ -162,7 +163,7 @@ onAsked('an approval whose check found nothing while a newer revision was under 
   // Each command as shown, to the end of its line or the next choice, read by a shell.
   const shown = [/^ *→ approve your edited text: (callboard answer .*)\n {5}or read the body in callboard console and press a\n {5}or callboard answer Q\d+ --approve/m.exec(item(e)), /To approve that text now: (callboard answer .*)$/.exec(written(e, id))];
   const args = shown.map((m) => execFileSync('sh', ['-c', `callboard() { printf '%s\\n' "$@"; }\n${m?.[1] ?? 'false'}`], { encoding: 'utf8' }).trimEnd().split('\n'));
-  assert.deepEqual(args, [0, 1].map(() => ['answer', `Q${id}`, '--approve', '--draft', '--body', mine, '--anyway']));
+  assert.deepEqual(args, [0, 1].map(() => ['answer', `Q${id}`, '--approve', '--draft', '--body', mine, '--commit', short(e.git('rev-parse', s.branch)), '--anyway']));
   e.cb(...args[0]!);
   const [qn] = rows<{ text: string; pr_ready: number }>(e, 'SELECT d.text, x.pr_ready FROM questions x JOIN documents d ON d.id = x.approved_doc WHERE x.id = ?', id);
   assert.deepEqual({ ...qn }, { text: MINE, pr_ready: 0 });
@@ -250,6 +251,81 @@ onAsked('a newer commit that came in an author round, after findings on the appr
   assert.equal(opened(gh), 1, 'the one that failed');
 });
 
+/** The journal entry of the change, as a converged revision of its own: the question is open again, for that commit. */
+function journalOnly(s: Seeded, text: string): string {
+  const commit = s.commit('docs/journal/2026-12-30-demo.md', text);
+  again(s);
+  return commit;
+}
+
+onAsked('an approval whose body is still being read when the question moves to a newer revision is refused, and nothing is recorded (I508)', async ({ e, s, id, first, gh }) => {
+  const fifo = join(e.dir, 'body');
+  execFileSync('mkfifo', [fifo]);
+  const answer = cbAsync(e, 'answer', `Q${id}`, '--approve', '--commit', first, '--body', fifo, '--anyway');
+  const body = await open(fifo, 'w'); // once the command reads it, and so has read the question
+  const next = journalOnly(s, 'Results.\n');
+  assert.equal(statusOf(e, id), 'open');
+  await body.writeFile(MINE);
+  await body.close();
+  const said = await answer;
+  assert.notEqual(said.status, 0, said.out);
+  assert.match(said.out, new RegExp(`Q${id} is for ${short(next)} now, and was for ${short(first)} when this began: nothing was recorded`));
+  e.cb('tick');
+  assert.deepEqual(bodies(e), [`Q${id} open`]);
+  assert.equal(opened(gh), 0);
+});
+
+onAsked('an approval that comes while a pass moves the question to a newer commit keeps the commit it was for, and lapses (I508)', async ({ t, e, s, gh }) => {
+  // A text asked for once the PR is open, and the journal closed on top: Callboard carries the convergence to that commit itself.
+  const entry = (status: string, prs: string) => `---\nstatus: ${status}\nupdated: 2026-12-30\nprs: ${prs}\n---\n# X\n`;
+  e.cb('answer', 'Q1', '--approve');
+  await e.tickUntil('the PR', () => rows(e, "SELECT 1 FROM prs WHERE state = 'OPEN'").length === 1);
+  const seen = journalOnly(s, entry('open', '[]'));
+  await e.tickUntil('the push', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'push' AND status = 'done' AND commit_sha = ?", seen).length === 1);
+  const before = gh.view(7).body;
+  const { id } = s.askPrBody(MINE);
+  const close = s.commit('docs/journal/2026-12-30-demo.md', entry('shipped', '[7]'));
+  s.submit();
+  let said = '';
+  beforeStatement(t, 'UPDATE questions SET text_commit', () => { said = execFileSync(BIN, ['answer', `Q${id}`, '--approve', '--commit', seen], { cwd: e.repo, env: e.env, encoding: 'utf8' }); });
+  e.cb('tick');
+  assert.match(said, /answered/, 'the pass carried the convergence to the close');
+  assert.deepEqual(rows<{ carry: string }>(e, 'SELECT carry FROM submissions WHERE commit_sha = ?', close).map((r) => r.carry), ['journal']);
+  e.cb('tick');
+  assert.deepEqual(bodies(e), ['Q1 answered approved', `Q${id} withdrawn`, `Q${id + 1} open`]);
+  assert.equal(gh.view(7).body, before);
+});
+
+onAsked('a check from before its approval\'s commit was kept sends nothing once it finds nothing: the developer is asked to approve again (I508)', (a) => {
+  const { e, s, id } = a;
+  approveEdited(a);
+  const db = openDb(join(e.home, 'callboard.db'));
+  db.prepare('UPDATE advisor_checks SET commit_sha = NULL').run();
+  db.close();
+  journalOnly(s, 'Results.\n');
+  findNothing(a);
+  assert.deepEqual([checkOf(e, id), ...bodies(e)], ['clean null', `Q${id} open`]);
+  assert.match(item(e), /Callboard did not keep which revision your approval was for, so it did not go: approve again\. The advisor checked your edited text and found nothing\./);
+});
+
+onAsked('a command copied from an item is refused once the question is for another revision than the item showed (I508)', (a) => {
+  const { e, s, id } = a;
+  const plain = /or (callboard answer Q\d+ --approve[^\n]*)/.exec(item(e))![1]!.replace(/ \[.*?\]/g, '');
+  assert.match(plain, / --commit [0-9a-f]{10}/);
+  approveEdited(a);
+  const second = journalOnly(s, 'Results.\n');
+  findNothing(a);
+  const copied = againArgs(written(e, id));
+  assert.equal(copied[copied.indexOf('--commit') + 1], short(second));
+  const third = journalOnly(s, 'More results.\n');
+  for (const args of [copied, plain.split(' ').slice(1)]) {
+    const r = e.cbRaw({}, ...args);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, new RegExp(`Q${id} is for ${short(third)} now`));
+  }
+  assert.deepEqual(bodies(e), [`Q${id} open`]);
+});
+
 onAsked('an approval that took effect stays: a newer revision, and the merge with main, need no second one (I508)', async ({ e, s, id, gh }) => {
   e.cb('answer', `Q${id}`, '--approve');
   await e.tickUntil('the PR', () => rows(e, 'SELECT 1 FROM prs').length === 1);
@@ -300,9 +376,9 @@ test('a PR body asked for approval, then a newer commit converges', async (t: Te
   assert.doesNotMatch(item(e), /was written for/);
   const restore = savedHome(t, e);
   for (const x of cases) {
-    await t.test(x.name, async () => {
+    await t.test(x.name, async (sub) => {
       restore();
-      await x.fn({ e, s, id, first, gh });
+      await x.fn({ t: sub, e, s, id, first, gh });
     });
   }
 });
