@@ -192,13 +192,13 @@ test('a code change, a missing skill, and a changed tracked worktree are flagged
   assert.match(att, /→ accept it here with callboard verdict demo\.1 behavior-change accept\n {5}or reject it to have the author revert it: callboard verdict demo\.1 behavior-change reject \[--note TEXT\]/);
   assert.match(att, /\[skills\] Docs · demo\.1[^]*submission S1 by fake-author \(author\) misses technical-prose \(observed: none; declared: none\)\. A round without an always skill holds the editor's convergence\./);
   assert.doesNotMatch(att, /\[hold-docs-check\]/);
-  assert.match(e.cb('status'), /Next {4}nobody, waiting on Yao \(docs-check\): reviewer round 1 converged, but commit [0-9a-f]{7} changes behavior \(code or configuration\); submission S1 by fake-author \(author\) misses technical-prose/);
+  assert.match(e.cb('status'), /Next {4}nobody, waiting on the developer \(docs-check\): reviewer round 1 converged, but commit [0-9a-f]{7} changes behavior \(code or configuration\); submission S1 by fake-author \(author\) misses technical-prose/);
 
   // Accepting the code change leaves the missing skill holding.
   assert.match(e.cb('verdict', task, 'behavior-change', 'accept'), /accepted the behavior changes in commit [0-9a-f]{7}; recorded/);
   e.cb('tick');
   assert.doesNotMatch(e.cb('attention'), /\[behavior-change\]/);
-  assert.match(e.cb('status'), /waiting on Yao \(docs-check\): reviewer round 1 converged, but submission S1 by fake-author \(author\) misses technical-prose/);
+  assert.match(e.cb('status'), /waiting on the developer \(docs-check\): reviewer round 1 converged, but submission S1 by fake-author \(author\) misses technical-prose/);
 
   // Sent back: the author invokes the skill and submits again; the editor converges, and the accepted change stays accepted.
   assert.match(e.cb('verdict', task, 'skills', 'return', '--note', 'use technical-prose on the guide'), /sent the missing skills in S1 back to the role that wrote each/);

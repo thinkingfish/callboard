@@ -43,8 +43,8 @@ Where it stands:
   way.
 - **Customer.** Upgraded to format 3 at your request. Until `skills-mcp` is
   rebuilt, the prompts you relay there need to ask reviewers for
-  `--verdict`, or each reviewer round predicts "waiting on Yao: no
-  verdict".
+  `--verdict`, or each reviewer round predicts "waiting on the
+  developer: no verdict".
 
 **Convergence on a moved branch.** With `--branch`, the bridge records
 the branch tip when a round is signed, not the commit the reviewer checked
@@ -857,8 +857,8 @@ a lane is still the namespace a workspace's sessions run in.
   that role, and `callboard start <task> --role reviewer` launches only
   it. A role recorded with `callboard assign` is an external session:
   `plan` shows it as external, and `start` and `retry` refuse to launch
-  it. A task that has started with no author predicts "waiting on Yao
-  (missing-role)", and status shows the empty slot. A task that has not
+  it. A task that has started with no author predicts "waiting on
+  the developer (missing-role)", and status shows the empty slot. A task that has not
   started is queued or planned instead (below).
 - **Sessions are not shared (decided with Yao).** A session Callboard
   launches serves exactly one task and role. Sessions are reused by
@@ -1859,8 +1859,13 @@ spool, status line, toolchain cache), marks a missing one, and names
 on, what the lane cannot do, which shared or workspace paths it skipped, and
 warns when a repository or profile is also another workspace's (that workspace's
 worktrees in the repository, or its transcripts in the profile, are then
-visible), and when a profile is one the developer's own sessions use
-outside lanes. `status` shows one `Lane` line per workspace, under its first
+visible), when a profile, a repository, a tracked repository, or a worktree
+holds one of another workspace's or lies inside one (each of the two lanes
+says so, with the access the lane's mounts give there: of the binds over a
+folder the most specific wins, so a repository stays read-only inside a
+profile the lane writes, and a worktree or `pr-bodies/` is written inside a
+repository it only reads),
+and when a profile is one the developer's own sessions use outside lanes. `status` shows one `Lane` line per workspace, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
 or `off: sessions run as you and can read all your files`. `lanes show`
@@ -4946,10 +4951,11 @@ a pass sweeps for what Callboard does not track and lists it as
   home that works inside a temp directory, as a test run's do. Another
   home's session elsewhere is that home's to track.
   `callboard cleanup session <name>`.
-- a temp directory at or above `resources.cleanup-size`, in the temp
-  directory (and `CALLBOARD_TEST_TMP`), looking inside `claude-<uid>` at
-  each session's directory; never the directory of a running Callboard
-  session. `callboard cleanup temp <path>`.
+- the temp files of a Callboard session that has ended, at or above
+  `resources.cleanup-size`, by the directory its launch recorded.
+  `callboard cleanup temp <path>`. Temp directories of other programs, and
+  of sessions Callboard did not launch, are not listed (callboard.277): one
+  may be in use, and the item's command deletes it.
 - test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total,
   in those two and in `/dev/shm`, where test runs keep their files by
   default and where Callboard looks at nothing else. The report says how

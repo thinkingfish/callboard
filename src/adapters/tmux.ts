@@ -157,8 +157,9 @@ function belowTranscript(screen: string): string {
  * Text in the harness's input box (inputBoxLine), or null when no input box
  * is visible: its first line that is not blank, read up to the box's closing
  * rule when it has one. Dim text is a placeholder, not a draft
- * (observed in Codex 0.164.0), and so is agy's grey mode hint ("Auto mode:
- * … (shift+tab to cycle)", colour 246, observed in agy 1.5.25).
+ * (observed in Codex 0.164.0), and so are agy's grey mode hint ("Auto mode:
+ * … (shift+tab to cycle)", colour 246, observed in agy 1.5.25) and Claude
+ * Code's prompt suggestion (SUGGESTION).
  */
 export function composerDraft(raw: string): string | null {
   const lines = raw.split('\n');
@@ -181,8 +182,19 @@ export function inputBoxText(raw: string): string | null {
   return end < 0 ? null : boxLines(lines.slice(at, end)).join('\n').trimEnd();
 }
 
-/** The text of an input box's lines, each trimmed: without its marker, the dim placeholder, and agy's grey hint. */
+/**
+ * An input box that holds only Claude Code's prompt suggestion, where Claude
+ * Code draws its own cursor: the first letter in reverse video and not dim,
+ * then the rest dim to the end of the box, on one line whatever its length
+ * (2.1.358, on a fresh profile). Text typed there with the cursor on its first
+ * letter is not dim after it, so anything else counts as typed.
+ */
+// eslint-disable-next-line no-control-regex
+const SUGGESTION = /^(?:\x1b\[[0-9;]*m)*❯[ \u00a0]\x1b\[7m\S\x1b\[0;2m[^\x1b\n]+(?:\x1b\[[0-9;]*m|\s)*$/u;
+
+/** The text of an input box's lines, each trimmed: without its marker, the dim placeholder, Claude Code's suggestion, and agy's grey hint. */
 function boxLines(lines: string[]): string[] {
+  if (SUGGESTION.test(lines.join('\n'))) return [''];
   // Drop dim spans (SGR 2 ... reset) and agy's grey hint, then the marker, then remaining codes.
   const undimmed = lines.join('\n').replace(/\x1b\[(?:[0-9;]*;)?2m[\s\S]*?(?=\x1b\[(?:0|22)?m|$)/g, '')
     .replace(/\x1b\[38;5;246m[\s\S]*?(?=\x1b\[(?:0|39)?m|$)/g, '');
