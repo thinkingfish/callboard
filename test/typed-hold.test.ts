@@ -3,7 +3,7 @@
 // the hold must be recorded before delivery in the same tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, run, one, type ParticipantRow } from '../src/store.ts';
@@ -342,4 +342,76 @@ test('a hold that fails to commit takes the turn\'s event and the thread\'s plac
   tick(c);
   assert.ok(hold(c).typed_at, 'the typed message holds on the next turn');
   assert.equal(sent.length, 0);
+});
+
+// ---------------------------------------------------------------- a turn whose notify never came
+
+const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+const turnEnd = (c: Ctx) => one<{ state: string }>(c.db, "SELECT state FROM participants WHERE id = 'demo.1.reviewer'")!.state;
+
+/**
+ * Codex runs its notify with every message of the thread in one argument,
+ * which Linux refuses past 128 KiB: the turn then ends with no word of it but
+ * the rollout's (I541). The reviewer's rollout, its first turn reported, the
+ * review request typed ten minutes ago, and the messages and last line given.
+ */
+function unreported(t: Cleanup, typed: string[], end: Record<string, unknown>, at = minutesAgo(5)): { c: Ctx; sent: string[]; rollout: string } {
+  const { c, sent } = world(t);
+  const profile = join(process.env['CALLBOARD_HOME']!, 'codex');
+  const day = join(profile, 'sessions', '2026', '01', '01');
+  mkdirSync(day, { recursive: true });
+  run(c.db, "UPDATE participants SET profile = ? WHERE id = 'demo.1.reviewer'", profile);
+  tick(c);
+  notify([BRIEF]);
+  tick(c);
+  assert.equal(sent.length, 1, 'the review request went to it');
+  run(c.db, "UPDATE hook_events SET at = CASE event WHEN 'delivered' THEN ? ELSE ? END", minutesAgo(10), minutesAgo(12));
+  const line = (when: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: when, type: 'event_msg', payload });
+  const said = (when: string, text: string) => line(when, { type: 'item_completed', thread_id: 'thread-1', item: { type: 'UserMessage', content: [{ type: 'text', text }] } });
+  const rollout = join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl');
+  writeFileSync(rollout, [
+    line(minutesAgo(13), { type: 'task_started', turn_id: 'turn-1' }), said(minutesAgo(13), BRIEF), line(minutesAgo(12), { type: 'task_complete', turn_id: 'turn-1' }),
+    line(minutesAgo(10), { type: 'task_started', turn_id: 'turn-2' }), ...[sent[0]!, ...typed].map((x) => said(minutesAgo(9), x)), line(at, { turn_id: 'turn-2', ...end }),
+  ].join('\n') + '\n');
+  tick(c);
+  tick(c);
+  return { c, sent, rollout };
+}
+
+test('a Codex turn whose notify never came is over once its rollout says so, and its prompts are judged as the notify\'s are', (t) => {
+  const { c, sent } = unreported(t, [], { type: 'task_complete' });
+  assert.equal(turnEnd(c), 'idle', 'not at work for good');
+  assert.equal(hold(c).typed_at, null, 'nobody typed');
+  // The next notify that comes, with the whole thread, finds its place where the rollout left it.
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  assert.equal(all(c.db, "SELECT 1 FROM events WHERE kind = 'prompts-rejudged'").length, 0);
+  assert.equal(hold(c).typed_at, null);
+});
+
+test('what the developer typed in a Codex turn whose notify never came holds delivery', (t) => {
+  const { c } = unreported(t, [ASKED], { type: 'task_complete' });
+  assert.equal(turnEnd(c), 'idle');
+  assert.ok(hold(c).typed_at, 'Callboard types nothing there until it is released');
+});
+
+test('an interrupted Codex turn, which runs no notify, is over', (t) => {
+  const { c } = unreported(t, [], { type: 'turn_aborted', reason: 'interrupted' });
+  assert.equal(turnEnd(c), 'idle');
+});
+
+test('a Codex turn that ended within the last minute may still be reported, and one that runs is not over', (t) => {
+  assert.equal(turnEnd(unreported(t, [], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString()).c), 'working');
+  assert.equal(turnEnd(unreported(t, [], { type: 'task_started', turn_id: 'turn-3' }).c), 'working');
+});
+
+test('a Codex turn end that was reported is not taken from the rollout again', (t) => {
+  const { c, sent } = unreported(t, [], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString());
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  // The minute it may still come in passes.
+  run(c.db, "UPDATE session_usage SET state = json_set(state, '$.turnEnd', ?)", minutesAgo(2));
+  tick(c);
+  assert.equal(turnEnd(c), 'idle');
+  assert.equal(all(c.db, "SELECT 1 FROM hook_events WHERE spool_name LIKE 'rollout-%'").length, 0);
 });

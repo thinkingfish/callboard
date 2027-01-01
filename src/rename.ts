@@ -164,7 +164,7 @@ function sessionProblems(c: Ctx, client: string): string[] {
     const who = `${p.id} (L${l.id}, ${COMING_UP.includes(l.status) ? 'starting' : 'running'})`;
     if (p.role === 'advisor') {
       if (isMemoryMaker(db, p)) {
-        out.push(`${who}, the memory-maker: it ends by itself once the proposals that wait are settled; try again then`);
+        out.push(`${who}, the memory-maker: it ends by itself once the proposals that wait are settled; try again then; if it is stuck: callboard advisor restart --workspace ${w}, which ends the pool's sessions too, and a fresh one takes the proposals`);
         continue;
       }
       const s = poolSession(c, p);

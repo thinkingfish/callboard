@@ -18,7 +18,8 @@
 //   content restriction, a refused request), for which Codex runs no notify
 //   (observed with 0.177.4): it is kept as Callboard's turn-failed event,
 //   with the start of the provider's error message, so the session reads as
-//   idle on its turn.
+//   idle on its turn. When the last turn ended is kept too (turnEnd), for one
+//   whose notify never came (readUnnotifiedCodex in src/engine.ts).
 // - Claude Code's quota: the status line. Claude Code hands the status line
 //   command the account's rate limits (five_hour, seven_day: used percent and
 //   reset time), the context window's size, and the effort level. Callboard
@@ -114,6 +115,8 @@ export interface Usage {
   v?: number;
   /** A session's own file: the in-harness work it waits on. Absent from a row read before Callboard kept it, which starts with none. */
   work?: WorkState;
+  /** Codex, a session's own file: when its last turn ended other than on an error; null while one runs, and after an error. */
+  turnEnd?: string | null;
 }
 
 /** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. 3: Codex's skill calls are kept too (skill_uses). 4: so are its reads of a skill's SKILL.md. */
@@ -317,6 +320,22 @@ export function codexFailedTurn(line: string): FailedTurn | null {
   const at = str(d['timestamp']);
   if (!message || !turn || !at) return null;
   return { turn, at, error: shortError(message), of: turnErrorKind(message) };
+}
+
+/** Notes what a rollout line says of whether the session's turn is over (Usage.turnEnd). */
+function codexTurnEnd(u: Usage, line: string): void {
+  if (!/"type":"(task_started|task_complete|turn_aborted)"/.test(line)) return;
+  let d: Record<string, unknown>;
+  try {
+    d = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const p = d['payload'] as Record<string, unknown> | undefined;
+  if (d['type'] !== 'event_msg' || !p) return;
+  if (p['type'] === 'task_started') u.turnEnd = null;
+  // One that ended on an error is kept as turn-failed.
+  else if (p['type'] === 'turn_aborted' || p['type'] === 'task_complete') u.turnEnd = p['error'] ? null : str(d['timestamp']);
 }
 
 /**
@@ -533,6 +552,7 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
       codexLine(u, s, onCall);
       skills.push(...codexSkillUses(s));
       if (work) codexWorkLine(work, s);
+      if (main) codexTurnEnd(u, s);
       const f = main ? codexFailedTurn(s) : null;
       if (f) failed.push(f);
     }

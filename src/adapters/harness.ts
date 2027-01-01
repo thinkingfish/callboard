@@ -677,6 +677,22 @@ export function takenAt(rollout: string, messages: ThreadMessage[], at: number):
   return out;
 }
 
+/**
+ * The user messages of a Codex session's rollout, as its notify reports them
+ * (input-messages): its UserMessage items, which leave out what Codex adds
+ * itself. Checked with Codex 0.179.0: their chain is the one of the notify's.
+ */
+export function codexInputMessages(rollout: string, thread: string): { at: string; text: string }[] {
+  const out: { at: string; text: string }[] = [];
+  for (const l of logLines(rollout, '"UserMessage"')) {
+    const d = l as { timestamp?: unknown; payload?: { type?: unknown; thread_id?: unknown; item?: { type?: unknown; content?: unknown } } };
+    const item = d.payload?.item;
+    if (d.payload?.type !== 'item_completed' || d.payload.thread_id !== thread || item?.type !== 'UserMessage' || !Array.isArray(item.content) || typeof d.timestamp !== 'string') continue;
+    out.push({ at: d.timestamp, text: (item.content as { text?: unknown }[]).map((x) => (typeof x.text === 'string' ? x.text : '')).join('') });
+  }
+  return out;
+}
+
 /** The parsed lines of a transcript or rollout that contain `having`; none when it cannot be read. */
 function* logLines(path: string, having: string): Generator<unknown> {
   let text: string;

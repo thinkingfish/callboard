@@ -14,7 +14,7 @@ import { execFileSync } from '../../src/spawn.ts';
 import { all, one, q } from '../../src/store.ts';
 import { attention } from '../../src/view.ts';
 import type { Actor, Role } from './harness.ts';
-import type { Delivery, Typed, Violation } from './invariants.ts';
+import type { Delivery, Violation } from './invariants.ts';
 import { Rng } from './rng.ts';
 import { configFor, type RunConfig, type World } from './scheduler.ts';
 
@@ -76,7 +76,7 @@ export class Closing {
   private closedMs: number | null = null;
   private closedBy: 'watcher' | 'developer' = 'developer';
   // When each thing last happened, in the world's order; -1 for never.
-  private readonly reopenSeqs: number[] = [];
+  private reopened = -1;
   private parked = -1;
   private merged = -1;
   private closeIt = -1;
@@ -99,7 +99,7 @@ export class Closing {
     const closes = argv[0] === 'close' || (argv[0] === 'answer' && argv[2] === 'close it');
     if (argv[0] === 'answer' && closes) this.closeIt = seq;
     if (argv[0] === 'park') this.parked = seq;
-    if (argv[0] === 'reopen') this.reopenSeqs.push(seq);
+    if (argv[0] === 'reopen') this.reopened = seq;
     if (closes) this.under = { wasClosed: this.closedMs !== null, passes: this.cfg.passes };
     return () => {
       this.look();
@@ -137,25 +137,6 @@ export class Closing {
 
   get isMerged(): boolean {
     return this.merged >= 0;
-  }
-
-  /** When the task was last reopened, before a moment if one is given. */
-  private lastReopen(before = Infinity): number {
-    return this.reopenSeqs.findLast((s) => s < before) ?? -1;
-  }
-
-  private get reopened(): number {
-    return this.lastReopen();
-  }
-
-  /**
-   * Whether what the developer typed is what a reopen forgets (I401): typed
-   * while the task was closed, into a session that had taken an /exit since
-   * the reopen before, and the task reopened before the delivery.
-   */
-  forgets(t: Typed, d: Delivery): boolean {
-    return t.whileClosed && this.reopenSeqs.some((s) => s > t.seq && s < d.seq)
-      && this.w.deliveries.some((x) => x.text === '/exit' && x.launchId === t.launchId && x.accepted && x.seq > this.lastReopen(t.seq) && x.seq < t.seq);
   }
 
   /** Whether a pass may run at this wait: inside a close of the developer's, a few times at most. */
@@ -280,23 +261,12 @@ export class Closing {
 
   /** Each launch's session is recorded as ended once, whatever reopens follow. */
   private endedOnce(): void {
-    const ended = new Map<string, boolean>();
-    let again: string | null = null;
-    for (const e of all<{ kind: string; detail: string }>(this.w.db, "SELECT kind, detail FROM events WHERE task_id = ? AND kind IN ('session-ended', 'reopen') ORDER BY id", this.w.taskId)) {
-      if (e.kind === 'reopen') {
-        for (const l of ended.keys()) ended.set(l, true);
-        continue;
-      }
+    const ended = new Set<string>();
+    for (const e of all<{ detail: string }>(this.w.db, "SELECT detail FROM events WHERE task_id = ? AND kind = 'session-ended' ORDER BY id", this.w.taskId)) {
       const launch = e.detail.slice(0, e.detail.indexOf(' '));
-      // Whether the task was reopened since the launch's session was last recorded as ended.
-      const reopened = ended.get(launch);
-      if (reopened === undefined) ended.set(launch, false);
-      else if (reopened && e.detail.includes('no session left to end')) {
-        again ??= launch;
-        ended.set(launch, false);
-      } else return this.fail('An exited leftover is cleaned up', `${launch}'s session is recorded as ended more than once`);
+      if (ended.has(launch)) return this.fail('An exited leftover is cleaned up', `${launch}'s session is recorded as ended more than once`);
+      ended.add(launch);
     }
-    if (again) this.fail('An exited leftover is cleaned up', `${again}'s session, which ended before a reopen, is recorded as ended again after it, with no session left to end`);
   }
 
   /** After a close of the developer's. */
