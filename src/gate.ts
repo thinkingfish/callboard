@@ -2,9 +2,9 @@
 // thresholds, what Callboard's own sessions and temp files use, the sweep for
 // what it does not track, the watcher's health, and the attention items and
 // report built from them. The figures come from src/resources.ts.
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
@@ -708,17 +708,51 @@ function realOr(path: string): string {
   }
 }
 
+/** Every place a path passes through on the way to where it leads: each folder and link by where it really is, and last its end. */
+function placesOn(path: string): string[] {
+  const out: string[] = [];
+  const todo = path.split(sep);
+  let at: string = sep;
+  let links = 0;
+  while (todo.length) {
+    const name = todo.shift()!;
+    if (!name || name === '.') continue;
+    if (name === '..') {
+      at = dirname(at);
+      continue;
+    }
+    const next = join(at, name);
+    out.push(next);
+    let to: string | null = null;
+    try {
+      to = readlinkSync(next);
+    } catch {
+      /* no link, or gone */
+    }
+    // Linux follows at most 40.
+    if (to === null || ++links > 40) at = next;
+    else {
+      todo.unshift(...to.split(sep));
+      if (isAbsolute(to)) at = sep;
+    }
+  }
+  return [...out, at];
+}
+
 /**
  * The running session whose temp directory a path is, holds, or lies in, by
  * where both really are; undefined when there is none. A link counts by where
- * it is, which is what a removal removes, and by where it leads.
+ * it is, which is what a removal removes, and by where it leads. A path holds
+ * the directory too when it holds, or is, a link the recorded path goes
+ * through: the session would lose its directory with it.
  */
 export function liveTempAt(db: DB, path: string): { dir: string; whose: string; how: 'is' | 'holds' | 'is inside' } | undefined {
   const at = [join(realOr(dirname(path)), basename(path)), realOr(path)];
-  const within = (a: string, b: string) => a.startsWith(b.endsWith(sep) ? b : b + sep);
+  const inside = (a: string, b: string) => a.startsWith(b.endsWith(sep) ? b : b + sep);
   for (const [dir, whose] of liveTempDirs(db)) {
-    const real = realOr(dir);
-    const how = at.includes(real) ? 'is' : at.some((p) => within(real, p)) ? 'holds' : at.some((p) => within(p, real)) ? 'is inside' : null;
+    const places = placesOn(dir);
+    const real = places.at(-1)!;
+    const how = at.includes(real) ? 'is' : places.some((x) => at.some((p) => x === p || inside(x, p))) ? 'holds' : at.some((p) => inside(p, real)) ? 'is inside' : null;
     if (how) return { dir, whose, how };
   }
   return undefined;

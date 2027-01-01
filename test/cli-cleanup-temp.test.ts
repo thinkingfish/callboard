@@ -46,6 +46,15 @@ test('cleanup temp refuses a running session\'s temp directory, what holds it, a
   // The launch recorded the directory by a link.
   launched(join(tmp, 'to-sessions', 'live'));
   refused(join(live, 'scratch'));
+  // What holds a link on the recorded path: without it the session loses its directory, though the files stay. The second link is reached through the first.
+  for (const d of ['holder', 'hop']) mkdirSync(join(tmp, d));
+  symlinkSync(join(tmp, 'sessions'), join(tmp, 'hop', 'on'));
+  symlinkSync(join('..', 'hop', 'on'), join(tmp, 'holder', 'link'));
+  launched(join(tmp, 'holder', 'link', 'live'));
+  for (const d of ['holder', 'hop', join('holder', 'link'), join('hop', 'on'), 'sessions']) {
+    refused(join(tmp, d));
+    assert.ok(existsSync(join(tmp, 'holder', 'link', 'live', 'scratch', 'kept')), d);
+  }
   // A name that only starts the same is another directory.
   assert.match(e.cb('cleanup', 'temp', beside), /^removed /);
   assert.ok(!existsSync(beside));

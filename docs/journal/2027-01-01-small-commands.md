@@ -21,12 +21,16 @@ Seven small faults go, each in a commit of its own. Each was checked on main
   session's temp directory without asking. It now refuses a path that is, holds, or
   lies inside one, and names the participant and launch. `liveTempAt` in `src/gate.ts`
   compares real paths, and judges a link twice: by where it is, which is what a removal
-  takes away, and by where it leads. The guide's warning is gone.
+  takes away, and by where it leads. It also refuses a folder that holds a link the
+  recorded path goes through: the first version looked only at where the path ends, and
+  removed such a folder, which main refused (round 1 of the review). The guide's warning
+  is gone.
 - **I544.** The rebase prompt reads the files changed below with `-z`, so `é.md` is
   named as it is.
 - **I151, I94.** The help of the `converged` delegation said it covers "the PR once you
   approve its body". It now says that the author writes the text, the developer approves
-  it, and Callboard opens the PR.
+  it, and Callboard pushes and opens the PR: after the approval, or before it, as a
+  draft, where `pr.draft-at-convergence` is on.
 - **I158.** In a lane, an advisor's `advisor item` was refused with "Your prompts carry
   what you need". A prompt gives that command only when the lane is off, so the lane was
   turned off after the session started. The refusal now says so, and names
@@ -61,6 +65,7 @@ Each test failed before its change:
 | Test | Failure before |
 | --- | --- |
 | `cli-cleanup-temp`, "cleanup temp refuses…" | `removed …/sessions/live/scratch (4 KiB)` |
+| the same, a folder with a link on the recorded path (fails on `63330be7`) | `removed …/holder (0 B)` |
 | `cli-stack-rebase`, "the files that changed below…" | the prompt said `In "\"\\303\\251.md\""` |
 | `cli-lanes`, "advisor item refused in an advisor's lane…" | the refusal said "Your prompts carry what you need" |
 | `cli-submit`, "handoff list shows what triggered…" | no `trigger=` in the line |
