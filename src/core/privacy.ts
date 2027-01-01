@@ -89,6 +89,22 @@ export function scanMessages(log: string, names: readonly string[]): Hit[] {
   return hits;
 }
 
+/** Who made each commit, from git log --format=%H%x00%an%x00%ae%x00%cn%x00%ce%x01: a push publishes their names and addresses too. */
+export function scanPeople(log: string, names: readonly string[]): Hit[] {
+  const hits: Hit[] = [];
+  for (const entry of log.split('\x01')) {
+    const [sha, an, ae, cn, ce] = entry.replace(/^\n/, '').split('\x00');
+    if (!sha || ce === undefined) continue;
+    for (const [who, text] of [['author', `${an}\n${ae}`], ['committer', `${cn}\n${ce}`]] as const) {
+      for (const name of namesIn(text, names)) hits.push({ place: `the ${who} of commit ${sha.slice(0, 7)}`, name });
+    }
+  }
+  return hits;
+}
+
+/** Whether any of these places is a commit's author or committer: the git identity it was made with, which no change to its files or message removes. */
+export const inIdentity = (places: readonly string[]): boolean => places.some((p) => /^the (author|committer) of commit [0-9a-f]+$/.test(p));
+
 /** One line per place, each place once, in the order found. */
 export function placesOf(hits: readonly Hit[]): string[] {
   return [...new Set(hits.map((h) => h.place))];

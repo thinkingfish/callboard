@@ -32,7 +32,7 @@ import { localTime } from './ideas.ts';
 import { goesOnAt, type TurnError } from './turnerrors.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf, unscanned } from './privacy.ts';
-import { placesSummary, redact } from './core/privacy.ts';
+import { inIdentity, placesOf, placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
 import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
@@ -893,7 +893,10 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
       ...base, key: `private-name:${t.id}:${check.commit_sha}`, kind: 'private-name', at: check.checked_at,
       // The places are redacted already; the branch and remote may hold the name too.
       text: redact(`Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`, names),
-      action: `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
+      action: inIdentity(placesOf(hits))
+        ? `if it is fine to publish, as your own name or address may be: callboard private-name dismiss ${t.id} (a later commit made with it is held again). If not: the author or committer is the git identity the commit was made with ` +
+          `(git config user.name, user.email in ${redact(t.repo, names)}): set the one to publish with, and tell the author to make those commits again with it. The author removes the name from any other place`
+        : `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }

@@ -3421,7 +3421,11 @@ workspace layer only. For a task, the global and workspace lists are joined.
 Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the branch left `origin/<base>` (a push
 publishes every commit, so a name a later commit removed still counts), the
-commit messages, and the branch name. The local base decides nothing here:
+commit messages, each commit's author and committer (name and address), and
+the branch name. An author or committer is the developer's git identity, or
+may be, so its author is told to ask, and the item says both ways on: dismiss
+it, or commit with another identity. A check from before these were read is
+made again, and keeps its dismissal as below. The local base decides nothing here:
 it may hold commits origin lacks, which a push publishes too. So do the
 commits of a task below in a stack. Where this repository has no
 `origin/<base>`, every commit is read. A merge of two parents counts for what its

@@ -187,7 +187,7 @@ function failing(s: Stack): (args: string | null, once?: boolean) => void {
   };
 }
 
-for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log --format=%H'], ['where origin is', 'remote get-url origin']] as const) {
+for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log --format=%H%x00%B'], ['who made the commits', 'log --format=%H%x00%an'], ['where origin is', 'remote get-url origin']] as const) {
   test(`while git cannot read ${what}, no check is recorded as clean, the push waits and says why, and it goes once git can`, (t) => {
     const s = named(t);
     const a = s.start(1);
@@ -316,4 +316,59 @@ test('where neither this repository nor GitHub has the base, the author is told 
     assert.match(text, /git fetch origin main, then git reset --soft/);
     assert.match(text, /If origin\/main cannot be fetched, or a name is in a commit that is not this task's own, do not rewrite it: ask the developer with callboard ask --task demo\.1 /);
   }
+});
+
+test("a name in a commit's author or committer holds the push, which says which of them and how to go on", (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // As with a developer whose own address holds it: one commit made with it, and one only committed with it.
+  const as = (...o: string[]) => s.e.git('-C', a.worktree, ...o, 'commit', '-q', '--allow-empty', '-m', 'A step');
+  const head = () => s.e.git('rev-parse', '--short=7', 'feat/demo');
+  as('-c', 'author.email=dana@umbrella.example');
+  const authored = head();
+  as('-c', 'committer.name=Umbrella Builds');
+  const committed = head();
+  // The newest first, as git lists them.
+  const held = [`the committer of commit ${committed}`, `the author of commit ${authored}`];
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [held]);
+  const item = s.e.cb('attention');
+  for (const place of held) assert.ok(item.includes(place), item);
+  assert.match(item, /git config user\.name, user\.email/);
+  assert.match(item, /callboard private-name dismiss demo\.1/);
+  const [told] = promptsOf(s.e, 'demo.1', 'private');
+  const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(own.status, 1, own.out);
+  for (const text of [told!.prompt, own.out]) {
+    for (const place of held) assert.ok(text.includes(place), text);
+    assert.match(text, /do not choose another identity yourself: ask the developer/);
+  }
+  for (const text of [told!.prompt, own.out, s.e.cb('log', 'demo.1'), s.e.cb('attention', '--workspace', 'acme')]) assert.doesNotMatch(text, /Umbrella/i);
+  // The developer says it may be published, as their own address may.
+  s.e.cb('private-name', 'dismiss', 'demo.1');
+  ticks(s);
+  assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'));
+});
+
+test('a commit checked before authors were read is checked again, and a dismissal of it stands unless more is found', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  s.e.git('config', 'user.email', 'dana@umbrella.example');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'off');
+  ticks(s, 1);
+  const found = places(s.e, 'demo.1');
+  assert.equal(found[0]?.length, 2);
+  // As an earlier Callboard recorded it: by the list of names alone, and clean.
+  const old = "names_key = substr(names_key, 1, 16)";
+  exec(s.e, `UPDATE private_checks SET ${old}, hits_json = '[]'`);
+  ticks(s, 1);
+  assert.deepEqual(places(s.e, 'demo.1'), found);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+  s.e.cb('private-name', 'dismiss', 'demo.1');
+  exec(s.e, `UPDATE private_checks SET ${old}`);
+  ticks(s, 1);
+  assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
 });

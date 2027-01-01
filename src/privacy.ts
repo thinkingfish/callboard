@@ -11,8 +11,8 @@ import { nowMs } from './clock.ts';
 import { githubRead, letPending } from './github.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
-import { noBaseText, notOwnText, resetText } from './core/prompts.ts';
-import { placesOf, redact, scanDiff, scanMessages, scanText, type Hit } from './core/privacy.ts';
+import { identityText, noBaseText, notOwnText, resetText } from './core/prompts.ts';
+import { inIdentity, placesOf, redact, scanDiff, scanMessages, scanPeople, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
 /** Runs gh read-only; throws with gh's own first line of error. Under the tick lock it waits only so long, then throws GithubPending (src/github.ts). */
@@ -189,7 +189,7 @@ const covers = (repo: string, since: string | null, from: string | null): boolea
  * The places in a branch that hold a name: each commit's own diff after
  * `since` (all of them when null), merges included (a push publishes every
  * commit, so a name a later commit removed still counts), its commit
- * messages, and its name. Throws Unscanned when git cannot read any of it.
+ * messages, each commit's author and committer, and its name. Throws Unscanned when git cannot read any of it.
  */
 export function scanBranch(repo: string, since: string | null, commit: string, branch: string, names: readonly string[]): Hit[] {
   const range = since ? `${since}..${commit}` : commit;
@@ -202,6 +202,7 @@ export function scanBranch(repo: string, since: string | null, commit: string, b
   }
   const log = read(repo, ['log', '--format=%H%x00%B%x01', range], 'the commit messages');
   hits.push(...scanMessages(log, names));
+  hits.push(...scanPeople(read(repo, ['log', '--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x01', range], 'who made the commits'), names));
   if (branch) hits.push(...scanText('the branch name', branch, names).map((h) => ({ ...h, place: 'the branch name' })));
   return hits;
 }
@@ -254,17 +255,19 @@ export const unscanned = (db: DB, taskId: string): { commit: string; why: string
 
 /** checkCommit's check itself. */
 function checked(db: DB, t: TaskRow, commit: string, names: string[]): PrivateCheckRow | null {
-  const key = namesKey(names);
+  // A check from before authors and committers were read has the list's hash alone: its dismissal stands, but it is made again.
+  const list = namesKey(names);
+  const key = `${list}+people`;
   const had = checkedCommit(db, t.id, commit);
   const remote = originOf(t.repo);
   const vis = visibilityOf(remote, db);
   // A result holds for the repository it was checked for: origin may point elsewhere since, or that repository
   // may have been made public. A check that scanned holds while the names are the same and it read every commit
   // that a push would publish now, so a dismissal stays.
-  const same = had && had.names_key === key && had.remote === remote ? had : null;
+  const same = had && (had.names_key === key || had.names_key === list) && had.remote === remote ? had : null;
   if (same && !mayBePublic(vis.visibility)) return same;
   const from = publishedTo(t.repo, heldBase(db, t, remote).held, commit);
-  if (same && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
+  if (same && same.names_key === key && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
   const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, from, commit, t.branch, names) : [];
   // Read again over other commits: what the developer dismissed stays so unless there is more.
   const seen = new Set(same ? hitsOf(same).map((h) => JSON.stringify([h.place, h.name])) : []);
@@ -383,7 +386,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     }
     hits.push(...scanText(f, text, names));
   }
-  const checked = redact(`each commit of ${t.branch} that origin/${t.base}, as last known here, does not hold, their messages, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
+  const checked = redact(`each commit of ${t.branch} that origin/${t.base}, as last known here, does not hold, their messages, authors, and committers, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };
   const where = redact(vis.visibility === 'public' ? `${remote} is public` : `Callboard cannot tell whether ${remote ?? 'the origin'} is public (${vis.why})`, names);
   return {
@@ -393,6 +396,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
       `rewrite those commits and reword those messages (git commit --amend for the latest commit; for older ones, ${resetText(t.base, from && from.slice(0, 12))} and commit again, ` +
       `or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, since an interactive editor will not work here). ` +
       (notOwn ? `${notOwnText(t.id, notOwn)} ` : from ? '' : `${noBaseText(t.id, t.base)} `) +
+      (inIdentity(placesOf(hits)) ? `${identityText(t.id)} ` : '') +
       `Then run this check again.`,
   };
 }
