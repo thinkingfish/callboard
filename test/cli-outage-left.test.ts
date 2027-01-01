@@ -94,7 +94,7 @@ test('a publish that waits for GitHub leaves [github] when the task changes', as
       e.cb('pref', 'unset', 'privacy.names');
       assert.match(github(e), /demo\.1, PR #7: push /, 'it is tried again');
     }],
-    ['asked', 'an open, once a new submission reopened the review; it comes back when that converges, and goes', async () => {
+    ['asked', 'an open, once a new submission reopened the review: its approval counts no more, and the next one opens the PR', async () => {
       failOpen(gh, TIMEOUT);
       approve(e, 1);
       ticks(e, 3);
@@ -105,6 +105,9 @@ test('a publish that waits for GitHub leaves [github] when the task changes', as
       assert.equal(github(e), '');
       s.review('converged');
       ticks(e);
+      assert.equal(github(e), '', 'nothing is opened with the older approval');
+      approve(e, 2);
+      ticks(e, 3);
       assert.match(github(e), /demo\.1: open the PR for feat\/demo/);
       failOpen(gh, null);
       advance(e, 65_000);
@@ -185,20 +188,19 @@ test('a publish that waits for GitHub leaves [github] when the task changes', as
       assert.match(github(e), READY);
     }],
     ['open', 'a push that no longer applies does not hide a refusal that waits for the developer', () => {
-      gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
-      approve(e, s.askPrBody(B).id);
-      ticks(e);
-      const refused = /\[publish\][^\n]*\n[^\n]*could not set the body/;
-      assert.match(e.cb('attention'), refused);
       failPush(e, NO_ROUTE);
+      gh.failEdit('GraphQL: Resource not accessible by integration (updatePullRequest)');
       s.commit('draft.md', 'draft v2\n');
       s.submit();
       s.review('converged');
+      approve(e, s.askPrBody(B).id);
+      ticks(e);
       assert.match(github(e), /demo\.1, PR #7: push /);
-      s.commit('draft.md', 'draft v3\n');
-      s.submit();
-      e.cb('tick');
-      assert.match(e.cb('attention'), refused);
+      // Findings on the same commit: the approval still counts, and there is nothing to push.
+      s.review('findings');
+      ticks(e);
+      assert.equal(github(e), '');
+      assert.match(e.cb('attention'), /\[publish\][^\n]*\n[^\n]*could not set the body/);
     }],
   ]);
 });
@@ -272,28 +274,31 @@ test('a publish GitHub refused leaves [publish] once pr retry would do nothing, 
       assert.equal(publish(e), '', 'what converged then is pushed');
       assert.equal(e.git('--git-dir', gh.remote, 'rev-parse', 'refs/heads/feat/demo'), e.git('rev-parse', 'feat/demo'));
     }],
-    ['open', 'an edit stays through a new submission that reopened the review, since it waits for no convergence', () => {
+    ['open', 'an edit, once a new submission reopened the review: its approval counts no more, and the next one sets the text', () => {
       gh.failEdit(REFUSED);
       approve(e, s.askPrBody(B).id);
       ticks(e);
       s.commit('draft.md', 'draft v2\n');
       s.submit();
       ticks(e);
-      assert.match(publish(e), /could not set the body/);
+      assert.equal(publish(e), '');
       gh.failEdit(null);
-      e.cb('pr', 'retry', task);
+      s.review('converged');
       ticks(e);
-      assert.equal(gh.view(7).body, B, 'and pr retry sets it');
+      assert.equal(gh.view(7).body, A, 'not with the older approval');
+      const [again] = rows<{ id: number }>(e, "SELECT id FROM questions WHERE kind = 'pr-body' AND status = 'open'");
+      approve(e, again!.id);
+      ticks(e);
+      assert.equal(gh.view(7).body, B);
       assert.equal(publish(e), '');
     }],
     ['open', 'an edit refused behind a push that is refused too: the push comes first, and the edit after it', () => {
       gh.failEdit(REFUSED);
-      approve(e, s.askPrBody(B).id);
-      ticks(e);
       failPush(e, 'ERROR: Permission to acme/demo.git denied to dev.');
       s.commit('draft.md', 'draft v2\n');
       s.submit();
       s.review('converged');
+      approve(e, s.askPrBody(B).id);
       ticks(e);
       assert.match(publish(e), /could not push/);
       failPush(e, null);

@@ -235,6 +235,21 @@ onAsked('a revision submitted right after the approval, before any pass: the PR 
   assert.deepEqual(bodies(e), [`Q${id} withdrawn`, `Q${id + 1} open`]);
 });
 
+onAsked('a newer commit that came in an author round, after findings on the approved one, is a newer revision too (I508)', ({ e, s, id, gh }) => {
+  gh.failCreate('GraphQL: something went wrong');
+  e.cb('answer', `Q${id}`, '--approve');
+  e.cb('tick');
+  gh.failCreate(null);
+  s.review('findings');
+  s.commit('more.md', 'v2\n');
+  s.reply('Fixed.');
+  s.review('converged');
+  e.cb('pr', 'retry', s.task);
+  e.cb('tick');
+  assert.deepEqual(bodies(e), [`Q${id} withdrawn`, `Q${id + 1} open`]);
+  assert.equal(opened(gh), 1, 'the one that failed');
+});
+
 onAsked('an approval that took effect stays: a newer revision, and the merge with main, need no second one (I508)', async ({ e, s, id, gh }) => {
   e.cb('answer', `Q${id}`, '--approve');
   await e.tickUntil('the PR', () => rows(e, 'SELECT 1 FROM prs').length === 1);

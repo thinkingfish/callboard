@@ -35,7 +35,9 @@ an edited text, the clean check sent the approval; and an approval whose text
 the PR did not carry yet went with the next converged commit.
 
 An approval now belongs to the commit its question was for. It takes effect when
-the PR carries its text. If the author submits a newer revision before that:
+the PR carries its text. A newer revision is one handed in with `submit`, or a
+newer commit in an author's round, as after findings on the approved commit. If
+one comes before that:
 
 - While an edited text is being checked, the question stays open and says which
   revision the approval was for. A check that finds nothing sends nothing.
@@ -101,6 +103,7 @@ Each test failed before its change:
 | `cli-stale-text`, "…converged before the advisor found nothing in the edit…" | `clean sent`, `Q1 answered approved` where `clean null`, `Q1 open` are expected |
 | `cli-stale-text`, "an approval that GitHub has not taken yet…" | `Q1 answered approved` where `Q1 withdrawn`, `Q2 waiting` are expected |
 | `cli-stale-text`, "a revision submitted right after the approval…" | one PR opened where none is expected |
+| `cli-stale-text`, "a newer commit that came in an author round…" | `Q1 answered approved` where `Q1 withdrawn`, `Q2 open` are expected |
 | `cli-stale-text`, "the console's approval names the commit…" | `--commit` did not exist |
 | `console-page`, "a question that asks again…" | the form holds the author's text and no comment (shown with only that part of the change taken out) |
 | `advisor-down`, "a launch Callboard refuses…" | the reason ends `then run: callboard start advisor-acme --role advisor` |
@@ -126,6 +129,15 @@ I427 has no test of its own, since its bound takes minutes. Measured with
 - `e2e-solo` gave two tasks `chore/x` and `chore-x` with `task add`. It now
   makes the second as a row, as an older version left it.
 - `cli-stale-text`'s case for I402 expects the question's new words.
+- Eight cases approved a text, then submitted another revision before GitHub
+  had taken it, and expected the approval to go on. The first recorded check
+  found them. Four now approve again (`cli-outage-left`: an open and an edit
+  after a new submission; `e2e-publish`: a failed `gh pr create`, and every push
+  URL). Three test something else and now keep to one revision
+  (`cli-outage`, a PR recorded by hand; `cli-outage-left`, a push that no longer
+  applies; `cli-publish-briefing`, a briefing that came while the advisor
+  checked). One more in `cli-outage-left`, an edit refused behind a push,
+  approves after the newer revision converged.
 - Schema fixture `100-056bca6.sql` takes the place of `99-11372ff.sql`.
 
 ## Appendix: Skills Invoked

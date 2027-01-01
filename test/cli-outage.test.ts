@@ -125,8 +125,7 @@ on('asked', 'a PR recorded by hand and never read is not edited by itself after 
   e.cb('tick');
   approve(e, 1);
   // With a review under way there is nothing to push, which would wait for a read of the PR.
-  s.commit('draft.md', 'draft v2\n');
-  s.submit();
+  s.review('findings');
   ticks(e, 3);
   assert.match(item(e, 'publish'), /has never read.*It tries again only when you ask/);
   gh.failView(null);

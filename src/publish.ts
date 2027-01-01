@@ -49,17 +49,18 @@ type Out = { db: DB; out: (s: string) => void };
 export { sameBody };
 
 /**
- * The commit of a revision the author submitted after the one given, which
- * the developer saw, or null. A converged commit may have come in a round of
- * the review instead of a submission: then one submitted after that round.
+ * The commit of a revision the author handed in after the one given, which
+ * the developer saw, or null: with a submission, or with a round of the
+ * review. The one they saw may have come either way too.
  */
 export function newerRevision(db: DB, taskId: string, seen: string | null): string | null {
   const last = q.latestSubmission(db, taskId);
-  if (!seen || !last || last.commit_sha === seen) return null;
+  if (!seen || !last) return null;
   const own = one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM submissions WHERE task_id = ? AND commit_sha = ?', taskId, seen)?.id;
-  if (own) return last.id > own ? last.commit_sha : null;
   const round = one<{ n: number | null }>(db, 'SELECT MAX(n) AS n FROM rounds WHERE task_id = ? AND commit_sha = ?', taskId, seen)?.n;
-  return round && last.rounds_before >= round ? last.commit_sha : null;
+  if (last.commit_sha !== seen && (own ? last.id > own : !!round && last.rounds_before >= round)) return last.commit_sha;
+  const reply = round ? one<{ commit_sha: string }>(db, "SELECT commit_sha FROM rounds WHERE task_id = ? AND role = 'author' AND n > ? AND commit_sha != ? ORDER BY n DESC LIMIT 1", taskId, round, seen) : undefined;
+  return reply?.commit_sha ?? null;
 }
 
 /**
