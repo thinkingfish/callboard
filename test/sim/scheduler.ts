@@ -487,7 +487,7 @@ export class World implements RuntimeHost, ActorHost {
 
   newTyped(ref: string, launchId: number, participant: string, _text: string): number {
     const id = this.typed.length + 1;
-    this.typed.push({ id, seq: this.seq(), ref, launchId, participant, spooledSeq: null, whileClosed: this.closing?.closed ?? false });
+    this.typed.push({ id, seq: this.seq(), ref, launchId, participant, spooledSeq: null });
     return id;
   }
 

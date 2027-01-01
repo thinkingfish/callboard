@@ -655,6 +655,15 @@ the main rollout’s `task_complete` error and records `turn-failed` as idle
 at the event timestamp. Detection can lag by roughly the 30-second read
 interval plus a watcher pass. The same eligibility and grace rules apply.
 
+A Codex turn can also end with no notify because Linux refused to start it:
+its one argument holds every message of the thread, and 128 KiB is the
+limit. An interrupted turn has none either. The watcher takes both from the
+main rollout's `task_complete` and `turn_aborted`, and stores the turn end a
+minute later if no notify came (`readUnnotifiedCodex` in `src/engine.ts`).
+Until then, the last check before typing finds that turn end in the rollout,
+and Callboard types nothing there unless the developer releases the session
+(`unjudgedTurnEnd`).
+
 A turn that ended on an API or connection error is asked to go on by
 Callboard itself (`src/turnerrors.ts`), by the shared rule for trying again:
 after 5 minutes, 30 minutes, and 2 hours, then **[stopped]** says that it

@@ -425,10 +425,10 @@ test('proposals that wait over two hours beside an idle memory-maker are told to
   run(db, 'UPDATE hook_events SET at = ?', hoursAgo(0.1));
   assert.deepEqual(proposalsHeld(c), []);
   run(db, 'UPDATE hook_events SET at = ?', hoursAgo(4));
-  // Working on them is not waiting.
-  run(db, "UPDATE hook_events SET event = 'UserPromptSubmit'");
+  // Working on them is not waiting, until its turn has run for hours.
+  run(db, "UPDATE hook_events SET event = 'UserPromptSubmit', at = ?", hoursAgo(1));
   assert.deepEqual(proposalsHeld(c), []);
-  run(db, "UPDATE hook_events SET event = 'Stop'");
+  run(db, "UPDATE hook_events SET event = 'Stop', at = ?", hoursAgo(4));
 
   // Given to it, and left unsettled as its turn ended: they wait for the next proposal.
   pane.screen = EMPTY_BOX;
@@ -443,6 +443,28 @@ test('proposals that wait over two hours beside an idle memory-maker are told to
   run(db, "UPDATE launches SET status = 'ended' WHERE id = 3");
   run(db, "INSERT INTO settings (key, value) VALUES ('memory_maker_problem:acme', 'the memory-maker cannot start: no profile')");
   assert.match(proposalsHeld(c)[0]!.text, /: the memory-maker cannot start: no profile\.$/);
+});
+
+test('a memory-maker on one turn for hours, or at a permission prompt, is told to the developer, with how to end or answer it', (t) => {
+  const { db, c } = pool(t);
+  memoryMakerOnAgy(db, c, EMPTY_BOX);
+  propose(c, A1, { text: 'Asks about limits.', at: hoursAgo(5) });
+  batch(db, 'sent', hoursAgo(4));
+  run(db, "UPDATE hook_events SET event = 'UserPromptSubmit', at = ?", hoursAgo(4));
+  run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h4', ?, 3, ?, 'agy', 'PostToolUse', 's3', '{}')", hoursAgo(3), MM);
+  const [long, ...more] = proposalsHeld(c, 'acme');
+  assert.equal(more.length, 0);
+  assert.match(long!.text, /: fake-advisor-acme-memory has been on one turn for 4h[^.]*, and gets nothing more until it ends\.$/);
+  assert.match(long!.action, /^look in its session: tmux .*attach -t '=r3'; if it is stuck, end it, and the advisor pool's sessions with it: callboard advisor restart --workspace acme$/);
+  assert.match(statusLines(c, 'acme').join('\n'), /1 proposal waits: fake-advisor-acme-memory has been on one turn for 4h/);
+
+  // At a prompt only the developer can answer, however short the wait.
+  run(db, "UPDATE participants SET state = 'permission' WHERE id = ?", MM);
+  run(db, 'UPDATE advisor_proposals SET proposed_at = ?', hoursAgo(0.1));
+  const [asks] = proposalsHeld(c, 'acme');
+  assert.match(asks!.text, /: fake-advisor-acme-memory is showing a permission prompt or dialog, which Callboard will not answer\.$/);
+  assert.match(asks!.action, /^answer it in tmux .*attach -t '=r3'$/);
+  assert.match(statusLines(c, 'acme').join('\n'), /is showing a permission prompt or dialog/);
 });
 
 test('a batch that may not have reached the idle memory-maker is said to be that, with how to settle it, never a turn that settled nothing', (t) => {
@@ -503,12 +525,20 @@ test('a batch Callboard typed that never arrived is told, though its own record 
   assert.match(items[0]!.action, new RegExp(`^look in its session: tmux .*'=r3'; if .* input box, press Enter there; if it arrived, callboard handoff resolve ${id} --delivered; if it was lost, callboard handoff resolve ${id} --resend$`));
   assert.match(statusLines(c, 'acme').join('\n'), new RegExp(`1 proposal waits: ${id}, .* no sign that it arrived`));
 
-  // Any later hook of the session's own shows it at work, and a receipt that the batch came.
+  // Its screen shows a permission dialog: answering that comes first, and what is known of the batch is told again after.
+  run(db, "UPDATE participants SET state = 'permission' WHERE id = ?", MM);
+  assert.match(proposalsHeld(c)[0]!.text, /is showing a permission prompt or dialog/);
+  assert.match(proposalsHeld(c)[0]!.action, /^answer it in tmux /);
+  assert.match(statusLines(c, 'acme').join('\n'), /1 proposal waits: .* is showing a permission prompt or dialog/);
+  run(db, "UPDATE participants SET state = 'working' WHERE id = ?", MM);
+  assert.match(proposalsHeld(c)[0]!.text, /with no sign that it arrived/);
+
+  // Any later hook of the session's own shows that the batch came, as its receipt does: what is told then is how long the turn runs.
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h4', ?, 3, ?, 'agy', 'PreToolUse', 's3', '{}')", hoursAgo(3), MM);
-  assert.deepEqual(proposalsHeld(c), [], 'at work');
+  assert.match(proposalsHeld(c)[0]!.text, /has been on one turn for 4h/, 'at work');
   run(db, "DELETE FROM hook_events WHERE spool_name = 'h4'");
   run(db, 'UPDATE handoffs SET received_at = ?', hoursAgo(4));
-  assert.deepEqual(proposalsHeld(c), [], 'received');
+  assert.match(proposalsHeld(c)[0]!.text, /has been on one turn for 4h/, 'received');
 });
 
 test('a memory-maker that never gets to its first turn is told: one that fails to start again and again, and one whose launch is ambiguous', (t) => {

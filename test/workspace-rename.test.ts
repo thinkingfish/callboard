@@ -364,7 +364,7 @@ test('a live or launching session of any role refuses it, each with its own way 
   assert.match(line('demo.2.author'), /starting\): callboard park demo\.2$/);
   assert.match(line('demo.3.author'), /callboard close demo\.3$/);
   assert.equal(line('demo.4.author'), '');
-  assert.match(line('advisor-acme-memory.advisor'), /memory-maker: it ends by itself/);
+  assert.match(line('advisor-acme-memory.advisor'), /memory-maker: it ends by itself .*; if it is stuck: callboard advisor restart --workspace acme, which ends the pool's sessions too/);
   assert.match(line('advisor-acme.advisor'), /on standby: callboard pref set --workspace acme advisor\.standby 0; the next pass then ends it/);
   assert.match(line('advisor-acme-2.advisor'), /advisor\.standby 0, then callboard advisor free advisor-acme-2\.advisor/);
   assert.match(line('advisor-acme-3.advisor'), /an advisor: it is writing the briefing on demo\.2\. Let it finish, then try again; to keep the pool from starting another: callboard pref set --workspace acme advisor\.standby 0$/);

@@ -23,11 +23,11 @@ export class Drive {
   private readonly log: Entry[] = [];
   private readonly cfg: RunConfig;
 
-  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; closing?: Partial<ClosingConfig> } = {}) {
+  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; advice?: RunConfig['advice']; closing?: Partial<ClosingConfig> } = {}) {
     const mis = { ...WELL_BEHAVED };
     this.cfg = {
       seed: 5, author: { harness: 'claude', mis }, reviewer: { harness: 'claude', mis }, findingsRounds: o.findingsRounds ?? 0, concurrency: 0,
-      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing },
+      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing }, ...(o.advice ? { advice: o.advice } : {}),
     };
     const paths = makePaths();
     const clock = new SimClock();

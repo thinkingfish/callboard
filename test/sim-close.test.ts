@@ -11,8 +11,6 @@ import { join } from 'node:path';
 import { all, one } from '../src/store.ts';
 import type { ClosingConfig } from './sim/closing.ts';
 import { Drive } from './sim/drive.ts';
-import { typedHold } from './sim/invariants.ts';
-import { knownIssue } from './sim/known.ts';
 import type { Role } from './sim/harness.ts';
 import type { Ev } from './sim/scheduler.ts';
 
@@ -253,6 +251,18 @@ test('a close keeps a worktree with uncommitted files, and one whose commit is n
   d.end();
 });
 
+test("a close keeps the worktree whose commit for the advisor's point is nowhere else, though main holds the one before it", (t) => {
+  const d = new Drive(t, { prFlow: true, advice: { fix: 1, ignore: 0 } });
+  const head = () => d.w.git(worktree(d, 'author'), ['rev-parse', 'HEAD']);
+  const before = () => one<{ commit_sha: string }>(d.w.db, 'SELECT commit_sha FROM submissions ORDER BY id LIMIT 1')?.commit_sha;
+  d.until('the author to fix a point in a commit of its own', () => !!before() && head() !== before());
+  settled(d);
+  d.w.git(d.w.paths.repo, ['merge', '-q', '--ff-only', before()!]);
+  d.dev({ act: 'close' });
+  assert.ok(existsSync(worktree(d, 'author')), 'Callboard keeps the only copy of the fix');
+  d.end();
+});
+
 test('"close it" waits for a busy author without reaching it as work, and closes nothing after a reopen (#176)', (t) => {
   const d = new Drive(t);
   d.until('the review to begin', () => d.w.actorOf('reviewer')!.busy && !d.w.actorOf('author')!.busy);
@@ -287,7 +297,7 @@ test('a reopened task whose PR merged stays open', (t) => {
   assert.equal(d.task().closed_at, null);
 });
 
-test('a session typed into after a close typed /exit into it is held once the task is reopened', { todo: 'I401: the reopen forgets the typing' }, (t) => {
+test('a session typed into after a close typed /exit into it is held once the task is reopened', (t) => {
   const d = converged(t);
   d.w.actorOf('author')!.ignoreExit = true;
   d.dev({ act: 'close' });
@@ -298,38 +308,7 @@ test('a session typed into after a close typed /exit into it is held once the ta
   d.dev({ act: 'close' });
 });
 
-/** The known issue it would be if Callboard typed /exit into the author now, over the developer's typing; undefined for a new failure. */
-function lostHold(d: Drive): string | undefined {
-  const a = d.w.actorOf('author')!;
-  const vs = typedHold(d.w, { seq: d.w.seq(), ref: a.ref, launchId: a.launchId, participant: a.caller.participant, text: '/exit', handoff: null, knownSeq: d.w.known(), inputBefore: '', accepted: true, problems: [] });
-  assert.equal(vs.length, 1, 'the hold is broken, known or not');
-  return knownIssue(vs[0]!.inv, vs[0]!.text)?.id;
-}
-
-test('only typing after a taken /exit, with a reopen since, is known issue I401: any other lost hold is a new failure', (t) => {
-  const never = closedMidPark(t);
-  never.finishTurn('author');
-  never.dev({ act: 'type', who: 'author' });
-  never.finishTurn('author');
-  never.tick();
-  assert.equal(lostHold(never), undefined, 'the close typed no /exit, and nobody reopened the task');
-  never.dev({ act: 'reopen' });
-  assert.equal(lostHold(never), undefined, 'reopened, but the typing came before any /exit');
-});
-
-test('typing after a taken /exit is known issue I401 only once the task is reopened', (t) => {
-  const d = converged(t);
-  d.w.actorOf('author')!.ignoreExit = true;
-  d.dev({ act: 'close' });
-  d.dev({ act: 'type', who: 'author' });
-  d.finishTurn('author');
-  d.tick();
-  assert.equal(lostHold(d), undefined, 'not reopened');
-  d.dev({ act: 'reopen' });
-  assert.equal(lostHold(d), 'I401');
-});
-
-test('closing a reopened task that was not started again leaves how its sessions ended as recorded', { todo: 'I400: they are recorded as ended again' }, (t) => {
+test('closing a reopened task that was not started again leaves how its sessions ended as recorded', (t) => {
   const d = converged(t);
   d.dev({ act: 'close' });
   d.dev({ act: 'reopen' });
