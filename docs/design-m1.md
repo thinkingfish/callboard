@@ -3499,7 +3499,9 @@ and a dismissal of commits leave each other alone: one name that may stay in
 the text must not let another be pushed. A
 merged PR is polled no more. A closed task's may be for a while (`closedRead` in
 `src/prwatch.ts`), but attention lists no closed task, so a hit there is not
-shown. The scan has git print UTF-8, unescaped paths, and no signature lines,
+shown. The scan takes paths from git's
+list of them (`--name-only -z`), since a diff gives an empty or a binary file's in
+no line of its own; the content of a file git calls binary is not read. It has git print UTF-8, unescaped paths, and no signature lines,
 whatever the developer's settings (`PLAIN` in `src/privacy.ts`).
 Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped

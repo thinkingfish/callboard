@@ -3,7 +3,7 @@
 // preference, journal entry status, and the prompt texts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placesSummary, redact, scanDiff, logRecords, scanMessages, scanText } from '../src/core/privacy.ts';
+import { placesSummary, redact, scanDiff, logRecords, scanMessages, scanPaths, scanText } from '../src/core/privacy.ts';
 import { scanBranch } from '../src/privacy.ts';
 import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -28,9 +28,10 @@ test('a private name is found in added lines, new paths, commit messages, and fi
   ].join('\n');
   const hits = scanDiff(diff, ['Zanzibar']);
   // A name in a path is redacted, so the place can be shown where the name may not.
-  assert.deepEqual(hits.map((h) => h.place), ['a.md:5', 'the path <private>-notes.md', 'the path <private>-notes.md']);
+  assert.deepEqual(hits.map((h) => h.place), ['a.md:5']);
   assert.deepEqual(scanDiff('diff --git a/Z b/Z\n--- /dev/null\n+++ b/docs/Zanzibar/plan.md\n@@ -0,0 +1 @@\n+zanzibar\n', ['Zanzibar']).map((h) => h.place),
-    ['the path docs/<private>/plan.md', 'docs/<private>/plan.md:1']);
+    ['docs/<private>/plan.md:1']);
+  assert.deepEqual(scanPaths('a.md\0docs/Zanzibar/plan.md\0zanzibar.png\0', ['Zanzibar']).map((h) => h.place), ['the path docs/<private>/plan.md', 'the path <private>.png']);
   assert.equal(redact('github.com/acme/ZANZIBAR-site', ['Zanzibar']), 'github.com/acme/<private>-site');
   assert.ok(hits.every((h) => h.name === 'Zanzibar'));
   assert.deepEqual(scanMessages([['aaaaaaaaaa', 'Fix it\n'], ['bbbbbbbbbb', 'Ship for zanzibar\n']], ['Zanzibar']).map((h) => h.place), ['the message of commit bbbbbbb']);

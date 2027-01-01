@@ -54,6 +54,11 @@ letters in a path, so such a name there was missed, on main too. And with
 answer, which would have held every such push. Each git read of the check now
 sets all three.
 
+**Paths come from git's list of them.** They were read from the diff's `+++`
+and `rename to` lines, which an empty or a binary file has not, so a name in
+such a file's path was missed, on main too (review round 4). The list leaves
+out deleted files, as before.
+
 **Earlier checks are made again, once.** A commit found clean before this
 change may hold a name in its author. The key a check is kept by now says that
 authors were read. A check with the older key is made again, and a dismissal
@@ -92,6 +97,8 @@ view, so its part on separate dismissals was not seen to fail.
   were pushed.
 - The same file: a branch with an accented name in an author, a message, and a
   path was pushed, and a clean signed commit was held.
+- The same file: of an empty, a binary, and a renamed file with a name in the
+  path, only the renamed one was found.
 - `test/cli-pref.test.ts`: `pref add` was refused as unknown.
 - `test/cli-publish-briefing.test.ts`: no item appeared for a name added after
   the PR was open.
@@ -101,6 +108,8 @@ view, so its part on separate dismissals was not seen to fail.
 - A merged PR is no longer polled, and attention lists no closed task, even
   where a later poll of its PR finds a name. So a name added then is not
   reported. The guide says to look on GitHub. Proposed as an idea.
+- The content of a file git treats as binary, or one whose attributes say
+  `-diff`, is not read for names. It was not on main. Proposed as an idea.
 - `[pr-body-edited]` quotes the PR's text in scoped views, also where that
   holds a name marked private since. It did before this change. Proposed as an
   idea.

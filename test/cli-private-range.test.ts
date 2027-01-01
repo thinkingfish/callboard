@@ -382,6 +382,33 @@ test('an accented name is found in an author, a message, and a path, whatever th
   assert.deepEqual(places(s.e, 'demo.1'), [[`the path <private>.md in commit ${head()}`, `the message of commit ${said}`, `the author of commit ${made}`]]);
 });
 
+test('a name in the path of an empty, a binary, or a renamed file holds the push, and one in a deleted path does not', (t) => {
+  const s = named(t);
+  // A name that main has on GitHub already, which the branch only takes away.
+  onMain(s.e, 'umbrella-old.md', 'old\n');
+  s.e.git('push', '-q', s.gh.remote, 'main');
+  s.e.git('fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+  const a = s.start(1);
+  const git = (...o: string[]) => s.e.git('-C', a.worktree, ...o);
+  const commit = (msg: string) => {
+    git('add', '-A');
+    git('commit', '-q', '-m', msg);
+    return s.e.git('rev-parse', '--short=7', 'feat/demo');
+  };
+  writeFileSync(join(a.worktree, 'umbrella-empty.md'), '');
+  const empty = commit('One');
+  writeFileSync(join(a.worktree, 'umbrella.png'), 'x\0y');
+  const binary = commit('Two');
+  git('mv', 'umbrella-empty.md', 'umbrella notes.md');
+  const renamed = commit('Three');
+  git('rm', '-q', 'umbrella-old.md');
+  commit('Four');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`the path <private>-empty.md in commit ${empty}`, `the path <private>.png in commit ${binary}`, `the path <private> notes.md in commit ${renamed}`]]);
+});
+
 test('a clean signed commit goes out where the developer has git log show signatures', (t) => {
   const s = named(t);
   // A stand-in for gpg, which signs and verifies anything.

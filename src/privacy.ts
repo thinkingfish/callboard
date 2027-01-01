@@ -12,7 +12,7 @@ import { githubRead, letPending } from './github.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
 import { identityText, noBaseText, notOwnText, resetText } from './core/prompts.ts';
-import { inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPeople, scanText, type Hit } from './core/privacy.ts';
+import { inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPaths, scanPeople, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
 /** Runs gh read-only; throws with gh's own first line of error. Under the tick lock it waits only so long, then throws GithubPending (src/github.ts). */
@@ -146,10 +146,11 @@ export function forkPoint(repo: string, base: string, commit: string): string | 
  * than two parents) and still exits 0, so such a merge, and any merge on a git
  * without it, gets the diff against its first parent instead: that also
  * counts what the merge brought in, which over-reports but misses nothing.
- * Throws Unscanned when git gives neither.
+ * Throws Unscanned when git gives neither. paths: instead of the diff, the
+ * path of each file in it that the commit leaves there, each ended by a NUL.
  */
-function commitDiff(repo: string, sha: string, parents: number): string {
-  const flags = ['--format=', '--no-color', '--no-ext-diff', '--unified=0', '-M'];
+function commitDiff(repo: string, sha: string, parents: number, paths = false): string {
+  const flags = ['--format=', '--no-color', '--no-ext-diff', '-M', ...(paths ? ['--name-only', '-z', '--diff-filter=d'] : ['--unified=0'])];
   const what = `the changes of commit ${sha.slice(0, 7)}`;
   if (parents < 2) return read(repo, ['show', ...flags, sha], what);
   const firstParent = () => read(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha], what);
@@ -205,8 +206,8 @@ export function scanBranch(repo: string, since: string | null, commit: string, b
   const commits = read(repo, ['rev-list', '--parents', range], 'the list of commits').split('\n').filter(Boolean).reverse();
   for (const line of commits) {
     const [sha, ...parents] = line.split(' ');
-    const diff = commitDiff(repo, sha!, parents.length);
-    hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
+    const found = [...scanPaths(commitDiff(repo, sha!, parents.length, true), names), ...scanDiff(commitDiff(repo, sha!, parents.length), names)];
+    hits.push(...found.map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
   }
   const logged = (fields: string[], what: string) => {
     const records = logRecords(read(repo, ['log', '-z', `--format=${fields.join('%x00')}`, range], what), fields.length, commits.length);

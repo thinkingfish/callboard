@@ -39,9 +39,10 @@ export function scanText(label: string, text: string, names: readonly string[]):
 }
 
 /**
- * Names in a unified diff (git diff --no-color --unified=0 -M): in an added
- * line, numbered as in the new file, or in a path the diff adds or renames
- * to. Removed lines are not published by the branch, so they do not count.
+ * Names in the added lines of a unified diff (git diff --no-color --unified=0
+ * -M), numbered as in the new file. Removed lines are not published by the
+ * branch, so they do not count. Paths are scanPaths's: a diff gives an empty
+ * or a binary file's in no line of its own.
  */
 export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   const hits: Hit[] = [];
@@ -54,12 +55,6 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     }
     if (l.startsWith('+++ ')) {
       file = l === '+++ /dev/null' ? '' : l.slice(4).replace(/^b\//, '');
-      for (const name of namesIn(file, names)) hits.push({ place: `the path ${redact(file, names)}`, name });
-      continue;
-    }
-    if (l.startsWith('rename to ')) {
-      const to = l.slice('rename to '.length);
-      for (const name of namesIn(to, names)) hits.push({ place: `the path ${redact(to, names)}`, name });
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
@@ -76,6 +71,11 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     }
   }
   return hits;
+}
+
+/** Names in the paths a commit changes, adds, or renames to, from git's --name-only -z. */
+export function scanPaths(paths: string, names: readonly string[]): Hit[] {
+  return paths.split('\0').flatMap((path) => namesIn(path, names).map((name) => ({ place: `the path ${redact(path, names)}`, name })));
 }
 
 /**
