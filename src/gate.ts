@@ -716,7 +716,9 @@ export function testTemp(db: DB): TestTemp | null {
 /**
  * Finds what Callboard does not track, at most every SWEEP_EVERY_S seconds:
  * tmux sessions named like Callboard's that this database never launched,
- * and temp directories at or above resources.cleanup-size. Records test temp
+ * and the temp files of sessions Callboard launched that have ended, at or
+ * above resources.cleanup-size. No other program's temp directory, nor another
+ * session's, is listed: it may be in use. Records test temp
  * space for the report. Lists; never removes, except a lane's scratch whose
  * session has ended (removeEndedScratch).
  */
@@ -767,22 +769,19 @@ export function sweep(c: Ctx, force = false): void {
   }
   const shared = testRoots().filter((r) => !tempRoots().includes(r)).flatMap(testDirsIn);
   tests.push(...shared);
-  const sizes = diskUsage([...new Set([...candidates, ...tests])]);
   const min = cleanupSize(c.db);
-  const ended = new Map(all<{ temp_dir: string; participant_id: string; id: number; client: string }>(c.db,
+  const launched = new Map(all<{ temp_dir: string; participant_id: string; id: number; client: string }>(c.db,
     `SELECT l.temp_dir, l.participant_id, l.id, i.client FROM launches l JOIN participants p ON p.id = l.participant_id
      JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE l.temp_dir IS NOT NULL`)
     .map((r) => [resolve(r.temp_dir), r]));
-  for (const path of candidates) {
+  const ours = candidates.filter((p) => launched.has(resolve(p)));
+  const sizes = diskUsage([...new Set([...ours, ...tests])]);
+  for (const path of ours) {
     const size = sizes.get(path);
     if (size === undefined || size < min || live.has(resolve(path)) || tempRoots().includes(resolve(path))) continue;
     const mod = modified(path);
-    const l = ended.get(resolve(path));
-    const harnessDir = basename(dirname(dirname(path)));
-    const what = l ? `temp files of ${l.participant_id}'s ended session (L${l.id})`
-      : harnessDir === `claude-${uid}` ? `Claude Code temp files of session ${basename(path)}, which Callboard did not launch (it may still be running)`
-      : 'a temp directory Callboard did not create';
-    found.push({ key: `temp:${path}`, kind: 'temp', subject: path, size, client: l?.client ?? null, found_at: at, detail: `${what}, last modified ${ago(mod)}` });
+    const l = launched.get(resolve(path))!;
+    found.push({ key: `temp:${path}`, kind: 'temp', subject: path, size, client: l.client, found_at: at, detail: `temp files of ${l.participant_id}'s ended session (L${l.id}), last modified ${ago(mod)}` });
   }
   // A lane's scratch that a crash or a moved root left behind; removed, not listed: nothing reads it once its session has ended.
   removeEndedScratch(c, scratchLanesDirs(c.db));

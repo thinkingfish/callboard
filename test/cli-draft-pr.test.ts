@@ -10,7 +10,7 @@
 // lost, held, or not waited for (test/gh-here.ts).
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { neverDelegated } from '../src/delegate.ts';
@@ -384,7 +384,8 @@ onDraft('open', 'close leaves the draft open and says how to close it; a PR that
   two.gh.hold('pr list --repo acme/demo --head feat/demo --base main --state all --limit 100 --json number,url');
   e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
   two.s.converge();
-  await e2.tickUntil('the create', () => creates(two.gh).length === 1);
+  // The fake gh logs the call, writes the PR, which would replace what is set here, and only then removes the file that loses the call.
+  await e2.tickUntil('the create', () => creates(two.gh).length === 1 && !existsSync(join(e2.env['FAKE_GH_DIR']!, 'lose')));
   two.gh.set(7, { title: 'Mine', body: 'By a collaborator', isDraft: false });
   two.gh.hold(null);
   e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
