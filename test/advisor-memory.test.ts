@@ -525,6 +525,14 @@ test('a batch Callboard typed that never arrived is told, though its own record 
   assert.match(items[0]!.action, new RegExp(`^look in its session: tmux .*'=r3'; if .* input box, press Enter there; if it arrived, callboard handoff resolve ${id} --delivered; if it was lost, callboard handoff resolve ${id} --resend$`));
   assert.match(statusLines(c, 'acme').join('\n'), new RegExp(`1 proposal waits: ${id}, .* no sign that it arrived`));
 
+  // Its screen shows a permission dialog: answering that comes first, and what is known of the batch is told again after.
+  run(db, "UPDATE participants SET state = 'permission' WHERE id = ?", MM);
+  assert.match(proposalsHeld(c)[0]!.text, /is showing a permission prompt or dialog/);
+  assert.match(proposalsHeld(c)[0]!.action, /^answer it in tmux /);
+  assert.match(statusLines(c, 'acme').join('\n'), /1 proposal waits: .* is showing a permission prompt or dialog/);
+  run(db, "UPDATE participants SET state = 'working' WHERE id = ?", MM);
+  assert.match(proposalsHeld(c)[0]!.text, /with no sign that it arrived/);
+
   // Any later hook of the session's own shows that the batch came, as its receipt does: what is told then is how long the turn runs.
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h4', ?, 3, ?, 'agy', 'PreToolUse', 's3', '{}')", hoursAgo(3), MM);
   assert.match(proposalsHeld(c)[0]!.text, /has been on one turn for 4h/, 'at work');

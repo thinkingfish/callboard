@@ -2792,14 +2792,16 @@ function stalled(c: Ctx, p: ParticipantRow, launch: LaunchRow): { why: string; a
 }
 
 /**
- * What keeps a memory-maker from its proposals though it is not idle: a
- * prompt only the developer can answer, at once, or one turn that has run for
- * hours, whatever it still does. Null for one idle, or at work for less.
+ * What keeps a memory-maker from its proposals though it is not idle: first a
+ * prompt only the developer can answer, at once; then what stalled says; then
+ * one turn that has run for hours, whatever it still does. Null for one idle,
+ * or at work for less.
  */
 function stuck(c: Ctx, client: string, p: ParticipantRow, launch: LaunchRow): { why: string; action: string } | null {
   const attach = c.adapter.attachCommand(launch.adapter_ref);
   if (p.state === 'permission') return { why: `${p.agent_name} is showing a permission prompt or dialog, which Callboard will not answer`, action: `answer it in ${attach}` };
-  if (launch.status !== 'confirmed' || eventState(c.db, p).state === 'idle') return null;
+  const stall = stalled(c, p, launch);
+  if (stall || launch.status !== 'confirmed' || eventState(c.db, p).state === 'idle') return stall;
   const began = one<{ at: string | null }>(c.db, "SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ? AND event IN ('delivered', 'said', 'UserPromptSubmit')", launch.id)?.at ?? launch.requested_at;
   if (nowMs() - Date.parse(began) <= PROPOSALS_FLAG_MS) return null;
   return { why: `${p.agent_name} has been on one turn for ${ago(began).replace(/ ago$/, '')}, and gets nothing more until it ends`,
@@ -2842,7 +2844,7 @@ export function proposalsHeld(c: Ctx, client?: string): { client: string; partic
     const restart = `callboard advisor restart --workspace ${w.client}`;
     let why: string;
     let action = `see its session and what holds it: callboard advisor status --workspace ${w.client}`;
-    const stall = p && runs(p, launch) ? stalled(c, p, launch) ?? stuck(c, w.client, p, launch) : null;
+    const stall = p && runs(p, launch) ? stuck(c, w.client, p, launch) : null;
     if (stall) {
       ({ why, action } = stall);
     } else if (p && runs(p, launch)) {
@@ -2891,7 +2893,7 @@ function memoryMakerLines(c: Ctx, client: string): string[] {
   const launch = p ? q.latestLaunch(db, p.id) : undefined;
   const out: string[] = [];
   if (p && runs(p, launch)) {
-    const stall = waiting.length ? stalled(c, p, launch) ?? stuck(c, client, p, launch) : null;
+    const stall = waiting.length ? stuck(c, client, p, launch) : null;
     const can = waiting.length ? deliverable(c, p) : null;
     const last = lastBatch(db, p, launch);
     const undone = waiting.length ? undelivered(c, last, p) : null;

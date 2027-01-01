@@ -49,7 +49,7 @@ import { type Ctx, TURN_FAILED, typedHold } from './engine.ts';
 import { turnErrorKind, type TurnErrorKind } from './core/turnerrors.ts';
 import { holdCausedBy, releaseCommand } from './delegate.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
-import { type HarnessName, findCodexRollout } from './adapters/harness.ts';
+import { type HarnessName, codexTurnEnd, findCodexRollout } from './adapters/harness.ts';
 import { type Background, type Procs, backgroundText, duration, idleBackground, lazyProcs } from './background.ts';
 import { type WorkState, claudeWorkLine, codexWorkLine, newWorkState, refreshWork } from './inharness.ts';
 import { treeRss } from './resources.ts';
@@ -322,22 +322,6 @@ export function codexFailedTurn(line: string): FailedTurn | null {
   return { turn, at, error: shortError(message), of: turnErrorKind(message) };
 }
 
-/** Notes what a rollout line says of whether the session's turn is over (Usage.turnEnd). */
-function codexTurnEnd(u: Usage, line: string): void {
-  if (!/"type":"(task_started|task_complete|turn_aborted)"/.test(line)) return;
-  let d: Record<string, unknown>;
-  try {
-    d = JSON.parse(line) as Record<string, unknown>;
-  } catch {
-    return;
-  }
-  const p = d['payload'] as Record<string, unknown> | undefined;
-  if (d['type'] !== 'event_msg' || !p) return;
-  if (p['type'] === 'task_started') u.turnEnd = null;
-  // One that ended on an error is kept as turn-failed.
-  else if (p['type'] === 'turn_aborted' || p['type'] === 'task_complete') u.turnEnd = p['error'] ? null : str(d['timestamp']);
-}
-
 /**
  * Reads the complete lines appended to a file since `offset`, a chunk at a
  * time, and returns the offset after the last complete line. A line still
@@ -552,7 +536,8 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
       codexLine(u, s, onCall);
       skills.push(...codexSkillUses(s));
       if (work) codexWorkLine(work, s);
-      if (main) codexTurnEnd(u, s);
+      const end = main ? codexTurnEnd(s) : undefined;
+      if (end !== undefined) u.turnEnd = end;
       const f = main ? codexFailedTurn(s) : null;
       if (f) failed.push(f);
     }

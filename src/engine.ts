@@ -21,7 +21,7 @@ import { isNotStarted, isReportOutcome, isTurn, lateNotes, planVerdicts, predict
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { agyStartupError, agyTranscript, agyTurns, carriesMarker, codexInputMessages, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, judgePrompts, judgeThread, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, carriesMarker, codexThread, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, judgePrompts, judgeThread, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -1605,7 +1605,8 @@ const NOTIFY_LATE_MS = 60_000;
  * thread's messages pass that, no turn end of it is reported, and the session
  * would read as at work for good (I541). Nor is an interrupted turn's. The
  * rollout has both (Usage.turnEnd): a turn end it gives, with no notify a
- * minute later, is stored as the notify would have reported it.
+ * minute later and still the last of the rollout, is stored as the notify
+ * would have reported it.
  */
 function readUnnotifiedCodex(c: Ctx): void {
   const rows = all<LaunchRow & { path: string; ended: string }>(c.db,
@@ -1615,7 +1616,10 @@ function readUnnotifiedCodex(c: Ctx): void {
     new Date(nowMs() - NOTIFY_LATE_MS).toISOString());
   for (const l of rows) {
     const session = l.harness_session!;
-    const said = codexInputMessages(l.path, session).filter((m) => m.at <= l.ended);
+    // Usage is read every half minute: the rollout as it is now may have a newer turn, which the developer typed, or be out of reach. A later pass decides then.
+    const thread = codexThread(l.path, session);
+    if (thread?.ended !== l.ended) continue;
+    const { said } = thread;
     const messages = judgeThread(said.map((m) => m.text));
     const cursor = one<ThreadCursor>(c.db, 'SELECT judged, head FROM prompt_cursors WHERE launch_id = ? AND session_id = ?', l.id, session);
     // A compacted thread is reported shorter than the rollout has it: then only what came since the last turn end reported is new.

@@ -3,7 +3,7 @@
 // the hold must be recorded before delivery in the same tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, run, one, type ParticipantRow } from '../src/store.ts';
@@ -403,6 +403,51 @@ test('an interrupted Codex turn, which runs no notify, is over', (t) => {
 test('a Codex turn that ended within the last minute may still be reported, and one that runs is not over', (t) => {
   assert.equal(turnEnd(unreported(t, [], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString()).c), 'working');
   assert.equal(turnEnd(unreported(t, [], { type: 'task_started', turn_id: 'turn-3' }).c), 'working');
+});
+
+/** The minute a notify may still come in passes, with what usage last read of the rollout as it was. */
+const graceOver = (c: Ctx, at: string) => run(c.db, "UPDATE session_usage SET state = json_set(state, '$.turnEnd', ?), read_at = ?", at, new Date().toISOString());
+/** Usage reads the rollout again on the next pass. */
+const readAgain = (c: Ctx) => run(c.db, 'UPDATE session_usage SET read_at = ?', minutesAgo(1));
+
+test('a newer turn the rollout has, which usage has not read yet, keeps the one before it from counting as over', (t) => {
+  // The turn ends; usage reads that within the minute, and the developer then types and interrupts.
+  const ended = new Date(Date.now() - 20_000).toISOString();
+  const { c, sent, rollout } = unreported(t, [], { type: 'task_complete' }, ended);
+  assert.equal(turnEnd(c), 'working');
+  run(c.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES ('demo.1', 'x', 'first-review', 'demo.1.reviewer', 'feat/demo', 0, 0, '[callboard handoff H99]', 'pending', ?)", minutesAgo(1));
+  const old = minutesAgo(3);
+  writeFileSync(rollout, readFileSync(rollout, 'utf8').replaceAll(ended, old));
+  const line = (when: string, payload: Record<string, unknown>) => `${JSON.stringify({ timestamp: when, type: 'event_msg', payload })}\n`;
+  const aborted = minutesAgo(2);
+  appendFileSync(rollout, line(minutesAgo(2.5), { type: 'task_started', turn_id: 'turn-3' })
+    + line(minutesAgo(2.4), { type: 'item_completed', thread_id: 'thread-1', item: { type: 'UserMessage', content: [{ type: 'text', text: ASKED }] } })
+    + line(aborted, { type: 'turn_aborted', turn_id: 'turn-3' }));
+  graceOver(c, old);
+  tick(c);
+  assert.equal(turnEnd(c), 'working', 'the turn usage knew is not the last');
+  assert.equal(sent.length, 1, 'nothing is typed over the developer');
+  readAgain(c);
+  tick(c);
+  tick(c);
+  assert.equal(turnEnd(c), 'idle');
+  assert.ok(hold(c).typed_at, 'the newer turn is the one taken, with what was typed in it');
+  assert.equal(sent.length, 1);
+});
+
+test('a rollout that cannot be read says nothing of who typed: its turn end waits until it can', (t) => {
+  const { c, sent, rollout } = unreported(t, [ASKED], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString());
+  const old = minutesAgo(3);
+  writeFileSync(rollout, readFileSync(rollout, 'utf8').replace(/("timestamp":")[^"]*("[^\n]*\n)$/, `$1${old}$2`));
+  graceOver(c, old);
+  renameSync(rollout, `${rollout}.gone`);
+  tick(c);
+  assert.equal(turnEnd(c), 'working');
+  assert.equal(sent.length, 1);
+  renameSync(`${rollout}.gone`, rollout);
+  tick(c);
+  assert.equal(turnEnd(c), 'idle');
+  assert.ok(hold(c).typed_at, 'the developer typed in it');
 });
 
 test('a Codex turn end that was reported is not taken from the rollout again', (t) => {

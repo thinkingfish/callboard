@@ -47,12 +47,18 @@ transcript already.
   given. The prompts are judged from the rollout too, so what the developer typed
   in such a turn still holds delivery. For L1540 and L1643 the hashes of the
   rollout's messages equal those Callboard had stored from the notifies.
+  Review found two ways this could type over the developer: a newer turn that the
+  half-minute read had not seen, and a rollout that could not be read, which
+  counted as one where nobody typed. Callboard now reads the rollout again at that
+  moment, and leaves the turn end for a later pass unless it is still the last one
+  there.
 - **An interrupted Codex turn is over too.** Its rollout says `turn_aborted`. As
   with Claude Code, whose idle notification comes a minute after an interrupt,
   Callboard may then type into the session if its input box is empty.
 - **One notice for a stuck memory-maker (I494, I541).** The item on waiting
   proposals now also covers a permission prompt, at once, and one turn that has run for over two
-  hours. It names the session to look at, and `callboard advisor restart`.
+  hours. It names the session to look at, and `callboard advisor restart`. The
+  prompt comes before a batch with no receipt, which review found hid it.
   `advisor status` says the same.
 - **`workspace rename` names `callboard advisor restart`** beside the advice to
   wait.

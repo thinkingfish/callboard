@@ -678,19 +678,55 @@ export function takenAt(rollout: string, messages: ThreadMessage[], at: number):
 }
 
 /**
- * The user messages of a Codex session's rollout, as its notify reports them
+ * What a line of a Codex session's rollout says of its turn: when it ended,
+ * null for one that began or ended on an error (kept as turn-failed), and
+ * undefined for a line that says nothing of it.
+ */
+export function codexTurnEnd(line: string): string | null | undefined {
+  if (!/"type":"(task_started|task_complete|turn_aborted)"/.test(line)) return undefined;
+  let d: { type?: unknown; timestamp?: unknown; payload?: { type?: unknown; error?: unknown } };
+  try {
+    d = JSON.parse(line) as typeof d;
+  } catch {
+    return undefined;
+  }
+  const what = d.type === 'event_msg' ? d.payload?.type : undefined;
+  if (what === 'task_started') return null;
+  if (what !== 'task_complete' && what !== 'turn_aborted') return undefined;
+  return !d.payload!.error && typeof d.timestamp === 'string' ? d.timestamp : null;
+}
+
+/**
+ * A Codex session's rollout as it stands, in one read: when its last turn
+ * ended (codexTurnEnd), and its user messages as the notify reports them
  * (input-messages): its UserMessage items, which leave out what Codex adds
  * itself. Checked with Codex 0.179.0: their chain is the one of the notify's.
+ * Null when it cannot be read, which says nothing of who typed.
  */
-export function codexInputMessages(rollout: string, thread: string): { at: string; text: string }[] {
-  const out: { at: string; text: string }[] = [];
-  for (const l of logLines(rollout, '"UserMessage"')) {
-    const d = l as { timestamp?: unknown; payload?: { type?: unknown; thread_id?: unknown; item?: { type?: unknown; content?: unknown } } };
+export function codexThread(rollout: string, thread: string): { ended: string | null; said: { at: string; text: string }[] } | null {
+  let text: string;
+  try {
+    text = readFileSync(rollout, 'utf8');
+  } catch {
+    return null;
+  }
+  let ended: string | null = null;
+  const said: { at: string; text: string }[] = [];
+  for (const line of text.split('\n')) {
+    const end = codexTurnEnd(line);
+    if (end !== undefined) ended = end;
+    if (!line.includes('"UserMessage"')) continue;
+    let d: { timestamp?: unknown; payload?: { type?: unknown; thread_id?: unknown; item?: { type?: unknown; content?: unknown } } };
+    try {
+      d = JSON.parse(line) as typeof d;
+    } catch {
+      continue; // still being written
+    }
     const item = d.payload?.item;
     if (d.payload?.type !== 'item_completed' || d.payload.thread_id !== thread || item?.type !== 'UserMessage' || !Array.isArray(item.content) || typeof d.timestamp !== 'string') continue;
-    out.push({ at: d.timestamp, text: (item.content as { text?: unknown }[]).map((x) => (typeof x.text === 'string' ? x.text : '')).join('') });
+    said.push({ at: d.timestamp, text: (item.content as { text?: unknown }[]).map((x) => (typeof x.text === 'string' ? x.text : '')).join('') });
   }
-  return out;
+  return { ended, said };
 }
 
 /** The parsed lines of a transcript or rollout that contain `having`; none when it cannot be read. */
