@@ -842,12 +842,10 @@ a lane is still the namespace a workspace's sessions run in.
   mapping cannot write a local branch. `callboard plan` says where the branch would start,
   as origin was last fetched, and the start line where it started. Scope
   and the docs behavior-change check measure a change from the newer of
-  its merge bases with the base and with origin's base, as the privacy
-  scan does, so what origin merged since is not the branch's change. The
+  its merge bases with the base and with origin's base, so what origin merged since is not the branch's change. The
   review request, the bridge's rounds (`--base`), and submit's base-commit
   refusal use the ref the revision forked from latest, of the base and
-  origin's base (`baseRefFor`), and the private-name prompt's rewrite
-  resets to the fork commit itself.
+  origin's base (`baseRefFor`). For what a push publishes, see **Private names** below.
 - **Reviewer worktree.** The reviewer gets a detached worktree at
   `<repo>/.callboard-worktrees/<branch>-reviewer`. Prompts tell it to
   check out the revision under review and to pass `--branch`.
@@ -1087,8 +1085,9 @@ tried; this is what holds.
 - **The cut** is where the task's own commits start: of the commits known of the
   tasks it ever stood on, and the fork from the base, the last one the commit
   holds. It is read from git each time, for an older commit too, as the one an
-  approved text was for. Every measure of a task's change goes from it
-  (`measuredFrom`): diffs, the scope of a check, the private-name scan. After
+  approved text was for. Diffs and check scope start there
+  (`measuredFrom`). The scan for private names reaches below the cut
+  when a push would publish earlier commits too (see **Private names**). After
   a merge of the base into an upper branch, two such commits may hold neither
   the other. Then the cut is unknown and a check is a full one.
 - **A rebase is owed** when the branch does not stand on the move's commit, or
@@ -1127,11 +1126,13 @@ tried; this is what holds.
   the branch below does not count as merged.
 - **Trouble below** stops nothing above. The author above gets one note, and
   `[stack]` tells the developer and delegates.
-- **A lower task closed around its merge.** `close` reads its PR first, within
-  the time a pass waits for GitHub, and neither waits longer nor fails without
-  an answer. The watcher reads it once more after the close, and for as long
-  as an open task's latest move stands on it (`closedRead` in
-  `src/prwatch.ts`). Until a read since the close is answered, or GitHub
+- **A lower task closed around its merge.** For an open PR or one of
+  unknown state, `close` tries a read within the pass’s GitHub budget.
+  Close can succeed without an answer. Beyond the ordinary follow-up read
+  described under **The PR watcher**, polling continues while an active
+  initiative’s open, unmerged upper task still builds on that branch
+  (`closedRead` in `src/prwatch.ts`). A known merge ends polling.
+  Until a read since the close is answered, or GitHub
   refuses it, there is no `[stack]` (`unreadSinceClose`); `[github]` names it
   in an outage.
 
@@ -2002,11 +2003,15 @@ carries what they would read instead:
   | `gone` | the author could not be reached |
   | `skipped` | the developer ran `briefing skip` |
 
-  The points are sent once for a task. A point counts as fixed only beside a
-  question that carries what the author named: the commit, a text that
-  differs, or both. Until then the question goes on waiting. A text the
-  change moved past goes back to its author first (`textToRenew`), and the
-  advisor reads the one that replaces it.
+  Only the first batch holds the question for answers and a check of
+  fixes. A fix counts beside a question carrying the named commit, changed
+  text or both. Later findings can accompany a request to renew or revise
+  the text without starting another wait or check of fixes. For example,
+  answering either of two previously unsent findings from K7 requires
+  both K7.1 and K7.2 in the same file (`settleRead`). A commit must be on
+  the task branch and absent from the history of the commit the advisor
+  read. Before approval the author can revise a kept explanation. An
+  answer that counts as fixed stands.
 - **One briefing for a PR.** After it, or after an approval, a convergence
   starts none; the developer asks for one (`briefing ask`, `asked_by`).
 - **Which one goes on the PR.** Only the briefing the approval named
@@ -2967,11 +2972,11 @@ conflict still reaches the author.
 What the prompt asks for depends on where the task stands, checked in
 this order:
 
-1. **A private name in the converged commit** (`private`). Do not push.
-   The prompt lists where the name is, without the name, and asks the
-   author to rewrite those commits, from where the branch left origin's
-   base, and submit again. On a stack, it starts from the task's own
-   commits, and a name below them is a question for the developer.
+1. **A private name in what the push would publish** (`private`). Hold
+   the push. The prompt gives locations without names. The author rewrites
+   affected commits of their own and submits again. For a match below
+   their work or a base they cannot fetch, they ask the developer and
+   wait (see **Private names**).
 2. **A PR is open.** Callboard pushes the converged commit itself (below).
    If the branch changes a journal entry that is not closed with the PR's
    number in its `prs:` (`journal`, trigger `converged:<round>:journal:<pr>`),
@@ -3212,8 +3217,10 @@ case:
   before, and a hit holds the push.
 - **No commits.** A converged commit with no commits beyond the base is
   never pushed and gets no PR, whatever was approved.
-- **Connectivity.** Recognized network errors and timeouts (an HTTP 502
-  alone doesn’t qualify) group tasks in one `[github]` item, showing a
+- **Connectivity.** Git’s `The requested URL returned error: 502` qualifies
+  for automatic retry. Plain `HTTP 502: Bad Gateway` alone doesn’t.
+  Follow the item in [Publication step 5](guide/publication.md#steps).
+  Recognized network errors and timeouts group tasks in one `[github]` item, showing a
   publication ahead of a read for the same task. Approval stands. Guarded
   publication attempts resume after 1, 2, 4, 8, 16 then 30 minutes, capped
   there. An answered call can advance reads. A previously unreachable poll
@@ -3307,7 +3314,13 @@ push: a move of the local `origin/<branch>`, or a push Callboard made. A poll th
 returns the same thing as the last only reschedules. A `gh` that fails is
 logged once (`pr-watch-failed`), listed as `[pr-watch]` or grouped under `[github]` for connectivity, and retried at
 twice the interval each time, up to 30 minutes. A merged PR is no longer
-polled; a closed one is polled every 10 minutes.
+polled. GitHub’s `CLOSED` state sets a ten-minute interval while the PR
+remains eligible. Closing the Callboard task changes eligibility. Even
+without a dependent task, a PR last seen open or of unknown state remains
+eligible until Callboard records a poll begun since close or seven days
+elapse, whichever comes first. A later merge can go unnoticed. Check
+GitHub directly. The independent stack rule under **A lower task closed
+around its merge** can keep polling going beyond either limit.
 
 A pass gives GitHub 3 seconds in all (`src/github.ts`). Each call it makes
 is a child of its own; one that has not answered by then goes on by itself,
@@ -3391,8 +3404,9 @@ way, the recorded one stays, and `[publish]` names the one opened.
   a note on the `Check` line of `callboard status`, with the files, and
   prompts nobody. It says that the second to merge may conflict, since two
   heads that conflict can still merge one after the other when they left the
-  base at different points. Only tasks still watched are compared, since a
-  closed one's PR is read only while its merge may matter to a stack. It is left out while either PR conflicts with the base
+  base at different points. Only tasks still watched are compared. A closed task's PR
+  can still get a follow-up read or be polled for a stack (see **The PR
+  watcher**). Callboard omits the comparison while either PR conflicts with the base
   itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
@@ -3447,14 +3461,17 @@ the check read every commit. Commits that only
 another branch of origin holds are read again: too much, never too little.
 `callboard ci run` pushes nothing. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
-says the name is fine to publish there. Callboard's own text reports
+clears all recorded branch matches for that task together. Attention
+shows locations from the latest blocking check. Leave a real match held.
+Dismiss only if every recorded match is safe to publish. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
 views, and agents' views. A name inside a path, a remote, or a branch in
 that text is replaced by `<private>` (`the path docs/<private>-notes.md`).
 The names appear only in the developer's unscoped `attention` and
 `pref show`. The author checks with
-`callboard private-check --task T [--file <path>]`, which prints places
-and exits 1 on a hit; briefings mention it when a list is set. It opens
+`callboard private-check --task T [--file <path>]`, which checks the checkout’s HEAD
+against the last known base and cannot clear a hold. It prints places
+and exits 1 on a hit. Briefings mention it when a list is set. It opens
 the database read-only and changes nothing, so it runs where the
 session may not write to Callboard's home, as in a Codex sandbox: through
 the WAL while a writer has the database open, and immutable when no
@@ -3576,8 +3593,12 @@ Read the reason in `[close-left]` to decide what to do.
   A qualifying prompt report can still put that launch on hold. When
   done, use the release command the item gives.
 - **Sent and still running after shutdown grace.** Attach and exit when
-  safe. The watcher never resends or kills the session. Later prompt
-  reports cannot create a typed-prompt hold on that closed launch.
+  safe. The watcher never resends or kills the session. Later reports
+  cannot create a typing hold while the task stays closed. Reopening
+  rechecks saved reports for running or offline participants under the
+  usual rules (`holdReopened`). Even `/exit` can hold a surviving session
+  if reported as a prompt. Its origin alone cannot distinguish it from
+  someone continuing the conversation.
 - **Exited pane.** Wait for cleanup. The watcher removes panes and
   eligible worktrees once no remaining session of the task is live or
   unreadable. A name now used by another launch does not delay the others.
@@ -6086,14 +6107,14 @@ callboard schedule list|show|pause|resume|rm
   change back repeats is due at its first instant; a time a change
   forward skips is read with the offset before the change (02:30 on the
   day clocks go from 02:00 to 03:00 is due at 03:30).
-- **No pile-ups.** While the last run's task is open, a due time queues
-  nothing: it is recorded as skipped, the open task's `Schedule` line in
+- **No pile-ups.** While the last run's task is open, `all` waits.
+  Under `latest` the watcher records a skip, the open task's `Schedule` line in
   status says so, and two or more in a row are a `[schedule-skipped]`
   item until that task closes. Due times that all came between two passes
   are one skip record that counts them, and count as that many skips. A run's task that reported done still
   holds the next run until it closes: the developer closes it under
   review, and Callboard closes it after an auto-merge.
-- **Missed due times.** Due times that passed while nothing ran (the
+- **Missed due times.** Under `latest` with no open task, times missed (the
   watcher stopped, the machine off) queue one run on the next pass, which
   counts them (`covering N missed due times too`). With `--catch-up all`,
   each runs, oldest first, the next once the last one's task closes;
@@ -6128,16 +6149,17 @@ callboard schedule list|show|pause|resume|rm
   makes another schedule (where the work goes, `--from`). It is the
   developer's, as adding is. `schedule show` says when the brief last
   changed (`brief_changed_at`).
-- **The next due time after a change.** The first due time more than half a
-  period after the last run's (12 hours, or 3.5 days) is the next
-  (`nextDueOf` and `dueBy` in `src/core/schedule.ts`). For a cadence that did
-  not change, those are its due times. After a change of time, two runs are
-  never closer than that, and no run is left out: a new time that has passed
-  before the day's run is due at once. Due times that had come under the old
-  cadence, and that no pass had acted on, are kept (`owed_json`) and run
-  first, so edits in a row lose none. A weekly schedule made daily counts
-  from the edit, since the days before were never due. Resuming drops what
-  was owed. Each run keeps the zone it came due in (`schedule_runs.tz`), so
+- **The next due time after a change.** `changeCadence` keeps outstanding
+  times from earlier schedules in `owed_json`. In `src/core/schedule.ts`,
+  `pending` puts them before new times. A new time must be more than half
+  the new period (12 hours daily, 3.5 days weekly) after the last retained
+  time or, with none, the last handled due time. Weekly to daily also
+  excludes daily times up to the edit. Under `all`, retained times run
+  first, one task at a time (`nextDueOf`). Under `latest`, the watcher
+  takes the last time due (`dueBy`), so one run can cover old and new
+  times together. `nextDue` predicts the same choice as `dueStep` in
+  `src/schedule.ts`. Resume clears outstanding times and preserves the
+  last successful cutoff. Each run keeps the zone it came due in (`schedule_runs.tz`), so
   its date stays the one in its task's title and branch.
 - **The briefing.** A run's sessions (worker, author, and reviewer) get a `Scheduled run` section: the
   schedule, the due date, the window, the last successful run, how its PR
