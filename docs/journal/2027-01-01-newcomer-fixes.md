@@ -93,6 +93,17 @@ and write, what.
   already speaks for it. Otherwise two workspaces that share a repository would get
   one for every worktree.
 
+## A test that raced with the fake `gh`
+
+Not one of the four: added here at the developer's request (Q428), in a commit of
+its own. CI failed on PR #252 (run 53129613860) in `cli-draft-pr`, "close leaves the
+draft open…", which timed out after 144 s. The fake `gh` logs `pr create` before it
+writes the PR's file. The test waited for the log line alone, then set the PR's
+fields, and the fake's later write replaced them. It now waits for the PR too.
+
+With 1.5 s added between the log line and the write, on a copy of main (`113b91df`),
+the old test failed the same way and the new wait passed.
+
 ## Results
 
 Each test failed before its change:

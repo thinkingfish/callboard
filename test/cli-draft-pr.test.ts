@@ -384,7 +384,8 @@ onDraft('open', 'close leaves the draft open and says how to close it; a PR that
   two.gh.hold('pr list --repo acme/demo --head feat/demo --base main --state all --limit 100 --json number,url');
   e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
   two.s.converge();
-  await e2.tickUntil('the create', () => creates(two.gh).length === 1);
+  // The fake gh logs the call before it writes the PR, which would replace what is set here.
+  await e2.tickUntil('the create', () => creates(two.gh).length === 1 && two.gh.view(7)['state'] === 'OPEN');
   two.gh.set(7, { title: 'Mine', body: 'By a collaborator', isDraft: false });
   two.gh.hold(null);
   e2.env['CALLBOARD_GITHUB_WAIT_MS'] = '60000';
