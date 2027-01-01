@@ -98,7 +98,7 @@ Sizes, measured in characters with `wc -m`:
 
 | File | Before | After |
 | --- | --- | --- |
-| `AGENTS.md` | 60,459 | 13,802 |
+| `AGENTS.md` | 60,459 | 13,875 |
 | `docs/agents/tests.md` | | 16,640 |
 | `docs/agents/checks.md` | | 7,661 |
 | `docs/agents/code-map.md` | | 27,294 |
@@ -118,7 +118,7 @@ how often a session finds a rule. The code map was not part of the trial.
 
 ## Outcome
 
-`AGENTS.md` is 77% smaller, and the limit leaves about 1,200 characters to grow.
+`AGENTS.md` is 77% smaller, and the limit leaves about 1,100 characters to grow.
 A session that writes tests and reads `tests.md` too loads about half of what
 it did.
 
