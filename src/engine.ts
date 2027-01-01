@@ -249,7 +249,7 @@ function ownWorkspaceOnly(c: Ctx, client: string | undefined, dir: string, kind:
   }
 }
 
-/** Whether a refused read named another workspace, or an initiative, a task, or a session of one: each name as what its argument stands for (namesIn in src/cli.ts). One query, however many it named. */
+/** Whether a refused read named another workspace, or an initiative, a task, or a session of one: each name as what its argument stands for (namesIn in src/cli/access.ts). One query, however many it named. */
 function namesOutside(db: DB, p: ParticipantRow, names: unknown): boolean {
   if (!Array.isArray(names)) return false;
   return one(db, `WITH named AS (SELECT value ->> '$.kind' AS kind, value ->> '$.name' AS name FROM json_each(?1) WHERE type = 'object')

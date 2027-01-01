@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { renamedArgs } from '../src/cli.ts';
+import { renamedArgs } from '../src/cli/access.ts';
 import { homeId } from '../src/db.ts';
 import { basicInitiative, setup } from './helpers.ts';
 

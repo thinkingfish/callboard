@@ -9,7 +9,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LANES, laneOf } from '../src/cli.ts';
+import { LANES, laneOf } from '../src/cli/access.ts';
 import { advance, AUTHOR_STD, REVIEWER_STD, ROOT, rows, setup, type Cleanup, type Env } from './helpers.ts';
 
 const IOP = { CALLBOARD_PARTICIPANT: 'iopwork.1.author', CALLBOARD_TASK: 'iopwork.1', CALLBOARD_LAUNCH: '1' };
@@ -45,7 +45,7 @@ const keyOf = (argv: string[]) => argv.slice(0, laneOf(argv)!.words).join(' ');
 test('every command main() dispatches has a lane, and every lane names a command', () => {
   const names = dispatched();
   assert.ok(names.length > 30, `found only ${names.join(', ')}`);
-  for (const n of names) assert.ok(n === '--help' || n === '-h' || Object.hasOwn(LANES, n), `callboard ${n} has no lane in LANES (src/cli.ts): class it as read, signal, or developer`);
+  for (const n of names) assert.ok(n === '--help' || n === '-h' || Object.hasOwn(LANES, n), `callboard ${n} has no lane in LANES (src/cli/access.ts): class it as read, signal, or developer`);
   for (const n of Object.keys(LANES)) assert.ok(n === 'help' || names.includes(n), `LANES names ${n}, which main() does not dispatch`);
 });
 

@@ -13,7 +13,8 @@
 // server, a timer, a promise) would run it later under the test's own
 // environment, so it is refused here and must be spawned (see spawned() in
 // test/helpers.ts).
-import { main, type CliIo } from '../src/cli.ts';
+import { main } from '../src/cli.ts';
+import type { CliIo } from '../src/cli/common.ts';
 import type { DB } from '../src/db.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 
