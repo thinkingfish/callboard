@@ -89,6 +89,11 @@ and write, what.
   worktree its repository's read access (round 1 of the review). The second gave a
   read-only repository the write access of a profile around it, and missed that
   authors write `pr-bodies/` inside their repository (round 3).
+- Main already warned of repositories that overlap, with one wording for both
+  workspaces: "this lane sees its worktrees there". That is right for a repository
+  both use. For one inside another it told the inner workspace that its lane sees the
+  outer's work, when only the outer's lane sees the inner's (the advisor's B493.1).
+  The old wording now stays for one shared repository alone.
 - A worktree in its own repository gets no line of its own where the repository
   already speaks for it. Otherwise two workspaces that share a repository would get
   one for every worktree.
@@ -119,6 +124,7 @@ Each test failed before its change:
 | `cli-namespace`, "lanes show warns, for both workspaces…" | `[]`, expected the warning; its worktree case failed again before worktrees were added |
 | `cli-namespace`, "lanes show names the access a worktree gives…" (after round 1) | "repository … holds …: this lane can read it", expected "worktree … holds …: this lane can read and write it" |
 | `cli-namespace`, "lanes show names the access of the mount that wins…" (after round 3) | "can read and write it" for the repository in a written profile, and "can read it" for `pr-bodies/`: each the other's |
+| `cli-namespace`, "lanes show says which lane reads the other's files…" (after the advisor's read) | both previews: "also holds workspace …'s work: this lane sees its worktrees there" |
 
 The end-to-end tests that quoted the old wording or the old list were changed with
 them: `e2e-docs`, `e2e-exchange`, `e2e-launch`, `e2e-solo`, and `e2e-resources`.

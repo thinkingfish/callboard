@@ -416,12 +416,12 @@ function heldBy(outer: Folder[], access: Access, inner: Folder[]): Map<Folder, F
  * Warnings for a lane's folders that hold workspace `name`'s, or lie inside
  * them, by where each really is: a lane sees all a folder holds. Each
  * workspace's lanes show says the same of a pair, from its side. laneFor says
- * three cases itself: repositories that overlap and are only read, one
+ * three cases itself: one repository that both use and only read, one
  * profile bound to both, and a tracked repository that is the other's.
  */
 function nestedWith(name: string, mine: Folder[], iCan: Access, theirs: Folder[], theyCan: Access): string[] {
   const can = (access: BindMode | null) => `can ${access === 'rw' ? 'read and write' : 'read'} it`;
-  const said = (m: Folder, o: Folder, access: BindMode | null) => (o.what === 'repository' && access === 'ro' && (m.what === 'repository' || (m.what === 'tracked repository' && within(m.real, o.real))))
+  const said = (m: Folder, o: Folder, access: BindMode | null) => (m.real === o.real && o.what === 'repository' && access === 'ro' && m.what.endsWith('repository'))
     || (m.path === o.path && m.what.endsWith('profile') && o.what.endsWith('profile'));
   const out: string[] = [];
   const holding = heldBy(mine, iCan, theirs);
@@ -834,7 +834,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
     let theirs: Access | null = null;
     const theyCan: Access = (real) => (theirs ??= accessIn(laneFor(db, c.name, { bindsOnly: true }).binds))(real);
     warnings.push(...nestedWith(c.name, folders, iCan, foldersOf(other), theyCan));
-    for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
+    for (const r of mine.repos) if (other.repos.some((o) => realPath(r) === realPath(o))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
     for (const p of profiles) {
       if (!other.profiles.some((o) => o.path === p.path)) continue;
       warnings.push(`profile ${p.path} is also workspace ${c.name}'s: this lane sees its transcripts and logins`

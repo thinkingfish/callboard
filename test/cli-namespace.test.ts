@@ -278,3 +278,33 @@ test('lanes show names the access of the mount that wins: a read-only repository
   assert.deepEqual(warnings('iop'), [`repository ${e.repo} holds workspace customer's fake profile ${inBodies}: this lane can read and write it`]);
   assert.deepEqual(warnings('customer'), [`fake profile ${inBodies} lies inside workspace iop's repository ${e.repo}: workspace iop's lane can read and write it`]);
 });
+
+test('lanes show says which lane reads the other\'s files when one repository lies inside another, and keeps one wording for a repository both use', (t) => {
+  const { e, custRepo } = twoWorkspaces(t);
+  const warnings = (w: string) => e.cb('lanes', 'show', w).split('\n').filter((l) => l.startsWith('  Warning: ')).map((l) => l.slice('  Warning: '.length));
+  const nested = join(e.repo, 'nested');
+  mkdirSync(nested);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: nested, stdio: 'pipe' });
+  e.cb('workspace', 'set', 'inner', '--fake', e.profile('inner'));
+  e.cb('initiative', 'add', 'innerwork', '--workspace', 'inner', '--name', 'Inner Work', '--repo', nested, '--delivery', 'off');
+  e.cb('plan', 'iopwork.1', '--template', 'fakepair');
+  // iop's lane reads the inner checkout; inner's lane sees nothing of iop's.
+  assert.deepEqual([warnings('iop'), warnings('inner')], [
+    [`repository ${e.repo} holds workspace inner's repository ${nested}: this lane can read it`],
+    [`repository ${nested} lies inside workspace iop's repository ${e.repo}: workspace iop's lane can read it`],
+  ]);
+
+  // One repository both use: each lane sees the other's worktrees.
+  e.cb('initiative', 'add', 'shared', '--workspace', 'customer', '--name', 'Shared', '--repo', nested, '--delivery', 'off');
+  assert.ok(warnings('inner').includes(`repository ${nested} also holds workspace customer's work: this lane sees its worktrees there`));
+  assert.ok(warnings('customer').includes(`repository ${nested} also holds workspace inner's work: this lane sees its worktrees there`));
+
+  // A repository iop tracks for docs, inside customer's: each lane reads it.
+  const source = join(custRepo, 'source');
+  mkdirSync(source);
+  const db = new DatabaseSync(join(e.home, 'callboard.db'), { timeout: 5000 });
+  db.prepare("INSERT INTO tracked (task_id, repo) VALUES ('iopwork.1', ?)").run(source);
+  db.close();
+  assert.ok(warnings('iop').includes(`tracked repository ${source} is workspace customer's: this lane reads it`));
+  assert.ok(warnings('iop').includes(`tracked repository ${source} lies inside workspace customer's repository ${custRepo}: workspace customer's lane can read it`));
+});
