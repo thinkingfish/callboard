@@ -770,7 +770,7 @@ a lane is still the namespace a workspace's sessions run in.
 - **The old forms still work.** `--client` and `--client=NAME` are read as
   `--workspace`, and `callboard client set|list` as `callboard workspace
   set|list`; the command prints the new form once, on standard error
-  (`renamedArgs` in `src/cli.ts`, which leaves everything after `--` to
+  (`renamedArgs` in `src/cli/access.ts`, which leaves everything after `--` to
   the command `lanes run` starts). The console's `initiative add` takes
   `--client=`, its memory API takes `client=`, and `usage` takes `client`
   as a dimension, each as the new name. These aliases go in a later change,
@@ -1497,7 +1497,7 @@ briefing carries the values in effect for its task.
 Decided on 2026-11-29: the developer's views may show every workspace, and
 the agents doing the work stay in their lanes. A session Callboard
 launched carries `CALLBOARD_PARTICIPANT`, `CALLBOARD_TASK`, and
-`CALLBOARD_LAUNCH`. Before any command runs, `laneGate` in `src/cli.ts`
+`CALLBOARD_LAUNCH`. Before any command runs, `laneGate` in `src/cli/access.ts`
 checks them:
 
 - **Who runs the command.** `resolveCaller` returns the developer when
@@ -1506,7 +1506,7 @@ checks them:
   participant Callboard does not know, or one whose task is closed, may
   still send signals, which ingest judges as before. It may do nothing
   else.
-- **Every command has a lane.** `LANES` in `src/cli.ts` puts each command
+- **Every command has a lane.** `LANES` in `src/cli/access.ts` puts each command
   in one of three lanes: a read, a signal, or the developer's action. A
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
@@ -2553,7 +2553,7 @@ pass rejects a task-less ask found in a lane's spool directory.
 
 **Who runs what.** The commands of a delegate's record are in the
 developer lane, lists included, but no delegation kind covers them:
-`delegateSelf` in `src/cli.ts` lets an agent run them for itself, with
+`delegateSelf` in `src/cli/access.ts` lets an agent run them for itself, with
 `--as` from the developer's shell, or under its agent name from a session
 Callboard launched, in a workspace where it holds a delegation. A session
 whose agent holds none gets the developer lane's refusal. The developer
