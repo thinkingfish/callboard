@@ -16,13 +16,13 @@ written before the developer has approved it.
 | | Decision | Recommendation |
 | --- | --- | --- |
 | 1 | Split at all, though it will not make a change run fewer tests? | Yes, for the merge conflicts and for what an agent has to read |
-| 2 | Put the new files in their areas, or keep them "shared"? | In their areas: about 5% more test time for a commit, and a command's own tests run when it changes |
+| 2 | Put the new files in their areas, or keep them "shared"? | Shared: each change picks the tests it picks today. In areas, many changed blocks would lose every test that covers them |
 | 3 | Keep files from growing back with a size limit? | Yes: 1,000 lines, and a higher limit by name for the files already over it |
 | 4 | How do open tasks get past a layer? | Move the code by script, run again just before each merge, so no task has to wait |
 | 5 | What is left alone? | `db.ts`, `startConsole`, `writer.ts`, `publish.ts`, `agents.ts`, and the other files under 1,600 lines |
 
 **The tests are the surprise.** The idea expected a small change to run fewer
-tests after the split. Replayed on real commits, it runs slightly more. See
+tests after the split. It will run the same ones. See
 [Tests](#what-the-split-does-to-tests).
 
 ## Goal
@@ -41,8 +41,8 @@ Each layer is judged by these, written before it is built.
    layer itself.
 3. `callboard help` starts no more than 20 ms slower, at the median of 20
    alternating runs.
-4. A commit that touches a split file costs at most 10% more test time on
-   average, by the replay below.
+4. In the replay below, each change picks the same tests as before the split,
+   and no changed block loses a test that could be picked for it.
 5. No file a layer makes is over 1,000 lines, but for those this plan names.
 
 ## Evidence
@@ -85,10 +85,32 @@ in three of the 286 in those PRs that touch `src/`, without merges of main.
 - **Why it does not fall.** For a shared file the rule already picks only the
   cheapest test of each changed block. In an area, the area's light tests are added.
 - **What remains is mostly fixed.** The core alone costs 0.62 of the 1.02.
-- **What the areas buy.** A change to a command also runs the light tests of its
-  area. The earlier measurement found that the cheapest test alone missed
-  failures ([test areas](2026-12-30-test-areas.md)). I have not measured how many
-  of those the areas would have caught.
+- **Areas also take tests away**, which the averages hide. For a file in an area,
+  only that area's tests count for a changed block, and much of this code is
+  tested from other areas. `ack` is an example: `test/cli-ack-close-all.test.ts`
+  checks its output and is in closing. In the replay, 12 of the 47 commits had a
+  block that lost every test (24 blocks), and 23 of the 54 PRs did (67 blocks).
+
+For every second line of each new file that some test runs, I asked whether a test
+of the file's area runs it. These are the files with the most lines that none does:
+
+| New file, with the area it would go in | Lines no test of that area runs |
+| --- | --- |
+| `cli/questions.ts`, talking | 63% |
+| `cli/reviews.ts`, reviews | 42% |
+| `cli/machine.ts`, machine | 41% |
+| `view/taskitems.ts`, talking | 41% |
+| `cli/views.ts`, console | 39% |
+| `cli/preferences.ts`, preferences | 37% |
+| `engine/questions.ts`, reviews | 30% |
+| `engine/signals.ts`, reviews | 26% |
+
+Moving a command to another file helps little: `ack` and `answer` are tested from
+closing, reviews, and publishing alike. So the new files stay shared. Files with no
+such loss, such as `cli/ideas.ts`, could go in an area later. Better would be a
+rule that adds an area's light tests and still takes any area's test for a block.
+That changes what is picked, so it is a task of its own.
+
 - **CPU time, not waiting time.** I did not time whole runs.
 
 To make small commits cheaper, shrink the core. That is not part of this stack.
@@ -151,28 +173,28 @@ Sizes below are of the code moved, without the new imports.
 `cli.ts` keeps `main`, the entry, and `dispatch` with one line for each command
 (about 250 lines). `test/cli-lanes.test.ts` reads the command names there, and still does.
 
-| File | Lines | Holds | Area |
-| --- | --- | --- | --- |
-| `help.ts` | 628 | the help text | shared |
-| `common.ts` | 388 | arguments, standard input, the context, the tick lock, who is calling | shared |
-| `access.ts` | 581 | the lane table, its scopes, and the gates for agents and delegates | shared |
-| `launching.ts` | 203 | `plan`, `start`, `retry`, `template`, `lanes`, `launch`, `assign`, `probe` | launching |
-| `talking.ts` | 244 | `hook`, `message`, `say`, `typing`, `release`, `signal` | talking |
-| `questions.ts` | 348 | `ask`, `answer`, `answered`, `ack` | talking |
-| `closing.ts` | 117 | `close`, `park`, `resume`, `reopen` | closing |
-| `using.ts` | 134 | `usage`, `agents`, `price`, `gc`, `statusline` | usage |
-| `reviews.ts` | 336 | `submit`, `done`, `derive`, `handoff`, `verdict`, `cap`, `relay`, `report` | reviews |
-| `checks.ts` | 91 | `check`, `ci` | checks |
-| `publishing.ts` | 87 | `pr`, `private-check`, `private-name` | publishing |
-| `preferences.ts` | 364 | `workspace`, `pref`, `config` | preferences |
-| `tasks.ts` | 430 | `initiative`, `delivery`, `task`, `journal` | tasks |
-| `ideas.ts` | 212 | `idea` | tasks |
-| `standing.ts` | 304 | `delegate`, `instruction`, `worknote`, `note` | tasks |
-| `advisor.ts` | 356 | `advisor`, `briefing`, `stack` | advisor |
-| `writer.ts` | 199 | `writer`, `docs` | writer |
-| `schedules.ts` | 137 | `schedule`, `digest` | digest |
-| `views.ts` | 72 | `status`, `attention`, `delegated`, `log`, `console` | console |
-| `machine.ts` | 203 | `resources`, `cleanup`, `tests`, `tick`, `watch` | machine |
+| File | Lines | Holds |
+| --- | --- | --- |
+| `help.ts` | 628 | the help text |
+| `common.ts` | 388 | arguments, standard input, the context, the tick lock, who is calling |
+| `access.ts` | 581 | the lane table, its scopes, and the gates for agents and delegates |
+| `launching.ts` | 203 | `plan`, `start`, `retry`, `template`, `lanes`, `launch`, `assign`, `probe` |
+| `talking.ts` | 244 | `hook`, `message`, `say`, `typing`, `release`, `signal` |
+| `questions.ts` | 348 | `ask`, `answer`, `answered`, `ack` |
+| `closing.ts` | 117 | `close`, `park`, `resume`, `reopen` |
+| `using.ts` | 134 | `usage`, `agents`, `price`, `gc`, `statusline` |
+| `reviews.ts` | 336 | `submit`, `done`, `derive`, `handoff`, `verdict`, `cap`, `relay`, `report` |
+| `checks.ts` | 91 | `check`, `ci` |
+| `publishing.ts` | 87 | `pr`, `private-check`, `private-name` |
+| `preferences.ts` | 364 | `workspace`, `pref`, `config` |
+| `tasks.ts` | 430 | `initiative`, `delivery`, `task`, `journal` |
+| `ideas.ts` | 212 | `idea` |
+| `standing.ts` | 304 | `delegate`, `instruction`, `worknote`, `note` |
+| `advisor.ts` | 356 | `advisor`, `briefing`, `stack` |
+| `writer.ts` | 199 | `writer`, `docs` |
+| `schedules.ts` | 137 | `schedule`, `digest` |
+| `views.ts` | 72 | `status`, `attention`, `delegated`, `log`, `console` |
+| `machine.ts` | 203 | `resources`, `cleanup`, `tests`, `tick`, `watch` |
 
 Written by hand: three small functions that set the state a command starts with
 (whose input it reads, who acts for the developer). Other files can read an
@@ -183,31 +205,31 @@ imported variable but cannot assign it.
 `engine.ts` keeps the pass: `tick`, `pass`, `processTask`, `wouldSend`, and the
 `Ctx` type (about 210 lines).
 
-| File | Lines | Holds | Area |
-| --- | --- | --- | --- |
-| `ingest.ts` | 213 | reading the spool, and what it refuses | talking |
-| `hooks.ts` | 311 | hook events, typed prompts and their holds | talking |
-| `sessions.ts` | 176 | each session's state | talking |
-| `delivery.ts` | 290 | typing prompts, and their receipts | talking |
-| `launches.ts` | 205 | confirming launches | launching |
-| `signals.ts` | 357 | `submit`, `done`, `derive`, `pr`, `idea`, notes | reviews |
-| `questions.ts` | 303 | questions, and PR texts to renew | reviews |
-| `snapshot.ts` | 267 | a task as the prediction reads it | reviews |
-| `handoffs.ts` | 282 | composing and keeping handoffs | reviews |
-| `followups.ts` | 201 | what comes after convergence | reviews |
+| File | Lines | Holds |
+| --- | --- | --- |
+| `ingest.ts` | 213 | reading the spool, and what it refuses |
+| `hooks.ts` | 311 | hook events, typed prompts and their holds |
+| `sessions.ts` | 176 | each session's state |
+| `delivery.ts` | 290 | typing prompts, and their receipts |
+| `launches.ts` | 205 | confirming launches |
+| `signals.ts` | 357 | `submit`, `done`, `derive`, `pr`, `idea`, notes |
+| `questions.ts` | 303 | questions, and PR texts to renew |
+| `snapshot.ts` | 267 | a task as the prediction reads it |
+| `handoffs.ts` | 282 | composing and keeping handoffs |
+| `followups.ts` | 201 | what comes after convergence |
 
 ### Layer 3: `src/view/`
 
 `view.ts` keeps `status` (about 260 lines). `attention` stays one function of 292
 lines: splitting it would be new code, not a move.
 
-| File | Lines | Holds | Area |
-| --- | --- | --- | --- |
-| `words.ts` | 68 | ages, clocks, names | shared |
-| `items.ts` | 245 | the item type, acknowledgments, how a task ended | talking |
-| `taskitems.ts` | 514 | the items about one task | talking |
-| `attention.ts` | 391 | `attention` and its text | talking |
-| `quiet.ts` | 114 | idle and waiting turns | talking |
+| File | Lines | Holds |
+| --- | --- | --- |
+| `words.ts` | 68 | ages, clocks, names |
+| `items.ts` | 245 | the item type, acknowledgments, how a task ended |
+| `taskitems.ts` | 514 | the items about one task |
+| `attention.ts` | 391 | `attention` and its text |
+| `quiet.ts` | 114 | idle and waiting turns |
 
 ### Layer 4: `src/console/` and `src/board/`
 
@@ -237,8 +259,7 @@ PRs that changed the page since 2026-12-24, the median touched 3 parts, and thre
 touched 11 or more.
 
 `board.ts` keeps `build` (about 110 lines). `src/board/` gets `types.ts` (491),
-`tasks.ts` (297), `repos.ts` (293), and `attention.ts` (154). All are in the
-console area.
+`tasks.ts` (297), `repos.ts` (293), and `attention.ts` (154).
 
 `startConsole` stays. Its 880 lines are one closure over some 70 constants and variables, so
 taking it apart means passing that state around. That is a redesign.
@@ -256,7 +277,8 @@ when the layer starts.
 
 `advisor.ts` keeps the seats and settings (about 380 lines). To `src/advisor/`:
 `briefings`, `pool`, `standby`, `cases`, `signals` (with handoffs), `memory`,
-`views`, `close`, and `consult`. All stay in the advisor area.
+`views`, `close`, and `consult`. All stay in the advisor area, where `advisor.ts`
+is today, so their picks do not change either.
 
 These groups call one another both ways, above all the pool and the cases. That
 works as long as no file uses another's constant while it loads, the rule
@@ -265,9 +287,9 @@ need the most judgment, and its tests and conflicts gain least.
 
 ### What becomes of the declarations
 
-- **`test/areas.json`**: each new file goes in the area named above. The old files
-  stay shared, and so do the four marked shared. `test/areas.test.ts` fails for
-  one left out.
+- **`test/areas.json`**: the new files of layers 1 to 4 join the shared files, one
+  to a line. Those of layer 6 join the advisor area. `test/areas.test.ts` fails
+  for one left out. Each layer's replay shows criterion 4.
 - **`check-scope.json`**: `src/engine/**` joins `src/engine.ts`, in the class that
   needs the full check and in what the advisor reads. `src/board/**` and
   `src/console/**` join the console page's class and what the advisor skips.
@@ -307,11 +329,21 @@ It comes with layer 1. The files of later layers hold a limit of their own until
   catch-up review and CI follow. CI takes about 6 minutes. Another PR that changes the same
   file in that time makes the layer run again, so the lead merges none then. I
   expect under an hour for each layer, which the first one will show.
-- **A branch still open when a layer merges** takes in the main from before it,
-  runs the script on its own files, commits, and then merges the layer with
-  `-X ours`. Its changes are then already in the new files. I have not tried this.
-  Layer 1 tries it on a copy of an open branch before it merges, and the lead gets
-  the exact commands.
+- **A branch still open when a layer merges** takes these steps:
+  1. Merge main as it was just before the layer.
+  2. Run the script on the branch's own files, and commit.
+  3. Merge the layer with an ordinary merge, with no `-X ours`: that would drop the
+     layer's side of every conflict, also in `test/areas.json` or `AGENTS.md`.
+  4. For a conflict in a file the script writes, take the branch's side: it is the
+     script's output from the branch's own code. `--check` against the commit of
+     step 1 must show that the branch's version differs only by the branch's own
+     change, and that the layer's hand-written lines are there.
+  5. Settle every other conflict by hand, keeping both sides.
+  6. Compare the result with the layer's commit: only the branch's own change may be left.
+- **These steps are untried.** Before layer 1 merges, I rehearse them on a copy of
+  an open branch. The copy also adds entries to the same lists of
+  `test/areas.json` and `AGENTS.md` that the layer changes, and step 6 must show
+  both sides' entries. The lead then gets the exact commands.
 - `callboard.275` to `.278` are open or planned now. Layer 1 need not wait for them.
 
 ## Risks
@@ -321,8 +353,8 @@ It comes with layer 1. The files of later layers hold a limit of their own until
 - **Order of loading.** A constant that moved could be read before it is set.
   Only code that runs while a file loads can do that, and the script lists it.
 - **The recorded blocks are for the old files.** Until each test has passed again, a
-  change in a new file shows as one no test is known to run, and only its area's
-  light tests are picked. One local run of the whole suite after each merge fills
+  change in a new file shows as one no test is known to run, and only the core and
+  the tests picked for other reasons run. One local run of the whole suite after each merge fills
   the records. It costs about 54 core-minutes and is not a check, so the lead says
   whether and when to make it.
 - **Six layers in review at once would go stale together.** A layer's task starts
