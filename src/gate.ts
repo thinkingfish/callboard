@@ -691,12 +691,37 @@ function modified(path: string): string | null {
   }
 }
 
-/** Temp directories of live Callboard sessions: never listed for cleanup. */
-function liveTempDirs(db: DB): Set<string> {
-  return new Set(all<{ temp_dir: string }>(db,
-    `SELECT l.temp_dir FROM launches l JOIN participants p ON p.id = l.participant_id
+/** Temp directories of live Callboard sessions, each with whose it is: never listed for cleanup. */
+function liveTempDirs(db: DB): Map<string, string> {
+  return new Map(all<{ temp_dir: string; id: number; participant_id: string }>(db,
+    `SELECT l.temp_dir, l.id, l.participant_id FROM launches l JOIN participants p ON p.id = l.participant_id
      WHERE l.temp_dir IS NOT NULL AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = p.id) AND p.status IN ${LIVE_PARTS}`)
-    .map((r) => resolve(r.temp_dir)));
+    .map((r) => [resolve(r.temp_dir), `${r.participant_id} (L${r.id})`] as const));
+}
+
+/** A path with its links resolved; as given where it cannot be, as when it is gone. */
+function realOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * The running session whose temp directory a path is, holds, or lies in, by
+ * where both really are; undefined when there is none. A link counts by where
+ * it is, which is what a removal removes, and by where it leads.
+ */
+export function liveTempAt(db: DB, path: string): { dir: string; whose: string; how: 'is' | 'holds' | 'is inside' } | undefined {
+  const at = [join(realOr(dirname(path)), basename(path)), realOr(path)];
+  const within = (a: string, b: string) => a.startsWith(b.endsWith(sep) ? b : b + sep);
+  for (const [dir, whose] of liveTempDirs(db)) {
+    const real = realOr(dir);
+    const how = at.includes(real) ? 'is' : at.some((p) => within(real, p)) ? 'holds' : at.some((p) => within(p, real)) ? 'is inside' : null;
+    if (how) return { dir, whose, how };
+  }
+  return undefined;
 }
 
 export interface TestTemp {
@@ -902,7 +927,6 @@ export function insideTempRoot(path: string): boolean {
   });
 }
 
-export { liveTempDirs };
 
 // ---------------------------------------------------------------- attention
 

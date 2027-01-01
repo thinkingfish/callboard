@@ -61,7 +61,7 @@ import { allowOver, askReady, draftRefusal, keepBody, privateInBody, prRemote, p
 import { retryPosts } from './briefingpost.ts';
 import { digestHelped, findDigest, listDigests, showDigest, skipDigest } from './digest.ts';
 import { sweepSessionLogs, sweepText } from './sessionlogs.ts';
-import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempDirs, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
+import { agentWorkspace, viewOf, cleanupSize, dirs, fmt, holderText, homeTagOf, insideTempRoot, liveTempAt, passesOf, resourcesText, SESSION_NAME, stuckAction, stuckLine, sweep, testDirsIn, testRoots, testTmpRoot, WATCH_INTERVAL, watcherRefusal, watcherWaitLine } from './gate.ts';
 import { GithubUnanswered, githubBudget, sayGone } from './github.ts';
 import { askRun, CI_RUN_USAGE, ciRunArgs } from './cirun.ts';
 import { type Holder, type Lock, TICK_LOCK, WATCH_LOCK, acquireForPass, acquireWaiting, olderHolder, progress, stuck } from './ticklock.ts';
@@ -1070,8 +1070,8 @@ function cleanupCommand(c: Ctx, rest: string[], say: (s: string) => void): void 
       die(`${path} does not exist; it has already gone`);
     }
     if (!insideTempRoot(path)) die(`${path} is not inside a temp directory (${[...new Set([tmpdir(), testTmpRoot()])].join(', ')}); Callboard removes nothing else`);
-    const live = [...liveTempDirs(c.db)].find((d) => d === path || d.startsWith(`${path}/`));
-    if (live) die(`${path} holds ${live}, the temp files of a running Callboard session; close its task first`);
+    const live = liveTempAt(c.db, path);
+    if (live) die(`${path} ${live.how === 'is' ? 'holds' : `${live.how} ${live.dir},`} the temp files of ${live.whose}, a running Callboard session; close its task first`);
     const size = diskUsage([path]).get(path) ?? null;
     rmSync(path, { recursive: true, force: true });
     drop(`temp:${path}`);
