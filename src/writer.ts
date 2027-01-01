@@ -426,15 +426,10 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
       }
     }
     const byDoc = new Map<string, Set<string>>();
-    for (const line of hits.split('\n')) {
-      if (!line.startsWith(`${w.rev}:`)) continue;
-      const rest = line.slice(w.rev.length + 1);
-      // With -z the doc's name is as it is, never quoted, and a NUL ends it.
-      const at = rest.indexOf('\0');
-      if (at < 0) continue;
-      const doc = rest.slice(0, at);
-      const hit = rest.slice(at + 1);
-      for (const p of needles.get(hit) ?? []) byDoc.set(doc, (byDoc.get(doc) ?? new Set()).add(p));
+    // With -z the doc's name is as it is, never quoted: it may hold a line break, and a NUL ends it. The match ends its line.
+    for (const [, at, hit] of hits.matchAll(/([^\0]*)\0([^\n]*)\n/g)) {
+      const doc = at!.slice(w.rev.length + 1);
+      for (const p of needles.get(hit!) ?? []) byDoc.set(doc, (byDoc.get(doc) ?? new Set()).add(p));
     }
     for (const [doc, ps] of [...byDoc].sort(([a], [b]) => (a < b ? -1 : 1))) out.push({ repo: w.repo, doc, paths: [...ps].sort() });
   }

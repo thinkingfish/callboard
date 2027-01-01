@@ -596,6 +596,12 @@ test('drift: a changed file and a doc whose names git quotes are read by their n
   assert.match(inputOf(db, 1)!.text, /Docs that cite them \(1\):\n- docs\/réglages\.md: src\/é\.ts$/);
   commit(app, { 'docs/réglages.md': '# Réglages\n\nSee src/é.ts.\n' }, 'Change the doc alone');
   assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: only docs changed$/);
+  // A name may hold a line break too.
+  commit(app, { 'docs/a\nb.md': 'See src/other.ts, and src/other.ts again.\n' }, 'Add a doc');
+  checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true);
+  commit(app, { 'src/other.ts': 'export const other = 2;\n' }, 'Change other');
+  checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true);
+  assert.match(inputOf(db, 1)!.text, /- docs\/a\nb\.md: src\/other\.ts$/m);
 });
 
 test("drift: a renamed file the docs name, and a cited file past the first two hundred changed, are drift", (t) => {
