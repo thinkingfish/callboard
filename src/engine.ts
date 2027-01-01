@@ -416,7 +416,7 @@ function peersAgain(c: Ctx): void {
       const peer = peerMessage(c, launch, e.path, e.hash, e.at);
       if (!peer) continue;
       tx(c.db, () => {
-        run(c.db, "UPDATE hook_events SET payload = json_remove(json_set(payload, '$.peer', ?, '$.typed', json('false')), '$.peer_hash', '$.typed_times', '$.hold_from') WHERE spool_name = ?", peer.id!, e.spool_name);
+        run(c.db, "UPDATE hook_events SET payload = json_remove(json_set(payload, '$.peer', ?, '$.typed', json('false')), '$.peer_hash', '$.typed_times', '$.hold_from', '$.after_exit') WHERE spool_name = ?", peer.id!, e.spool_name);
         logPeer(c, launch, peer, e.at);
         const p = q.participant(c.db, launch.participant_id)!;
         rebuildHold(c, launch, p,
@@ -1633,6 +1633,21 @@ function readUnnotifiedCodex(c: Ctx): void {
   }
 }
 
+/**
+ * When the last turn of a Codex session ended, by its rollout as it is now,
+ * if no turn end since is stored: the developer may have typed it, and
+ * interrupted it, which Codex does not report. Null when none is, or when
+ * the rollout cannot be read. It lasts until the notify comes or
+ * readUnnotifiedCodex takes the turn, a minute after it ended.
+ */
+function unjudgedTurnEnd(db: DB, launch: LaunchRow): string | null {
+  const session = launch.harness_session!;
+  const file = one<{ path: string }>(db, "SELECT path FROM session_usage WHERE launch_id = ? AND path LIKE '%' || ? || '.jsonl'", launch.id, session);
+  const ended = file && codexThread(file.path, session)?.ended;
+  if (!ended) return null;
+  return one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id = ? AND at >= ?", launch.id, session, ended) ? null : ended;
+}
+
 export function refreshParticipants(c: Ctx): void {
   readUnhookedAgy(c);
   readUnnotifiedCodex(c);
@@ -1696,6 +1711,9 @@ export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } =
   if (!settled.info || settled.info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
   if (!settled.idle) return { ok: false, why: `${p.agent_name}: ${settled.why}` };
+  // Last, so that it reads the rollout as late as it can.
+  const ended = p.harness === 'codex' && launch.harness_session ? unjudgedTurnEnd(c.db, launch) : null;
+  if (ended) return { ok: false, why: `${p.agent_name} had a turn that ended at ${ended}, which Codex did not report; Callboard types nothing there until it has read who typed it, about a minute after it ended` };
   return { ok: true, why: 'idle at input' };
 }
 

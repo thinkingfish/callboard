@@ -656,6 +656,8 @@ its one argument holds every message of the thread, and 128 KiB is the
 limit. An interrupted turn has none either. The watcher takes both from the
 main rollout's `task_complete` and `turn_aborted`, and stores the turn end a
 minute later if no notify came (`readUnnotifiedCodex` in `src/engine.ts`).
+Until then, the last check before typing finds that turn end in the rollout,
+and Callboard types nothing there (`unjudgedTurnEnd`).
 
 A turn that ended on an API or connection error is asked to go on by
 Callboard itself (`src/turnerrors.ts`), by the shared rule for trying again:

@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
 import { openDb, type DB } from '../src/db.ts';
 import { all, one, run, q, type HandoffRow, type ParticipantRow } from '../src/store.ts';
-import { deliverable, deliveryEvidence, describePrediction, eventState, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
+import { deliverable, deliveryEvidence, describePrediction, eventState, holdReopened, ingestSpool, releaseHold, taskSnapshot, tick, typedHold, type Ctx } from '../src/engine.ts';
 import { TmuxTimeout, type TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { nowMs, sleepSync } from '../src/clock.ts';
@@ -1300,6 +1300,25 @@ test('a peer\'s message whose record comes late is held first, then let go; what
   tick(w.c);
   assert.equal(w.held(), null);
   assert.equal(author(w.db).released_at, released);
+});
+
+test('a peer\'s message that came after a close\'s /exit, its record late, holds nothing once the task is reopened', (t) => {
+  const w = claudeWorld(t);
+  const text = 'The base moved.';
+  const p = author(w.db);
+  run(w.db, "UPDATE tasks SET closed_at = ? WHERE id = 'demo.1'", new Date(nowMs()).toISOString());
+  run(w.db, "INSERT INTO events (at, kind, task_id, participant_id, detail) VALUES (?, 'exit-typed', 'demo.1', ?, 'L1 was given /exit')", new Date(nowMs()).toISOString(), p.id);
+  w.prompt(w.block(text));
+  const sentAt = nowMs();
+  tick(w.c);
+  assert.equal(one<{ x: number }>(w.db, "SELECT json_extract(payload, '$.after_exit') AS x FROM hook_events WHERE event = 'UserPromptSubmit'")!.x, 1);
+  const f = one<{ p: string }>(w.db, "SELECT json_extract(payload, '$.transcript_path') AS p FROM hook_events WHERE event = 'UserPromptSubmit'")!.p;
+  queued((r) => appendFileSync(f, `${JSON.stringify(r)}\n`), w.block(text), { kind: 'peer', msg_id: 'late-1', name: 'other task', body: text }, sentAt - 60_000, sentAt);
+  tick(w.c);
+  assert.ok(one(w.db, "SELECT 1 FROM events WHERE kind = 'peer-message'"), 'it is known for a message');
+  run(w.db, "UPDATE tasks SET closed_at = NULL WHERE id = 'demo.1'");
+  holdReopened(w.db, author(w.db));
+  assert.equal(w.held(), null);
 });
 
 test('a peer\'s message is activity, not a speaker: it revives no obligation the developer took over, and a stop counts from after it (I423)', (t) => {

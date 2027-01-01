@@ -52,20 +52,28 @@ transcript already.
   counted as one where nobody typed. Callboard now reads the rollout again at that
   moment, and leaves the turn end for a later pass unless it is still the last one
   there.
+- **An unreported turn keeps Callboard from typing until it is judged.** The
+  developer can type into an idle Codex session and interrupt that turn. Its last
+  reported turn still reads as idle. On main, such a turn was never noticed, and
+  Callboard could type there at any time. The last check before typing now
+  reads the rollout, and waits while it has a turn end that is not stored yet.
+  The advisor found this.
 - **An interrupted Codex turn is over too.** Its rollout says `turn_aborted`. As
   with Claude Code, whose idle notification comes a minute after an interrupt,
   Callboard may then type into the session if its input box is empty.
 - **One notice for a stuck memory-maker (I494, I541).** The item on waiting
-  proposals now also covers a permission prompt, at once, and one turn that has run for over two
-  hours. It names the session to look at, and `callboard advisor restart`. The
-  prompt comes before a batch with no receipt, which review found hid it.
-  `advisor status` says the same.
+  proposals now also covers a permission prompt, at once, and one turn that has run
+  for over two hours, once the oldest proposal has waited that long too. It names
+  the session to look at, and `callboard advisor restart`. The prompt comes before a
+  batch with no receipt, which review found hid it. `advisor status` says the same,
+  and names a long turn as soon as any proposal waits.
 - **`workspace rename` names `callboard advisor restart`** beside the advice to
   wait.
 - **Typing after a close's `/exit` holds once the task is reopened (I401).** The
   prompt is marked while the task is closed and judged at the reopen. Callboard
   cannot tell it from that `/exit`, if a harness reports it as a prompt. Such a
-  session is held as well, until the developer releases it.
+  session is held as well, until the developer releases it. A message from another
+  Claude session, known for one only after it was marked, loses the mark.
 - **A second close leaves an ended session's record as it is (I400).**
 - **I533 was the simulator's fault.** Its author commits a fix for an advisor's
   point without telling the simulator's record of worktrees. The record kept the
@@ -88,10 +96,12 @@ plain tests.
 - **Failing first.** Each test failed on the code before its fix; the submission
   quotes them. `test/typed-hold.test.ts` holds I541, `test/advisor-memory.test.ts`
   the notice, `test/workspace-rename.test.ts` the rename, and
-  `test/sim-close.test.ts` I400, I401, and I533.
+  `test/sim-close.test.ts` I400, I401, and I533. `test/speakers.test.ts`
+  holds the late message.
 - **Simulator.** With `--closing`, seeds 1 to 40, 266, and 284 pass with the close
-  fixes, and seeds 41 to 64 with every change. Seed 41 with `--advice --closing`,
-  which found I533, passes too.
+  fixes, and seeds 41 to 64 with every change first submitted, as does seed 41 with
+  `--advice --closing`, which found I533. With the changes the advisor asked for,
+  seeds 1 to 12 pass with `--closing`, and 100 to 111 without.
 
 ## Appendix: Skills Invoked
 
