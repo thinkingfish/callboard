@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: []
+prs: [250]
 ---
 
 # Publish without waiting on the developer when nothing is wrong
