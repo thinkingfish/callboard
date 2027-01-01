@@ -1139,7 +1139,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const posts = (says ? ` ${says}` : '') + (b ? ` Approving with --briefing B${b.id} also posts that briefing as a comment on the PR, where anyone who can read the repository sees it; without it, it stays here.` : '');
       const open = doc ? q.pr(c.db, t.id) : undefined;
       const draft = open && open.state !== 'MERGED' && open.state !== 'CLOSED' && unapproved(c.db, open)
-        ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
+        ? ` PR #${open.number} is open ${open.draft === 0 ? 'with a title and body you have not approved' : 'as a draft with placeholder text'} (${checksWord(c.db, open)}): ${open.url}.${open.draft === 0 ? '' : ' Approving marks it ready for review, unless you add --draft.'}` : '';
       items.push({
         key: `decision:Q${qn.id}`, kind: 'decision', initiative: t.ini_name, task: t.id, at: qn.created_at,
         ...askedItem(from, qn, [doc ? `The body to approve: ${doc.path}${qn.title ? `; the PR's title: "${qn.title}"` : ''}.` : '', written, `${draft}${posts}`.trim(), (doc && stackLine(c.db, t.id, `callboard stack show ${t.id}`)) || '']), brief: `${from}; the question is in callboard attention`,

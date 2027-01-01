@@ -21,7 +21,7 @@ import { isNotStarted, isReportOutcome, isTurn, lateNotes, planVerdicts, predict
 import * as P from './core/prompts.ts';
 import { prefsUpdate, renderPrefs } from './core/prefs.ts';
 import { ciDecides, draftAtConvergence, prefsForTask, roundCapFor, type RoundCap } from './prefs.ts';
-import { agyStartupError, agyTranscript, agyTurns, carriesMarker, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
+import { agyStartupError, agyTranscript, agyTurns, carriesMarker, codexThread, combineJudgements, confirmStartup, extractNonces, findAgyTranscript, findCodexRollout, judgePrompts, judgeThread, peerRecords, rolloutSource, takenAt, type RolloutSource, unjudgedFrom, type HarnessName, type HookEvidence, type Judgement, type PeerRecord, type ThreadCursor, type ThreadMessage } from './adapters/harness.ts';
 import { NOT_ANSWERING, TOO_NARROW, TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import { crashPoint } from './faults.ts';
 import { proposeDerivation } from './derive.ts';
@@ -60,7 +60,7 @@ import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
 import { ciHold, ciPassFor, delivers, failedChecks, noteCiTasks } from './cigate.ts';
 import { watchRuns } from './cirun.ts';
 import { retestPass } from './retest.ts';
-import { collectUsage } from './agents.ts';
+import { collectUsage, sessionFiles } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
@@ -416,7 +416,7 @@ function peersAgain(c: Ctx): void {
       const peer = peerMessage(c, launch, e.path, e.hash, e.at);
       if (!peer) continue;
       tx(c.db, () => {
-        run(c.db, "UPDATE hook_events SET payload = json_remove(json_set(payload, '$.peer', ?, '$.typed', json('false')), '$.peer_hash', '$.typed_times', '$.hold_from') WHERE spool_name = ?", peer.id!, e.spool_name);
+        run(c.db, "UPDATE hook_events SET payload = json_remove(json_set(payload, '$.peer', ?, '$.typed', json('false')), '$.peer_hash', '$.typed_times', '$.hold_from', '$.after_exit') WHERE spool_name = ?", peer.id!, e.spool_name);
         logPeer(c, launch, peer, e.at);
         const p = q.participant(c.db, launch.participant_id)!;
         rebuildHold(c, launch, p,
@@ -528,12 +528,16 @@ function isPromptEvent(harness: string, event: string): boolean {
  * typed, and released before now does not hold (claimOf), nor does what was
  * typed before the developer's own release.
  */
-function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, event: string, session: string | null, times: string[]): void {
+function noteTypedPrompt(c: Pick<Ctx, 'db' | 'out'>, name: string, at: string, launch: LaunchRow, event: string, session: string | null, times: string[]): void {
   const p = q.participant(c.db, launch.participant_id);
   if (!p || !isPromptEvent(p.harness, event)) return;
   // On a closed task, a prompt after a close typed /exit may be that /exit, and Callboard types nothing more. Before
   // that, the watcher still has to end the session (finishLeftCloses), and not while someone uses it.
-  if (q.task(c.db, p.task_id)?.closed_at && exitTyped(c.db, p, launch.id)) return;
+  // Marked, since a reopen makes it a session Callboard types into again (holdReopened).
+  if (q.task(c.db, p.task_id)?.closed_at && exitTyped(c.db, p, launch.id)) {
+    run(c.db, "UPDATE hook_events SET payload = json_set(payload, '$.after_exit', json('true')) WHERE spool_name = ?", name);
+    return;
+  }
   // A hold belongs to the session that was typed into, not an older launch of the role.
   if (q.latestLaunch(c.db, p.id)?.id !== launch.id) return;
   // Another thread of the same harness, such as Codex's title generation or a subagent the session spawned.
@@ -560,6 +564,23 @@ function noteTypedPrompt(c: Ctx, name: string, at: string, launch: LaunchRow, ev
   const release = releaseCommand(c.db, q.participant(c.db, p.id)!);
   logEvent(c.db, 'typed', `${p.agent_name} was typed into at ${at} (${event}); delivery held until: ${release}`, { task: p.task_id, participant: p.id });
   c.out(`${p.id} was typed into; delivery held until ${release}`);
+}
+
+/**
+ * As its task reopens: a prompt typed into the session after a close typed
+ * /exit there held nothing while the task was closed (noteTypedPrompt), and
+ * is judged now as any other. One may be that /exit itself, which a harness
+ * could report as a prompt: it holds too, since nothing tells them apart,
+ * and the developer releases it.
+ */
+export function holdReopened(db: DB, p: ParticipantRow): void {
+  const launch = q.latestLaunch(db, p.id);
+  if (!launch) return;
+  for (const e of all<{ spool_name: string; at: string; event: string; session_id: string | null; times: string | null }>(db,
+    "SELECT spool_name, at, event, session_id, json_extract(payload, '$.typed_times') AS times FROM hook_events WHERE launch_id = ? AND json_extract(payload, '$.after_exit') = 1 ORDER BY at, spool_name", launch.id)) {
+    run(db, "UPDATE hook_events SET payload = json_remove(payload, '$.after_exit') WHERE spool_name = ?", e.spool_name);
+    noteTypedPrompt({ db, out: () => {} }, e.spool_name, e.at, launch, e.event, e.session_id, e.times ? JSON.parse(e.times) as string[] : [e.at]);
+  }
 }
 
 /** The hold on a participant someone typed into, if one is in force for its current session. */
@@ -1575,8 +1596,65 @@ function readUnhookedAgy(c: Ctx): void {
   }
 }
 
+/** How long after a Codex turn ended its notify may still come (observed: under a second). */
+const NOTIFY_LATE_MS = 60_000;
+
+/**
+ * Codex runs its notify with every user message of the thread in one
+ * argument, and Linux starts no program with one of 128 KiB or more: once a
+ * thread's messages pass that, no turn end of it is reported, and the session
+ * would read as at work for good (I541). Nor is an interrupted turn's. The
+ * rollout has both (Usage.turnEnd): a turn end it gives, with no notify a
+ * minute later and still the last of the rollout, is stored as the notify
+ * would have reported it.
+ */
+function readUnnotifiedCodex(c: Ctx): void {
+  const rows = all<LaunchRow & { path: string; ended: string }>(c.db,
+    `SELECT l.*, u.path, json_extract(u.state, '$.turnEnd') AS ended FROM launches l JOIN participants p ON p.id = l.participant_id JOIN session_usage u ON u.launch_id = l.id
+     WHERE p.harness = 'codex' AND p.status = 'running' AND l.status = 'confirmed' AND l.harness_session IS NOT NULL AND json_extract(u.state, '$.turnEnd') <= ?
+       AND NOT EXISTS (SELECT 1 FROM hook_events h WHERE h.launch_id = l.id AND h.event = 'agent-turn-complete' AND h.session_id = l.harness_session AND h.at >= json_extract(u.state, '$.turnEnd'))`,
+    new Date(nowMs() - NOTIFY_LATE_MS).toISOString());
+  for (const l of rows) {
+    const session = l.harness_session!;
+    // Usage is read every half minute: the rollout as it is now may have a newer turn, which the developer typed, or be out of reach. A later pass decides then.
+    const thread = codexThread(l.path, session);
+    if (thread?.ended !== l.ended) continue;
+    const { said } = thread;
+    const messages = judgeThread(said.map((m) => m.text));
+    const cursor = one<ThreadCursor>(c.db, 'SELECT judged, head FROM prompt_cursors WHERE launch_id = ? AND session_id = ?', l.id, session);
+    // A compacted thread is reported shorter than the rollout has it: then only what came since the last turn end reported is new.
+    const last = one<{ at: string | null }>(c.db, "SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id = ?", l.id, session)?.at ?? '';
+    const turn = unjudgedFrom(cursor, messages.map((m) => m.chain)).rejudged
+      ? judgePrompts(said.filter((m) => m.at > last).map((m) => m.text))
+      : { messages };
+    ingestHook(c, `rollout-L${l.id}-${l.ended}`, { harness: 'codex', launch: l.id, event: 'agent-turn-complete', session_id: session, at: l.ended, ...turn });
+    const p = q.participant(c.db, l.participant_id)!;
+    logEvent(c.db, 'turn-end-read', `${p.agent_name} (launch L${l.id}) ended its turn at ${l.ended}, by its rollout: Codex reported no turn end`, { task: p.task_id, participant: p.id });
+  }
+}
+
+/**
+ * When the last turn of a Codex session ended, by its rollout as it is now,
+ * if no turn end since is stored: the developer may have typed it, and
+ * interrupted it, which Codex does not report. A rollout that cannot be read
+ * takes back no turn end usage read there before. It lasts until the notify
+ * comes, readUnnotifiedCodex takes the turn, a minute after it ended, or the
+ * developer releases the session, which covers what they typed before.
+ */
+function unjudgedTurnEnd(db: DB, p: ParticipantRow, launch: LaunchRow): string | null {
+  const session = launch.harness_session!;
+  // Usage is read at a pass's end: a session confirmed in this one has no row yet, and its rollout is looked up.
+  const file = sessionFiles(db, launch, p)[0];
+  const thread = file ? codexThread(file.path, session) : null;
+  const ended = thread ? thread.ended
+    : one<{ ended: string | null }>(db, "SELECT json_extract(state, '$.turnEnd') AS ended FROM session_usage WHERE launch_id = ?", launch.id)?.ended;
+  if (!ended || (p.dev_released_at && ended <= p.dev_released_at)) return null;
+  return one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id = ? AND at >= ?", launch.id, session, ended) ? null : ended;
+}
+
 export function refreshParticipants(c: Ctx): void {
   readUnhookedAgy(c);
+  readUnnotifiedCodex(c);
   const parts = all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE status IN ('running', 'offline')");
   for (const p of parts) {
     const info = p.adapter_ref ? c.adapter.inspect(p.adapter_ref) : null;
@@ -1637,6 +1715,9 @@ export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } =
   if (!settled.info || settled.info.tag !== p.adapter_tag) return { ok: false, why: `${p.agent_name}'s session ${p.adapter_ref} was replaced or is gone` };
   if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
   if (!settled.idle) return { ok: false, why: `${p.agent_name}: ${settled.why}` };
+  // Last, so that it reads the rollout as late as it can.
+  const ended = p.harness === 'codex' && launch.harness_session ? unjudgedTurnEnd(c.db, p, launch) : null;
+  if (ended) return { ok: false, why: `${p.agent_name} had a turn that ended at ${ended}, which Codex did not report; Callboard types nothing there until it has read who typed it, about a minute after it ended, or until: ${releaseCommand(c.db, p)}` };
   return { ok: true, why: 'idle at input' };
 }
 

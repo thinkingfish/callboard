@@ -3,11 +3,11 @@
 // the hold must be recorded before delivery in the same tick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb, type DB } from '../src/db.ts';
 import { all, run, one, type ParticipantRow } from '../src/store.ts';
-import { releaseHold, tick, type Ctx } from '../src/engine.ts';
+import { deliverable, releaseHold, tick, type Ctx } from '../src/engine.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import type { SessionInfo } from '../src/adapters/types.ts';
 import { promptsOf } from '../src/speakers.ts';
@@ -342,4 +342,206 @@ test('a hold that fails to commit takes the turn\'s event and the thread\'s plac
   tick(c);
   assert.ok(hold(c).typed_at, 'the typed message holds on the next turn');
   assert.equal(sent.length, 0);
+});
+
+// ---------------------------------------------------------------- a turn whose notify never came
+
+const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+const turnEnd = (c: Ctx) => one<{ state: string }>(c.db, "SELECT state FROM participants WHERE id = 'demo.1.reviewer'")!.state;
+
+/**
+ * Codex runs its notify with every message of the thread in one argument,
+ * which Linux refuses past 128 KiB: the turn then ends with no word of it but
+ * the rollout's (I541). The reviewer's rollout, its first turn reported, the
+ * review request typed ten minutes ago, and the messages and last line given.
+ */
+function unreported(t: Cleanup, typed: string[], end: Record<string, unknown>, at = minutesAgo(5)): { c: Ctx; sent: string[]; rollout: string } {
+  const { c, sent } = world(t);
+  const profile = join(process.env['CALLBOARD_HOME']!, 'codex');
+  const day = join(profile, 'sessions', '2026', '01', '01');
+  mkdirSync(day, { recursive: true });
+  run(c.db, "UPDATE participants SET profile = ? WHERE id = 'demo.1.reviewer'", profile);
+  tick(c);
+  notify([BRIEF]);
+  tick(c);
+  assert.equal(sent.length, 1, 'the review request went to it');
+  run(c.db, "UPDATE hook_events SET at = CASE event WHEN 'delivered' THEN ? ELSE ? END", minutesAgo(10), minutesAgo(12));
+  const line = (when: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: when, type: 'event_msg', payload });
+  const said = (when: string, text: string) => line(when, { type: 'item_completed', thread_id: 'thread-1', item: { type: 'UserMessage', content: [{ type: 'text', text }] } });
+  const rollout = join(day, 'rollout-2026-01-01T00-00-00-thread-1.jsonl');
+  writeFileSync(rollout, [
+    line(minutesAgo(13), { type: 'task_started', turn_id: 'turn-1' }), said(minutesAgo(13), BRIEF), line(minutesAgo(12), { type: 'task_complete', turn_id: 'turn-1' }),
+    line(minutesAgo(10), { type: 'task_started', turn_id: 'turn-2' }), ...[sent[0]!, ...typed].map((x) => said(minutesAgo(9), x)), line(at, { turn_id: 'turn-2', ...end }),
+  ].join('\n') + '\n');
+  tick(c);
+  tick(c);
+  return { c, sent, rollout };
+}
+
+test('a Codex turn whose notify never came is over once its rollout says so, and its prompts are judged as the notify\'s are', (t) => {
+  const { c, sent } = unreported(t, [], { type: 'task_complete' });
+  assert.equal(turnEnd(c), 'idle', 'not at work for good');
+  assert.equal(hold(c).typed_at, null, 'nobody typed');
+  // The next notify that comes, with the whole thread, finds its place where the rollout left it.
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  assert.equal(all(c.db, "SELECT 1 FROM events WHERE kind = 'prompts-rejudged'").length, 0);
+  assert.equal(hold(c).typed_at, null);
+});
+
+test('what the developer typed in a Codex turn whose notify never came holds delivery', (t) => {
+  const { c } = unreported(t, [ASKED], { type: 'task_complete' });
+  assert.equal(turnEnd(c), 'idle');
+  assert.ok(hold(c).typed_at, 'Callboard types nothing there until it is released');
+});
+
+test('an interrupted Codex turn, which runs no notify, is over', (t) => {
+  const { c } = unreported(t, [], { type: 'turn_aborted', reason: 'interrupted' });
+  assert.equal(turnEnd(c), 'idle');
+});
+
+test('a Codex turn that ended within the last minute may still be reported, and one that runs is not over', (t) => {
+  assert.equal(turnEnd(unreported(t, [], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString()).c), 'working');
+  assert.equal(turnEnd(unreported(t, [], { type: 'task_started', turn_id: 'turn-3' }).c), 'working');
+});
+
+/** The minute a notify may still come in passes, with what usage last read of the rollout as it was. */
+const graceOver = (c: Ctx, at: string) => run(c.db, "UPDATE session_usage SET state = json_set(state, '$.turnEnd', ?), read_at = ?", at, new Date().toISOString());
+/** Usage reads the rollout again on the next pass. */
+const readAgain = (c: Ctx) => run(c.db, 'UPDATE session_usage SET read_at = ?', minutesAgo(1));
+
+/** An answer waits for the reviewer's session: a pass sends it as soon as the session is open to it, whatever the thread says. */
+const answerWaits = (c: Ctx) => run(c.db, "INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at) VALUES ('demo.1', 'answer:Q1', 'answer', 'demo.1.reviewer', 'feat/demo', 0, 0, '[callboard handoff H99]', 'pending', ?)", minutesAgo(1));
+
+test('a newer turn the rollout has, which usage has not read yet, keeps the one before it from counting as over', (t) => {
+  // The turn ends; usage reads that within the minute, and the developer then types and interrupts.
+  const ended = new Date(Date.now() - 20_000).toISOString();
+  const { c, sent, rollout } = unreported(t, [], { type: 'task_complete' }, ended);
+  assert.equal(turnEnd(c), 'working');
+  answerWaits(c);
+  const old = minutesAgo(3);
+  writeFileSync(rollout, readFileSync(rollout, 'utf8').replaceAll(ended, old));
+  const line = (when: string, payload: Record<string, unknown>) => `${JSON.stringify({ timestamp: when, type: 'event_msg', payload })}\n`;
+  const aborted = minutesAgo(2);
+  appendFileSync(rollout, line(minutesAgo(2.5), { type: 'task_started', turn_id: 'turn-3' })
+    + line(minutesAgo(2.4), { type: 'item_completed', thread_id: 'thread-1', item: { type: 'UserMessage', content: [{ type: 'text', text: ASKED }] } })
+    + line(aborted, { type: 'turn_aborted', turn_id: 'turn-3' }));
+  graceOver(c, old);
+  tick(c);
+  assert.equal(turnEnd(c), 'working', 'the turn usage knew is not the last');
+  assert.equal(sent.length, 1, 'nothing is typed over the developer');
+  readAgain(c);
+  tick(c);
+  tick(c);
+  assert.equal(turnEnd(c), 'idle');
+  assert.ok(hold(c).typed_at, 'the newer turn is the one taken, with what was typed in it');
+  assert.equal(sent.length, 1);
+});
+
+/** The developer types into the idle session and interrupts that turn, ten seconds ago: when, as its rollout has it. */
+function interrupts(rollout: string): string {
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const line = (when: string, payload: Record<string, unknown>) => `${JSON.stringify({ timestamp: when, type: 'event_msg', payload })}\n`;
+  const aborted = ago(10);
+  appendFileSync(rollout, line(ago(20), { type: 'task_started', turn_id: 'turn-3' })
+    + line(ago(19), { type: 'item_completed', thread_id: 'thread-1', item: { type: 'UserMessage', content: [{ type: 'text', text: ASKED }] } })
+    + line(aborted, { type: 'turn_aborted', turn_id: 'turn-3' }));
+  return aborted;
+}
+
+test('a turn the developer typed into an idle Codex session and interrupted keeps delivery off until it is judged', (t) => {
+  const { c, sent, rollout } = unreported(t, [], { type: 'task_complete' });
+  assert.equal(turnEnd(c), 'idle', 'its last turn is known to be over');
+  const aborted = interrupts(rollout);
+  answerWaits(c);
+  // Whether usage has read the newer turn yet or not.
+  tick(c);
+  assert.equal(sent.length, 1, 'nothing is typed over the developer');
+  readAgain(c);
+  tick(c);
+  tick(c);
+  assert.equal(sent.length, 1);
+  assert.match(deliverable(c, one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE id = 'demo.1.reviewer'")!).why, /had a turn that ended at .*, which Codex did not report/);
+  // The minute passes: the turn is taken, and what was typed in it holds.
+  const old = minutesAgo(2);
+  writeFileSync(rollout, readFileSync(rollout, 'utf8').replaceAll(aborted, old));
+  graceOver(c, old);
+  tick(c);
+  assert.ok(hold(c).typed_at);
+  assert.equal(sent.length, 1);
+});
+
+test('such a turn keeps delivery off before usage has read the session\'s rollout at all', (t) => {
+  const { c, sent, rollout } = unreported(t, [], { type: 'task_complete' });
+  interrupts(rollout);
+  // As for a session confirmed in this pass, after the watcher was stopped: usage is read at a pass's end.
+  run(c.db, 'DELETE FROM session_usage');
+  answerWaits(c);
+  tick(c);
+  assert.equal(sent.length, 1);
+});
+
+test('such a turn, once known, keeps delivery off while its rollout cannot be read, and holds once it can', (t) => {
+  const { c, sent, rollout } = unreported(t, [], { type: 'task_complete' });
+  const aborted = interrupts(rollout);
+  readAgain(c);
+  tick(c);
+  renameSync(rollout, `${rollout}.gone`);
+  answerWaits(c);
+  tick(c);
+  assert.equal(sent.length, 1, 'the turn is known, and not who typed it');
+  const old = minutesAgo(2);
+  writeFileSync(rollout, readFileSync(`${rollout}.gone`, 'utf8').replaceAll(aborted, old));
+  graceOver(c, old);
+  tick(c);
+  assert.ok(hold(c).typed_at);
+  assert.equal(sent.length, 1);
+});
+
+test('the developer\'s release opens a session whose rollout is gone for good', (t) => {
+  const { c, sent, rollout } = unreported(t, [], { type: 'task_complete' });
+  interrupts(rollout);
+  readAgain(c);
+  tick(c);
+  rmSync(rollout);
+  answerWaits(c);
+  tick(c);
+  const p = () => one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE id = 'demo.1.reviewer'")!;
+  assert.match(deliverable(c, p()).why, /callboard release/);
+  releaseHold(c.db, p());
+  tick(c);
+  assert.equal(sent.length, 2);
+});
+
+test('a Codex session whose last turn was taken from its rollout gets what waits for it', (t) => {
+  const { c, sent } = unreported(t, [], { type: 'task_complete' });
+  answerWaits(c);
+  tick(c);
+  assert.equal(sent.length, 2);
+});
+
+test('a rollout that cannot be read says nothing of who typed: its turn end waits until it can', (t) => {
+  const { c, sent, rollout } = unreported(t, [ASKED], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString());
+  const old = minutesAgo(3);
+  writeFileSync(rollout, readFileSync(rollout, 'utf8').replace(/("timestamp":")[^"]*("[^\n]*\n)$/, `$1${old}$2`));
+  graceOver(c, old);
+  renameSync(rollout, `${rollout}.gone`);
+  tick(c);
+  assert.equal(turnEnd(c), 'working');
+  assert.equal(sent.length, 1);
+  renameSync(`${rollout}.gone`, rollout);
+  tick(c);
+  assert.equal(turnEnd(c), 'idle');
+  assert.ok(hold(c).typed_at, 'the developer typed in it');
+});
+
+test('a Codex turn end that was reported is not taken from the rollout again', (t) => {
+  const { c, sent } = unreported(t, [], { type: 'task_complete' }, new Date(Date.now() - 20_000).toISOString());
+  notify([BRIEF, sent[0]!]);
+  tick(c);
+  // The minute it may still come in passes.
+  run(c.db, "UPDATE session_usage SET state = json_set(state, '$.turnEnd', ?)", minutesAgo(2));
+  tick(c);
+  assert.equal(turnEnd(c), 'idle');
+  assert.equal(all(c.db, "SELECT 1 FROM hook_events WHERE spool_name LIKE 'rollout-%'").length, 0);
 });

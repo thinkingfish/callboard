@@ -57,6 +57,7 @@ export interface CiRunRow {
   after_commit: string | null;
   after_head: string | null;
   after_tree: string | null;
+  matched_tip: string | null;
   asked_by: string;
   asked_at: string;
   sent_at: string | null;
@@ -235,6 +236,15 @@ export function tipIs(db: DB, repo: string, commit: string): Tip['is'] {
   const t = one<{ parents_json: string | null; tree: string | null; tries: number }>(db, 'SELECT * FROM base_commits WHERE repo = ? COLLATE NOCASE AND commit_sha = ?', repo, commit);
   if (t?.parents_json && t.tree) return { parents: JSON.parse(t.parents_json) as string[], tree: t.tree } satisfies BaseCommit;
   return t && t.tries >= TIP_READS ? 'unknown' : null;
+}
+
+/** Keeps, on each stacked run of the PR's head that ended, that its base branch's tip is exactly what it tested: a tip's own row does not say which branch it was on. */
+export function noteMatch(db: DB, pr: Pick<PrRow, 'task_id' | 'repo' | 'head_oid' | 'base_ref'>, tip: string): void {
+  const is = tipIs(db, pr.repo, tip);
+  for (const r of all<CiRunRow>(db, `SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND base_ref = ?
+     AND after_commit IS NOT NULL AND after_head IS NULL AND outcome IS NOT NULL AND matched_tip IS NULL`, pr.task_id, pr.repo, pr.head_oid, pr.base_ref)) {
+    if (stackedOn({ base: r.base, tree: r.after_tree, outcome: r.outcome }, is) === 'match') run(db, 'UPDATE ci_runs SET matched_tip = ? WHERE id = ?', tip, r.id);
+  }
 }
 
 /** Reads what a base branch's tip is, once, or at most TIP_READS times while GitHub does not say. */
@@ -432,6 +442,32 @@ function speaking(db: DB, pr: PrRow): { rows: CiRunRow[]; matches: Set<number>; 
 /** A request that never became a run: GitHub refused it, or it was dropped before it was sent. */
 const neverWas = (r: CiRunRow) => r.outcome === 'refused' || (r.outcome === 'cancelled' && !r.sent_at);
 
+/** A request's place among other runs (ownIsLater). */
+const placed = (r: CiRunRow) => ({ run: r.run, at: r.sent_at ?? r.asked_at, attempt: r.attempt !== null && r.attempt_at ? { n: r.attempt, at: r.attempt_at } : null });
+
+/**
+ * The last run asked for that passed on the PR's head, unless a later run of
+ * the PR's own outweighs it, or null; failed: one asked for after it that
+ * failed, which takes nothing back. It is what releases a PR's text before the
+ * developer approved it. Nothing may withdraw it then that nobody is told of:
+ * an asked failure goes to no one, and no run is asked for by itself. So it
+ * stands when the base moves on, as a pass of the PR's own run does, and a
+ * stacked one counts once its base branch has been what it tested (noteMatch). Of runs on
+ * two bases the newer run tested the newer base, but that the PR's own,
+ * started again, never outweighs a pass on the base as polled.
+ */
+export function laterPass(db: DB, pr: PrRow): { run: string; failed: string | null } | null {
+  if (!pr.head_oid) return null;
+  const ended = all<CiRunRow>(db, "SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND outcome IN ('passed', 'failed') AND (after_commit IS NULL OR matched_tip IS NOT NULL) ORDER BY id DESC", pr.task_id, pr.repo, pr.head_oid);
+  const at = ended.findIndex((x) => x.outcome === 'passed');
+  if (at < 0) return null;
+  const r = ended[at]!;
+  const base = r.matched_tip ?? r.base;
+  const own = ownRun(ciJobs(pr));
+  const outweighed = own && (own.base === null || own.base === base ? ownIsLater(own, placed(r)) : base !== pr.base_oid && Number(own.run) > Number(r.run));
+  return outweighed ? null : { run: r.run!, failed: at > 0 ? ended[0]!.run : null };
+}
+
 /**
  * The requests about the PR's head on its base, both as polled. The latest
  * run decides, whether asked for or the PR's own, so a later failure
@@ -443,9 +479,7 @@ export function askedFor(db: DB, pr: PrRow): AskedFor {
   const { rows, matches, stacked } = speaking(db, pr);
   const last = rows.find((r) => !neverWas(r));
   const own = ownRun(ciJobs(pr));
-  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, {
-    run: last.run, at: last.sent_at ?? last.asked_at, attempt: last.attempt !== null && last.attempt_at ? { n: last.attempt, at: last.attempt_at } : null,
-  });
+  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, placed(last));
   // One within its stack ran on another base than the PR's.
   const within = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND after_head IS NOT NULL ORDER BY id DESC LIMIT 1', pr.task_id, pr.repo, pr.head_oid);
   // One Callboard asked for itself that came to nothing leaves the lead nothing to do: the ordinary run covers the PR.

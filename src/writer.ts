@@ -420,20 +420,16 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
     let hits = '';
     for (const b of batches) {
       try {
-        hits += git(w.repo, ['grep', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
+        hits += git(w.repo, ['grep', '--no-line-number', '--no-column', '--no-color', '-z', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
       } catch {
         /* git grep exits 1 when nothing matches */
       }
     }
     const byDoc = new Map<string, Set<string>>();
-    for (const line of hits.split('\n')) {
-      if (!line.startsWith(`${w.rev}:`)) continue;
-      const rest = line.slice(w.rev.length + 1);
-      const at = rest.indexOf(':');
-      if (at < 0) continue;
-      const doc = rest.slice(0, at);
-      const hit = rest.slice(at + 1);
-      for (const p of needles.get(hit) ?? []) byDoc.set(doc, (byDoc.get(doc) ?? new Set()).add(p));
+    // With -z the doc's name is as it is, never quoted: it may hold a line break, and a NUL ends it. The match ends its line.
+    for (const [, at, hit] of hits.matchAll(/([^\0]*)\0([^\n]*)\n/g)) {
+      const doc = at!.slice(w.rev.length + 1);
+      for (const p of needles.get(hit!) ?? []) byDoc.set(doc, (byDoc.get(doc) ?? new Set()).add(p));
     }
     for (const [doc, ps] of [...byDoc].sort(([a], [b]) => (a < b ? -1 : 1))) out.push({ repo: w.repo, doc, paths: [...ps].sort() });
   }
@@ -448,7 +444,7 @@ const GREP_BATCH = 200;
  * that names the old path is the one a rename leaves wrong.
  */
 function changedPaths(repo: string, from: string, to: string): string[] {
-  return [...new Set((gitOr(repo, ['diff', '--name-only', '--no-renames', from, to]) ?? '').split('\n').filter(Boolean))];
+  return [...new Set((gitOr(repo, ['diff', '-z', '--name-only', '--no-renames', from, to]) ?? '').split('\0').filter(Boolean))];
 }
 
 /**
@@ -772,7 +768,7 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
   // blocked by a setting, or refused while the last session still runs (r.launch is then that older launch).
   const failed = r.outcome.startsWith('failed:') && r.launch ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', r.launch) : undefined;
   if (failed && neverStarted(db, failed)) return startFailed(c, inputOf(db, i.id)!, failed);
-  setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.outcome}`, { decided_at: now() });
+  setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.why ?? r.outcome}`, { decided_at: now() });
 }
 
 /** Types the developer's answers to the writer's questions into its session, when it is free; and records their receipts. */

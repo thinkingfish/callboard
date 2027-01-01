@@ -58,8 +58,6 @@ export interface Typed {
   participant: string;
   /** When the hook reporting it reached the spool; null while it has not. */
   spooledSeq: number | null;
-  /** Whether the task was closed when it was typed. */
-  whileClosed: boolean;
 }
 
 export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator';
@@ -434,7 +432,7 @@ export function typedHold(w: World, d: Delivery): Violation[] {
     if (t.ref !== d.ref || t.seq > d.seq || t.spooledSeq === null || t.spooledSeq >= d.knownSeq) continue;
     const released = w.releases.some((r) => r.participant === t.participant && r.seq > t.seq && r.seq < d.seq);
     if (!released) {
-      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since${w.closing?.forgets(t, d) ? '; a close had typed /exit into it before that, and the task was reopened since' : ''}` });
+      out.push({ inv: 'typed-hold', text: `${d.handoff !== null ? `H${d.handoff}` : JSON.stringify(d.text.slice(0, 20))} was typed into ${d.ref} at event seq ${d.seq}, but the developer typed into it at seq ${t.seq} (its hook reached the spool at seq ${t.spooledSeq}) and has not released it since` });
     }
   }
   return out;
