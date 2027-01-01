@@ -46,6 +46,15 @@ and which commits a forced push would remove. The recovery steps now
 include the watcher health check and an inspection of the remote branch
 before any replacement (`callboard@eda5656:src/publish.ts:284`).
 
+A later trial exposed two limits on those checks. In a temporary Git
+repository, `git range-diff` left out a merge whose resolution appeared
+in `git show --remerge-diff`. Publication now checks merges separately.
+For private names, rechecking an old commit uses the current list of names
+and last known base. Lanes instead shows the records dismissal affects
+(`callboard@eda5656:src/cli.ts:5005`). On a temporary database with the
+pinned table definition, the read-only query returned both outstanding
+matches and excluded a dismissed check, a clean check and another task.
+
 ## Skill Feedback
 
 The theme check in `sharable-artifact` applied to the existing page.

@@ -124,7 +124,7 @@ The task’s **[converged]** item says what the question waits for. It opens wit
 
 **As author, when asked to renew or revise the text**, check each later finding in the request against the code and answer them all before asking again. They start no new wait or check of fixes. Suppose K7 has two findings the advisor hadn’t sent you before. If you answer K7.1 alone, `settle` reports that K7.2 has no answer and records neither. Put both in the same file. For a code fix write `K7.1 fixed in COMMIT: how`, or `K7.1 fixed in COMMIT and text: how` if you also change the PR text. If the commit the advisor read already had the fix, write `K7.1 kept: why` and name that commit in the reason.
 
-After settling the findings, submit any new code fix for review before you ask again. Before approval you can revise a kept explanation. An answer counts as fixed once a question carries the commit, changed text or both, as named in the answer. From then on it stands, so check the SHA before you run `settle`.
+After settling the findings, submit any new code fix for review before you ask again. Before approval you can revise a kept explanation. You can also correct a named fix for a later finding until it counts as fixed. An answer counts as fixed once a question carries the commit, changed text or both, as named in the answer. From then on it stands, so check the SHA before you run `settle`.
 
 ### Read a stack’s overview
 

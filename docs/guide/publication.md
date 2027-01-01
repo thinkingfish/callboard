@@ -72,7 +72,7 @@ for: ["operator"]
 
    **If [publish] appears** under **Something looks wrong**, read its action first. Callboard runs only one write per task at a time across pushes, PR creation, edits, marking a PR ready, comments and merges. Even after close or a newer approval, an earlier write may still be pending. Give it time to finish.
 
-   **Callboard can’t tell whether a write still runs.** This alert can appear once the write is 120 seconds old. Further publication for the task waits until the write settles. Look for a number N in one of two forms.
+   **Callboard can’t tell whether a write still runs.** This alert can appear once the write is 120 seconds old. Further publication for the task waits until the write settles. The item always gives a number N, in one of two forms.
 
    - **“as process group N”** means Callboard can’t inspect process environments and the group number is still in use.
    - **“in session N”** can appear even on Linux with `/proc`. Callboard can’t identify any process as the write’s own, but repeated scans found a live process in that session with an empty environment. This can happen briefly during `exec` or persist for an unrelated job started with `env -i`. A failed file read alone doesn’t count.
@@ -108,9 +108,15 @@ for: ["operator"]
    2. Run `git log CONVERGED..REMOTE`, substituting the converged commit first and GitHub’s commit second from the item. Review every listed commit. If the range can’t be read or you’re unsure what to keep, leave the push on hold.
    3. Choose the matching case below. For any manual push, keep the exact lease. If Git refuses it, check the new tip and repeat the inspection.
 
-   **For a rebase Callboard requested because the target requires linear history** (step 9), expect this item. Callboard leaves the push to you. After the two checks above, run `git range-diff REMOTE...CONVERGED`. The commits listed by `git log` should be old copies of the task’s own commits. Check that each has a rebased counterpart and review any differences. Run the displayed push command only if every listed change is accounted for and none of the listed commits belongs to someone else. If unsure, leave the push on hold. Rebasing onto `origin/BRANCH` would undo the requested rebase.
+   **For a rebase Callboard requested because the target requires linear history** (step 9), expect this item. Callboard leaves the push to you. After the two checks above, run `git range-diff REMOTE...CONVERGED`. The commits listed by `git log` should be old copies of the task’s own commits. Check that each ordinary commit has a rebased counterpart and review any differences.
 
-   **For an ordinary push**, decide whether to keep the listed commits. To keep them, ask the author to fetch, verify that `origin/BRANCH` matches the inspected tip, rebase the work onto `origin/BRANCH` (the task’s own branch) and submit again for review. Use the displayed push command only if you’ve verified that nothing listed is needed.
+   **Check merges separately.** `git range-diff` leaves out merge commits. For each two-parent merge in the log, run `git show --remerge-diff MERGE` with its commit ID. Compare the resolution with the converged version and verify that it preserves every change you need. If the command fails or skips a merge, including one with more than two parents, leave the push on hold.
+
+   For the linear-history rebase, run the displayed push command only if every listed change is accounted for and none of the listed commits belongs to someone else. If unsure, leave the push on hold. Rebasing onto `origin/BRANCH` would undo the requested rebase.
+
+   **If the rewrite removed a private name**, rebasing onto `origin/BRANCH` would bring the name back. After the tip and history checks above, verify that the corrected history excludes the name and includes every other listed change. Only then use the displayed push command with its exact lease. If any work is missing, leave the push on hold and ask the author to restore that work without the name and submit again.
+
+   **For other ordinary pushes**, decide whether to keep the listed commits. To keep them, ask the author to fetch, verify that `origin/BRANCH` matches the inspected tip, rebase the work onto `origin/BRANCH` (the task’s own branch) and submit again for review. Use the displayed push command only if you’ve verified that nothing listed is needed.
 
    **Ordinary failure.** Fix the named problem and run `callboard pr retry harvest.1`. Check Attention again. If two operations were refused, the item shows the failure blocking the next step. A successful push can reveal a previously refused body edit. Follow the new action.
 
@@ -230,3 +236,5 @@ Approval, retries and close · [callboard@eda5656:src/points.ts:438](https://git
 Recovery decisions · [callboard@eda5656:src/advisor.ts:2609](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/advisor.ts#L2609) · [callboard@eda5656:src/advisor.ts:3815](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/advisor.ts#L3815) · [callboard@eda5656:src/publish.ts:103](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L103) · [callboard@eda5656:src/publish.ts:284](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L284) · [callboard@eda5656:src/publish.ts:310](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L310) · [callboard@eda5656:src/view.ts:931](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/view.ts#L931)
 
 Linear history · [callboard@eda5656:src/core/prompts.ts:1201](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/core/prompts.ts#L1201) · [callboard@eda5656:src/publish.ts:284](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L284)
+
+Uncertain writes · [callboard@eda5656:src/github.ts:251](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/github.ts#L251)

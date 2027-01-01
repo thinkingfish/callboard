@@ -3367,9 +3367,13 @@ recorded for the task (`callboard pr`) while Callboard's own open was under
 way, the recorded one stays, and `[publish]` names the one opened.
 
 - **Merged.** The author is told "PR #N merged as <sha>; your work is
-  done: stop here" (`pr-merged:<n>`), and `[merged]` asks the developer
-  to `callboard close <task>`. Callboard does not close by itself. Every
-  other open task PR in the repository is polled at once.
+  done: stop here" (`pr-merged:<n>`). For an ordinary merge in an active
+  initiative with delivery on, the watcher closes the task once nothing
+  waits on close (`mergedCloseWaits` and `closeMerged` in `src/close.ts`).
+  Until then `[merged]` says what still waits. With delivery off or after
+  reopening a merged task, the developer handles close. Scheduled runs
+  follow their own close policy. Every other open task PR in the repository
+  is polled at once.
 - **Conflicts.** When the PR reports `CONFLICTING` and its head is the
   converged commit, the author is told to merge `origin/<base>` (the PR's
   base as polled, which a retarget may have changed) into the
