@@ -1381,7 +1381,7 @@ function startFresh(c: Ctx, client: string, slot: number, u: Unit, task: TaskRow
   }
   const on = refusedStart(db, r);
   if (on) return noteWait(c, u, `its advisor session ${on}; it goes to a fresh session`);
-  if (!r.outcome.startsWith('started') && !r.outcome.startsWith('waiting:')) return failUnit(c, u, `the advisor's launch was ${r.outcome}`);
+  if (!r.outcome.startsWith('started') && !r.outcome.startsWith('waiting:')) return failUnit(c, u, `the advisor's launch was ${r.why ?? r.outcome}`);
   c.out(`${u.item}: an advisor session (${p.id}) starts for it (${r.outcome})`);
   assign(c, u, q.participant(db, p.id)!);
 }
@@ -1398,7 +1398,7 @@ function afterLaunch(c: Ctx, b: BriefingRow, r: StartResult): void {
   }
   const on = refusedStart(c.db, r);
   if (on) return passOn(c.db, b, on);
-  setBriefing(c.db, b, 'failed', `the advisor's launch was ${r.outcome}`);
+  setBriefing(c.db, b, 'failed', `the advisor's launch was ${r.why ?? r.outcome}`);
 }
 
 /** Gives a question or a check to a slot's session: recorded on it, and a handoff that types it in when the session is free. */
