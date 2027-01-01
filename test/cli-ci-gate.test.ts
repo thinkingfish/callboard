@@ -160,13 +160,14 @@ onDraft('a pass asked for on the converged commit, after the PR\'s own run faile
   await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
   const id = s.askPrBody().id;
   assert.equal(statusOf(e, id), 'open');
-  const later = new RegExp(`checks failing, but a later run of CI \\(${run}\\) passed on the same commit`);
-  assert.match(prLine(e), later);
-  assert.match(e.cb('attention'), later, 'beside the text to approve too');
+  const both = new RegExp(`checks failing; requested CI run ${run} passed on this commit`);
+  assert.match(prLine(e), both);
+  assert.match(e.cb('attention'), both, 'beside the text to approve too');
   // The PR's own run, started again, tests the old main once more: that says nothing of the new one.
   onGithub(h, { jobs: [{ id: 41, name: 'build', result: 'failed', attempt: 2 }], attemptAt: new Date(clockNow(e) + MIN).toISOString() });
   ticks(e);
   assert.equal(statusOf(e, id), 'open');
+  assert.match(prLine(e), both, 'true also of a failure that came after the pass');
   mainMoves(h);
   ticks(e, 3);
   assert.equal(statusOf(e, id), 'open', 'no run comes by itself before the approval, so nothing would open it again');
@@ -187,6 +188,7 @@ onDraft('a failure asked for before the approval holds nothing that a pass opene
   const moved = mainMoves(h);
   runAsked(h, 'failed');
   assert.equal(statusOf(e, id), 'open');
+  assert.match(e.cb('status'), /Check {3}.*CI failed on it merged with main/, 'where the PR\'s own checks pass, the Check line names it');
   assert.equal(handoffs(e, 'checks').length, 0);
   // A newer failure of the PR's own run, then a pass asked for, then a failure asked for.
   onGithub(h, { run: 9500, jobs: [{ id: 95, name: 'build', result: 'failed' }] });
@@ -199,7 +201,7 @@ onDraft('a failure asked for before the approval holds nothing that a pass opene
   assert.equal(statusOf(e, id), 'open');
   const failed = runAsked(h, 'failed');
   assert.equal(statusOf(e, id), 'open', 'nobody would be told why it waits again');
-  assert.match(prLine(e), new RegExp(`checks failing, but a later run of CI \\(${passed}\\) passed on the same commit, and run ${failed} after it failed`));
+  assert.match(prLine(e), new RegExp(`checks failing; requested CI run ${passed} passed on this commit, and requested run ${failed} failed after it`));
   onGithub(h, { run: 9900, checked: { head: h.head, base: moved }, jobs: [{ id: 99, name: 'build', result: 'failed' }] });
   ticks(e);
   assert.equal(statusOf(e, id), 'waiting');

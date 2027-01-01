@@ -607,10 +607,10 @@ export function prHold(db: DB, pr: PrRow): string | null {
   return readyWanted(db, pr.task_id) ? `PR #${pr.number} is a draft, which Callboard is to mark ready` : `PR #${pr.number} is a draft (to mark it ready: ${readyCommand(db, pr)})`;
 }
 
-/** That checks fail on the PR's head, and that a later run of CI asked for passed there, which GitHub shows in none of the PR's checks. */
+/** That checks fail on the PR's head, and which run of CI asked for passed there, which GitHub shows in none of the PR's checks. It claims no order between the two: a rerun, or another workflow, may have failed since. */
 export function failingWords(db: DB, p: PrRow): string {
-  const later = laterPass(db, p);
-  return `checks failing${later ? `, but a later run of CI (${later.run}) passed on the same commit${later.failed ? `, and run ${later.failed} after it failed` : ''}` : ''}`;
+  const asked = laterPass(db, p);
+  return `checks failing${asked ? `; requested CI run ${asked.run} passed on this commit${asked.failed ? `, and requested run ${asked.failed} failed after it` : ''}` : ''}`;
 }
 
 /** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */

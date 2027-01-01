@@ -39,9 +39,11 @@ approval. That stays: only a pass is read now.
 - **A pass on the converged commit releases the text and the advisor** unless a
   later run of the PR's own there outweighs it (`laterPass` in `src/cirun.ts`).
 - **The older failure is not told to the author again** while such a pass stands.
-- **The PR line and the approval say both**: "checks failing, but a later run of
-  CI (9501) passed on the same commit". GitHub's own list still shows the
-  failure, and another workflow may be the one that fails.
+- **The PR line and the approval say both**: "checks failing; requested CI run
+  9501 passed on this commit". GitHub's own list still shows the failure, and
+  another workflow may be the one that fails. The words give no order: "a later
+  run passed", as first written, was wrong once a rerun of the old run, or
+  another workflow, failed after the pass. The advisor found that.
 
 **Decisions**
 
@@ -56,8 +58,9 @@ approval. That stays: only a pass is read now.
   by the PR's own run on another base, which the `Check` line ignores too.
 - **A failure asked for after an asked pass does not hold the text again.**
   The first version did, and the review found that nobody was told: the author
-  had been sent the older failure already, and `[ci]` left it to the author. The
-  PR line names the later failure. A newer failure of the PR's own run does
+  had been sent the older failure already, and `[ci]` left it to the author. Where
+  the PR's checks fail, the PR line names the later failure; where they pass,
+  only the `Check` line does, while the base is as it was tested. A newer failure of the PR's own run does
   hold the text, and is a prompt of its own.
 - **A run with another PR merged first (`--after`) counts** once main has been
   exactly what it tested, and goes on counting when main moves on. Found while
