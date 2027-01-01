@@ -6601,6 +6601,28 @@ test("what one tab sends takes away its own draft alone: another tab's, written 
   }
 });
 
+test('what you typed in New task in one tab stays when another tab, where you typed nothing, looks a branch up, adds its task, or closes its form (I513)', async () => {
+  for (const act of ['DLG.submit()', 'DLG.checkBranch()', 'closeDialog()']) {
+    const storage = memoryStore();
+    const [a, b] = [withRepos({ storage }), withRepos({ storage })];
+    for (const p of [a, b]) {
+      p.run("render(); S.focus = 0; key('n');");
+      await settle();
+      await settle();
+    }
+    a.run("DLG.fields.title.value = 'Old'; DLG.fields.title.fire('input'); DLG.fields.brief.set('the brief');");
+    await settle();
+    b.run("closeDialog(); render(); S.focus = 0; key('n');");
+    await settle();
+    await settle();
+    b.run("DLG.fields.title.value = 'New'; DLG.fields.title.fire('input'); closeDialog();");
+    await a.run(act);
+    await settle();
+    const [form] = [...storage.data].filter(([k]) => k.startsWith('callboard.new.') && k.endsWith('.form')).map(([, v]) => JSON.parse(v) as { title: string });
+    assert.equal(form?.title, 'New', act);
+  }
+});
+
 test('a question to the advisor typed in a dialog opened again while the first one goes is kept; the box takes no typing meanwhile, and a refusal gives it back', async () => {
   const storage = memoryStore();
   const p = loadPage({ storage });

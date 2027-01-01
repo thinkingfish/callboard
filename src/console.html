@@ -425,6 +425,8 @@ const Drafts = {
     let inPage = page();
     return {
       value: Drafts.load(key),
+      /** Whether what is kept is still what this form opened with or kept last: another tab has written nothing since. */
+      last: () => (REFUSED.has(key) ? page() === inPage : Drafts.stored(key) === inStorage),
       save(value) {
         if (Drafts.save(key, value)) inStorage = PUT[key];
         inPage = page();
@@ -4935,6 +4937,8 @@ function openNewTask(targets, from) {
     ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newWorkspace: newWorkspace.value,
     tpl: tpl.value, swap: swap.checked, title: title.value, tname: tname.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
   });
+  // What was not typed or chosen here, as a looked-up branch or a closed form, never replaces what another tab kept since.
+  const keepOwn = () => { if (own.last()) keep(); };
   const iniId = () => (ini.value === '+new' ? newId.value.trim() : ini.value);
   // From the choices the form offers, not the board, which by now may lack the workstream or be only its error.
   const workspaceNow = () => (ini.value === '+new' ? newWorkspace.value : (choices.find((s) => s.id === ini.value) || {}).client || '');
@@ -4980,7 +4984,7 @@ function openNewTask(targets, from) {
     branchNote.textContent = problems.length ? problems.map((x) => x.problem).join('; ')
       : out.length ? out.map((x) => x.note).join('; ') : NT.branchEdited ? 'free here and on origin' : `named from the ${tname.value.trim() ? 'name' : 'title'}; free here and on origin. Type to name it yourself`;
     // Closed while git was asked: the draft may be a newer form's by now.
-    if (!NT.dlg || DLG === NT.dlg) keep();
+    if (!NT.dlg || DLG === NT.dlg) keepOwn();
     return problems.map((x) => x.problem);
   }
   let timer = null;
@@ -5190,7 +5194,7 @@ function openNewTask(targets, from) {
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
-  NT.dlg = { kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+  NT.dlg = { kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep: keepOwn, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
