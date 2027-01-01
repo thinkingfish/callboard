@@ -710,6 +710,18 @@ test('the approval dialog says where the PR stands and offers ready or draft, th
   assert.deepEqual(done.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve'] });
 });
 
+test('a question that asks again after an approval that did not go: the form starts from the text, the comment, and the choice you gave, and Approve names the commit it shows (I508)', async () => {
+  const p = loadPage();
+  const i = prItem(7, 'pr-body');
+  const mine = DOC.replace('The body was a path.', 'The body was only a path.');
+  const commit = 'a'.repeat(40);
+  p.run(`B = ${JSON.stringify({ ...QBOARD, attention: [{ ...i, question: { ...i.question, pr: { line: 'No PR is open yet.', choice: { ready: true, opens: true } }, commit, again: { body: mine, comment: 'Thanks', ready: false } } }] })}; runCommand(':attention'); render(); key('a');`);
+  assert.deepEqual(areas(p).slice(0, 2).map((x) => x.value), [mine, 'Thanks']);
+  button(p, 'Approve')!.fire('click');
+  await settle();
+  assert.deepEqual(p.sent.at(-1), { cmd: 'answer', args: ['Q7', '--approve', '--comment=Thanks', `--body=${mine}`, '--draft', `--commit=${commit}`] });
+});
+
 test('Send comment answers with the comment, and with your edited body when you changed it', async () => {
   const p = withQuestions();
   p.run("key('a');");

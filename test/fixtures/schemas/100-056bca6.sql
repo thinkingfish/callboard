@@ -38,7 +38,7 @@ CREATE TABLE advisor_checks (
   read_at     TEXT,                  -- the developer first read a look's findings
   briefing_id INTEGER,               -- the briefing the approval named, kept until the approval goes
   second      INTEGER NOT NULL DEFAULT 0 -- 1: a look at whether the author's fixes of the advisor's points hold, and at what changed since
-, pr_ready INTEGER);
+, pr_ready INTEGER, commit_sha TEXT);
 
 CREATE TABLE advisor_consults (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -836,7 +836,7 @@ CREATE TABLE questions (
   title        TEXT,                -- a pr-body question's PR title
   round        INTEGER,             -- the converged round a no-pr decision was asked for
   context      TEXT,                -- what the question rests on, given apart from it (ask --context)
-  approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER, advice TEXT, advice_from TEXT, advice_closed TEXT, offer_text TEXT, offer_briefing INTEGER,             -- the document version the developer approved
+  approved_doc INTEGER, pr_ready INTEGER, pr_ready_at TEXT, briefing_id INTEGER, advice TEXT, advice_from TEXT, advice_closed TEXT, offer_text TEXT, offer_briefing INTEGER, approval_note TEXT, lapsed_doc INTEGER, again_for INTEGER,             -- the document version the developer approved
   CHECK (task_id IS NOT NULL OR client IS NOT NULL)
 );
 

@@ -24,7 +24,7 @@ import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
 import { nextInQueue, notStartedLines, queueLine, queueOf, standOf, type QueueStand } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
-import { questionPr } from './publish.ts';
+import { newerRevision, questionPr } from './publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
@@ -280,6 +280,8 @@ export interface CheckView {
   items: { kind: string; text: string }[];
   version: number;
   decision: CheckRow['decision'];
+  /** The approval was for an older revision, so it does not go by itself whatever the check finds. */
+  older: boolean;
   asked: string;
 }
 
@@ -310,6 +312,10 @@ export interface QuestionView {
   doc: { path: string; source: string | null; text: string } | null;
   /** For a pr-body question whose text was written for an earlier commit: which, the one it would now describe, and what differs (ageLine). Also an approval of yours that did not go (heldApproval). */
   written?: string | null;
+  /** For a pr-body question, the commit it is for, which the form's approval names (answer --commit). */
+  commit?: string | null;
+  /** An approval of yours that did not go (heldApproval): the edited body, the comment, and the choice the form starts from. */
+  again?: { body: string | null; comment: string; ready: boolean | null } | null;
   /** For a pr-body question, where the task's PR stands, and whether the approval marks it ready or keeps it a draft, with the default; no choice when it is ready already. */
   pr: ReturnType<typeof questionPr>;
   /** For a pr-body question, where the advisor stands on the change (advisorLine); null when it has not been asked. */
@@ -830,7 +836,7 @@ function adviceView(c: Ctx, client: string | undefined): Board['advice'] {
     if (client && k.client !== client) continue;
     checks[`Q${k.question_id}`] = {
       id: k.id, status: k.status, reason: k.reason, findings: k.findings, items: k.findings ? parseFindings(k.findings).findings : [],
-      version: k.version, decision: k.decision, asked: ago(k.requested_at),
+      version: k.version, decision: k.decision, older: newerRevision(c.db, k.task_id, k.commit_sha) !== null, asked: ago(k.requested_at),
     };
   }
   return { consults, checks };
@@ -908,7 +914,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
   const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
   return {
     id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: asker?.id ?? null, agent: asker?.agent_name ?? qn.raised_by, outside: !asker || asker.status === 'external',
-    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? [ageLine(c.db, q.task(c.db, qn.task_id)!, qn), held && `${held.text} To approve that text now: ${held.command}`].filter(Boolean).join(' ') || null : null, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
+    doc: doc ? { path: doc.path, source: doc.source, text: doc.text } : null, pr: questionPr(c.db, qn), written: doc ? [ageLine(c.db, q.task(c.db, qn.task_id)!, qn), held && `${held.text} To approve that text now: ${held.command}`].filter(Boolean).join(' ') || null : null, commit: doc ? qn.commit_sha : null, again: held && { body: held.body?.text ?? null, comment: held.comment, ready: held.ready }, advisor: doc ? advisorLine(c.db, qn.task_id, qn.id, 'console') : null, delegate: null, handoff: null, files: [],
     attach: attachOf(c, asker?.id ?? null, asker ? labelOf(c.db, q.task(c.db, asker.task_id)!, asker.role) : 'the asker'),
   };
 }

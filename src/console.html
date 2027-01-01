@@ -4016,7 +4016,9 @@ function openDialog(item) {
   const delegate = qn.delegate || null;
   // An asker with no task here, such as the writer, is named by its question.
   const who = asker ? asker.agent : delegate || qn.agent || 'the asker';
-  const draft = draftFor(qn, item.task) || {};
+  // With nothing written yet, a form that asks again starts from your approval that did not go.
+  const was = qn.again;
+  const draft = draftFor(qn, item.task) || (was ? { ...(was.body === null ? {} : { body: was.body }), comment: was.comment, ready: was.ready === null ? undefined : was.ready ? '--ready' : '--draft' } : {});
   const ready = doc && qn.pr && qn.pr.choice ? readyChoice(qn.pr.choice, draft.ready, () => keep()) : null;
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value(), ...(ready && ready.changed() ? { ready: ready.flag() } : {}) });
   const stack = doc && t && t.stack ? stackOverview(item.task) : null;
@@ -4376,6 +4378,8 @@ async function submitAnswer(approve, anyway) {
   // The briefing you had before you when you approved: Callboard posts that one, and none that came since.
   const posts = approve && d.posts ? d.posts() : null;
   if (posts) args.push(`--briefing=B${posts}`);
+  // The revision you had before you: Callboard refuses the approval once the question is for another.
+  if (approve && d.qn.commit) args.push(`--commit=${d.qn.commit}`);
   // An earlier attempt whose reply was lost: its word no longer counts.
   stopFollowing(d);
   const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
@@ -5770,7 +5774,7 @@ function checkSection(qn, who, onAnyway) {
     anyway.hidden = !open;
     if (!open) return el.replaceChildren();
     const head = k.status === 'waiting'
-      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. If it finds nothing, your approval goes to ${who} at once.`)
+      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. ${k.older ? 'Your approval was for an older revision, so it does not go by itself: approve again.' : `If it finds nothing, your approval goes to ${who} at once.`}`)
       : k.status === 'failed'
         ? h('div', { class: 'bad' }, `The advisor could not check your body (K${k.id}): ${k.reason}. Approve again to check it again, or Approve anyway.`)
         : h('div', { class: 'hold' }, `The advisor's check of your body v${k.version} found ${plural(k.items.length, 'thing')} to look at (K${k.id}). Fix the body and Approve again, or Approve anyway, which is recorded.`);

@@ -251,6 +251,12 @@ export interface QuestionRow {
   pr_ready_at: string | null;
   /** For an approved pr-body question, the briefing the approval named, which Callboard posts on the PR; null when it named none. */
   briefing_id: number | null;
+  /** What the developer wrote with an approval through --approve; null when it came without, or before this was kept. */
+  approval_note: string | null;
+  /** The document version an approval was for that a newer revision overtook before it took effect (lapseApprovals); approved_doc is null then. */
+  lapsed_doc: number | null;
+  /** The question whose approval lapsed so, which this one asks again. */
+  again_for: number | null;
   /** Where a pr-body question stands with the advisor (src/points.ts); null for one asked before questions waited for it. */
   advice: Advice | null;
   /** Since when it waits for the advisor or for a check of the author's fixes; and when its batch of points closed. */

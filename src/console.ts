@@ -247,9 +247,9 @@ function namedFlags(flags: string[], allowed: string[], usage: string): { name: 
 const ACTIONS: Record<string, (a: string[]) => Planned> = {
   answer: (a) => {
     const n = qid(a[0]);
-    // The answer dialog's form: --approve, --ready or --draft, --briefing=B<n>, --comment=<text>, --body=<the edited body>.
+    // The answer dialog's form: --approve, --ready or --draft, --briefing=B<n>, --commit=<sha>, --comment=<text>, --body=<the edited body>.
     // The body reaches callboard answer on stdin, so its size never meets a limit on arguments.
-    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x))) {
+    if (a.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing|commit)(=|$)/.test(x))) {
       const argv = ['answer', `Q${n}`];
       let input: string | undefined;
       for (const x of a.slice(1)) {
@@ -260,11 +260,13 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
         else if (x === '--ready' || x === '--draft') argv.push(x);
         // The briefing the form showed when they approved, which goes on the PR with it.
         else if (/^--briefing=B\d+$/.test(x)) argv.push(x);
+        // The commit the form showed the question for: the approval is for no other.
+        else if (/^--commit=[0-9a-f]{7,64}$/.test(x)) argv.push(x);
         else if (x.startsWith('--comment=')) argv.push(`--comment=${x.slice('--comment='.length)}`);
         else if (x.startsWith('--body=') && input === undefined) {
           input = x.slice('--body='.length);
           argv.push('--body', '-');
-        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --briefing=B<n>, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
+        } else throw new HttpError(400, `answer takes --approve, --anyway, --ready, --draft, --briefing=B<n>, --commit=<sha>, --comment=<text>, and one --body=<text>, not ${x.split('=')[0]}`);
       }
       return { argv, target: { kind: 'question', id: n }, input };
     }

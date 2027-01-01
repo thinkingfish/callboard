@@ -145,7 +145,7 @@ function owesSignal(db: DB, p: ParticipantRow, s: Speaker): boolean {
   if (!h || NOTHING_OWED.has(h.kind)) return false;
   const qid = h.kind === 'answer' ? /^answer:Q(\d+)$/.exec(h.trigger_key)?.[1] : undefined;
   if (!qid) return true;
-  const qn = one<{ created_at: string; kind: string | null; approved_doc: number | null }>(db, 'SELECT created_at, kind, approved_doc FROM questions WHERE id = ?', Number(qid));
+  const qn = one<{ created_at: string; kind: string | null; approved_doc: number | null }>(db, 'SELECT created_at, kind, COALESCE(approved_doc, lapsed_doc) AS approved_doc FROM questions WHERE id = ?', Number(qid));
   if (!qn) return true;
   // A PR body's answer: approved, Callboard publishes it; commented, the author asks again, however many revisions came between.
   if (qn.kind === 'pr-body') return qn.approved_doc === null;

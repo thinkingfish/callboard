@@ -472,7 +472,7 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
-  answer Q<id> --approve [--briefing B<n>] [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
+  answer Q<id> --approve [--briefing B<n>] [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft] [--commit SHA]
                                         approve a PR-body question ("open it"). --body: your edited body, which the
                                         advisor checks first (advisor check Q<id>); --anyway: approve without the check
                                         (- reads it from stdin), saved as a new version the asker must use.
@@ -480,6 +480,7 @@ Decisions
                                         read the repository sees it; without it, none is posted.
                                         A PR Callboard opens, or its draft with no approved text yet, is marked ready
                                         for review; --draft keeps it a draft. An approved draft stays one: --ready
+                                        marks it ready. --commit: refuse unless the question is still for that commit
   answer Q<id> --comment TEXT [--body F|-]
                                         send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange
@@ -852,7 +853,7 @@ function roleOpt(r: string | undefined): TemplateRole[] | undefined {
 
 /** The --approve, --comment, and --body form of answer, for a question that carries a document. */
 function docReply(db: DB, qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean; briefing?: number | null } {
-  const a = args(argv, { briefing: { type: 'string' }, approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
+  const a = args(argv, { commit: { type: 'string' }, briefing: { type: 'string' }, approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
   if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
@@ -872,6 +873,15 @@ function docReply(db: DB, qn: QuestionRow, argv: string[]): { approve: boolean; 
   if (a.values.anyway && !a.values.approve) die('--anyway goes with --approve: it approves without the advisor\'s check, or despite it');
   if (a.values.ready && a.values.draft) die('choose one of --ready and --draft');
   for (const f of ['ready', 'draft'] as const) if (a.values[f] && (!a.values.approve || qn.kind !== 'pr-body')) die(`--${f} goes with --approve of a PR body`);
+  // The commit the question was for when its form was opened: the approval is for that one.
+  const seen = a.values.commit;
+  if (seen !== undefined) {
+    if (!a.values.approve || qn.kind !== 'pr-body') die('--commit goes with --approve of a PR body: it names the commit you saw it for');
+    if (!/^[0-9a-f]{7,64}$/.test(seen)) die(`--commit takes a commit, not "${seen}"`);
+    if (qn.status === 'open' && qn.commit_sha && !qn.commit_sha.startsWith(seen)) {
+      die(`Q${qn.id} is for ${qn.commit_sha.slice(0, 10)} now, and you saw it for ${seen.slice(0, 10)}: nothing was recorded. Open it again, and approve it for the newer revision`);
+    }
+  }
   let briefing: number | null = null;
   if (a.values.briefing !== undefined) {
     if (!a.values.approve || qn.kind !== 'pr-body') die('--briefing goes with --approve of a PR body: it names the briefing to post on the PR');
@@ -4489,7 +4499,7 @@ function dispatch(argv: string[], given: CliIo): void {
       if (!qn) die(`no question Q${id}`);
       // --approve, --comment, and --body answer a question that carries a document;
       // anything else is the answer text, as always.
-      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x)) ? docReply(db, qn, rest.slice(1)) : null;
+      const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing|commit)(=|$)/.test(x)) ? docReply(db, qn, rest.slice(1)) : null;
       const doc = flags && qn.kind === 'pr-body' ? flags : null;
       const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
       if (cmd === 'answer' && !text) die('answer needs the answer text');
