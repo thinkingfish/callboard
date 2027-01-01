@@ -16,7 +16,7 @@ import { nowMs } from './clock.ts';
 import { GithubPending, githubStep, letPending } from './github.ts';
 import { progress } from './ticklock.ts';
 import { checkShown, gh, githubHead } from './privacy.ts';
-import { markedBriefing } from './core/advisor.ts';
+import { briefingMarkedIn } from './core/advisor.ts';
 import { publishesForward, readsForward } from './outage.ts';
 import { laterPass } from './cirun.ts';
 import { unreachable } from './core/ghwrites.ts';
@@ -444,7 +444,7 @@ function shownTexts(json: string, polled: Polled): [label: string, text: string]
   return [
     ['the PR title', polled.title ?? ''], ['the PR body', polled.body ?? ''],
     ...comments.flatMap(({ body = '' }): [string, string][] => {
-      const briefing = markedBriefing(body);
+      const briefing = briefingMarkedIn(body);
       return briefing ? [[`the comment with briefing ${briefing}`, body]] : [];
     }),
   ];

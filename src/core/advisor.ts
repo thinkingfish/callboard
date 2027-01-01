@@ -249,7 +249,7 @@ export function postMarker(id: number): string {
 }
 
 /** The briefing a PR comment carries, by its first line, or null for any other comment. */
-export const markedBriefing = (body: string): string | null => /^<!-- callboard briefing (B\d+) -->\s*(?:\n|$)/.exec(body)?.[1] ?? null;
+export const briefingMarkedIn = (body: string): string | null => /^<!-- callboard briefing (B\d+) -->\s*(?:\n|$)/.exec(body)?.[1] ?? null;
 
 // ---------------------------------------------------------------- for the docs
 
