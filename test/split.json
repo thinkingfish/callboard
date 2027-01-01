@@ -54,7 +54,11 @@
           "reportRef",
           "say",
           "begin",
-          "actFor"
+          "actFor",
+          "clientNow",
+          "readingClient",
+          "OLD_FORM",
+          "clientSaid"
         ]
       },
       "src/cli/access.ts": {
@@ -102,7 +106,7 @@
           "delegateGate",
           "insteadHint",
           "agentDelegateGate",
-          "renamedArgs",
+          "renamedCommand",
           "sameCommand",
           "noDelegate"
         ]
@@ -318,11 +322,11 @@
       {
         "file": "src/cli.ts",
         "old": "let io: CliIo = {};\n",
-        "new": "let io: CliIo = {};\n\n/** Starts a command: what it runs against, with nobody acting for the developer yet and no former name said. */\nfunction begin(given: CliIo): void {\n  io = given;\n  acting = null;\n  formerSaid = new Set();\n}\n\n/** What a command prints: a line on standard output. */\nconst say = (s: string) => process.stdout.write(`${s}\\n`);\n"
+        "new": "let io: CliIo = {};\n\n/** Starts a command: what it runs against, with nobody acting for the developer yet and no former name said. */\nfunction begin(given: CliIo): void {\n  io = given;\n  acting = null;\n  formerSaid = new Set();\n  clientSaid = false;\n}\n\n/** What a command prints: a line on standard output. */\nconst say = (s: string) => process.stdout.write(`${s}\\n`);\n"
       },
       {
         "file": "src/cli.ts",
-        "old": "  io = given;\n  acting = null;\n  self = null;\n  formerSaid = new Set();\n",
+        "old": "  io = given;\n  acting = null;\n  self = null;\n  formerSaid = new Set();\n  clientSaid = false;\n",
         "new": "  begin(given);\n  noDelegate();\n"
       },
       {

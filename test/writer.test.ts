@@ -587,6 +587,34 @@ test("a decision from a session that has ended decides nothing, though a restart
   assert.equal(inputOf(db, 1)!.status, 'closed');
 });
 
+test('drift: a changed file and a doc whose names git quotes are read by their names', (t) => {
+  const { db, app } = world(t);
+  commit(app, { 'src/é.ts': 'export const e = 1;\n', 'docs/réglages.md': '# Réglages\n\nSee src/é.ts and src/server.ts.\n' }, 'Add two');
+  trackRepo(db, 'acme', app);
+  commit(app, { 'src/é.ts': 'export const e = 2;\n' }, 'Change é');
+  assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: drift, 1 doc cite what changed \(W1\)$/);
+  assert.match(inputOf(db, 1)!.text, /Docs that cite them \(1\):\n- docs\/réglages\.md: src\/é\.ts$/);
+  commit(app, { 'docs/réglages.md': '# Réglages\n\nSee src/é.ts.\n' }, 'Change the doc alone');
+  assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: only docs changed$/);
+  // A name may hold a line break too.
+  commit(app, { 'docs/a\nb.md': 'See src/other.ts, and src/other.ts again.\n' }, 'Add a doc');
+  checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true);
+  commit(app, { 'src/other.ts': 'export const other = 2;\n' }, 'Change other');
+  checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true);
+  assert.match(inputOf(db, 1)!.text, /- docs\/a\nb\.md: src\/other\.ts$/m);
+});
+
+test('drift: the docs that cite a change are found whatever git is set to show of a match', (t) => {
+  const { db, app } = world(t);
+  trackRepo(db, 'acme', app);
+  for (const [n, key, value] of [[1, 'grep.lineNumber', 'true'], [2, 'grep.column', 'true'], [3, 'color.ui', 'always']] as const) {
+    execFileSync('git', ['config', key, value], { cwd: app });
+    commit(app, { 'src/server.ts': `export const port = ${n};\n` }, `Port ${n}`);
+    assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: drift, /, key);
+    execFileSync('git', ['config', '--unset', key], { cwd: app });
+  }
+});
+
 test("drift: a renamed file the docs name, and a cited file past the first two hundred changed, are drift", (t) => {
   const { db, app } = world(t);
   commit(app, { 'README.md': '# App\n\nThe server starts in src/server.ts; see original.ts.\n', 'src/original.ts': 'export const o = 1;\n' }, 'Add original');
@@ -940,9 +968,15 @@ test('an input fails, saying why, when the writer cannot start, its launch is re
   const working = (w: World) => run(w.db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", nowIso());
 
   // Its launch refused at the adapter's first check.
-  const refused = after(() => {});
+  let refusing: World | undefined;
+  const refused = after((w) => void (refusing = w));
   assert.deepEqual([refused.status, !!refused.decided_at], ['failed', true]);
   assert.match(refused.reason!, /^the writer's launch was blocked: no tmux in this test\b/);
+  // The item's action is the one command it gives: starting the session by hand would not take the input up.
+  const item = writerItems(refusing!.c, 'acme').find((x) => x.kind === 'writer-failed')!;
+  assert.match(item.text, /no tmux in this test\. Shorten those/);
+  assert.doesNotMatch(item.text, /callboard (start|retry)/);
+  assert.match(item.action, /^callboard writer retry W1;/);
   // Its initiative's name taken by work that is not the writer's.
   const blocked = after((w) => run(w.db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('writer-acme', 'Other', 'acme', ?)", AT));
   assert.equal(blocked.status, 'failed');

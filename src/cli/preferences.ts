@@ -23,7 +23,7 @@ import { parsePrice, priceFor } from '../core/usage.ts';
 import { STOPPED_SETTING, stoppedAfterMinutes } from '../speakers.ts';
 import { STALE_SETTING, staleAfterMinutes } from '../delegate.ts';
 import { type PendingRename, RENAME_ACTION, finishRename, formerNames, pendingRename, renameLeftText, workspaceNow } from '../renamemoves.ts';
-import { RenameRefused, renameWorkspace } from '../rename.ts';
+import { RenameRefused, newWorkspaceProblem, renameWorkspace } from '../rename.ts';
 import { crashPoint, pausePoint } from '../faults.ts';
 import { args, die, freshen, notTaken, say, tickLock } from './common.ts';
 import { commandWords, laneOf, onlyReads } from './access.ts';
@@ -113,9 +113,12 @@ export function workspaceCmd(c: Ctx, rest: string[]): void {
   const norm = (v: string | undefined) => (v ? resolve(expandHome(v)) : null);
   // A script that still has the old name would make a second workspace, empty, and fill it. Looked at and saved in one
   // transaction: a rename that came between would leave the name free of both.
-  const nowCalled = tx(db, () => {
-    const renamed = workspaceNow(db, name);
-    if (renamed) return renamed;
+  const refused = tx(db, () => {
+    const nowCalled = workspaceNow(db, name);
+    if (nowCalled) return `${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`;
+    // One that exists keeps its name, however odd.
+    const problem = q.client(db, name) ? null : newWorkspaceProblem(db, name);
+    if (problem) return problem;
     pausePoint('workspace-checked');
     run(db, `INSERT INTO clients (name, claude_profile, codex_profile, fake_profile) VALUES (?, ?, ?, ?)
                  ON CONFLICT(name) DO UPDATE SET claude_profile = COALESCE(excluded.claude_profile, claude_profile),
@@ -123,7 +126,7 @@ export function workspaceCmd(c: Ctx, rest: string[]): void {
       name, norm(a.values.claude), norm(a.values.codex), norm(a.values.fake));
     return null;
   });
-  if (nowCalled) die(`${name} was renamed to ${nowCalled}: use callboard workspace set ${shellWord(nowCalled)}. To make a new workspace ${name}, free the name first: callboard workspace forget ${shellWord(name)}`);
+  if (refused) die(refused);
   assignColors(db);
   say(`workspace ${name} saved`);
   return;

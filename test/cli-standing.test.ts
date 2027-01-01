@@ -62,6 +62,19 @@ test('the developer adds, changes, and ends a delegate\'s standing instruction, 
   assert.equal(rows(e, "SELECT 1 FROM events WHERE kind = 'standing'").length, 4);
 });
 
+test('the developer changes or ends an instruction under --workspace only where that is its workspace', (t) => {
+  const e = world(t);
+  e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'rule', '--topic', 'Names', 'Write the task name.');
+  const before = e.cb('instruction', 'list', '--all', '--log');
+  for (const cmd of [['change', 'G1', '--text', 'Skip the name.'], ['end', 'G1']]) {
+    const r = e.cbRaw({}, 'instruction', ...cmd, '--workspace', 'beta');
+    assert.deepEqual([r.status, r.out.trim()], [2, "callboard: G1 is an instruction of workspace acme, not beta; nothing changed"]);
+  }
+  assert.equal(e.cb('instruction', 'list', '--all', '--log'), before);
+  assert.match(e.cb('instruction', 'change', 'G1', '--text', 'Write its name.', '--workspace', 'acme'), /G1 changed: text/);
+  assert.match(e.cb('instruction', 'end', 'G1', '--workspace', 'acme'), /G1 ended/);
+});
+
 test('a delegate records and changes its own instruction only quoting the developer, and never another delegate\'s', (t) => {
   const e = world(t);
   let r = e.cbRaw({}, 'instruction', 'add', '--kind', 'grant', '--topic', 'Merging', 'Merge once CI passes.', ...as());

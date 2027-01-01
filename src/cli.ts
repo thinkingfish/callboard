@@ -8,7 +8,7 @@ import { TmuxTimeout } from './adapters/tmux.ts';
 import { runNotify } from './notify.ts';
 import { USAGE } from './cli/help.ts';
 import { type CliIo, begin, ctx, die, io, openOwn, say } from './cli/common.ts';
-import { PR_SUBS, laneGate, noDelegate, renamedArgs, sameCommand } from './cli/access.ts';
+import { PR_SUBS, laneGate, noDelegate, renamedCommand, sameCommand } from './cli/access.ts';
 import { assignCmd, lanesCmd, launchCmd, planCmd, probeCmd, retryCmd, startCmd, templateCmd } from './cli/launching.ts';
 import { hookCommand, messageCmd, messageSignal, releaseCmd, sayCmd, signalCmd, typingCmd } from './cli/talking.ts';
 import { ackCmd, answeredCmd, askCmd } from './cli/questions.ts';
@@ -40,7 +40,7 @@ export function main(argv: string[], given: CliIo = {}): void {
 function dispatch(argv: string[], given: CliIo): void {
   begin(given);
   noDelegate();
-  const renamed = renamedArgs(argv);
+  const renamed = renamedCommand(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
   argv = laneGate(sameCommand(renamed.argv));
   const [cmd, ...rest] = argv;

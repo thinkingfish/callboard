@@ -236,6 +236,7 @@ CREATE TABLE ci_runs (
   after_commit TEXT,
   after_head   TEXT,                  -- a run within a stack: the head of that task's PR, whose commits the branch holds up to after_commit, so nothing goes in first
   after_tree   TEXT,                  -- the tree that gave, as the run's jobs name it
+  matched_tip  TEXT,                  -- a stacked run that ended: the first tip seen on base_ref that is exactly what it tested; kept when the branch moves on
   asked_by     TEXT NOT NULL,         -- developer, the delegate, or callboard for one a pass asked for by itself
   asked_at     TEXT NOT NULL,
   sent_at      TEXT,
@@ -1012,7 +1013,7 @@ CREATE TABLE skill_uses (
   participant_id TEXT NOT NULL REFERENCES participants(id),
   launch_id      INTEGER,
   skill          TEXT NOT NULL,
-  how            TEXT NOT NULL,      -- observed | declared
+  how            TEXT NOT NULL,      -- observed | read | declared
   source         TEXT NOT NULL,
   at             TEXT NOT NULL,
   UNIQUE (participant_id, source, skill)

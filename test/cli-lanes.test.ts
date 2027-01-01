@@ -397,7 +397,11 @@ test('a session cannot tell from its attention whether a name it was refused exi
 test('a refused read counts by what its arguments name, not by any word in it (I466)', (t) => {
   const { e, custProfile } = twoWorkspaces(t);
   // Names that other words of a command could be taken for.
-  for (const w of ['show', 'Team West']) e.cb('workspace', 'set', w, '--fake', custProfile);
+  e.cb('workspace', 'set', 'show', '--fake', custProfile);
+  // Made before workspace set checked a new name.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  db.prepare("INSERT INTO clients (name, fake_profile) VALUES ('Team West', ?)").run(custProfile);
+  db.close();
   e.cb('initiative', 'add', '3', '--workspace', 'customer', '--name', 'Three', '--goal', 'g');
   const twice = (r: string[]) => {
     for (let i = 0; i < 2; i++) assert.equal(e.cbRaw(IOP, ...r).status, 2, r.join(' '));

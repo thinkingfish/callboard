@@ -36,7 +36,7 @@ import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, new
 import { nextPublish, NOT_THERE, UNCHECKED, type Act, type Ask, type Attempt } from './core/publish.ts';
 import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
 import { nextTry, publishesForward, readsForward, unreached, unsent } from './outage.ts';
-import { dropOthersDrafts, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
+import { dropOthersDrafts, failingWords, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
 import { draftAtConvergence } from './prefs.ts';
 import { baseOf, belowBranch, goingInto, groundOf, measuredFrom, moveOf, movePending, rebaseOwed, stackHold } from './stackwork.ts';
 import { storeVersion } from './documents.ts';
@@ -889,7 +889,7 @@ export function requestReady(db: DB, qn: QuestionRow, ready?: boolean): void {
 }
 
 /** How the PR's checks stand, in words. */
-export const checksWord = (pr: PrRow): string => (pr.checks === 'failing' ? 'checks failing' : pr.checks === 'pending' ? 'checks running' : pr.checks === 'passing' ? 'checks passing' : 'no checks reported yet');
+export const checksWord = (db: DB, pr: PrRow): string => (pr.checks === 'failing' ? failingWords(db, pr) : pr.checks === 'pending' ? 'checks running' : pr.checks === 'passing' ? 'checks passing' : 'no checks reported yet');
 
 /** For the approval dialog of a PR body: where the task's PR stands, and the choice the approval has. Null for any other question. */
 export function questionPr(db: DB, qn: QuestionRow): { line: string; choice: ReadyChoice | null } | null {
@@ -900,7 +900,7 @@ export function questionPr(db: DB, qn: QuestionRow): { line: string; choice: Rea
   if (pr.state === 'CLOSED') return { line: `PR #${pr.number} is closed on GitHub: Callboard publishes nothing until it is reopened.`, choice };
   if (pr.state === 'MERGED') return { line: `PR #${pr.number} merged.`, choice: null };
   const how = pr.draft === 0 ? 'open for review' : unapproved(db, pr) ? 'open as a draft with placeholder text' : pr.draft ? 'a draft' : 'open';
-  return { line: `PR #${pr.number} is ${how} (${checksWord(pr)}).`, choice };
+  return { line: `PR #${pr.number} is ${how} (${checksWord(db, pr)}).`, choice };
 }
 
 /** callboard pr ready: the developer asks for the task's approved draft to be marked ready. */

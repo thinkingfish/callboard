@@ -147,9 +147,9 @@ const UNREACHABLE = [
   // git, through curl.
   /\bin the HTTP\/?2 framing layer\b/i, /\bHTTP\/2 stream \d+ was not closed cleanly\b/, /\bEmpty reply from server\b/, /\bSSL_ERROR_SYSCALL\b/, /\bconnection timeout\b/i, /\bconnection was non-properly terminated\b/,
   /\bFailure when receiving data from the peer\b/, /\btransfer closed with\b/,
-  // Answered on the way there, and not by GitHub: 499, the request was closed before its answer came, or a gateway's own error, with no message of GitHub's.
+  // Answered on the way there, and not by GitHub: 408, the request took too long to arrive, as on a slow upload; 499, it was closed before its answer came; or a gateway's own error; with no message of GitHub's.
   // gh's GraphQL writes print the body; its other calls the status line in place of a message, or nothing; git no body.
-  /\bnon-200 OK status code: (499|50[234])\b[^"]*body: "(?!.*\\"message\\"\s*:)/, /\bHTTP (499|50[234])(: \1\b[^()]*)? \(https?:/, /^gh: HTTP (499|50[234])$/, /\breturned error: (499|50[234])\b/,
+  /\bnon-200 OK status code: (408|499|50[234])\b[^"]*body: "(?!.*\\"message\\"\s*:)/, /\bHTTP (408|499|50[234])(: \1\b[^()]*)? \(https?:/, /^gh: HTTP (408|499|50[234])$/, /\breturned error: (408|499|50[234])\b/,
   // ssh.
   /\bconnection (to \S+ )?closed by\b/i, /\bTimeout, server \S+ not responding\b/,
 ];

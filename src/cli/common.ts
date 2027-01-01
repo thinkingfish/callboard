@@ -47,12 +47,33 @@ export function die(msg: string): never {
 export function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
   let a;
   try {
-    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: readingClient(argv, options), options, allowPositionals: true, strict: true });
   } catch (e) {
     die((e as Error).message);
   }
   nameNow(a.values);
   return a;
+}
+
+/**
+ * The arguments with the old --client and --client=NAME, which still work, as
+ * --workspace: up to a bare --, after which every word is text. Only for a
+ * command that reads the flag: in any other, --client is a word like the rest.
+ */
+export function clientNow(tokens: string[]): string[] {
+  const end = tokens.indexOf('--');
+  return tokens.map((t, i) => (end >= 0 && i > end ? t : t.replace(/^--client(?==|$)/, '--workspace')));
+}
+
+/** A command's arguments as it parses them: where it takes --workspace, --client is that, and the command says so once. */
+export function readingClient(argv: string[], options: object): string[] {
+  if (!Object.hasOwn(options, 'workspace')) return argv;
+  const out = clientNow(argv);
+  if (!clientSaid && out.some((t, i) => t !== argv[i])) {
+    clientSaid = true;
+    process.stderr.write(`callboard: --client is now --workspace. ${OLD_FORM}\n`);
+  }
+  return out;
 }
 
 /** Puts the workspace that parsed flags name under the name it has now. */
@@ -69,7 +90,7 @@ export function unusedArg(view: string, arg: string, instead: string): never {
 export function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view: string, argv: string[], options: O, instead: string, words = 0) {
   let a;
   try {
-    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: readingClient(argv, options), options, allowPositionals: true, strict: true });
   } catch (e) {
     const flag = (e as NodeJS.ErrnoException).code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? /'(-[^']*)'/.exec((e as Error).message)?.[1] : undefined;
     if (flag) unusedArg(view, flag, instead);
@@ -125,6 +146,7 @@ export function begin(given: CliIo): void {
   io = given;
   acting = null;
   formerSaid = new Set();
+  clientSaid = false;
 }
 
 /** What a command prints: a line on standard output. */
@@ -391,6 +413,12 @@ export function withoutFlag(tokens: string[], name: string): string[] {
   }
   return out;
 }
+
+/** What the old form of a command or a flag says after the new one. */
+export const OLD_FORM = 'The old form still works for now; use the new one.';
+
+/** Whether this command has said that --client is now --workspace. */
+export let clientSaid = false;
 
 /** The former names this command was given and has said the new name of. */
 export let formerSaid = new Set<string>();

@@ -9,7 +9,7 @@ import { one, q } from '../store.ts';
 import { checkDelegated, taskScope } from '../delegate.ts';
 import { type Self, delegateWorkspace } from '../standing.ts';
 import { itemOf } from '../advisor.ts';
-import { type Agent, type Named, actFor, calledNow, ctx, die, flagValues, named, openOwn, resolveCaller } from './common.ts';
+import { type Agent, type Named, OLD_FORM, actFor, calledNow, clientNow, ctx, die, flagValues, named, openOwn, resolveCaller } from './common.ts';
 
 // ---------------------------------------------------------------- lanes
 //
@@ -218,7 +218,7 @@ export function namesIn(argv: string[]): Named[] {
     workspace: text, initiative: text, for: text, task: text, as: text,
     ...(argv[0] === 'log' ? { n: { ...text, short: 'n' } } : {}), ...(argv[0] === 'pref' ? { repo: text } : {}),
   };
-  const a = parseArgs({ args: argv.slice(found.words), options, allowPositionals: true, strict: false });
+  const a = parseArgs({ args: clientNow(argv.slice(found.words)), options, allowPositionals: true, strict: false });
   const flags = Object.entries(NAMING_FLAGS).flatMap(([f, kind]) => [a.values[f] ?? []].flat().flatMap((v) => (typeof v === 'string' ? named(kind, v) : [])));
   return found.spec.names ? [...flags, ...named(found.spec.names, a.positionals[0])] : flags;
 }
@@ -228,8 +228,8 @@ export function commandWords(argv: string[]): string {
   return argv.slice(0, /^[a-z][a-z-]*$/.test(argv[1] ?? '') ? 2 : 1).join(' ');
 }
 
-/** Every workspace given with --workspace, by the name it has now. */
-export const workspacesNamed = (tokens: string[]) => flagValues(tokens, 'workspace').map(calledNow);
+/** Every workspace given with --workspace, or the old --client, by the name it has now. */
+export const workspacesNamed = (tokens: string[]) => flagValues(clientNow(tokens), 'workspace').map(calledNow);
 
 export const GC_OPTIONS = { 'dry-run': { type: 'boolean' }, workspace: { type: 'string' }, as: { type: 'string', multiple: true } } as const;
 export const STATUS_OPTIONS = { all: { type: 'boolean' }, workspace: { type: 'string' } } as const;
@@ -247,7 +247,7 @@ export const workspaceScope: Scope = (args, who) => {
 export function statusScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const scoped = workspaceScope(args, who, db);
   if ('refuse' in scoped) return scoped;
-  const tasks = parseArgs({ args, options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
+  const tasks = parseArgs({ args: clientNow(args), options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
   if (tasks.some((t) => taskScope(db, t)?.client !== who.client)) {
     return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}`, names: tasks.flatMap((t) => named('id', t)) };
   }
@@ -258,7 +258,7 @@ export function statusScope(args: string[], who: Agent & { client: string }, db:
 export function gcScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   let as: string[] | undefined;
   try {
-    as = parseArgs({ args, options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
+    as = parseArgs({ args: clientNow(args), options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
   } catch {
     // Arguments that do not parse: gc reads them the same way, and says what is wrong.
     return workspaceScope(args, who, db);
@@ -282,7 +282,7 @@ export function prefShowScope(args: string[], who: Agent & { client: string }, d
   for (const i of flagValues(args, 'initiative')) {
     if (q.initiative(db, i)?.client !== who.client) return mine;
   }
-  const named = ['workspace', 'for', 'initiative'].some((f) => flagValues(args, f).length);
+  const named = ['workspace', 'for', 'initiative'].some((f) => flagValues(clientNow(args), f).length);
   return named ? args : ['--workspace', who.client, ...args];
 }
 
@@ -566,33 +566,21 @@ export function agentDelegateGate(caller: Agent, argv: string[], shown: string):
 }
 
 /**
- * A workspace was called a client before: --client, --client=NAME, and the
- * client command still work, as --workspace and workspace, and the command
- * says the new form once. Nothing after -- is touched: it belongs to the
- * command lanes run starts.
+ * A workspace was called a client before, and the client command still works
+ * as workspace, and says so. The flag --client is read where a command parses
+ * its flags (readingClient): only there is it known from the words of an
+ * answer or a note.
  */
-export function renamedArgs(argv: string[]): { argv: string[]; note: string | null } {
-  const out = [...argv];
-  const used = new Set<string>();
-  if (out[0] === 'client') {
-    out[0] = 'workspace';
-    used.add(`callboard client ${out[1] ?? ''} is now callboard workspace ${out[1] ?? ''}`.replace(/ +$/, ''));
-  }
-  for (let i = 0; i < out.length; i++) {
-    const t = out[i]!;
-    if (t === '--') break;
-    if (t === '--client' || t.startsWith('--client=')) {
-      out[i] = `--workspace${t.slice('--client'.length)}`;
-      used.add('--client is now --workspace');
-    }
-  }
-  return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
+export function renamedCommand(argv: string[]): { argv: string[]; note: string | null } {
+  if (argv[0] !== 'client') return { argv, note: null };
+  const named = (cmd: string) => `callboard ${cmd} ${argv[1] ?? ''}`.trimEnd();
+  return { argv: ['workspace', ...argv.slice(1)], note: `${named('client')} is now ${named('workspace')}. ${OLD_FORM}` };
 }
 
 /** Other words for a command: pref list is pref show, and initiative alone, or with only --workspace, is initiative list. */
 export function sameCommand(argv: string[]): string[] {
   const [cmd, sub, ...rest] = argv;
   if (cmd === 'pref' && sub === 'list') return [cmd, 'show', ...rest];
-  if (cmd === 'initiative' && (sub === undefined || /^--workspace(=|$)/.test(sub))) return [cmd, 'list', ...argv.slice(1)];
+  if (cmd === 'initiative' && (sub === undefined || /^--(workspace|client)(=|$)/.test(sub))) return [cmd, 'list', ...argv.slice(1)];
   return argv;
 }

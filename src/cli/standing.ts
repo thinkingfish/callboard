@@ -50,8 +50,8 @@ export function endOf(db: DB, client: string, until: string | undefined, tasks: 
   return { endsAt: null, tasks: [...new Set(ids)] };
 }
 
-/** The instruction a ref names: for a delegate, one of its own in its workspace. */
-export function ownStanding(db: DB, ref: string | undefined, usage: string) {
+/** The instruction a ref names: for a delegate, one of its own in its workspace; for the developer, one of the workspace they named, if any. */
+export function ownStanding(db: DB, ref: string | undefined, usage: string, workspace?: string) {
   const id = ref === undefined ? null : parseRef(ref, 'G');
   if (id === null) die(`usage: ${usage}`);
   const s = standingOf(db, id);
@@ -59,6 +59,7 @@ export function ownStanding(db: DB, ref: string | undefined, usage: string) {
     if (!s || s.client !== self.client) die(`no instruction G${id} of ${self.agent}'s in workspace ${self.client}`);
     if (s.agent !== self.agent) die(`G${id} is ${s.agent}'s instruction, not ${self.agent}'s`);
   } else if (!s) die(`no instruction G${id}`);
+  else if (workspace !== undefined && s.client !== workspace) die(`G${id} is an instruction of workspace ${s.client}, not ${workspace}; nothing changed`);
   return s;
 }
 
@@ -112,7 +113,7 @@ export function instructionCmd(db: DB, rest: string[], say: (s: string) => void)
       until: { type: 'string' }, tasks: { type: 'string' }, 'no-end': { type: 'boolean' }, workspace: { type: 'string' },
     });
     if (!mine) knownWorkspace(db, a.values.workspace);
-    const s = ownStanding(db, a.positionals[0], 'instruction change G<n> [--kind K] [--topic T] [--text "<text>"] [--until <time> | --tasks a,b | --no-end] [--because "<the developer\'s words>"]');
+    const s = ownStanding(db, a.positionals[0], 'instruction change G<n> [--kind K] [--topic T] [--text "<text>"] [--until <time> | --tasks a,b | --no-end] [--because "<the developer\'s words>"]', a.values.workspace);
     if (mine && a.values.because === undefined) die(BECAUSE);
     if (s.ended_at) die(`G${s.id} has ended; add a new instruction instead`);
     const kind = a.values.kind;
@@ -133,7 +134,7 @@ export function instructionCmd(db: DB, rest: string[], say: (s: string) => void)
   if (sub === 'end') {
     const a = args(more, { because: { type: 'string' }, workspace: { type: 'string' } });
     if (!mine) knownWorkspace(db, a.values.workspace);
-    const s = ownStanding(db, a.positionals[0], 'instruction end G<n> [--because "<why>"]');
+    const s = ownStanding(db, a.positionals[0], 'instruction end G<n> [--because "<why>"]', a.values.workspace);
     if (mine && a.values.because === undefined) die(BECAUSE);
     // A blank quote is refused as add and change refuse it, before anything ends or is logged.
     const problem = a.values.because === undefined ? null : standingProblem({ source: a.values.because });

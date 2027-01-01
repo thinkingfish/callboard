@@ -393,6 +393,15 @@ Layer 1 is built, on `split-files`. `cli.ts` went from 5,619 lines to 246, and
 - **The size test failed first**, naming the 21 files over 1,000 lines, and passes
   with their limits. The script has tests on a small file, in `test/split.test.ts`.
 
+### Main moved once
+
+PR #251 (`command-faults`) merged first, so the layer was made again on
+`57a2ecf3`, by the steps below. The script stopped and named the five new
+declarations, and the map took the same changes as in the rehearsal. Two other files
+were settled by hand: `docs/design-m1.md` and the imports of `test/cli-workspace.test.ts`.
+`--check 57a2ecf3` lists the same three changed, four new, and two lines gone. Blame
+credits 937 of 6,252 lines to the layer, 14.99%. Startup was not timed again.
+
 ### Getting past layer 1
 
 Rehearsed on copies of `command-faults` (`callboard.278`), which changes 15 places in

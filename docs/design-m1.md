@@ -242,7 +242,11 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
   gate, the author's prompt, the `[ci]` item, and automatic merges read it.
 - **The gate** (`ciHold`, `src/cigate.ts`). The advisor, the PR-body prompt,
   and the question wait until CI passes on the converged commit, merged with
-  whichever base, or a full check of it is recorded here. Then the order of
+  whichever base, or a full check of it is recorded here. A pass of a run
+  someone asked for (`callboard ci run`) counts too until a later run of
+  the PR's own there ends otherwise (`laterPass`). Neither a base that moved on
+  nor a failure asked for later takes it back: before the approval nobody is
+  told of such a failure, and no run is asked for by itself. Then the order of
   steps is as before. An approval ends the gate for later revisions.
 - **A failure** goes to the author once its run is over, with the failed jobs
   and what their error annotations say, as quoted data. A run tried again
@@ -769,9 +773,10 @@ a lane is still the namespace a workspace's sessions run in.
 
 - **The old forms still work.** `--client` and `--client=NAME` are read as
   `--workspace`, and `callboard client set|list` as `callboard workspace
-  set|list`; the command prints the new form once, on standard error
-  (`renamedArgs` in `src/cli/access.ts`, which leaves everything after `--` to
-  the command `lanes run` starts). The console's `initiative add` takes
+  set|list`; the command prints the new form once, on standard error.
+  The flag is read where a command parses its flags (`readingClient` in
+  `src/cli/common.ts`), so `--client` in the words of an answer or a note, or
+  after `--`, is text. The console's `initiative add` takes
   `--client=`, its memory API takes `client=`, and `usage` takes `client`
   as a dimension, each as the new name. These aliases go in a later change,
   once nothing calls them.
