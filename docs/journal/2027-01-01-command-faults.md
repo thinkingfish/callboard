@@ -36,10 +36,12 @@ command that takes no workspace now names the flag as it was typed
 **Names of new workspaces (I492).** `workspace set` took any text. A new name
 must now pass the check a rename makes: letters, digits, `.`, `_`, and `-`, a
 letter or digit first, at most 64 characters. A plain name is refused too when
-its advisor's or writer's folder would be, or hold, another workspace's, as
-`globex` beside an old `./globex`. A workspace that exists under an odd name can
-still be set and used. One named `..` has a folder around every other's, and
-refuses no new name: otherwise it would block them all.
+its advisor's or writer's folder would be, hold, or lie in another workspace's,
+as `globex` beside an old `./globex`, or through a link. A workspace that exists
+under an odd name can still be set and used. Two kinds refuse no new name, since
+they would block them all: one named `..`, whose folder is around every other's,
+and one whose name no folder can have, such as 256 letters. Round 1 of the review
+found the link that leads inside another's folder, and the long name.
 
 **An instruction of another workspace (I477).** `instruction change` and `end`
 from the developer's shell now refuse a `--workspace` that exists but is not the
@@ -48,7 +50,8 @@ instruction's, and name the one that is.
 **File names git quotes (I420).** The writer's drift check and the journal
 entries in a briefing's case now read names with `-z`. The drift check had the
 fault a second time, in its `git grep` for the docs that cite a change: a doc
-named `réglages.md` was dropped. That is fixed with it.
+named `réglages.md` was dropped. That is fixed with it, for a name that holds a line
+break too (round 1).
 
 **Two commands for one failed input (I159).** A refused launch now returns its
 reason apart from the command it ends with (`why` in `StartResult`), and the
@@ -71,8 +74,11 @@ Each test failed before its change:
 | --- | --- |
 | `cli-workspace`, "--client in the words of an answer…" | the answer is `--workspace=orchard`, expected `--client=orchard` |
 | `cli-workspace`, "workspace set refuses a new name…" | `workspace ./acme saved`, status 0 where 2 is expected |
+| `cli-workspace`, "…whose folder leads, by a link, into another workspace's", after round 1 | `workspace inside saved`, status 0 where 2 is expected |
+| `cli-workspace`, "an old workspace whose name no folder can have…", after round 1 | `ELOOP` thrown for the new name `second` |
 | `cli-standing`, "the developer changes or ends an instruction under --workspace…" | `G1 changed: text`, status 0 where 2 is expected |
 | `writer`, "drift: a changed file and a doc whose names git quotes…" | `1 file changed, and no doc names them` |
+| the same test, a doc with a line break in its name, after round 1 | the doc is missing from the drift input |
 | `cli-overview`, "a case lists a journal entry whose name git quotes" | the entry is missing from `case.md` |
 | `writer`, "an input fails, saying why…" | the item says `then run: callboard start writer-acme --role writer` |
 

@@ -73,6 +73,17 @@ function takenIds(db: DB, from: string, to: string): string[] {
   });
 }
 
+/** Where a folder leads, or null for a path no folder can have: one too long, or a link that leads back to itself. */
+function usableHome(path: string): string | null {
+  try {
+    return realHome(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENAMETOOLONG' || code === 'ELOOP') return null;
+    throw e;
+  }
+}
+
 /** Why a name is none a workspace can take, whatever else there is; null when it is one. */
 function badName(name: string): string | null {
   if (!NEW_NAME.test(name)) return `${JSON.stringify(name)} is not a name a workspace can take: use letters, digits, '.', '_', and '-', with a letter or a digit first. Folders and tmux sessions are named for it`;
@@ -81,9 +92,9 @@ function badName(name: string): string | null {
 
 /**
  * Why a new workspace cannot have this name: it is no plain folder name, or
- * its advisor's or writer's folder would be, or hold, another workspace's. A
- * name was any text once, so ./acme has acme's. A workspace named .. has a
- * folder around every other's; it refuses no name.
+ * its advisor's or writer's folder would be, hold, or lie in another
+ * workspace's. A name was any text once, so ./acme has acme's. A workspace
+ * named .. has a folder around every other's; that alone refuses no name.
  */
 export function newWorkspaceProblem(db: DB, name: string): string | null {
   const bad = badName(name);
@@ -91,7 +102,13 @@ export function newWorkspaceProblem(db: DB, name: string): string | null {
   const others = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
   for (const h of HOMES) {
     const home = realHome(h.of(name));
-    const o = others.find((x) => realHome(h.of(x)) === home || within(realHome(h.of(x)), home));
+    const root = realHome(join(callboardHome(), h.dir));
+    const o = others.find((x) => {
+      const its = usableHome(h.of(x));
+      if (its === null) return false;
+      const aroundAll = its === root || within(root, its);
+      return its === home || within(its, home) || (!aroundAll && within(home, its));
+    });
     if (o !== undefined) return `workspace ${name} would share ${home} with workspace ${o}; pick another name`;
   }
   return null;

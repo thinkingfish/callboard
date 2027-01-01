@@ -176,3 +176,29 @@ test('workspace set refuses a new name that is no plain folder name or whose fol
   assert.equal(set('initech').status, 0);
   assert.deepEqual(names(), ['..', './globex', 'acme', 'initech', 'north/east', 'two words']);
 });
+
+test('workspace set refuses a new name whose folder leads, by a link, into another workspace\'s', (t) => {
+  const e = setup(t);
+  e.cb('workspace', 'set', 'acme', '--fake', e.dir);
+  mkdirSync(join(e.home, 'writers', 'acme', 'cases'), { recursive: true });
+  symlinkSync('acme/cases', join(e.home, 'writers', 'inside'));
+  const r = e.cbRaw({}, 'workspace', 'set', 'inside', '--fake', e.dir);
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /workspace inside would share \S+\/writers\/acme\/cases with workspace acme/);
+});
+
+test('an old workspace whose name no folder can have keeps no new one from being made', (t) => {
+  const e = setup(t);
+  e.cb('workspace', 'set', 'acme', '--fake', e.dir);
+  mkdirSync(join(e.home, 'advisors', 'acme'), { recursive: true });
+  // One name is too long for a folder, and the other's folder is a link to itself.
+  symlinkSync('loop', join(e.home, 'advisors', 'loop'));
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const odd of ['a'.repeat(256), './loop']) db.prepare('INSERT INTO clients (name) VALUES (?)').run(odd);
+  db.close();
+  const r = e.cbRaw({}, 'workspace', 'set', 'second', '--fake', e.dir);
+  assert.equal(r.status, 0, r.out);
+  // The others are still looked at.
+  symlinkSync('acme', join(e.home, 'advisors', 'linked'));
+  assert.match(e.cbRaw({}, 'workspace', 'set', 'linked', '--fake', e.dir).out, /would share \S+\/advisors\/acme with workspace acme/);
+});
