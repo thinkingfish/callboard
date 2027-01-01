@@ -604,6 +604,17 @@ test('drift: a changed file and a doc whose names git quotes are read by their n
   assert.match(inputOf(db, 1)!.text, /- docs\/a\nb\.md: src\/other\.ts$/m);
 });
 
+test('drift: the docs that cite a change are found whatever git is set to show of a match', (t) => {
+  const { db, app } = world(t);
+  trackRepo(db, 'acme', app);
+  for (const [n, key, value] of [[1, 'grep.lineNumber', 'true'], [2, 'grep.column', 'true'], [3, 'color.ui', 'always']] as const) {
+    execFileSync('git', ['config', key, value], { cwd: app });
+    commit(app, { 'src/server.ts': `export const port = ${n};\n` }, `Port ${n}`);
+    assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: drift, /, key);
+    execFileSync('git', ['config', '--unset', key], { cwd: app });
+  }
+});
+
 test("drift: a renamed file the docs name, and a cited file past the first two hundred changed, are drift", (t) => {
   const { db, app } = world(t);
   commit(app, { 'README.md': '# App\n\nThe server starts in src/server.ts; see original.ts.\n', 'src/original.ts': 'export const o = 1;\n' }, 'Add original');

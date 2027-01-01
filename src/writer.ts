@@ -420,7 +420,7 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
     let hits = '';
     for (const b of batches) {
       try {
-        hits += git(w.repo, ['grep', '-z', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
+        hits += git(w.repo, ['grep', '--no-line-number', '--no-column', '--no-color', '-z', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
       } catch {
         /* git grep exits 1 when nothing matches */
       }

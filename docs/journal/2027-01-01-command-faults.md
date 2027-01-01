@@ -51,7 +51,9 @@ instruction's, and name the one that is.
 entries in a briefing's case now read names with `-z`. The drift check had the
 fault a second time, in its `git grep` for the docs that cite a change: a doc
 named `réglages.md` was dropped. That is fixed with it, for a name that holds a line
-break too (round 1).
+break too (round 1). The advisor found that git's own settings (`grep.lineNumber`,
+`grep.column`, `color.ui=always`) put more in that output and hid every doc that
+cites a change, on main as well. The search now turns them off.
 
 **Two commands for one failed input (I159).** A refused launch now returns its
 reason apart from the command it ends with (`why` in `StartResult`), and the
@@ -79,6 +81,7 @@ Each test failed before its change:
 | `cli-standing`, "the developer changes or ends an instruction under --workspace…" | `G1 changed: text`, status 0 where 2 is expected |
 | `writer`, "drift: a changed file and a doc whose names git quotes…" | `1 file changed, and no doc names them` |
 | the same test, a doc with a line break in its name, after round 1 | the doc is missing from the drift input |
+| `writer`, "drift: the docs that cite a change are found whatever git is set to show…", after round 3 | `grep.lineNumber`: `1 file changed, and no doc names them` |
 | `cli-overview`, "a case lists a journal entry whose name git quotes" | the entry is missing from `case.md` |
 | `writer`, "an input fails, saying why…" | the item says `then run: callboard start writer-acme --role writer` |
 
