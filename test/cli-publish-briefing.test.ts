@@ -138,7 +138,7 @@ from('posted', 'a name marked private once the PR is open is found in its title,
   // Text only this PR has, as GitHub shows it; the names come later.
   set({ title: `${title} for Atlantis`, body: `${body}\n\nAsked for by Atlantis.` });
   const line = `${body}\n\n`.split('\n').length;
-  const found = (...o: string[]) => /\[private-name\][^]*?(?=\n {2}\d+\. |\n\n|$)/.exec(e.cb('attention', ...o))?.[0] ?? '';
+  const found = (...o: string[]) => /\[private-name\][^]*?(?=\n *\d+\. \[|\n\n|$)/.exec(e.cb('attention', ...o))?.[0] ?? '';
   for (let i = 0; i < 2; i++) e.cb('tick');
   assert.equal(found(), '');
   const writes = () => gh.calls().filter((c) => /^pr (edit|comment|create|ready|merge|close)|-X/.test(c)).length;
@@ -148,7 +148,7 @@ from('posted', 'a name marked private once the PR is open is found in its title,
   const at = comments.at(-1)!.body.split('\n').indexOf('One idea.') + 1;
   const item = found();
   assert.ok(item.includes(`PR #7 (https://github.com/acme/demo/pull/7) shows a name you marked private, in the PR title:1, the PR body:${line}, the comment with briefing B1:${at}`), item);
-  assert.match(item, /gh pr edit https:\/\/github\.com\/acme\/demo\/pull\/7/);
+  assert.match(item, /gh pr edit 7 [^]*callboard private-name dismiss demo\.1 --pr/);
   assert.match(item, /Names found: atlantis, One idea/);
   assert.match(found('--workspace', 'acme'), /\[private-name\]/);
   for (const text of [found('--workspace', 'acme'), e.cb('status', task), e.cb('log', task)]) assert.doesNotMatch(text, /atlantis|One idea/i);
@@ -159,7 +159,7 @@ from('posted', 'a name marked private once the PR is open is found in its title,
   e.cb('tick');
   assert.ok(found().includes(`in the comment with briefing B1:${at};`), found());
   // What they said is fine there stays so wherever it moves to in the same text, and elsewhere it is asked about again.
-  e.cb('private-name', 'dismiss', task);
+  e.cb('private-name', 'dismiss', task, '--pr');
   assert.equal(found(), '');
   set({ comments: comments.map((c) => ({ ...c, body: c.body.replace('One idea.', '\nAn idea of Atlantis.') })) });
   e.cb('tick');
@@ -178,6 +178,34 @@ from('posted', 'a name marked private once the PR is open is found in its title,
   gh.visibility('PRIVATE');
   e.cb('tick');
   assert.equal(found(), '');
+});
+
+from('posted', 'a dismissal of what the PR shows leaves a held push held, and one of the commits leaves the PR\'s item; no scoped view shows a name in the PR\'s address', async ({ e, task, gh, s }) => {
+  const pushed = e.git('rev-parse', 'feat/demo');
+  e.cb('pref', 'add', 'privacy.names', 'One idea, Umbrella, acme/demo');
+  // The address of the PR, and its body, hold one name; a new commit holds another.
+  gh.set(7, { body: 'See acme/demo.' });
+  s.commit('draft.md', 'for Umbrella\n');
+  s.submit();
+  s.review('converged');
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  const items = (...o: string[]) => [...e.cb('attention', ...o).matchAll(/\[private-name\][^]*?(?=\n *\d+\. \[|\n\n|$)/g)].map((m) => m[0]);
+  assert.equal(items().length, 2);
+  assert.doesNotMatch(items('--workspace', 'acme').join('\n'), /acme\/demo|Umbrella|One idea/i);
+  const dismissed = () => rows(e, 'SELECT 1 FROM private_checks WHERE dismissed_at IS NOT NULL').length;
+  e.cb('private-name', 'dismiss', task, '--pr');
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(items().length, 1);
+  assert.match(items()[0]!, /draft\.md:1 in commit/);
+  assert.equal(dismissed(), 0);
+  assert.deepEqual(rows(e, "SELECT commit_sha FROM publishes WHERE step = 'push' AND commit_sha != ?", pushed), [], 'the new commit is not pushed');
+  // The other way round.
+  sql(e, "DELETE FROM settings WHERE key LIKE 'private_shown:%'");
+  e.cb('tick');
+  e.cb('private-name', 'dismiss', task);
+  assert.equal(dismissed() > 0, true);
+  assert.equal(items().length, 1);
+  assert.match(items()[0]!, /PR #7/);
 });
 
 from('asked', 'a briefing written for the developer alone, or one on a PR whose body was approved before briefings were posted, gets no comment', async ({ e, task, gh, qn }) => {

@@ -523,8 +523,8 @@ Decisions
   ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
                                         is now, without a push; --after merges that task's PR first, and only reports.
                                         The Check line in callboard status shows how it stands
-  private-name dismiss <task>           the private names Callboard found in the task's branch, and in what
-                                        its PR shows, are fine to publish
+  private-name dismiss <task> [--pr]    the private names Callboard found in the task's commits are fine to publish;
+                                        with --pr, those its PR shows on GitHub may stay there, and no commit's
   derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
 Delegation (the developer's; delegates act with --as <agent>)
@@ -5025,18 +5025,24 @@ function dispatch(argv: string[], given: CliIo): void {
       return;
     }
     case 'private-name': {
-      const t = q.task(db, rest[1] ?? '');
-      if (rest[0] !== 'dismiss' || !rest[1]) die('usage: private-name dismiss <task>');
-      if (!t) die(`no task ${rest[1]}`);
-      const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
-      const shown = dismissShown(db, t.id);
-      if (shown) logEvent(db, 'private-name-dismissed', 'the developer said the private name its PR shows on GitHub may stay there', { task: t.id });
-      if (shown && !r.changes) {
-        say(`${t.id}: the private name may stay in its PR's text on GitHub.`);
+      const a = args(rest, { pr: { type: 'boolean' } });
+      const [sub, id, ...extra] = a.positionals;
+      if (sub !== 'dismiss' || !id || extra.length) die('usage: private-name dismiss <task> [--pr]');
+      const t = q.task(db, id);
+      if (!t) die(`no task ${id}`);
+      // Apart from the commits: saying that what the PR shows may stay must not let another name be pushed.
+      if (a.values.pr) {
+        if (!dismissShown(db, t.id)) {
+          say(`${t.id}'s PR shows no private name waiting on you; nothing changed`);
+          return;
+        }
+        logEvent(db, 'private-name-dismissed', 'the developer said the private name its PR shows on GitHub may stay there', { task: t.id });
+        say(`${t.id}: the private name may stay in its PR's text on GitHub. A name that holds its push still does.`);
         return;
       }
+      const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
       if (!r.changes) {
-        say(`${t.id} has no private name waiting on you; nothing changed`);
+        say(`${t.id} has no private name in its commits waiting on you; nothing changed. For one its PR shows: callboard private-name dismiss ${t.id} --pr`);
         return;
       }
       logEvent(db, 'private-name-dismissed', `the developer said the private name found in ${plural(r.changes, 'checked commit')} may be published`, { task: t.id });

@@ -187,7 +187,7 @@ function failing(s: Stack): (args: string | null, once?: boolean) => void {
   };
 }
 
-for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log --format=%H%x00%B'], ['who made the commits', 'log --format=%H%x00%an'], ['where origin is', 'remote get-url origin']] as const) {
+for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log -z --format=%H%x00%B'], ['who made the commits', 'log -z --format=%H%x00%an'], ['where origin is', 'remote get-url origin']] as const) {
   test(`while git cannot read ${what}, no check is recorded as clean, the push waits and says why, and it goes once git can`, (t) => {
     const s = named(t);
     const a = s.start(1);
@@ -350,6 +350,34 @@ test("a name in a commit's author or committer holds the push, which says which 
   s.e.cb('private-name', 'dismiss', 'demo.1');
   ticks(s);
   assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'));
+});
+
+test('a control character in an identity or a message hides no name from the check', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  const head = () => s.e.git('rev-parse', '--short=7', 'feat/demo');
+  s.e.git('-C', a.worktree, '-c', 'author.name=One\x01Two', '-c', 'committer.email=dana@umbrella.example', 'commit', '-q', '--allow-empty', '-m', 'A step');
+  const made = head();
+  s.e.git('-C', a.worktree, 'commit', '-q', '--allow-empty', '-m', 'One\x01for Umbrella');
+  const said = head();
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`the message of commit ${said}`, `the committer of commit ${made}`]]);
+});
+
+test('no scoped view of a held identity shows another listed name that is in the folder', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // The folder's own name, which no commit holds.
+  const folder = s.e.repo.split('/').at(-1)!;
+  s.e.cb('pref', 'add', '--workspace', 'acme', 'privacy.names', folder);
+  s.e.git('config', 'user.email', 'dana@umbrella.example');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s, 1);
+  const item = /\[private-name\][^]*?(?=\n *\d+\. \[|\n\n|$)/.exec(s.e.cb('attention', '--workspace', 'acme'))![0];
+  assert.match(item, /the author of commit/);
+  assert.ok(!item.includes(s.e.repo), item);
 });
 
 test('a commit checked before authors were read is checked again, and a dismissal of it stands unless more is found', (t) => {

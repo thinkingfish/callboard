@@ -40,6 +40,12 @@ another identity. The `[private-name]` item gives both ways on: dismiss it, or
 set another `user.name` and `user.email` and have the commits made again. A
 later commit with the same identity is held again, as every new commit is.
 
+**Git's answers are read as NUL-parted records.** The messages were parted by
+the byte 0x01, which a message or an identity may hold, so the rest of that
+record was skipped unread (review round 1 found it for identities; messages had
+it on main too). An answer that is not one whole record for each commit is now
+`Unscanned`, which holds the push.
+
 **Earlier checks are made again, once.** A commit found clean before this
 change may hold a name in its author. The key a check is kept by now says that
 authors were read. A check with the older key is made again, and a dismissal
@@ -58,7 +64,10 @@ body, and the comments, so the check needs no new read, except of the
 repository's visibility when a name is found. It runs on a poll that brings
 nothing new too, since only the list may have changed. Comments count only
 when they start with Callboard's briefing marker. Callboard raises an item and
-writes nothing to GitHub. A dismissal holds for a name in that text on any
+writes nothing to GitHub. `private-name dismiss --pr` dismisses what the PR
+shows and leaves a held push held. The first version dismissed both at once,
+so a name that may stay in the text could have let another be pushed (review
+round 1). A dismissal holds for a name in that text on any
 line, so an edit elsewhere in the body does not ask again.
 
 ## Results
@@ -69,6 +78,8 @@ Each new test was run before its fix and failed for the fault it names.
   name, for a check from before, and for git failing to read who made the
   commits. Before the fix the branch was pushed in the first and the last, and
   the second found nothing.
+- The same file: a commit whose author and one whose message hold the byte 0x01
+  were pushed.
 - `test/cli-pref.test.ts`: `pref add` was refused as unknown.
 - `test/cli-publish-briefing.test.ts`: no item appeared for a name added after
   the PR was open.

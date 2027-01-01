@@ -3494,7 +3494,9 @@ it shows, its title, its body, and each comment that carries a briefing,
 against the list as it is now (`checkShown`), whether or not the poll brings
 anything new. A hit raises `[private-name]` too, kept as `private_shown:<task>`
 in settings. Callboard changes nothing on GitHub: the developer edits the text,
-and the next poll clears the item, or they dismiss it with the same command. A
+and the next poll clears the item, or they dismiss it with `private-name dismiss <task> --pr`. That
+and a dismissal of commits leave each other alone: one name that may stay in
+the text must not let another be pushed. A
 merged PR, or a closed task's, is polled no more, so its text is not checked.
 Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped

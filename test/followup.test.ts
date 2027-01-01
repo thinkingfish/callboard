@@ -3,7 +3,7 @@
 // preference, journal entry status, and the prompt texts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placesSummary, redact, scanDiff, scanMessages, scanText } from '../src/core/privacy.ts';
+import { placesSummary, redact, scanDiff, logRecords, scanMessages, scanText } from '../src/core/privacy.ts';
 import { scanBranch } from '../src/privacy.ts';
 import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -33,10 +33,17 @@ test('a private name is found in added lines, new paths, commit messages, and fi
     ['the path docs/<private>/plan.md', 'docs/<private>/plan.md:1']);
   assert.equal(redact('github.com/acme/ZANZIBAR-site', ['Zanzibar']), 'github.com/acme/<private>-site');
   assert.ok(hits.every((h) => h.name === 'Zanzibar'));
-  assert.deepEqual(scanMessages('aaaaaaaaaa\0Fix it\n\x01\nbbbbbbbbbb\0Ship for zanzibar\n\x01', ['Zanzibar']).map((h) => h.place), ['the message of commit bbbbbbb']);
+  assert.deepEqual(scanMessages([['aaaaaaaaaa', 'Fix it\n'], ['bbbbbbbbbb', 'Ship for zanzibar\n']], ['Zanzibar']).map((h) => h.place), ['the message of commit bbbbbbb']);
   assert.deepEqual(scanText('body.md', 'one\nzanzibarian two\n', ['Zanzibar']).map((h) => h.place), ['body.md:2']);
   assert.deepEqual(scanText('/w/pr-bodies/zanzibar.md', 'Zanzibar\n', ['Zanzibar']).map((h) => h.place), ['/w/pr-bodies/<private>.md:1']);
   assert.equal(placesSummary([{ place: 'a:1', name: 'x' }, { place: 'a:1', name: 'y' }, { place: 'b:2', name: 'x' }, { place: 'c:3', name: 'x' }, { place: 'd:4', name: 'x' }]), 'a:1, b:2, c:3, and 1 more place');
+});
+
+test('a git log that is not whole records is never taken for one with nothing in it', () => {
+  const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
+  assert.deepEqual(logRecords(`${a}\0one\x01two\0${b}\0\0`, 2, 2), [[a, 'one\x01two'], [b, '']]);
+  assert.deepEqual(logRecords('', 2, 0), []);
+  for (const [log, n] of [['', 1], [`${a}\0one`, 1], [`${a}\0one\0${b}\0`, 2], [`${a}\0one\0`, 2], [`one\0${a}\0`, 1]] as const) assert.equal(logRecords(log, 2, n), null, JSON.stringify(log));
 });
 
 test('privacy.names takes a comma or line separated list, belongs to the global or workspace layer, and is shown only unscoped', () => {

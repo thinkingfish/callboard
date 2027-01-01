@@ -78,28 +78,28 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   return hits;
 }
 
-/** Commit messages from git log --format=%H%x00%B%x01. */
-export function scanMessages(log: string, names: readonly string[]): Hit[] {
-  const hits: Hit[] = [];
-  for (const entry of log.split('\x01')) {
-    const [sha, body] = entry.replace(/^\n/, '').split('\x00');
-    if (!sha || body === undefined) continue;
-    for (const name of namesIn(body, names)) hits.push({ place: `the message of commit ${sha.slice(0, 7)}`, name });
-  }
-  return hits;
+/**
+ * The records of git log -z with a format of `width` fields, the commit's ID
+ * first, each two parted by %x00: no field can hold a NUL, and may hold any
+ * other character. Null when what git gave is not `commits` whole records,
+ * which must never pass for nothing found.
+ */
+export function logRecords(log: string, width: number, commits: number): string[][] | null {
+  const fields = log.split('\0');
+  if (fields.pop() !== '' || fields.length !== commits * width) return null;
+  const records = Array.from({ length: commits }, (_, i) => fields.slice(i * width, (i + 1) * width));
+  return records.every((r) => /^[0-9a-f]{40,64}$/.test(r[0]!)) ? records : null;
 }
 
-/** Who made each commit, from git log --format=%H%x00%an%x00%ae%x00%cn%x00%ce%x01: a push publishes their names and addresses too. */
-export function scanPeople(log: string, names: readonly string[]): Hit[] {
-  const hits: Hit[] = [];
-  for (const entry of log.split('\x01')) {
-    const [sha, an, ae, cn, ce] = entry.replace(/^\n/, '').split('\x00');
-    if (!sha || ce === undefined) continue;
-    for (const [who, text] of [['author', `${an}\n${ae}`], ['committer', `${cn}\n${ce}`]] as const) {
-      for (const name of namesIn(text, names)) hits.push({ place: `the ${who} of commit ${sha.slice(0, 7)}`, name });
-    }
-  }
-  return hits;
+/** Commit messages, as logRecords gives them for %H%x00%B. */
+export function scanMessages(records: readonly (readonly string[])[], names: readonly string[]): Hit[] {
+  return records.flatMap(([sha, body]) => namesIn(body!, names).map((name) => ({ place: `the message of commit ${sha!.slice(0, 7)}`, name })));
+}
+
+/** Who made each commit, as logRecords gives it for %H%x00%an%x00%ae%x00%cn%x00%ce: a push publishes their names and addresses too. */
+export function scanPeople(records: readonly (readonly string[])[], names: readonly string[]): Hit[] {
+  return records.flatMap(([sha, an, ae, cn, ce]) => ([['author', `${an}\n${ae}`], ['committer', `${cn}\n${ce}`]] as const)
+    .flatMap(([who, text]) => namesIn(text, names).map((name) => ({ place: `the ${who} of commit ${sha!.slice(0, 7)}`, name }))));
 }
 
 /** Whether any of these places is a commit's author or committer: the git identity it was made with, which no change to its files or message removes. */

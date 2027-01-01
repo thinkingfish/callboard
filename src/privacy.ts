@@ -12,7 +12,7 @@ import { githubRead, letPending } from './github.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
 import { identityText, noBaseText, notOwnText, resetText } from './core/prompts.ts';
-import { inIdentity, placesOf, redact, scanDiff, scanMessages, scanPeople, scanText, type Hit } from './core/privacy.ts';
+import { inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPeople, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
 /** Runs gh read-only; throws with gh's own first line of error. Under the tick lock it waits only so long, then throws GithubPending (src/github.ts). */
@@ -195,14 +195,19 @@ export function scanBranch(repo: string, since: string | null, commit: string, b
   const range = since ? `${since}..${commit}` : commit;
   const hits: Hit[] = [];
   // Each line is a commit followed by its parents.
-  for (const line of read(repo, ['rev-list', '--parents', range], 'the list of commits').split('\n').filter(Boolean).reverse()) {
+  const commits = read(repo, ['rev-list', '--parents', range], 'the list of commits').split('\n').filter(Boolean).reverse();
+  for (const line of commits) {
     const [sha, ...parents] = line.split(' ');
     const diff = commitDiff(repo, sha!, parents.length);
     hits.push(...scanDiff(diff, names).map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
   }
-  const log = read(repo, ['log', '--format=%H%x00%B%x01', range], 'the commit messages');
-  hits.push(...scanMessages(log, names));
-  hits.push(...scanPeople(read(repo, ['log', '--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x01', range], 'who made the commits'), names));
+  const logged = (fields: string[], what: string) => {
+    const records = logRecords(read(repo, ['log', '-z', `--format=${fields.join('%x00')}`, range], what), fields.length, commits.length);
+    if (!records) throw new Unscanned(`git gave an incomplete answer for ${what}`);
+    return records;
+  };
+  hits.push(...scanMessages(logged(['%H', '%B'], 'the commit messages'), names));
+  hits.push(...scanPeople(logged(['%H', '%an', '%ae', '%cn', '%ce'], 'who made the commits'), names));
   if (branch) hits.push(...scanText('the branch name', branch, names).map((h) => ({ ...h, place: 'the branch name' })));
   return hits;
 }
