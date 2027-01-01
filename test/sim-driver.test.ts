@@ -57,6 +57,22 @@ test('npm run sim fails when a seed cannot run at all', (t) => {
   assert.match(r.out, /seed 1 could not run: Error: ENOENT/);
 });
 
+test('npm run sim and its worker write all they have to say to a pipe whose reader is late, and keep their exit status (I411)', { skip: process.platform !== 'linux' && 'a pipe of 64 KiB' }, (t) => {
+  // The pipe is full before the run starts, and read only after it had time to end: what it writes waits in the process.
+  const env = { ...process.env, CALLBOARD_TEST_TMP: join(tempDir(t), 'gone') };
+  const late = (...args: string[]) => {
+    const r = spawnSync('sh', ['-c', '{ head -c 65536 /dev/zero; "$@"; echo "status $?" >&2; } | { sleep 3; tr -d "\\0"; }', 'sh',
+      process.execPath, '--disable-warning=ExperimentalWarning', join(ROOT, 'test', 'sim', 'main.ts'), '--seed', '1', '--no-shrink', ...args], { cwd: ROOT, env, encoding: 'utf8' });
+    return { out: r.stdout, status: /^status (\d+)$/m.exec(r.stderr)?.[1] };
+  };
+  const worker = late('--worker');
+  assert.match(worker.out, /^\{"seed":1,.*seed 1 could not run.*\}\n$/);
+  assert.equal(worker.status, '0');
+  const driver = late();
+  assert.match(driver.out, /1 seeds in \d+s: 1 failed[^]*seed 1 could not run: Error: ENOENT/);
+  assert.equal(driver.status, '1');
+});
+
 test('npm run sim puts its seeds\' files in one root, in memory when it can, and removes it', { skip: process.platform !== 'linux' && 'no /dev/shm' }, (t) => {
   const dir = tempDir(t);
   const [shm, disk] = [join(dir, 'shm'), join(dir, 'disk')];
