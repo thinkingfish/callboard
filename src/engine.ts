@@ -60,7 +60,7 @@ import { needView, quickAfter, scopeDeclAt, standingWith } from './scope.ts';
 import { ciHold, ciPassFor, delivers, failedChecks, noteCiTasks } from './cigate.ts';
 import { watchRuns } from './cirun.ts';
 import { retestPass } from './retest.ts';
-import { collectUsage } from './agents.ts';
+import { collectUsage, sessionFiles } from './agents.ts';
 import { sessionLogsStep } from './sessionlogs.ts';
 import { trackBackground } from './background.ts';
 import { ingestWriterClose, ingestWriterMemory, ingestWriterTask, launchOf, noteWriterQuestion, writers } from './writer.ts';
@@ -1636,15 +1636,19 @@ function readUnnotifiedCodex(c: Ctx): void {
 /**
  * When the last turn of a Codex session ended, by its rollout as it is now,
  * if no turn end since is stored: the developer may have typed it, and
- * interrupted it, which Codex does not report. Null when none is, or when
- * the rollout cannot be read. It lasts until the notify comes or
- * readUnnotifiedCodex takes the turn, a minute after it ended.
+ * interrupted it, which Codex does not report. A rollout that cannot be read
+ * takes back no turn end usage read there before. It lasts until the notify
+ * comes, readUnnotifiedCodex takes the turn, a minute after it ended, or the
+ * developer releases the session, which covers what they typed before.
  */
-function unjudgedTurnEnd(db: DB, launch: LaunchRow): string | null {
+function unjudgedTurnEnd(db: DB, p: ParticipantRow, launch: LaunchRow): string | null {
   const session = launch.harness_session!;
-  const file = one<{ path: string }>(db, "SELECT path FROM session_usage WHERE launch_id = ? AND path LIKE '%' || ? || '.jsonl'", launch.id, session);
-  const ended = file && codexThread(file.path, session)?.ended;
-  if (!ended) return null;
+  // Usage is read at a pass's end: a session confirmed in this one has no row yet, and its rollout is looked up.
+  const file = sessionFiles(db, launch, p)[0];
+  const thread = file ? codexThread(file.path, session) : null;
+  const ended = thread ? thread.ended
+    : one<{ ended: string | null }>(db, "SELECT json_extract(state, '$.turnEnd') AS ended FROM session_usage WHERE launch_id = ?", launch.id)?.ended;
+  if (!ended || (p.dev_released_at && ended <= p.dev_released_at)) return null;
   return one(db, "SELECT 1 FROM hook_events WHERE launch_id = ? AND event = 'agent-turn-complete' AND session_id = ? AND at >= ?", launch.id, session, ended) ? null : ended;
 }
 
@@ -1712,8 +1716,8 @@ export function deliverable(c: Ctx, p: ParticipantRow, o: { settle?: boolean } =
   if (settled.info.launchId !== launch.id) return { ok: false, why: `${p.adapter_ref} carries a different launch` };
   if (!settled.idle) return { ok: false, why: `${p.agent_name}: ${settled.why}` };
   // Last, so that it reads the rollout as late as it can.
-  const ended = p.harness === 'codex' && launch.harness_session ? unjudgedTurnEnd(c.db, launch) : null;
-  if (ended) return { ok: false, why: `${p.agent_name} had a turn that ended at ${ended}, which Codex did not report; Callboard types nothing there until it has read who typed it, about a minute after it ended` };
+  const ended = p.harness === 'codex' && launch.harness_session ? unjudgedTurnEnd(c.db, p, launch) : null;
+  if (ended) return { ok: false, why: `${p.agent_name} had a turn that ended at ${ended}, which Codex did not report; Callboard types nothing there until it has read who typed it, about a minute after it ended, or until: ${releaseCommand(c.db, p)}` };
   return { ok: true, why: 'idle at input' };
 }
 

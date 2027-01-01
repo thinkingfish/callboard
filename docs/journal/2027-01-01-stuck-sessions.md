@@ -57,7 +57,10 @@ transcript already.
   reported turn still reads as idle. On main, such a turn was never noticed, and
   Callboard could type there at any time. The last check before typing now
   reads the rollout, and waits while it has a turn end that is not stored yet.
-  The advisor found this.
+  The advisor found this. Review added two cases: a session whose rollout usage has
+  not read yet, which is now looked up, and a rollout that can no longer be read,
+  where the turn end usage read before still counts. If that file never comes back,
+  the developer's `callboard release` opens the session.
 - **An interrupted Codex turn is over too.** Its rollout says `turn_aborted`. As
   with Claude Code, whose idle notification comes a minute after an interrupt,
   Callboard may then type into the session if its input box is empty.
