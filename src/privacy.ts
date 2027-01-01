@@ -71,10 +71,17 @@ export function mayBePublic(v: Visibility): boolean {
   return v === 'public' || v === 'unknown';
 }
 
+/**
+ * Git prints commits as text to search, whatever the developer's settings:
+ * in UTF-8, which is how it is read here; a path's accented letters as they
+ * are, not as escapes; and no signature lines among git log's records.
+ */
+const PLAIN = ['-c', 'i18n.logOutputEncoding=UTF-8', '-c', 'core.quotePath=false', '-c', 'log.showSignature=false'];
+
 /** Git's answer about the commits a push sends (exactGit), or null where it fails. */
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+    return execFileSync('git', [...PLAIN, ...args], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
   } catch {
     return null;
   }
@@ -86,7 +93,7 @@ export class Unscanned extends Error {}
 /** Git's answer, where a failure must not pass for an empty one: throws Unscanned with git's own reason, which may hold a name. */
 function read(repo: string, args: string[], what: string): string {
   try {
-    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    return execFileSync('git', [...PLAIN, ...args], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     const { stderr, code, message } = e as Error & { stderr?: string; code?: string };
     throw new Unscanned(`git could not read ${what}: ${code === 'ENOBUFS' ? 'it is more than 64 MB' : stderr?.trim().split('\n')[0] || message.split('\n')[0]}`);

@@ -3497,7 +3497,10 @@ in settings. Callboard changes nothing on GitHub: the developer edits the text,
 and the next poll clears the item, or they dismiss it with `private-name dismiss <task> --pr`. That
 and a dismissal of commits leave each other alone: one name that may stay in
 the text must not let another be pushed. A
-merged PR, or a closed task's, is polled no more, so its text is not checked.
+merged PR is polled no more. A closed task's may be for a while (`closedRead` in
+`src/prwatch.ts`), but attention lists no closed task, so a hit there is not
+shown. The scan has git print UTF-8, unescaped paths, and no signature lines,
+whatever the developer's settings (`PLAIN` in `src/privacy.ts`).
 Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
 views, and agents' views. A name inside a path, a remote, or a branch in

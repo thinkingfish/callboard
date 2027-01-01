@@ -46,6 +46,14 @@ record was skipped unread (review round 1 found it for identities; messages had
 it on main too). An answer that is not one whole record for each commit is now
 `Unscanned`, which holds the push.
 
+**The developer's git settings do not decide what is found.** The advisor
+found that `i18n.logOutputEncoding` could garble an accented name in a message
+or an identity. Two more settings did harm. By default git escapes accented
+letters in a path, so such a name there was missed, on main too. And with
+`log.showSignature` a signed commit's lines made the new reader refuse git's
+answer, which would have held every such push. Each git read of the check now
+sets all three.
+
 **Earlier checks are made again, once.** A commit found clean before this
 change may hold a name in its author. The key a check is kept by now says that
 authors were read. A check with the older key is made again, and a dismissal
@@ -72,7 +80,9 @@ line, so an edit elsewhere in the body does not ask again.
 
 ## Results
 
-Each new test was run before its fix and failed for the fault it names.
+Each new test was run before its fix and failed. The one for a PR's text and a
+held commit together stopped at an earlier assertion, on a name in the scoped
+view, so its part on separate dismissals was not seen to fail.
 
 - `test/cli-private-range.test.ts`: for an author's address and a committer's
   name, for a check from before, and for git failing to read who made the
@@ -80,14 +90,17 @@ Each new test was run before its fix and failed for the fault it names.
   the second found nothing.
 - The same file: a commit whose author and one whose message hold the byte 0x01
   were pushed.
+- The same file: a branch with an accented name in an author, a message, and a
+  path was pushed, and a clean signed commit was held.
 - `test/cli-pref.test.ts`: `pref add` was refused as unknown.
 - `test/cli-publish-briefing.test.ts`: no item appeared for a name added after
   the PR was open.
 
 ## Known limits
 
-- A merged PR, and a closed task's, is no longer polled, so a name added then
-  is not looked for in its text. The guide says so. Proposed as an idea.
+- A merged PR is no longer polled, and attention lists no closed task, even
+  where a later poll of its PR finds a name. So a name added then is not
+  reported. The guide says to look on GitHub. Proposed as an idea.
 - `[pr-body-edited]` quotes the PR's text in scoped views, also where that
   holds a name marked private since. It did before this change. Proposed as an
   idea.

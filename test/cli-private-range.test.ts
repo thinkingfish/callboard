@@ -366,6 +366,34 @@ test('a control character in an identity or a message hides no name from the che
   assert.deepEqual(places(s.e, 'demo.1'), [[`the message of commit ${said}`, `the committer of commit ${made}`]]);
 });
 
+test('an accented name is found in an author, a message, and a path, whatever the developer set git to print', (t) => {
+  const s = named(t);
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', 'Renée');
+  const a = s.start(1);
+  for (const [k, v] of [['i18n.logOutputEncoding', 'CP1252'], ['core.quotePath', 'true']] as const) s.e.git('config', k, v);
+  const head = () => s.e.git('rev-parse', '--short=7', 'feat/demo');
+  s.e.git('-C', a.worktree, '-c', 'author.name=Renée Example', 'commit', '-q', '--allow-empty', '-m', 'A step');
+  const made = head();
+  s.e.git('-C', a.worktree, 'commit', '-q', '--allow-empty', '-m', 'For Renée');
+  const said = head();
+  a.converge({ files: [{ file: 'renée.md', text: '1\n', message: 'The change' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`the path <private>.md in commit ${head()}`, `the message of commit ${said}`, `the author of commit ${made}`]]);
+});
+
+test('a clean signed commit goes out where the developer has git log show signatures', (t) => {
+  const s = named(t);
+  // A stand-in for gpg, which signs and verifies anything.
+  const gpg = join(s.e.dir, 'gpg');
+  writeFileSync(gpg, `#!/bin/sh\ncase "$*" in *--verify*) echo 'gpg: Good signature' >&2; echo '[GNUPG:] GOODSIG 1 T';; *) cat > /dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n';; esac\n`, { mode: 0o755 });
+  for (const [k, v] of [['gpg.program', gpg], ['commit.gpgSign', 'true'], ['log.showSignature', 'true']] as const) s.e.git('config', k, v);
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  assert.match(s.e.git('cat-file', 'commit', 'feat/demo'), /^gpgsig /m);
+  ticks(s);
+  assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'), s.e.cb('attention'));
+});
+
 test('no scoped view of a held identity shows another listed name that is in the folder', (t) => {
   const s = named(t);
   const a = s.start(1);
