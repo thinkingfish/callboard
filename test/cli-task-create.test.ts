@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.ts';
@@ -247,6 +247,17 @@ test("an author or a reviewer does not start in a directory that is not its own:
     assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /);
     clear();
   }
+  // A directory made anew where a worktree was: git lists the worktree there still, but a command run in it works on the checkout around it.
+  for (const role of ['author', 'reviewer']) {
+    e.git('worktree', 'add', '-q', ...(role === 'author' ? ['-b', 'feat/demo'] : ['--detach']), at(role));
+    renameSync(at(role), `${at(role)}-aside`);
+    mkdirSync(at(role));
+    assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /, role);
+    assert.equal(created(role), null);
+    execFileSync('rm', ['-rf', at(role), `${at(role)}-aside`]);
+    e.git('worktree', 'prune');
+  }
+  e.git('branch', '-D', 'feat/demo');
   // Detached, as a reviewer's is: the reviewer's own, and not an author's first one.
   for (const role of ['author', 'reviewer']) e.git('worktree', 'add', '-q', '--detach', at(role));
   assert.throws(() => prepare('author'), /has a detached HEAD, not branch feat\/demo/);

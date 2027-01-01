@@ -523,7 +523,17 @@ function checkedOutAt(repo: string, path: string): { listed: boolean; branch: st
       else if (line === 'detached') branch = null;
     }
   }
-  return { listed, branch };
+  // Git lists a worktree whose directory was made anew too, where a command works on the checkout around it.
+  return { listed: listed && isRoot(real), branch };
+}
+
+/** Whether git, run in this directory, takes it for the top of a checkout. */
+function isRoot(real: string): boolean {
+  try {
+    return realpathSync(git(real, ['rev-parse', '--show-toplevel'])) === real;
+  } catch {
+    return false;
+  }
 }
 
 /**

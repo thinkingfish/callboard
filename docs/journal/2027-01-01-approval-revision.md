@@ -39,8 +39,9 @@ the PR carries its text. A newer revision is one handed in with `submit`, or a
 newer commit in an author's round, as after findings on the approved commit. If
 one comes before that:
 
-- While an edited text is being checked, the question stays open and says which
-  revision the approval was for. A check that finds nothing sends nothing.
+- While an edited text is being checked, the same question waits for the newer
+  revision's review, comes back, and says which revision the approval was for. A
+  check that finds nothing sends nothing.
 - Otherwise the approved question is withdrawn (`lapseApprovals` in
   `src/engine.ts`) and a new one takes its place, waits for the review as any
   question does, and says the same. It is a new question because an answer's
@@ -85,7 +86,9 @@ form says so, and a name Callboard picks avoids it. Both are looked at again in
 the transaction that adds the task (`claimBranch`), for a schedule's and the
 writer's tasks too. `prepareWorktree` also
 refuses an author's or reviewer's first start at a path that is no worktree of
-the repository, or has another branch checked out. Only the first start is
+the repository, or has another branch checked out. So is an empty directory made
+where a worktree was: git still lists the worktree there, but commands run in it
+work on the developer's checkout. Only the first start is
 checked: an author started again in the middle of a rebase has a detached HEAD,
 and must go on. Two tasks that share directories already, both planned before
 this change, are told apart for the author but not for the reviewer, whose
@@ -139,6 +142,10 @@ in the test's own process. They now run it there in either mode.
 
 "An approval that comes while a pass moves the question…" is the reverse of the
 first. Its failure is shown with the guard in `settleQuestions` taken out.
+
+The advisor then found that a first start took a directory made anew where a
+worktree was. `cli-task-create`, "an author or a reviewer does not start…",
+covers it, and failed with `Missing expected exception: author`.
 
 "An approval that took effect stays" passed before the change too. It guards
 what must not change.
