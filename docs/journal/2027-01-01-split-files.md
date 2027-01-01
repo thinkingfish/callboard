@@ -382,7 +382,14 @@ Layer 1 is built, on `split-files`. `cli.ts` went from 5,619 lines to 246, and
   and the tests of the script, the sizes, and the areas. All passed but the one above, which
   passes since its change. The remaining 263 lines are ones no test is recorded to run.
 - **Nothing in the new files uses another's value while it loads.** The script lists none.
-- **The check compares text, not only tokens**, so a changed comment shows too.
+- **The check compares text, not only tokens**, so a changed comment shows too. It
+  also lists every line of the old file that is in none of the new ones: two here,
+  the `acting = r;` that became `actFor(r);`.
+- **The script stops rather than drop code.** Review round 4 showed that it dropped an
+  `else` after a block it moved, and code on the line of a brace, and that the
+  check missed both. It now stops at those, at a block that can go on to what
+  follows it, and at any line that would go nowhere. Made again from main's
+  `cli.ts`, the split is the same to the byte.
 - **The size test failed first**, naming the 21 files over 1,000 lines, and passes
   with their limits. The script has tests on a small file, in `test/split.test.ts`.
 
@@ -398,9 +405,9 @@ layer's commit on main:
 git merge L^                                    # main just before the layer
 OLD=$(git rev-parse HEAD)
 git checkout L -- test/split.ts test/split.json
-node test/split.ts cli                          # names what the map does not place: add it to test/split.json, run again
+node test/split.ts cli                          # names what the map does not place, or what it cannot move whole: see to it, run again
 npx tsc --noEmit
-node test/split.ts cli --check $OLD             # dispatch, the two gates, and the four new functions, nothing else
+node test/split.ts cli --check $OLD             # dispatch, the two gates, the four new functions, and two lines gone: acting = r;
 git add -A && git commit -m "Split cli.ts as main does"
 git merge L                                     # conflicts
 git checkout HEAD -- src/cli.ts src/cli         # the branch's own code, from the script

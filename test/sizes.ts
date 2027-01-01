@@ -29,6 +29,9 @@ export function asSizeLimits(text: string): SizeLimits {
   return j as SizeLimits;
 }
 
+/** How many lines a text has: the last counts with or without a newline at its end. */
+export const linesOf = (text: string) => text.split('\n').length - (text === '' || text.endsWith('\n') ? 1 : 0);
+
 /** Whether a file is held to the limit. */
 export const isSized = (f: string) => /^(?:src|test)\/.*\.(?:[cm]?[jt]s|html|css)$/.test(f) && !f.startsWith('test/fixtures/');
 

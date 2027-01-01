@@ -2,7 +2,7 @@
 // what it moves reads as before, and its check finds a change of one token.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { differences, edited, importer, type Layer, loading, split } from './split.ts';
+import { differences, edited, importer, type Layer, loading, lost, split } from './split.ts';
 
 const OLD = `// A tool.
 import './first.ts';
@@ -119,4 +119,34 @@ test('an edit made before is left, and one that fits nowhere, or twice, stops th
   assert.equal(edited('see (src/tool/add.ts)', e), 'see (src/tool/add.ts)');
   assert.throws(() => edited('see nothing', e), /src\/a\.ts does not have this once/);
   assert.throws(() => edited('(src/tool.ts) (src/tool.ts)', e), /does not have this once/);
+});
+
+// What an open branch may have added to dispatch, which the script once dropped without a word.
+const branch = (a: string, b: string) => {
+  assert.equal(OLD.split(a).length, 2, a);
+  return OLD.replace(a, () => b);
+};
+
+test('a block of a shape the script cannot move whole stops it, and nothing is dropped', () => {
+  const stops = (text: string, why: RegExp) => assert.throws(() => split(LAYER, text), why);
+  const alone = "    if (!rest[0]) die('no');\n    return;\n  }\n";
+  stops(branch(alone, `${alone.trimEnd()} else if (cmd === 'resume') {\n    die('resumed');\n  }\n`), /if send has an else/);
+  stops(branch("case 'add': {", "case 'add': { if (!rest.length) throw new Error('missing');"), /case add has more on the line of a brace/);
+  stops(branch("case 'add': {", "case 'add': { // Why it is so."), /case add has more on the line of a brace/);
+  stops(branch("      return;\n    }\n    default:", "      return; }\n    default:"), /case add has more on the line of a brace/);
+  stops(branch("if (cmd === 'send') {", "if (cmd === 'send'\n    && rest.length) {"), /if send has more on the line of a brace/);
+  stops(branch("      die('sent');\n      return;\n", "      run(db, 'sent');\n      run(db, 'more');\n"), /case send can go on to what follows it/);
+  stops(branch(alone, "    if (!rest[0]) die('no');\n    run(c.db, 'x');\n  }\n"), /if send can go on to what follows it/);
+});
+
+test('a line that would go nowhere stops the script, whatever it is', () => {
+  assert.throws(() => split(LAYER, branch("import { join }", "// Why join.\nimport { join }")), /would be lost: \/\/ Why join\./);
+  assert.throws(() => split(LAYER, branch('const LATER = USAGE.length;', 'const LATER = USAGE.length; const MORE = 2;')), /two statements on a line/);
+});
+
+test('the check lists the lines of the old file that are in none of the new ones', () => {
+  const f = made();
+  assert.deepEqual(lost(LAYER, OLD, f), []);
+  const was = branch("    return;\n  }\n  switch", "    return;\n  } else if (cmd === 'resume') {\n    die('resumed');\n  }\n  switch");
+  assert.deepEqual(lost(LAYER, was, f), ["if (cmd === 'send') {", "} else if (cmd === 'resume') {", "die('resumed');"]);
 });

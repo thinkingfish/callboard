@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './base.ts';
-import { asSizeLimits, isSized, SIZE_LIMITS_FILE, type SizeLimits, sizeProblems } from './sizes.ts';
+import { asSizeLimits, isSized, linesOf, SIZE_LIMITS_FILE, type SizeLimits, sizeProblems } from './sizes.ts';
 import { execFileSync } from '../src/spawn.ts';
 
 test('no file of src/ or test/ is over its limit, and no limit is left that none needs', () => {
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', 'src', 'test'], { cwd: ROOT, encoding: 'utf8' }).split('\0');
-  const sizes = new Map([...new Set(files)].filter((f) => isSized(f) && existsSync(join(ROOT, f))).map((f) => [f, readFileSync(join(ROOT, f), 'utf8').split('\n').length - 1]));
+  const sizes = new Map([...new Set(files)].filter((f) => isSized(f) && existsSync(join(ROOT, f))).map((f) => [f, linesOf(readFileSync(join(ROOT, f), 'utf8'))]));
   assert.deepEqual(sizeProblems(asSizeLimits(readFileSync(join(ROOT, SIZE_LIMITS_FILE), 'utf8')), sizes), []);
 });
 
@@ -36,4 +36,9 @@ test('the code is held to it, the page and its styles too, and no fixture', () =
 test('limits that are not ones say what is wrong', () => {
   assert.throws(() => asSizeLimits('{}'), /says no limit/);
   assert.throws(() => asSizeLimits('{"lines": 10, "files": {"a.ts": {"lines": 20}}}'), /a\.ts needs "lines" over 10 and "why"/);
+});
+
+test('the last line counts with and without a newline at its end', () => {
+  const text = (n: number) => Array.from({ length: n }, () => 'x').join('\n');
+  assert.deepEqual([linesOf(''), linesOf('x'), linesOf('x\n'), linesOf(text(1000)), linesOf(`${text(1000)}\n`), linesOf(text(1001)), linesOf(`${text(1001)}\n`)], [0, 1, 1, 1000, 1000, 1001, 1001]);
 });

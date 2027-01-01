@@ -89,6 +89,24 @@ function blocks(s: Source, dispatch: ts.Statement): { name: string; at: ts.Node;
   return out;
 }
 
+/** Whether a statement leaves dispatch, whatever happens: what follows it never runs. */
+function leaves(st: ts.Statement | undefined): boolean {
+  if (!st) return false;
+  if (ts.isReturnStatement(st) || ts.isThrowStatement(st)) return true;
+  if (ts.isBlock(st)) return leaves(st.statements.at(-1));
+  if (ts.isIfStatement(st)) return leaves(st.thenStatement) && leaves(st.elseStatement);
+  return ts.isExpressionStatement(st) && /^(?:die|process\.exit)\(/.test(st.expression.getText());
+}
+
+/** Why a block cannot become a function as it stands, or null: only the lines between its braces move, and a return takes their place. */
+function unfit(s: Source, b: { at: ts.Node; body: ts.Block }): string | null {
+  if (ts.isIfStatement(b.at) && b.at.elseStatement) return 'has an else';
+  const line = (pos: number) => s.lines[s.line(pos) - 1]!.trim();
+  const head = ts.isCaseClause(b.at) ? `case ${b.at.expression.getText()}: {` : `if (${(b.at as ts.IfStatement).expression.getText()}) {`;
+  if (line(b.at.getStart()) !== head || line(b.body.getStart()) !== head || line(b.body.end) !== '}') return 'has more on the line of a brace';
+  return leaves(b.body) ? null : 'can go on to what follows it, and as a function would not';
+}
+
 /** What a block becomes: pref for "case pref" is prefCmd; a command that has both is prSignal before the database opens. */
 function functionFor(name: string, names: string[]): string {
   const [kind, cmd] = name.split(' ') as [string, string];
@@ -196,6 +214,7 @@ export function split(layer: Layer, text: string): Made {
   for (const st of s.sf.statements) {
     const start = prev + 1;
     const end = s.line(st.end);
+    if (s.line(st.getStart()) < start) throw new Error(`${layer.from}:${s.line(st.getStart())} has two statements on a line: give each its own`);
     prev = end;
     if (ts.isImportDeclaration(st)) {
       // An import for what it does, and the comments above it, stay first.
@@ -215,6 +234,8 @@ export function split(layer: Layer, text: string): Made {
           if (!layer.stays.includes(b.name)) unknown.push(b.name);
           continue;
         }
+        const why = unfit(s, b);
+        if (why) throw new Error(`${b.name} ${why}: change it in ${layer.from} first, or by an edit in test/split.json`);
         const ids = used(b.body);
         const isCase = b.name.startsWith('case ');
         const needsCtx = isCase && (ids.has('c') || ids.has('db'));
@@ -273,6 +294,8 @@ export function split(layer: Layer, text: string): Made {
   for (const [f, t] of Object.entries(layer.to)) write(f, `${comment(t.about)}\n`, needs.get(f)!, parts.get(f)!.join('\n'));
   const rest = stays.join('\n');
   write(layer.from, head, used(parse(layer.from, rest)), rest);
+  const gap = lost(layer, text, files);
+  if (gap.length) throw new Error(`these lines of ${layer.from} would be lost: ${gap.join(' | ')}`);
   return { files, home };
 }
 
@@ -374,6 +397,33 @@ export function differences(layer: Layer, old: string, now: Map<string, string>)
   return out;
 }
 
+/**
+ * The lines of the old file that none of the files has, as often as it had
+ * them, but for imports, lines of braces alone, and the heads of the blocks
+ * that moved. It knows nothing of how the script reads a declaration, so it
+ * finds what the script, and differences, would both pass over.
+ */
+export function lost(layer: Layer, old: string, now: Map<string, string>): string[] {
+  const s = source(layer.from, old);
+  const skip = new Set<number>();
+  for (const st of s.sf.statements) {
+    if (ts.isImportDeclaration(st) && st.importClause) for (let i = s.line(st.getStart()); i <= s.line(st.end); i++) skip.add(i);
+    if (nameOf(st) !== 'dispatch') continue;
+    const moved = new Set(Object.values(layer.to).flatMap((t) => t.holds));
+    for (const b of blocks(s, st)) if (moved.has(b.name) && !unfit(s, b)) skip.add(s.line(b.at.getStart()));
+  }
+  const plain = (l: string) => l.trim().replace(/^export /, '');
+  const left = new Map<string, number>();
+  for (const t of now.values()) for (const l of t.split('\n').map(plain)) left.set(l, (left.get(l) ?? 0) + 1);
+  return s.lines.flatMap((raw, i) => {
+    const l = plain(raw);
+    if (skip.has(i + 1) || !/[^\s{}()[\];,]/.test(l)) return [];
+    const n = left.get(l) ?? 0;
+    left.set(l, n - 1);
+    return n > 0 ? [] : [l];
+  });
+}
+
 /** What runs while a file loads and uses a value from another file of the layer: "file: name uses x of other". */
 export function loading(layer: Layer, now: Map<string, string>): string[] {
   const out: string[] = [];
@@ -407,6 +457,8 @@ function main(argv: string[]): void {
     const diff = differences(layer, old, now);
     console.log(`${unitsOf(layer.from, old).length} declarations and blocks in ${layer.from} at ${commit}; the same in the tree but for:`);
     for (const d of diff) console.log(`  ${d.what}: ${d.name}`);
+    console.log('lines of it that are nowhere in these files now:');
+    for (const l of lost(layer, old, now)) console.log(`  ${l}`);
     console.log('runs while a file loads, with a value of another of these files:');
     for (const l of loading(layer, now)) console.log(`  ${l}`);
     return;
