@@ -773,7 +773,7 @@ function startFor(c: Ctx, client: string, i: InputRow): void {
   // blocked by a setting, or refused while the last session still runs (r.launch is then that older launch).
   const failed = r.outcome.startsWith('failed:') && r.launch ? one<LaunchRow>(db, 'SELECT * FROM launches WHERE id = ?', r.launch) : undefined;
   if (failed && neverStarted(db, failed)) return startFailed(c, inputOf(db, i.id)!, failed);
-  setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.outcome}`, { decided_at: now() });
+  setInput(db, inputOf(db, i.id)!, 'failed', `the writer's launch was ${r.why ?? r.outcome}`, { decided_at: now() });
 }
 
 /** Types the developer's answers to the writer's questions into its session, when it is free; and records their receipts. */

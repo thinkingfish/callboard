@@ -951,9 +951,15 @@ test('an input fails, saying why, when the writer cannot start, its launch is re
   const working = (w: World) => run(w.db, "UPDATE writer_inputs SET status = 'working', started_at = ? WHERE id = 1", nowIso());
 
   // Its launch refused at the adapter's first check.
-  const refused = after(() => {});
+  let refusing: World | undefined;
+  const refused = after((w) => void (refusing = w));
   assert.deepEqual([refused.status, !!refused.decided_at], ['failed', true]);
   assert.match(refused.reason!, /^the writer's launch was blocked: no tmux in this test\b/);
+  // The item's action is the one command it gives: starting the session by hand would not take the input up.
+  const item = writerItems(refusing!.c, 'acme').find((x) => x.kind === 'writer-failed')!;
+  assert.match(item.text, /no tmux in this test\. Shorten those/);
+  assert.doesNotMatch(item.text, /callboard (start|retry)/);
+  assert.match(item.action, /^callboard writer retry W1;/);
   // Its initiative's name taken by work that is not the writer's.
   const blocked = after((w) => run(w.db, "INSERT INTO initiatives (id, name, client, created_at) VALUES ('writer-acme', 'Other', 'acme', ?)", AT));
   assert.equal(blocked.status, 'failed');
