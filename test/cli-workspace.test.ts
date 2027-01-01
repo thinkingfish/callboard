@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { renamedCommand } from '../src/cli.ts';
@@ -148,4 +148,31 @@ test('a command that takes --workspace refuses a name there is none of, and chan
   }
   assert.match(e.cb('instruction', 'list'), /Run them\./);
   assert.doesNotMatch(e.cb('idea', 'list'), /Two/);
+});
+
+test('workspace set refuses a new name that is no plain folder name or whose folder another workspace has; one that exists under an odd name goes on working', (t) => {
+  const e = setup(t);
+  const set = (name: string) => e.cbRaw({}, 'workspace', 'set', name, '--fake', e.dir);
+  const names = () => rows<{ name: string }>(e, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
+  assert.equal(set('acme').status, 0);
+  for (const bad of ['./acme', '..', '.', 'a/b', '/tmp/x', 'two words', '--fake']) {
+    const r = set(bad);
+    assert.deepEqual([r.status, r.out.includes(`${JSON.stringify(bad)} is not a name a workspace can take`)], [2, true], `${bad}: ${r.out}`);
+  }
+  assert.match(set('a'.repeat(65)).out, /has 65 characters; a name a workspace can take has at most 64/);
+  assert.deepEqual(names(), ['acme']);
+
+  // Made before names were checked: each is set again as before, and a new name that would have its folder is refused.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const odd of ['..', './globex', 'two words', 'north/east']) db.prepare('INSERT INTO clients (name) VALUES (?)').run(odd);
+  db.close();
+  for (const odd of ['..', './globex', 'two words', 'north/east']) assert.match(e.cb('workspace', 'set', odd, '--fake', e.dir), /^workspace .* saved$/m);
+  assert.match(set('globex').out, /workspace globex would share \S+\/advisors\/globex with workspace \.\/globex; pick another name/);
+  assert.match(set('north').out, /workspace north would share \S+\/advisors\/north with workspace north\/east/);
+  // By a link, too.
+  mkdirSync(join(e.home, 'writers', 'acme'), { recursive: true });
+  symlinkSync('acme', join(e.home, 'writers', 'linked'));
+  assert.match(set('linked').out, /workspace linked would share \S+\/writers\/acme with workspace acme/);
+  assert.equal(set('initech').status, 0);
+  assert.deepEqual(names(), ['..', './globex', 'acme', 'initech', 'north/east', 'two words']);
 });
