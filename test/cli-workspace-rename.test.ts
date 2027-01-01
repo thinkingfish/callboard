@@ -192,7 +192,11 @@ test('what a rename refuses, changing nothing', (t) => {
 
 test('a workspace whose folder is, holds, or lies in another\'s keeps it; one that never started a seat there can be renamed out of the way', (t) => {
   const e = acme(t);
-  const add = (name: string) => e.cb('workspace', 'set', name, '--fake', e.dir);
+  // As one made before workspace set checked a new name.
+  const add = (name: string) => {
+    withDb(e, (db) => run(db, 'INSERT INTO clients (name) VALUES (?)', name));
+    e.cb('workspace', 'set', name, '--fake', e.dir);
+  };
   add('./acme');
   refused(e, /share .*advisors\/acme/s, 'acme', 'other');
   const before = files(e);

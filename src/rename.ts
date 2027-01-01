@@ -73,13 +73,54 @@ function takenIds(db: DB, from: string, to: string): string[] {
   });
 }
 
+/** Where a folder leads, or null for a path no folder can have: one too long, or a link that leads back to itself. */
+function usableHome(path: string): string | null {
+  try {
+    return realHome(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENAMETOOLONG' || code === 'ELOOP') return null;
+    throw e;
+  }
+}
+
+/** Why a name is none a workspace can take, whatever else there is; null when it is one. */
+function badName(name: string): string | null {
+  if (!NEW_NAME.test(name)) return `${JSON.stringify(name)} is not a name a workspace can take: use letters, digits, '.', '_', and '-', with a letter or a digit first. Folders and tmux sessions are named for it`;
+  return name.length > NEW_NAME_MAX ? `${name} has ${name.length} characters; a name a workspace can take has at most ${NEW_NAME_MAX}` : null;
+}
+
+/**
+ * Why a new workspace cannot have this name: it is no plain folder name, or
+ * its advisor's or writer's folder would be, hold, or lie in another
+ * workspace's. A name was any text once, so ./acme has acme's. A workspace
+ * named .. has a folder around every other's; that alone refuses no name.
+ */
+export function newWorkspaceProblem(db: DB, name: string): string | null {
+  const bad = badName(name);
+  if (bad) return bad;
+  const others = all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
+  for (const h of HOMES) {
+    const home = realHome(h.of(name));
+    const root = realHome(join(callboardHome(), h.dir));
+    const o = others.find((x) => {
+      const its = usableHome(h.of(x));
+      if (its === null) return false;
+      const aroundAll = its === root || within(root, its);
+      return its === home || within(its, home) || (!aroundAll && within(home, its));
+    });
+    if (o !== undefined) return `workspace ${name} would share ${home} with workspace ${o}; pick another name`;
+  }
+  return null;
+}
+
 /** Why the names or the folders do not allow it: these do not pass with time. */
 function nameProblems(db: DB, from: string, to: string): string[] {
   const now = workspaceNow(db, from);
   if (!q.client(db, from)) return [now ? `workspace ${from} is ${now} now: callboard workspace rename ${shellWord(now)} <new>` : `no workspace ${from}`];
   if (from === to) return [`${from} is its name already`];
-  if (!NEW_NAME.test(to)) return [`${JSON.stringify(to)} is not a name a workspace can take: use letters, digits, '.', '_', and '-', with a letter or a digit first. Folders and tmux sessions are named for it`];
-  if (to.length > NEW_NAME_MAX) return [`${to} has ${to.length} characters; a name a workspace can take has at most ${NEW_NAME_MAX}`];
+  const bad = badName(to);
+  if (bad) return [bad];
   if (q.client(db, to)) return [`${to} is a workspace already; pick another name`];
   const holder = workspaceNow(db, to);
   if (holder && holder !== from) return [`${to} is a former name of workspace ${holder}, and still works for it. Pick another name, or free that one: callboard workspace forget ${shellWord(to)}`];

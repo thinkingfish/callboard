@@ -592,6 +592,8 @@ export interface StartResult {
   participant: string;
   launch: number | null;
   outcome: string;
+  /** The outcome without the command it ends with, which starts this role again: for work that has a command of its own to try it again. */
+  why?: string;
   /** It waits, and only for a policy (the session limit): nothing is short, so launches the policy does not count may start. */
   waitsOnPolicy?: boolean;
 }
@@ -916,7 +918,7 @@ function launchIn(
     if (e instanceof WorkspaceRenamed) {
       // A standing seat has another ID now, and starts by itself.
       const task = q.task(db, p.task_id);
-      return { participant: p.id, launch: null, outcome: `refused: ${e.message}${task ? `. Run it again: ${p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`}` : ''}` };
+      return { participant: p.id, launch: null, why: `refused: ${e.message}`, outcome: `refused: ${e.message}${task ? `. Run it again: ${p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`}` : ''}` };
     }
     if (e instanceof SwitchRefused) {
       logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
@@ -926,7 +928,8 @@ function launchIn(
     const again = p.status === 'planned' ? `callboard start ${p.task_id} --role ${p.role}` : `callboard retry ${p.id}`;
     logEvent(db, 'launch-blocked', `${p.role}: ${e.message}`, { task: p.task_id, participant: p.id });
     const briefed = inline && !laned ? '' : ' (the briefing already goes in a file)';
-    return { participant: p.id, launch: null, outcome: `blocked: ${e.message}. Shorten those${briefed}, then run: ${again}` };
+    const why = `blocked: ${e.message}. Shorten those${briefed}`;
+    return { participant: p.id, launch: null, why, outcome: `${why}, then run: ${again}` };
   }
   launching.add(made.launchId);
   try {

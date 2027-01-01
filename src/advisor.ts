@@ -1664,8 +1664,8 @@ function prepareCase(db: DB, client: string, task: TaskRow, commit: string, roun
   writeFileSync(join(dir, 'thread.md'), rounds.length ? rounds.map((r) =>
     `# Round ${r.n}: ${r.agent} (${r.role})${r.verdict ? `, verdict ${r.verdict}` : ''}${r.repliesTo ? `, replying to round ${r.repliesTo}` : ''}\n` +
     `commit ${r.commit}, written ${r.written}\n\n${r.body.trim()}\n`).join('\n') : 'No review thread: this task was not reviewed through the bridge, or has not been yet.\n');
-  const journal = git(task.repo, ['diff', '--name-only', '--diff-filter=AMR', fork, commit, '--', 'docs/journal'])
-    .split('\n').filter((f) => f.endsWith('.md') && !f.endsWith('/README.md'));
+  const journal = git(task.repo, ['diff', '-z', '--name-only', '--diff-filter=AMR', fork, commit, '--', 'docs/journal'])
+    .split('\0').filter((f) => f.endsWith('.md') && !f.endsWith('/README.md'));
   const ini = q.initiative(db, task.initiative_id)!;
   const qs = all<{ id: number; text: string; context: string | null; status: string; answer: string | null; kind: string | null }>(db,
     'SELECT id, text, context, status, answer, kind FROM questions WHERE task_id = ? ORDER BY id', task.id);

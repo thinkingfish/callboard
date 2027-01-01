@@ -4,12 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { renamedArgs } from '../src/cli.ts';
+import { renamedCommand } from '../src/cli.ts';
 import { homeId } from '../src/db.ts';
-import { basicInitiative, setup } from './helpers.ts';
+import { basicInitiative, rows, setup } from './helpers.ts';
 
 const NOTE = /The old form still works for now; use the new one\./g;
 
@@ -34,11 +34,51 @@ test('--client and the client command still work as --workspace and workspace, a
   assert.match(e.cbRaw({}, 'initiative', 'list', '--client', 'nobody').out, /no workspace nobody/);
 });
 
-test('renamedArgs leaves everything after -- alone: it belongs to the command lanes run starts', () => {
-  assert.deepEqual(renamedArgs(['lanes', 'run', 'acme', '--', 'grep', '--client', 'x']),
+test('--client in the words of an answer, a note, a title, or a progress line is left as written, and is the flag only where the command reads one', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--workspace', 'acme');
+  const plain = (sql: string) => rows<Record<string, unknown>>(e, sql).map((r) => ({ ...r }));
+  // The console passes an answer as one argument; a shell may split it.
+  for (const [n, words] of [['--client=orchard'], ['--client', 'orchard'], ['use', '--client=orchard', 'here']].entries()) {
+    const text = words.join(' ');
+    const db = new DatabaseSync(join(e.home, 'callboard.db'));
+    db.prepare("INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (?, 'demo.1', 'demo.1.author', 'Which flag?', 'open', '2026-12-01T09:00:00.000Z')").run(n + 1);
+    db.close();
+    const said = [e.cb('answer', `Q${n + 1}`, ...words), e.cb('initiative', 'progress', 'demo', ...words), e.cb('task', 'title', 'demo.1', ...words), e.cb('note', 'demo.1', ...words, '--as', 'lead')];
+    assert.deepEqual(plain(`SELECT answer FROM questions WHERE id = ${n + 1}`), [{ answer: text }]);
+    assert.deepEqual(plain("SELECT progress FROM initiatives WHERE id = 'demo'"), [{ progress: text }]);
+    assert.deepEqual(plain("SELECT title FROM tasks WHERE id = 'demo.1'"), [{ title: text }]);
+    assert.deepEqual(plain('SELECT text FROM delegate_notes ORDER BY id DESC LIMIT 1'), [{ text }]);
+    assert.doesNotMatch(said.join('\n'), /--client is now/);
+  }
+  // Where the command reads the flag too, words after -- are text.
+  e.cb('idea', 'add', '--client=acme', '--', '--client=acme');
+  assert.deepEqual(plain('SELECT client, title FROM ideas ORDER BY id DESC LIMIT 1'), [{ client: 'acme', title: '--client=acme' }]);
+  // Alone after initiative, for a delegate's own record, and from a session, whose workspace is looked at before the command runs.
+  assert.match(e.cb('initiative', '--client', 'acme'), /^demo /m);
+  e.cb('worknote', 'add', '--client', 'acme', '--as', 'lead', 'Mine.');
+  assert.match(e.cb('worknote', 'list', '--client=acme', '--as', 'lead'), /Mine\./);
+  const session = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1' };
+  for (const cmd of [['status'], ['pref', 'show'], ['idea', 'list']]) {
+    const own = e.cbRaw(session, ...cmd, '--client', 'acme');
+    assert.equal(own.status, 0, own.out);
+    const other = e.cbRaw(session, ...cmd, '--client', 'globex');
+    assert.notEqual(other.status, 0, other.out);
+    assert.match(other.out, /only your own workspace's/);
+  }
+  // A delegate closes the tasks it names, and no workspace's, in either spelling.
+  for (const flag of ['--workspace=acme', '--client=acme']) assert.match(e.cbRaw({}, 'close', 'demo.1', flag, '--as', 'lead').out, /a delegate names each task/);
+  // A command that takes no workspace names the flag as it was typed.
+  assert.match(e.cbRaw({}, 'retry', 'demo.1.author', '--client', 'acme').out, /Unknown option '--client'/);
+});
+
+test('renamedCommand renames the client command alone: a flag is left to the command that reads it', () => {
+  assert.deepEqual(renamedCommand(['lanes', 'run', 'acme', '--', 'grep', '--client', 'x']),
     { argv: ['lanes', 'run', 'acme', '--', 'grep', '--client', 'x'], note: null });
-  assert.deepEqual(renamedArgs(['status', '--client=acme']).argv, ['status', '--workspace=acme']);
-  assert.equal(renamedArgs(['status', '--workspace', 'acme']).note, null);
+  assert.deepEqual(renamedCommand(['status', '--client=acme']), { argv: ['status', '--client=acme'], note: null });
+  assert.deepEqual(renamedCommand(['client', 'list']).argv, ['workspace', 'list']);
 });
 
 test('preferences and delegations saved under the old client scope apply to the workspace and read as its own', (t) => {
@@ -108,4 +148,57 @@ test('a command that takes --workspace refuses a name there is none of, and chan
   }
   assert.match(e.cb('instruction', 'list'), /Run them\./);
   assert.doesNotMatch(e.cb('idea', 'list'), /Two/);
+});
+
+test('workspace set refuses a new name that is no plain folder name or whose folder another workspace has; one that exists under an odd name goes on working', (t) => {
+  const e = setup(t);
+  const set = (name: string) => e.cbRaw({}, 'workspace', 'set', name, '--fake', e.dir);
+  const names = () => rows<{ name: string }>(e, 'SELECT name FROM clients ORDER BY name').map((r) => r.name);
+  assert.equal(set('acme').status, 0);
+  for (const bad of ['./acme', '..', '.', 'a/b', '/tmp/x', 'two words', '--fake']) {
+    const r = set(bad);
+    assert.deepEqual([r.status, r.out.includes(`${JSON.stringify(bad)} is not a name a workspace can take`)], [2, true], `${bad}: ${r.out}`);
+  }
+  assert.match(set('a'.repeat(65)).out, /has 65 characters; a name a workspace can take has at most 64/);
+  assert.deepEqual(names(), ['acme']);
+
+  // Made before names were checked: each is set again as before, and a new name that would have its folder is refused.
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const odd of ['..', './globex', 'two words', 'north/east']) db.prepare('INSERT INTO clients (name) VALUES (?)').run(odd);
+  db.close();
+  for (const odd of ['..', './globex', 'two words', 'north/east']) assert.match(e.cb('workspace', 'set', odd, '--fake', e.dir), /^workspace .* saved$/m);
+  assert.match(set('globex').out, /workspace globex would share \S+\/advisors\/globex with workspace \.\/globex; pick another name/);
+  assert.match(set('north').out, /workspace north would share \S+\/advisors\/north with workspace north\/east/);
+  // By a link, too.
+  mkdirSync(join(e.home, 'writers', 'acme'), { recursive: true });
+  symlinkSync('acme', join(e.home, 'writers', 'linked'));
+  assert.match(set('linked').out, /workspace linked would share \S+\/writers\/acme with workspace acme/);
+  assert.equal(set('initech').status, 0);
+  assert.deepEqual(names(), ['..', './globex', 'acme', 'initech', 'north/east', 'two words']);
+});
+
+test('workspace set refuses a new name whose folder leads, by a link, into another workspace\'s', (t) => {
+  const e = setup(t);
+  e.cb('workspace', 'set', 'acme', '--fake', e.dir);
+  mkdirSync(join(e.home, 'writers', 'acme', 'cases'), { recursive: true });
+  symlinkSync('acme/cases', join(e.home, 'writers', 'inside'));
+  const r = e.cbRaw({}, 'workspace', 'set', 'inside', '--fake', e.dir);
+  assert.equal(r.status, 2, r.out);
+  assert.match(r.out, /workspace inside would share \S+\/writers\/acme\/cases with workspace acme/);
+});
+
+test('an old workspace whose name no folder can have keeps no new one from being made', (t) => {
+  const e = setup(t);
+  e.cb('workspace', 'set', 'acme', '--fake', e.dir);
+  mkdirSync(join(e.home, 'advisors', 'acme'), { recursive: true });
+  // One name is too long for a folder, and the other's folder is a link to itself.
+  symlinkSync('loop', join(e.home, 'advisors', 'loop'));
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const odd of ['a'.repeat(256), './loop']) db.prepare('INSERT INTO clients (name) VALUES (?)').run(odd);
+  db.close();
+  const r = e.cbRaw({}, 'workspace', 'set', 'second', '--fake', e.dir);
+  assert.equal(r.status, 0, r.out);
+  // The others are still looked at.
+  symlinkSync('acme', join(e.home, 'advisors', 'linked'));
+  assert.match(e.cbRaw({}, 'workspace', 'set', 'linked', '--fake', e.dir).out, /would share \S+\/advisors\/acme with workspace acme/);
 });

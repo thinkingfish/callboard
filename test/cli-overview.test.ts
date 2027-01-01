@@ -446,6 +446,13 @@ test('a task in no stack has nothing of this in its case, its prompt, or its att
   assert.notEqual(w.e.cbRaw({}, 'stack', 'show', 'demo.1').status, 0);
 });
 
+test('a case lists a journal entry whose name git quotes', (t) => {
+  const w = overviewWorld(t, 1);
+  w.converge(1, 'docs/journal/2026-12-01-é.md', '# É\n');
+  w.tick();
+  assert.match(readFileSync(join(w.e.home, 'advisors', 'acme', 'cases', 'demo.1', 'case.md'), 'utf8'), /^- \/.*\/docs\/journal\/2026-12-01-é\.md$/m);
+});
+
 test('a linked task of another workspace is no member, and is not named', (t) => {
   const w = overviewWorld(t, 2);
   w.sql("INSERT INTO clients (name) VALUES ('other')");

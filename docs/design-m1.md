@@ -773,9 +773,10 @@ a lane is still the namespace a workspace's sessions run in.
 
 - **The old forms still work.** `--client` and `--client=NAME` are read as
   `--workspace`, and `callboard client set|list` as `callboard workspace
-  set|list`; the command prints the new form once, on standard error
-  (`renamedArgs` in `src/cli.ts`, which leaves everything after `--` to
-  the command `lanes run` starts). The console's `initiative add` takes
+  set|list`; the command prints the new form once, on standard error.
+  The flag is read where a command parses its flags (`readingClient` in
+  `src/cli.ts`), so `--client` in the words of an answer or a note, or
+  after `--`, is text. The console's `initiative add` takes
   `--client=`, its memory API takes `client=`, and `usage` takes `client`
   as a dimension, each as the new name. These aliases go in a later change,
   once nothing calls them.
