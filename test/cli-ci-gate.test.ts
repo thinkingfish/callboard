@@ -201,7 +201,7 @@ onDraft('a failure asked for before the approval holds nothing that a pass opene
   assert.equal(statusOf(e, id), 'open');
   const failed = runAsked(h, 'failed');
   assert.equal(statusOf(e, id), 'open', 'nobody would be told why it waits again');
-  assert.match(prLine(e), new RegExp(`checks failing; requested CI run ${passed} passed on this commit, and requested run ${failed} failed after it`));
+  assert.match(prLine(e), new RegExp(`checks failing; requested CI run ${passed} passed on this commit, and requested run ${failed} failed \\(https:`));
   onGithub(h, { run: 9900, checked: { head: h.head, base: moved }, jobs: [{ id: 99, name: 'build', result: 'failed' }] });
   ticks(e);
   assert.equal(statusOf(e, id), 'waiting');

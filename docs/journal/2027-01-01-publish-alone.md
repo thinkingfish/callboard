@@ -43,7 +43,8 @@ approval. That stays: only a pass is read now.
   9501 passed on this commit". GitHub's own list still shows the failure, and
   another workflow may be the one that fails. The words give no order: "a later
   run passed", as first written, was wrong once a rerun of the old run, or
-  another workflow, failed after the pass. The advisor found that.
+  another workflow, failed after the pass. The advisor found that. Nor does it
+  say that a requested run failed after the one that passed, since two can overlap.
 
 **Decisions**
 
