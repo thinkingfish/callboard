@@ -253,6 +253,15 @@ test("an author or a reviewer does not start in a directory that is not its own:
     renameSync(at(role), `${at(role)}-aside`);
     mkdirSync(at(role));
     assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /, role);
+    // So it does where another repository is there now, whatever its branch is called, or detached.
+    for (const made of [['-b', 'unrelated'], ['-b', 'feat/demo'], ['-b', 'feat/demo', 'detached']]) {
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: at(role) });
+      git('init', '-q', ...made.slice(0, 2));
+      git('commit', '-q', '--allow-empty', '-m', 'x');
+      if (made[2]) git('checkout', '-q', '--detach');
+      assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /, `${role}, ${made.join(' ')}`);
+      execFileSync('rm', ['-rf', join(at(role), '.git')]);
+    }
     assert.equal(created(role), null);
     execFileSync('rm', ['-rf', at(role), `${at(role)}-aside`]);
     e.git('worktree', 'prune');

@@ -509,30 +509,26 @@ export function ensureExclude(root: string): void {
   if (!cur.split('\n').includes('.callboard-worktrees/')) appendFileSync(f, `${cur.endsWith('\n') || !cur ? '' : '\n'}.callboard-worktrees/\n`);
 }
 
-/** What git has at this path: whether it is a worktree of the repository, and the branch checked out there, null when detached. */
+/**
+ * What is at this path: whether it is a worktree of the repository, and the
+ * branch checked out there, null when detached. Git goes on listing a
+ * worktree whose directory something else has taken the place of, so what
+ * counts is what git says from inside it. Where that fails, it is none.
+ */
 function checkedOutAt(repo: string, path: string): { listed: boolean; branch: string | null } {
+  const none = { listed: false, branch: null };
   const real = realpathSync(path);
-  let listed = false;
-  let branch: string | null = null;
-  let path0: string | null = null;
-  for (const line of git(repo, ['worktree', 'list', '--porcelain']).split('\n')) {
-    if (line.startsWith('worktree ')) path0 = line.slice(9);
-    else if (path0 && existsSync(path0) && realpathSync(path0) === real) {
-      listed = true;
-      if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length);
-      else if (line === 'detached') branch = null;
-    }
-  }
-  // Git lists a worktree whose directory was made anew too, where a command works on the checkout around it.
-  return { listed: listed && isRoot(real), branch };
-}
-
-/** Whether git, run in this directory, takes it for the top of a checkout. */
-function isRoot(real: string): boolean {
+  const common = (cwd: string) => realpathSync(git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  const listed = git(repo, ['worktree', 'list', '--porcelain']).split('\n')
+    .some((l) => l.startsWith('worktree ') && existsSync(l.slice(9)) && realpathSync(l.slice(9)) === real);
+  if (!listed) return none;
   try {
-    return realpathSync(git(real, ['rev-parse', '--show-toplevel'])) === real;
+    // An empty directory is part of the checkout around it; another repository has a directory of its own.
+    if (realpathSync(git(real, ['rev-parse', '--show-toplevel'])) !== real || common(real) !== common(repo)) return none;
+    const head = git(real, ['rev-parse', '--symbolic-full-name', 'HEAD']);
+    return { listed, branch: head.startsWith('refs/heads/') ? head.slice('refs/heads/'.length) : null };
   } catch {
-    return false;
+    return none;
   }
 }
 

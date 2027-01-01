@@ -86,9 +86,10 @@ form says so, and a name Callboard picks avoids it. Both are looked at again in
 the transaction that adds the task (`claimBranch`), for a schedule's and the
 writer's tasks too. `prepareWorktree` also
 refuses an author's or reviewer's first start at a path that is no worktree of
-the repository, or has another branch checked out. So is an empty directory made
-where a worktree was: git still lists the worktree there, but commands run in it
-work on the developer's checkout. Only the first start is
+the repository, or has another branch checked out. So is an empty directory, or
+another repository, where a worktree was: git still lists the worktree there, so
+the check asks git from inside the directory which checkout, repository, and
+branch it is. Only the first start is
 checked: an author started again in the middle of a rebase has a detached HEAD,
 and must go on. Two tasks that share directories already, both planned before
 this change, are told apart for the author but not for the reviewer, whose
@@ -145,7 +146,9 @@ first. Its failure is shown with the guard in `settleQuestions` taken out.
 
 The advisor then found that a first start took a directory made anew where a
 worktree was. `cli-task-create`, "an author or a reviewer does not start…",
-covers it, and failed with `Missing expected exception: author`.
+covers it, and failed with `Missing expected exception: author`. Review round 7
+found the same for another repository made there. The case covers that too, and
+failed with `Missing expected exception: author, -b unrelated`.
 
 "An approval that took effect stays" passed before the change too. It guards
 what must not change.
