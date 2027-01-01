@@ -41,6 +41,11 @@ a returned approval and tells the operator when to revisit Attention
 or check GitHub directly. The design page’s approval instructions fit
 at 390 CSS pixels in Chromium in light and dark modes. No runtime change.
 
+In the first review, readers had to guess when to release a session
+and which commits a forced push would remove. The recovery steps now
+include the watcher health check and an inspection of the remote branch
+before any replacement (`callboard@eda5656:src/publish.ts:284`).
+
 ## Skill Feedback
 
 The theme check in `sharable-artifact` applied to the existing page.
@@ -51,3 +56,4 @@ The review exchange and publication stay with Callboard.
 - `technical-prose` for the operator instructions and examples.
 - `sharable-artifact` for the design page.
 - `engineering-journal` for this entry.
+- `review-exchange` for the responses to the editor.
