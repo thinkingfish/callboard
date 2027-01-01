@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: []
+prs: [259]
 ---
 
 # An approval covers one revision, and other small faults
