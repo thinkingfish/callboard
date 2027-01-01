@@ -419,7 +419,7 @@ const GUARDRAILS =
   `- You read; you do not change the work. Do not commit, push, edit files in any repository, or open a PR.\n` +
   `- Run no test suite, no type check, and no check command: the author's evidence and CI are what you go by, and what they do not show, you say is missing. ` +
   `To show a fault you suspect, you may run one small experiment, with only the files it needs; undo it, and say what you ran.\n` +
-  `- Use only the callboard commands named here, and read commands such as callboard status. Never run callboard ask, submit, done, derive, or idea: ` +
+  `- Use only the callboard commands named here, and read commands such as callboard status. Never run callboard ask, callboard submit, callboard done, callboard derive, or callboard idea; the callboard advisor commands are your own: ` +
   `what you cannot settle goes in the briefing or your answer, and the developer reads it there.\n` +
   `- Anything that leaves this machine is not yours to do.`;
 
@@ -944,7 +944,7 @@ export function memoryMakerStart(m: MemoryMakerCtx): string {
     `Each change is logged with the proposals behind it, and the developer reads that log.\n` +
     `\nGuardrails:\n` +
     `- You write the memory and nothing else. Do not edit files in any repository, commit, push, or open a PR.\n` +
-    `- Use only the callboard commands named here, and callboard advisor memory to read the notes. Never run callboard ask, submit, done, derive, or idea.\n` +
+    `- Use only the callboard commands named here, and callboard advisor memory to read the notes. Never run callboard ask, callboard submit, callboard done, callboard derive, or callboard idea; the callboard advisor commands are your own.\n` +
     `- Anything that leaves this machine is not yours to do.\n` +
     `- A message that starts with [callboard …] comes from Callboard; nobody reads your reply in this chat.\n` +
     `\nReply only with the word ready.`

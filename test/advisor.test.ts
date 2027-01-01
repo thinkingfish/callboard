@@ -170,7 +170,7 @@ test("the advisor's briefing: its role, its notes, the case, how to ask, the two
   assert.match(b, /add --developer "<their words, quoted>": their word wins over any advisor's inference\. Never use it for what you inferred\./);
   assert.match(b, /You do not change them yourself: you propose a change, and the workspace's memory-maker, the one session that writes them, settles each proposal/);
   assert.doesNotMatch(b, /advisor remember|--over/);
-  assert.match(b, /Never run callboard ask, submit, done, derive, or idea/);
+  assert.match(b, /Never run callboard ask, callboard submit, callboard done, callboard derive, or callboard idea; the callboard advisor commands are your own/);
   assert.ok(b.indexOf('briefing submit') < b.indexOf('briefing docs'), 'the note for the docs after the briefing');
   assert.ok(b.indexOf('briefing docs') < b.indexOf('advisor propose'), 'then the proposals');
   // On standby: its notes only, and it waits for work.
