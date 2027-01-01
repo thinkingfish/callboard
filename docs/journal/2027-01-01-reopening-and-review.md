@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: []
+prs: [255]
 ---
 
 # Check who has the session before resuming handoffs
