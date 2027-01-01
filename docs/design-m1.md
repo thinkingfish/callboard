@@ -1086,10 +1086,10 @@ tried; this is what holds.
   tasks it ever stood on, and the fork from the base, the last one the commit
   holds. It is read from git each time, for an older commit too, as the one an
   approved text was for. Diffs and check scope start there
-  (`measuredFrom`). The scan for private names reaches below the cut
-  when a push would publish earlier commits too (see **Private names**). After
-  a merge of the base into an upper branch, two such commits may hold neither
-  the other. Then the cut is unknown and a check is a full one.
+  (`measuredFrom`). The private-name scan uses origin’s base independently
+  of the cut. It includes every commit that base lacks, even those of
+  tasks below (see **Private names**). After a merge of the base into an
+  upper branch, two candidates for the cut may hold neither the other. Then the cut is unknown and a check is a full one.
 - **A rebase is owed** when the branch does not stand on the move's commit, or
   still holds a commit known from below that is not on the branch it stands on
   now, nor on the base. The
@@ -1111,8 +1111,9 @@ tried; this is what holds.
   path on this machine, since only GitHub's branch was checked.
 - **Nothing is pushed before what it builds on**: the cut must be on GitHub, in
   the branch below or the base, both read from the repository the push goes to.
-  So no push publishes another task's work. A task that stands on its base
-  again is asked the same. If GitHub cannot be read, the push or open
+  The upper push therefore won’t put the lower commits on GitHub for
+  the first time. The private-name scan doesn’t rely on this.
+  A task that stands on its base again is asked the same. If GitHub cannot be read, the push or open
   counts as a failed one that sent nothing (`recordUnread`): tried again by
   itself in an outage, and the developer's in a refusal. Whether GitHub shows
   a move is not asked meanwhile, and with nothing to publish it is asked with
@@ -3431,8 +3432,10 @@ Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the branch left `origin/<base>` (a push
 publishes every commit, so a name a later commit removed still counts), the
 commit messages, and the branch name. The local base decides nothing here:
-it may hold commits origin lacks, which a push publishes too. So do the
-commits of a task below in a stack. Where this repository has no
+it may hold commits origin lacks, which a push publishes too. The scan also
+reads commits of lower tasks that origin’s base lacks, even when GitHub
+already holds them on their own branches. In `src/privacy.ts`,
+`publishedTo` gives the start and `scanBranch` reads the range. Where this repository has no
 `origin/<base>`, every commit is read. A merge of two parents counts for what its
 resolution added (`git show --remerge-diff`), not for what its parents
 already had. git skips that for an octopus merge, and still exits 0, so
@@ -6150,8 +6153,8 @@ callboard schedule list|show|pause|resume|rm
   developer's, as adding is. `schedule show` says when the brief last
   changed (`brief_changed_at`).
 - **The next due time after a change.** `changeCadence` keeps outstanding
-  times from earlier schedules in `owed_json`. In `src/core/schedule.ts`,
-  `pending` puts them before new times. A new time must be more than half
+  times from the schedule's earlier cadences in `owed_json`. `pending`, also in
+  `src/core/schedule.ts`, puts them before new times. A new time must be more than half
   the new period (12 hours daily, 3.5 days weekly) after the last retained
   time or, with none, the last handled due time. Weekly to daily also
   excludes daily times up to the edit. Under `all`, retained times run
