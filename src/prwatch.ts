@@ -610,7 +610,7 @@ export function prHold(db: DB, pr: PrRow): string | null {
 /** That checks fail on the PR's head, and that a later run of CI asked for passed there, which GitHub shows in none of the PR's checks. */
 export function failingWords(db: DB, p: PrRow): string {
   const later = laterPass(db, p);
-  return `checks failing${later ? `, but a later run of CI (${later.run}) passed on the same commit` : ''}`;
+  return `checks failing${later ? `, but a later run of CI (${later.run}) passed on the same commit${later.failed ? `, and run ${later.failed} after it failed` : ''}` : ''}`;
 }
 
 /** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */

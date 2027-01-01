@@ -37,7 +37,7 @@ approval. That stays: only a pass is read now.
 **What changed**
 
 - **A pass on the converged commit releases the text and the advisor** unless a
-  later run on that commit outweighs it (`laterPass` in `src/cirun.ts`).
+  later run of the PR's own there outweighs it (`laterPass` in `src/cirun.ts`).
 - **The older failure is not told to the author again** while such a pass stands.
 - **The PR line and the approval say both**: "checks failing, but a later run of
   CI (9501) passed on the same commit". GitHub's own list still shows the
@@ -54,11 +54,15 @@ approval. That stays: only a pass is read now.
 - **Which run is later.** On the same base, the order the `Check` line uses. On two
   bases, the newer run. The exception: a pass on the base as polled is not outweighed
   by the PR's own run on another base, which the `Check` line ignores too.
-- **Among asked runs, the latest that passed or failed decides.** A failure
-  asked for after an asked pass holds the text again, unless the PR's own run
-  passed.
-- **A run with another PR merged first (`--after`) does not count**, unless main
-  has become exactly what it tested, as elsewhere.
+- **A failure asked for after an asked pass does not hold the text again.**
+  The first version did, and the review found that nobody was told: the author
+  had been sent the older failure already, and `[ci]` left it to the author. The
+  PR line names the later failure. A newer failure of the PR's own run does
+  hold the text, and is a prompt of its own.
+- **A run with another PR merged first (`--after`) counts** once main has been
+  exactly what it tested, and goes on counting when main moves on. Found while
+  fixing the point above: its pass vanished with the next merge, as silently.
+  `base_commits` keeps what each tip was, so the match can still be told.
 
 ## Evidence
 
@@ -69,6 +73,8 @@ Each test failed on main's code first:
 | `test/ghwrites.test.ts`, the filed error text, and 408 in each form gh and git print | `null` for `error: RPC failed; HTTP 408 ...` |
 | `test/cli-ci-gate.test.ts`, an asked pass after the PR's own failure | `the advisor reads it: 0 !== 1` |
 | `test/cli-ci-gate.test.ts`, an asked failure, then an asked pass, then a failure | `'waiting' !== 'open'` at the asked pass |
+| The same, on the first version, with the author's prompt delivered | `nobody would be told why it waits again: 'waiting' !== 'open'` |
+| `test/cli-ci-gate.test.ts`, a pass with another PR merged first, on the first version | `'waiting' !== 'open'` once main moved on |
 
 The second test also starts the PR's old run again, moves main again after the
 pass, and then has a newer run of the PR's own fail. The third starts with a check that held before too: an

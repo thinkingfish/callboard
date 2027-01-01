@@ -86,7 +86,7 @@ export interface CiHold {
  * machine runs the full check, CI passed on the commit (whatever the base:
  * only the merge asks for the current one), or a full check of it is
  * recorded here. Before a body is approved, a pass of a run asked for on the
- * commit counts too, unless a later run there outweighs it (laterPass). A round no draft PR opens for (mayDraft) is not held before
+ * commit counts too, unless a later run of the PR's own outweighs it (laterPass). A round no draft PR opens for (mayDraft) is not held before
  * its body. Once a body is approved, a commit whose own need a recorded run
  * covers, as a journal's close after CI's pass on the same base, waits no
  * more either, but where Callboard itself is to merge it (mergeLacks).

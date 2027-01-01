@@ -436,23 +436,30 @@ const neverWas = (r: CiRunRow) => r.outcome === 'refused' || (r.outcome === 'can
 const placed = (r: CiRunRow) => ({ run: r.run, at: r.sent_at ?? r.asked_at, attempt: r.attempt !== null && r.attempt_at ? { n: r.attempt, at: r.attempt_at } : null });
 
 /**
- * The run asked for that passed on the PR's head and that no later run there
- * outweighs, or null. It stands when the base moves on, as a pass of the PR's
- * own run does: before the developer approved the PR's text, no run is asked
- * for by itself, so nothing else would bring the pass back. Of runs on two
- * bases the newer run tested the newer base, but that the PR's own, started
- * again, never outweighs a pass on the base as polled.
+ * The last run asked for that passed on the PR's head, unless a later run of
+ * the PR's own outweighs it, or null; failed: one asked for after it that
+ * failed, which takes nothing back. It is what releases a PR's text before the
+ * developer approved it. Nothing may withdraw it then that nobody is told of:
+ * an asked failure goes to no one, and no run is asked for by itself. So it
+ * stands when the base moves on, as a pass of the PR's own run does, and a
+ * stacked one counts once the base has ever been what it tested. Of runs on
+ * two bases the newer run tested the newer base, but that the PR's own,
+ * started again, never outweighs a pass on the base as polled.
  */
-export function laterPass(db: DB, pr: PrRow): { run: string } | null {
+export function laterPass(db: DB, pr: PrRow): { run: string; failed: string | null } | null {
   if (!pr.head_oid) return null;
-  const { matches } = speaking(db, pr);
-  const last = all<CiRunRow>(db, "SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND outcome IN ('passed', 'failed') ORDER BY id DESC", pr.task_id, pr.repo, pr.head_oid)
-    .find((r) => r.after_commit === null || matches.has(r.id));
-  if (last?.outcome !== 'passed') return null;
+  const tips = all<{ commit_sha: string }>(db, 'SELECT commit_sha FROM base_commits WHERE repo = ? COLLATE NOCASE AND tree IS NOT NULL', pr.repo).map((t) => t.commit_sha);
+  const ended = all<CiRunRow>(db, "SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND outcome IN ('passed', 'failed') ORDER BY id DESC", pr.task_id, pr.repo, pr.head_oid).flatMap((r) => {
+    if (r.after_commit === null) return [{ r, bases: [r.base] }];
+    const bases = r.after_head ? [] : tips.filter((t) => stackedOn({ base: r.base, tree: r.after_tree, outcome: r.outcome }, tipIs(db, pr.repo, t)) === 'match');
+    return bases.length ? [{ r, bases }] : [];
+  });
+  const at = ended.findIndex((x) => x.r.outcome === 'passed');
+  if (at < 0) return null;
+  const { r, bases } = ended[at]!;
   const own = ownRun(ciJobs(pr));
-  const base = matches.has(last.id) ? pr.base_oid : last.base;
-  const outweighed = own && (own.base === null || own.base === base ? ownIsLater(own, placed(last)) : base !== pr.base_oid && Number(own.run) > Number(last.run));
-  return outweighed ? null : { run: last.run! };
+  const outweighed = own && (own.base === null || bases.includes(own.base) ? ownIsLater(own, placed(r)) : !bases.includes(pr.base_oid!) && Number(own.run) > Number(r.run));
+  return outweighed ? null : { run: r.run!, failed: at > 0 ? ended[0]!.r.run : null };
 }
 
 /**

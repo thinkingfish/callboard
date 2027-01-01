@@ -243,10 +243,10 @@ entry `2026-12-30-ci-first.md` has the measurements and the decisions.
 - **The gate** (`ciHold`, `src/cigate.ts`). The advisor, the PR-body prompt,
   and the question wait until CI passes on the converged commit, merged with
   whichever base, or a full check of it is recorded here. A pass of a run
-  someone asked for (`callboard ci run`) counts too while no later run on the
-  commit outweighs it (`laterPass`), also once the base moved on: no run is
-  asked for by itself before the approval, so nothing would bring it back. A
-  failure of such a run counts for nothing but an earlier one's pass. Then the order of
+  someone asked for (`callboard ci run`) counts too until a later run of
+  the PR's own there ends otherwise (`laterPass`). Neither a base that moved on
+  nor a failure asked for later takes it back: before the approval nobody is
+  told of such a failure, and no run is asked for by itself. Then the order of
   steps is as before. An approval ends the gate for later revisions.
 - **A failure** goes to the author once its run is over, with the failed jobs
   and what their error annotations say, as quoted data. A run tried again

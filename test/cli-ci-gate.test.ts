@@ -29,6 +29,15 @@ function onGithub(h: Home, ci?: Partial<FakeCiRun>, o: { head?: string; mergeabl
     ...(ci ? { ci: { run: 9001, checked: { head, base: h.main }, jobs: [{ id: 31, name: 'build', result: 'passed', minutes: 5 }], ...ci } } : {}) });
 }
 
+function inDb(e: Env, sql: string): void {
+  const db = openDb(join(e.home, 'callboard.db'));
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
+}
+
 /** Takes the PR and its draft off the record, as for a task that never had one. */
 function forgetPr(e: Env): void {
   const db = openDb(join(e.home, 'callboard.db'));
@@ -118,8 +127,8 @@ onDraft('a failed run that is tried again and passes opens the gate, and not bef
 });
 
 /** Main moves on GitHub to a new commit on top of it. */
-function mainMoves(h: Home): string {
-  const moved = h.e.git('commit-tree', '-p', h.main, '-m', `main moves on ${Math.random()}`, `${h.main}^{tree}`);
+function mainMoves(h: Home, from = h.main): string {
+  const moved = h.e.git('commit-tree', '-p', from, '-m', `main moves on ${Math.random()}`, `${h.main}^{tree}`);
   h.e.git('push', '-q', 'origin', `+${moved}:refs/heads/main`);
   return moved;
 }
@@ -170,12 +179,12 @@ onDraft('a pass asked for on the converged commit, after the PR\'s own run faile
   assert.match(prLine(e), /checks failing( |$)/);
 });
 
-onDraft('a failure asked for before the approval holds nothing the PR\'s own pass opened, and after an asked pass the later one decides', async (h) => {
+onDraft('a failure asked for before the approval holds nothing that a pass opened, the PR\'s own or one asked for; a newer failure of the PR\'s own run does, and its author is told', async (h) => {
   const { e, s } = h;
   onGithub(h, {});
   await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
   const id = s.askPrBody().id;
-  mainMoves(h);
+  const moved = mainMoves(h);
   runAsked(h, 'failed');
   assert.equal(statusOf(e, id), 'open');
   assert.equal(handoffs(e, 'checks').length, 0);
@@ -183,10 +192,45 @@ onDraft('a failure asked for before the approval holds nothing the PR\'s own pas
   onGithub(h, { run: 9500, jobs: [{ id: 95, name: 'build', result: 'failed' }] });
   ticks(e);
   assert.equal(statusOf(e, id), 'waiting');
-  runAsked(h, 'passed');
+  assert.equal(handoffs(e, 'checks').length, 1);
+  // The author has that prompt: it is not sent again under the same key.
+  inDb(e, "UPDATE handoffs SET status = 'sent' WHERE kind = 'checks'");
+  const passed = runAsked(h, 'passed');
   assert.equal(statusOf(e, id), 'open');
-  runAsked(h, 'failed');
+  const failed = runAsked(h, 'failed');
+  assert.equal(statusOf(e, id), 'open', 'nobody would be told why it waits again');
+  assert.match(prLine(e), new RegExp(`checks failing, but a later run of CI \\(${passed}\\) passed on the same commit, and run ${failed} after it failed`));
+  onGithub(h, { run: 9900, checked: { head: h.head, base: moved }, jobs: [{ id: 99, name: 'build', result: 'failed' }] });
+  ticks(e);
   assert.equal(statusOf(e, id), 'waiting');
+  assert.equal(handoffs(e, 'checks').length, 2, 'the hold that is back is told to the author');
+});
+
+onDraft('a pass with another PR merged first opens the gate once main is what it tested, and main moving on does not close it', async (h) => {
+  const { e, s, main } = h;
+  mainMoves(h, main);
+  e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', 'feat/two', '--title', 'two', '--brief', 'x');
+  e.cb('assign', 'demo.2', '--role', 'author', '--agent', 'author-2', '--harness', 'fake', '--profile', e.profile('acme'));
+  const two = e.git('commit-tree', '-p', main, '-m', 'two', `${main}^{tree}`);
+  e.git('push', '-q', 'origin', `${two}:refs/heads/feat/two`);
+  e.cb('pr', '--task', 'demo.2', '--url', 'https://github.com/acme/demo/pull/8', '--as', 'author-2');
+  h.gh.pr(8, { head: two, headRef: 'feat/two' });
+  onGithub(h, FAILED);
+  ticks(e);
+  e.cb('ci', 'run', h.task, '--after', 'demo.2');
+  e.cb('tick');
+  const { id: run, inputs } = h.gh.asked().at(-1)!;
+  const tree = e.git('rev-parse', `${main}^{tree}`);
+  h.gh.run({ run, checked: { head: h.head, base: inputs['base']!, after: two, tree }, jobs: [{ id: run * 10, name: 'build', result: 'passed', minutes: 5 }] });
+  ticks(e);
+  assert.equal(briefings(e), 0, 'nothing has merged yet');
+  const merged = mainMoves(h, inputs['base']!);
+  await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
+  const id = s.askPrBody().id;
+  assert.equal(statusOf(e, id), 'open');
+  mainMoves(h, merged);
+  ticks(e, 3);
+  assert.equal(statusOf(e, id), 'open');
 });
 
 onDraft('a later revision puts the question back to waiting until CI passes on it, and answering meanwhile says why it waits', async (h) => {
