@@ -83,9 +83,12 @@ repositories, and worktrees with each other workspace's, by where each really is
 Each of the two workspaces gets a warning, which says which lane can read, or read
 and write, what.
 
-- A lane writes its worktrees and only reads the repository around them. So the
-  warning names the folder that gives the most access. Round 1 of the review found
-  that the first version reported only the repository's.
+- The warning names the closest folder around the other's, and the access is read
+  from the lane's binds as bwrap mounts them: the most specific one wins. Two
+  versions that judged access by the kind of folder were wrong. The first gave a
+  worktree its repository's read access (round 1 of the review). The second gave a
+  read-only repository the write access of a profile around it, and missed that
+  authors write `pr-bodies/` inside their repository (round 3).
 - A worktree in its own repository gets no line of its own where the repository
   already speaks for it. Otherwise two workspaces that share a repository would get
   one for every worktree.
@@ -101,6 +104,7 @@ Each test failed before its change:
 | `delegate`, "the sweep lists an ended Callboard session's temp files…" | two more items, for another session's and another program's directory |
 | `cli-namespace`, "lanes show warns, for both workspaces…" | `[]`, expected the warning; its worktree case failed again before worktrees were added |
 | `cli-namespace`, "lanes show names the access a worktree gives…" (after round 1) | "repository … holds …: this lane can read it", expected "worktree … holds …: this lane can read and write it" |
+| `cli-namespace`, "lanes show names the access of the mount that wins…" (after round 3) | "can read and write it" for the repository in a written profile, and "can read it" for `pr-bodies/`: each the other's |
 
 The end-to-end tests that quoted the old wording or the old list were changed with
 them: `e2e-docs`, `e2e-exchange`, `e2e-launch`, `e2e-solo`, and `e2e-resources`.

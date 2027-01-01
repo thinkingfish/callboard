@@ -253,3 +253,28 @@ test("lanes show names the access a worktree gives, not its repository's, and th
   assert.deepEqual(warnings('iop'), [`tracked repository ${custRepo} is workspace customer's: this lane reads it`]);
   assert.deepEqual(warnings('customer'), [`repository ${custRepo} is also workspace iop's tracked repository: this lane can read it, and workspace iop's lane can read it`]);
 });
+
+test('lanes show names the access of the mount that wins: a read-only repository in a written profile, and the written PR-body directory in a read-only repository', (t) => {
+  const { e, custProfile, iopProfile } = twoWorkspaces(t);
+  const warnings = (w: string) => e.cb('lanes', 'show', w).split('\n').filter((l) => l.startsWith('  Warning: ')).map((l) => l.slice('  Warning: '.length));
+
+  // iop writes its profile, and only reads the repository inside it, where customer's profile is.
+  const repo = join(iopProfile, 'repo');
+  const inRepo = join(repo, 'customer');
+  mkdirSync(inRepo, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+  e.cb('initiative', 'add', 'iopmore', '--workspace', 'iop', '--name', 'Iop More', '--repo', repo, '--delivery', 'off');
+  e.cb('workspace', 'set', 'customer', '--fake', inRepo);
+  assert.deepEqual(warnings('iop'), [`repository ${repo} holds workspace customer's fake profile ${inRepo}: this lane can read it`]);
+  assert.deepEqual(warnings('customer'), [`fake profile ${inRepo} lies inside workspace iop's repository ${repo}: workspace iop's lane can read it`]);
+
+  // iop only reads its repository, and its authors write their PR bodies in one directory of it.
+  e.cb('workspace', 'set', 'customer', '--fake', custProfile);
+  assert.deepEqual([warnings('iop'), warnings('customer')], [[], []]);
+  e.cb('plan', 'iopwork.1', '--template', 'fakepair');
+  const inBodies = join(e.repo, '.callboard-worktrees', 'pr-bodies', 'customer');
+  mkdirSync(inBodies, { recursive: true });
+  e.cb('workspace', 'set', 'customer', '--fake', inBodies);
+  assert.deepEqual(warnings('iop'), [`repository ${e.repo} holds workspace customer's fake profile ${inBodies}: this lane can read and write it`]);
+  assert.deepEqual(warnings('customer'), [`fake profile ${inBodies} lies inside workspace iop's repository ${e.repo}: workspace iop's lane can read and write it`]);
+});

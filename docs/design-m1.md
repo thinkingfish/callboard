@@ -1847,8 +1847,10 @@ warns when a repository or profile is also another workspace's (that workspace's
 worktrees in the repository, or its transcripts in the profile, are then
 visible), when a profile, a repository, a tracked repository, or a worktree
 holds one of another workspace's or lies inside one (each of the two lanes
-says so, with the most access any of the folders around it gives: a
-worktree is written, its repository only read),
+says so, with the access the lane's mounts give there: of the binds over a
+folder the most specific wins, so a repository stays read-only inside a
+profile the lane writes, and a worktree or `pr-bodies/` is written inside a
+repository it only reads),
 and when a profile is one the developer's own sessions use outside lanes. `status` shows one `Lane` line per workspace, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
