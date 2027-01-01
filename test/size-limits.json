@@ -11,6 +11,7 @@
     "src/db.ts": { "lines": 2300, "why": "mostly the schema, one text that grows with it" },
     "src/engine.ts": { "lines": 3000, "why": "layer 2 of docs/journal/2027-01-01-split-files.md splits it" },
     "src/gate.ts": { "lines": 1200, "why": "older than the limit" },
+    "src/lanes.ts": { "lines": 1200, "why": "older than the limit" },
     "src/launch.ts": { "lines": 1200, "why": "older than the limit" },
     "src/publish.ts": { "lines": 1500, "why": "older than the limit" },
     "src/view.ts": { "lines": 1800, "why": "layer 3 of docs/journal/2027-01-01-split-files.md splits it" },

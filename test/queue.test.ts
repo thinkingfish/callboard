@@ -149,7 +149,11 @@ test('a started task missing its reviewer still holds', () => {
   run(db, "INSERT INTO submissions (task_id, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('cb.17', 'HEAD', ?, '[]', 0, ?)", tip, now());
   assert.deepEqual(itemsFor('cb.17'), ['hold-missing-role'], 'and no [ready] once it has started');
   assert.equal(boardTask('cb.17').state, 'you');
-  assert.match(statusText(c), /cb\.17[\s\S]*Next {4}nobody, waiting on Yao \(missing-role\): revision [0-9a-f]{10} \(HEAD\) is submitted but no reviewer is assigned/);
+  assert.match(statusText(c), /cb\.17[\s\S]*Next {4}nobody, waiting on the developer \(missing-role\): revision [0-9a-f]{10} \(HEAD\) is submitted but no reviewer is assigned/);
+  // Its author asks: the participant's own line says who is waited on, as the Next line does.
+  run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('cb.17', 'cb.17.author', 'Which base?', 'open', ?)", now());
+  assert.match(statusText(c), /Next {4}nobody, waiting on the developer \(question\): [\s\S]*\n[ │]+waiting on the developer: Q\d+ "Which base\?"/);
+  run(db, "DELETE FROM questions WHERE task_id = 'cb.17'");
 });
 
 test('with the branch gone, the newest recorded revision decides whether the task merged', () => {

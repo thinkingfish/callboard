@@ -152,6 +152,39 @@ test('input box: dim placeholder is empty, typed text is a draft (captured from 
   assert.equal(composerDraft('no prompt here'), null);
 });
 
+test("Claude Code's prompt suggestion is no draft, with its cursor drawn on the first letter; typed text there is (captured from Claude Code 2.1.358)", async () => {
+  const { composerDraft } = await import('../src/adapters/tmux.ts');
+  const E = '\x1b';
+  const screen = fixture('claude-suggestion.txt');
+  const shown = `❯\u00a0${E}[7mo${E}[0;2mpen it${E}[0m`;
+  assert.ok(screen.includes(shown));
+  /** The same screen with its input line as captured in another state. */
+  const withLine = (line: string) => screen.replace(shown, `❯\u00a0${line}`);
+  for (const [why, line] of [
+    ['a fresh profile, where Claude Code draws its own cursor', `${E}[7mo${E}[0;2mpen it${E}[0m`],
+    ["the terminal's cursor in use", `${E}[2mopen it in the browser${E}[0m`],
+    ['cut in a narrow window, its reset on the next line', `${E}[7mo${E}[0;2mpen hello.html in the browser and check that…`],
+    ['an empty box', `${E}[7m ${E}[0m`],
+  ] as const) {
+    assert.equal(composerDraft(withLine(line)), '', why);
+    assert.equal(inputBoxText(withLine(line)), '', why);
+    assert.equal(looks(withLine(line)).idle, true, why);
+  }
+  for (const [why, line, text] of [
+    ['typed, the cursor after it', `open it${E}[7m ${E}[0m`, 'open it'],
+    ['typed, the cursor moved to its start', `${E}[7mo${E}[0mpen it`, 'open it'],
+    ['one letter typed, the cursor on it', `${E}[7mx${E}[0m`, 'x'],
+    ['a command with its argument hint, the cursor on its slash', `${E}[7m/${E}[0mmodel${E}[38;5;248m[model]${E}[39m`, '/model[model]'],
+    // Not seen in any capture: what cannot be told from typed text is taken for it.
+    ['dim text before the end', `${E}[7mo${E}[0;2mpen${E}[0m it`, 'o it'],
+    ['typed text with a dim completion after the cursor', `/ex${E}[7mi${E}[0;2mt${E}[0m`, '/exi'],
+    ['a second line below', `${E}[7mo${E}[0;2mpen it${E}[0m\n  and close it`, 'o'],
+  ] as const) {
+    assert.equal(composerDraft(withLine(line)), text, why);
+    assert.deepEqual(looks(withLine(line)), { idle: false, why: 'input box holds unsent text' }, why);
+  }
+});
+
 test("Claude Code's exit confirmation is recognized only in the shape observed, with Exit and stop tasks focused", () => {
   // Captured from Claude Code 2.1.332 after /exit with a background shell running (the path shortened).
   const seen = readFileSync(join(import.meta.dirname, 'fixtures', 'claude-exit-confirm.txt'), 'utf8');

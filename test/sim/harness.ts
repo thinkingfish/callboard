@@ -477,6 +477,7 @@ export class Actor {
     if (code) {
       writeFileSync(join(this.cwd, 'draft.md'), `draft, with the advisor's points, L${this.launchId}\n`);
       this.host.git(this.cwd, ['commit', '-qam', "Address the advisor's points"]);
+      this.host.wrote(this.cwd);
     }
     const head = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
     const file = join(this.profile, `points-${this.launchId}.md`);

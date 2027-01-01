@@ -7,7 +7,7 @@
 import { spawnSync } from './spawn.ts';
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { DB } from './db.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { TMUX_SERVER_ENV } from './adapters/tmux.ts';
@@ -278,7 +278,7 @@ export interface Lane {
   workspaceEnv: string[];
   /** Paths named in lanes.shared or lanes.paths that the lane leaves out, and why. */
   skipped: { path: string; why: string }[];
-  /** What the developer should know: a repository or profile another workspace shares. */
+  /** What the developer should know: a repository or profile another workspace shares, or that holds one of another's, or lies inside it. */
   warnings: string[];
 }
 
@@ -353,6 +353,91 @@ function workspacePaths(db: DB, client: string): WorkspacePaths {
     if (raw) profiles.push({ path: resolve(expandHome(raw)), harness });
   }
   return { repos: [...repos], worktrees: [...worktrees], tracked: [...tracked], profiles };
+}
+
+/** A folder of a workspace's own: as configured, where it really is, and what it is. */
+interface Folder {
+  path: string;
+  real: string;
+  what: string;
+}
+
+/** What a lane may do with a folder, by where it really is; null when it cannot see it. */
+type Access = (real: string) => BindMode | null;
+
+function foldersOf(p: WorkspacePaths): Folder[] {
+  const as = (what: string) => (path: string): Folder => ({ path, real: realPath(path), what });
+  return [
+    ...p.repos.map(as('repository')),
+    ...p.tracked.map(as('tracked repository')),
+    ...p.profiles.map((x) => as(`${x.harness} profile`)(x.path)),
+    ...p.worktrees.map(as('worktree')),
+  ];
+}
+
+/**
+ * The access a lane's binds give, as bwrap mounts them: of the binds over one
+ * place in the lane, the most specific wins, so a read-only repository stays
+ * so inside a profile the lane writes. Read-write where any place in the lane
+ * that shows the folder is.
+ */
+function accessIn(binds: readonly Bind[]): Access {
+  const mounts = normalizeBinds(binds.filter((b) => b.link === undefined)).map((b) => ({ at: b.at!, from: realPath(b.path), mode: b.mode }));
+  return (real) => {
+    // In mount order, so the last that covers a place is the one seen there.
+    const seen = mounts.filter((m) => {
+      if (!within(real, m.from)) return false;
+      const place = join(m.at, relative(m.from, real));
+      return mounts.findLast((x) => within(place, x.at)) === m;
+    });
+    return seen.find((m) => m.mode === 'rw')?.mode ?? seen[0]?.mode ?? null;
+  };
+}
+
+/**
+ * Each of `inner` that one of `outer` holds or is, with the closest such one,
+ * where the lane of `outer` can see it. A worktree of `inner` is left out
+ * where its own repository, held with as much access, speaks for it.
+ */
+function heldBy(outer: Folder[], access: Access, inner: Folder[]): Map<Folder, Folder> {
+  const closest = (i: Folder) => outer.filter((o) => within(i.real, o.real)).sort((a, b) => b.real.length - a.real.length)[0];
+  const out = new Map<Folder, Folder>();
+  for (const i of inner) {
+    const o = closest(i);
+    if (!o || !access(i.real)) continue;
+    const spokenFor = i.what === 'worktree'
+      && inner.some((r) => r.what === 'repository' && within(i.real, r.real) && closest(r) && ['rw', access(i.real)].includes(access(r.real)));
+    if (!spokenFor) out.set(i, o);
+  }
+  return out;
+}
+
+/**
+ * Warnings for a lane's folders that hold workspace `name`'s, or lie inside
+ * them, by where each really is: a lane sees all a folder holds. Each
+ * workspace's lanes show says the same of a pair, from its side. laneFor says
+ * three cases itself: one repository that both use and only read, one
+ * profile bound to both, and a tracked repository that is the other's.
+ */
+function nestedWith(name: string, mine: Folder[], iCan: Access, theirs: Folder[], theyCan: Access): string[] {
+  const can = (access: BindMode | null) => `can ${access === 'rw' ? 'read and write' : 'read'} it`;
+  const said = (m: Folder, o: Folder, access: BindMode | null) => (m.real === o.real && o.what === 'repository' && access === 'ro' && m.what.endsWith('repository'))
+    || (m.path === o.path && m.what.endsWith('profile') && o.what.endsWith('profile'));
+  const out: string[] = [];
+  const holding = heldBy(mine, iCan, theirs);
+  for (const [o, m] of holding) {
+    const access = iCan(o.real);
+    if (said(m, o, access)) continue;
+    out.push(m.real === o.real
+      ? `${m.what} ${m.path} is also workspace ${name}'s ${o.what}: this lane ${can(access)}, and workspace ${name}'s lane ${can(theyCan(o.real))}`
+      : `${m.what} ${m.path} holds workspace ${name}'s ${o.what} ${o.path}: this lane ${can(access)}`);
+  }
+  for (const [m, o] of heldBy(theirs, theyCan, mine)) {
+    const access = theyCan(m.real);
+    if (said(m, o, access) || (m.real === o.real && holding.get(o) === m)) continue;
+    out.push(`${m.what} ${m.path} lies inside workspace ${name}'s ${o.what} ${o.path}: workspace ${name}'s lane ${can(access)}`);
+  }
+  return out;
 }
 
 /** The path with every symlink resolved, as bwrap will follow them; the path itself when it does not exist. */
@@ -619,6 +704,8 @@ export interface LaneExtra {
    * profile, its tools, and no other harness's profile or tools.
    */
   harness?: HarnessName;
+  /** Only the binds are wanted: no comparison with other workspaces, which asks for theirs. */
+  bindsOnly?: boolean;
 }
 
 /** Everything workspace C's lane binds and sets, whether or not lanes.enabled is on. */
@@ -729,17 +816,6 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
   const testCode = testCodeDir(process.env);
   if (testCode) env['CALLBOARD_CODE_DIR'] = testCode;
 
-  for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
-    const other = workspacePaths(db, c.name);
-    for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
-    for (const p of profiles) {
-      if (!other.profiles.some((o) => o.path === p.path)) continue;
-      warnings.push(`profile ${p.path} is also workspace ${c.name}'s: this lane sees its transcripts and logins`
-        + `${laneOn(db, c.name) ? '' : `, and can write its settings and hooks, which workspace ${c.name}'s sessions, outside any lane, then run`}`);
-    }
-    for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is workspace ${c.name}'s: this lane reads it`);
-  }
-
   // A read-only session writes nothing in a repository, tracked source repository, or worktree of the workspace, whatever else asked for it there (lanes.paths :rw).
   if (extra.readOnly) {
     const roots = [...repos, ...mine.tracked, ...mine.worktrees].flatMap((r) => [r, realPath(r)]);
@@ -749,6 +825,22 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
       const b = binds[k]!;
       if (b.mode === 'rw' && (guarded(b.path) || (b.at !== undefined && guarded(b.at)))) binds[k] = { ...b, mode: 'ro' };
     }
+  }
+  const folders = foldersOf({ ...mine, profiles });
+  const iCan = accessIn(binds);
+  for (const c of extra.bindsOnly ? [] : all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
+    const other = workspacePaths(db, c.name);
+    // The other lane's binds are gathered only where some folders overlap.
+    let theirs: Access | null = null;
+    const theyCan: Access = (real) => (theirs ??= accessIn(laneFor(db, c.name, { bindsOnly: true }).binds))(real);
+    warnings.push(...nestedWith(c.name, folders, iCan, foldersOf(other), theyCan));
+    for (const r of mine.repos) if (other.repos.some((o) => realPath(r) === realPath(o))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
+    for (const p of profiles) {
+      if (!other.profiles.some((o) => o.path === p.path)) continue;
+      warnings.push(`profile ${p.path} is also workspace ${c.name}'s: this lane sees its transcripts and logins`
+        + `${laneOn(db, c.name) ? '' : `, and can write its settings and hooks, which workspace ${c.name}'s sessions, outside any lane, then run`}`);
+    }
+    for (const t of mine.tracked) if (other.repos.some((o) => within(t, o))) warnings.push(`tracked repository ${t} is workspace ${c.name}'s: this lane reads it`);
   }
   const scratch = scratchDir(db, client, extra.session ?? '<session>');
   return { client, enabled: valueOf(eff, 'lanes.enabled') === 'on', home, scratch, binds, env, workspaceEnv, skipped, warnings };

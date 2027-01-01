@@ -13,7 +13,7 @@ import { draftsLeft } from './publish.ts';
 import { measuredFrom, mergedAway } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { closesWithNoPr } from './core/document.ts';
-import { deliverable, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { deliverable, holdReopened, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, answerCommand, blockedByQuestion, endingAck, endingBehindQuestion, endingOf, endingText, questionRef } from './view.ts';
@@ -471,6 +471,11 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts & { exitOver?: boolean }, 
     return ended(how);
   };
 
+  if (state === 'gone' && launch.status === 'ended') {
+    // A reopen planned the participant again and nothing started it since: how and when its session ended stays as recorded.
+    run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
+    return { participant: p.id, ended: true, line: `${who}: its session had ended before` };
+  }
   if (state === 'gone') return ended('no session left to end');
   if (state === 'unknown') {
     // It may still run: never ended, and its worktree kept, on a failed look.
@@ -992,6 +997,8 @@ export function reopenTask(db: DB, task: TaskRow): string[] {
       run(db, "UPDATE participants SET status = 'planned', state = 'unknown' WHERE id = ?", p.id);
       planned.push(p.id);
     }
+    // A session still up is one Callboard types into again: what someone typed there since its /exit holds now.
+    for (const p of all<ParticipantRow>(db, "SELECT * FROM participants WHERE task_id = ? AND status IN ('running', 'offline')", task.id)) holdReopened(db, p);
     logEvent(db, 'reopen', `reopened by the developer (was closed as ${task.outcome} at ${task.closed_at})`, { task: task.id });
   });
   return [

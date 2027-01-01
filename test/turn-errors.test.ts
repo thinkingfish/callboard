@@ -189,7 +189,7 @@ for (const unsure of [true, false]) test(`a prompt to go on that ${unsure ? 'may
   assert.deepEqual(status(), [unsure ? 'uncertain' : 'sent']);
   if (!unsure) return;
   assert.match(attention(w.c).find((i) => i.kind === 'handoff-uncertain')?.text ?? '', /may or may not have arrived/);
-  assert.match(statusText(w.c), /delivery uncertain; needs Yao/);
+  assert.match(statusText(w.c), /delivery uncertain; needs the developer/);
   // It had arrived: the session's own report of it settles it.
   w.hook('UserPromptSubmit', { nonces: [`[callboard handoff H${all<{ id: number }>(w.db, "SELECT id FROM handoffs WHERE kind = 'go-on'")[0]!.id}]`], typed: false });
   w.pass();

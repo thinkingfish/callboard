@@ -138,7 +138,7 @@ test('the sweep lists what Callboard does not track, with sizes and commands, an
   e.tmux('new-session', '-d', '-s', foreign, '-c', join(tmp, 'work'), 'sleep', '300');
   e.tmux('new-session', '-d', '-s', elsewhere, '-c', e.repo, 'sleep', '300');
   t.after(() => [foreign, elsewhere].forEach((s) => spawnSync('tmux', [...(e.server ? ['-L', e.server] : []), 'kill-session', '-t', `=${s}`])));
-  // A large temp directory, and test directories left by an old run.
+  // Another program's large temp directory, and test directories left by an old run.
   mkdirSync(join(tmp, 'big'));
   writeFileSync(join(tmp, 'big', 'blob'), Buffer.alloc(2 * 1024 * 1024, 1));
   // Files changed now and two hours ago on Callboard's clock, which may not be the real one (startOffset in test/helpers.ts).
@@ -155,7 +155,7 @@ test('the sweep lists what Callboard does not track, with sizes and commands, an
   assert.match(att, new RegExp(`\\[cleanup\\] - · - · [^\\n]*\\n {3}${orphan}: a tmux session named like this Callboard home's, which its database has no launch for \\([\\d.]+ [KMG]iB resident\\)\\.\\n {3}→ if it is not yours to keep: callboard cleanup session ${orphan}`));
   assert.match(att, new RegExp(`${foreign}: a tmux session of another Callboard home, working in ${join(tmp, 'work')} \\(left by a test run\\)`));
   assert.doesNotMatch(att, new RegExp(elsewhere), "another home's session outside a temp directory is that home's to track");
-  assert.match(att, new RegExp(`${join(tmp, 'big')}: a temp directory Callboard did not create, last modified \\d+s ago \\(2 MiB on disk\\)\\.\\n {3}→ if you do not need it: callboard cleanup temp ${join(tmp, 'big')}`));
+  assert.doesNotMatch(att, new RegExp(join(tmp, 'big')), "another program's temp directory is not Callboard's to offer for removal");
   assert.match(att, /1 test temp directory \(cb-e2e-\*, cb-test-\*, cb-run-\*\) left by test runs \(2 MiB in all\)\.\n {3}→ callboard cleanup tests/);
   assert.match(e.cb('resources'), /test temp space 2 MiB in 1 directory under /);
   e.cb('workspace', 'set', 'acme-none', '--fake', e.profile('acme-none'));

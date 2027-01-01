@@ -118,10 +118,10 @@ export function waitingFor(c: Ctx, part: ParticipantRow, p: Prediction, pending:
     const ask = pending.find((h) => h.to_participant === part.id && h.kind === PARK_NOTE);
     if (ask) return `asked for its handoff note (H${ask.id}): ${ask.hold_reason ?? 'ready to send'}`;
   }
-  if (asked) return `waiting on Yao: Q${asked.id} "${asked.text}"`;
+  if (asked) return `waiting on the developer: Q${asked.id} "${asked.text}"`;
   const again = part.status === 'running' && part.state === 'idle' ? goesOnAt(c, part) : null;
   if (again && !mine) return `its turn ended on ${again.e.of === 'limit' ? 'a usage limit' : 'an error'} ("${again.e.error}"); Callboard asks it to go on at ${clock(again.at)}`;
-  if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs Yao`;
+  if (mine && mine.status === 'uncertain') return `handoff H${mine.id} delivery uncertain; needs the developer`;
   if (mine) return `handoff H${mine.id} (${mine.kind}) pending: ${mine.hold_reason ?? 'ready to send'}`;
   const sent = one<HandoffRow>(db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'sent' ORDER BY id DESC LIMIT 1", part.id);
   if (p.next === 'converged') return 'review converged';

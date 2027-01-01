@@ -146,6 +146,32 @@ test('a delegated cleanup item goes stale though every sweep finds it again', (t
   assert.ok(isYours(later));
 });
 
+test("the sweep lists an ended Callboard session's temp files, and no other program's or session's", (t) => {
+  const { c, db, home } = world(t);
+  const tmp = join(home, 'tmp');
+  const sessions = join(tmp, `claude-${process.getuid?.() ?? 0}`, '-w');
+  const dirs = { ours: join(sessions, 'ours'), anothers: join(sessions, 'not-launched-here'), program: join(tmp, 'some-program') };
+  for (const d of Object.values(dirs)) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'f'), 'x'.repeat(4096));
+  }
+  const was = { TMPDIR: process.env['TMPDIR'], CALLBOARD_TEST_TMP: process.env['CALLBOARD_TEST_TMP'] };
+  process.env['TMPDIR'] = tmp;
+  process.env['CALLBOARD_TEST_TMP'] = tmp;
+  t.after(() => {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  run(db, "UPDATE participants SET status = 'ended' WHERE id = 'demo.1.author'");
+  run(db, 'UPDATE launches SET temp_dir = ? WHERE id = 1', dirs.ours);
+  run(db, "INSERT INTO prefs (layer, scope, key, value, set_at) VALUES ('global', '', 'resources.cleanup-size', '1B', ?)", iso(Date.now()));
+  (c.adapter as unknown as { sessions: () => Map<string, unknown> }).sessions = () => new Map();
+  sweep(c, true);
+  assert.deepEqual(resourceItems(c).filter((i) => i.key.startsWith('cleanup:temp:')).map((i) => i.action), [`if you do not need it: callboard cleanup temp ${dirs.ours}`]);
+});
+
 test('a converged docs task is the converged delegate\'s with no read of it, and the read stays the developer\'s', (t) => {
   const { db } = world(t);
   run(db, "UPDATE tasks SET template = 'docs' WHERE id = 'demo.1'");

@@ -79,7 +79,7 @@ test('a question pauses only its task; the answer resumes the pending exchange',
   // The independent task converges while the question is open.
   await e.tickUntil('demo.2 to converge', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.2' AND next = 'converged'").length > 0);
   assert.equal(rows(e, "SELECT 1 FROM questions WHERE status = 'open'").length, 1);
-  assert.match(e.cb('status'), /waiting on Yao: Q1/);
+  assert.match(e.cb('status'), /waiting on the developer: Q1/);
 
   e.cb('answer', 'Q1', 'Per operation.');
   await e.tickUntil('demo.1 to converge', () => rows(e, "SELECT 1 FROM predictions WHERE task_id = 'demo.1' AND next = 'converged'").length > 0);
