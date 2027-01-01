@@ -7,10 +7,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.ts';
 import { prepareWorktree } from '../src/launch.ts';
 import { q } from '../src/store.ts';
-import { basicInitiative, rows, setup, tempDir } from './helpers.ts';
+import { basicInitiative, beforeStatement, BIN, rows, setup, tempDir } from './helpers.ts';
 
 test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {
   const e = setup(t);
@@ -257,4 +258,28 @@ test("an author or a reviewer does not start in a directory that is not its own:
   assert.equal(created('author'), 0);
   execFileSync('git', ['checkout', '-q', '--detach'], { cwd: at('author') });
   assert.equal(prepare('author'), null);
+});
+
+test('two tasks added at the same time never share worktree directories, whether the branch is named or picked (I57)', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  basicInitiative(e, { id: 'other', profileDir: e.profile('acme') });
+  for (const [mine, theirs] of [[['--branch', 'docs-one'], 'docs/one'], [['--name', 'docs two'], 'docs/two']] as const) {
+    // The other command adds its task once this one has looked, and before it writes.
+    const begin = DatabaseSync.prototype.exec;
+    beforeStatement(t, "replace(branch, '/', '-')", () => {
+      DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+        if (sql === 'BEGIN IMMEDIATE') {
+          DatabaseSync.prototype.exec = begin;
+          execFileSync(BIN, ['task', 'add', 'other', '--repo', e.repo, '--branch', theirs], { cwd: e.repo, env: e.env });
+        }
+        return begin.call(this, sql);
+      };
+    });
+    const r = e.cbRaw({}, 'task', 'add', 'demo', ...mine);
+    DatabaseSync.prototype.exec = begin;
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, new RegExp(`other\\.\\d+, whose branch is ${theirs}, was added meanwhile: nothing was added. Run it again`));
+  }
+  assert.deepEqual(rows<{ branch: string }>(e, "SELECT branch FROM tasks WHERE branch LIKE 'docs%' ORDER BY branch").map((r) => r.branch), ['docs/one', 'docs/two']);
 });

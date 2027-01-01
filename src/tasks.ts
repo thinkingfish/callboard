@@ -175,6 +175,16 @@ export function directoryTask(db: DB, repo: string, name: string): { id: string;
   return one<{ id: string; branch: string }>(db, "SELECT id, branch FROM tasks WHERE repo = ? AND branch != ? AND replace(branch, '/', '-') = ? ORDER BY created_at, id", repo, name, name.replaceAll('/', '-')) ?? null;
 }
 
+/** A branch, or its worktree directories, that another task got since it was found free. */
+export class BranchClaimed extends Error {}
+
+/** Throws BranchClaimed when a task has the branch or its worktree directories. Call it in the transaction that adds a task. */
+export function claimBranch(db: DB, repo: string, name: string): void {
+  const same = branchTask(db, repo, name);
+  const other = same ? { id: same, branch: name } : directoryTask(db, repo, name);
+  if (other) throw new BranchClaimed(`${other.id}, whose branch is ${other.branch}, was added meanwhile`);
+}
+
 /** branchTaken, and whether another task's worktrees would have the branch's directories: "as the name of demo.3's worktree directories". */
 export function branchOrDirectoryTaken(db: DB, repo: string, name: string, u: BranchUse): string | null {
   const taken = branchTaken(db, repo, name, u);

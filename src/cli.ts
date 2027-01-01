@@ -79,7 +79,7 @@ import {
   handoffText as delegateHandoffText, inForceCount, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
 } from './standing.ts';
 import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
-import { branchFor, branchSource, branchOrDirectoryTaken, branchTask, branchUse, directoryTask, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
+import { BranchClaimed, branchFor, branchSource, branchOrDirectoryTaken, branchTask, branchUse, claimBranch, directoryTask, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, editSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
@@ -2596,7 +2596,19 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
     const shares = directoryTask(db, repo, branch);
     if (shares) die(`branch ${branch} would share its worktree directories with ${shares.id}, whose branch is ${shares.branch}: both are named ${branch.replaceAll('/', '-')}-<role>; name another branch, or leave out --branch for a new one`);
   }
-  tx(db, () => {
+  // Looked at again where nothing else can write: another task may have been added since.
+  const addTask = (write: () => void): void => {
+    try {
+      tx(db, () => {
+        claimBranch(db, repo, branch!);
+        write();
+      });
+    } catch (e) {
+      if (e instanceof BranchClaimed) die(`${e.message}: nothing was added. Run it again, or name another branch with --branch`);
+      throw e;
+    }
+  };
+  addTask(() => {
     const at = now();
     run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at, skills_off, plugins_off) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null,
