@@ -420,7 +420,7 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
     let hits = '';
     for (const b of batches) {
       try {
-        hits += git(w.repo, ['grep', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
+        hits += git(w.repo, ['grep', '-z', '-I', '-o', '-F', ...b.flatMap((n) => ['-e', n]), w.rev, '--', ...DOC_GLOBS]);
       } catch {
         /* git grep exits 1 when nothing matches */
       }
@@ -429,7 +429,8 @@ function citingDocs(db: DB, client: string, repo: string, tip: string, changed: 
     for (const line of hits.split('\n')) {
       if (!line.startsWith(`${w.rev}:`)) continue;
       const rest = line.slice(w.rev.length + 1);
-      const at = rest.indexOf(':');
+      // With -z the doc's name is as it is, never quoted, and a NUL ends it.
+      const at = rest.indexOf('\0');
       if (at < 0) continue;
       const doc = rest.slice(0, at);
       const hit = rest.slice(at + 1);
@@ -448,7 +449,7 @@ const GREP_BATCH = 200;
  * that names the old path is the one a rename leaves wrong.
  */
 function changedPaths(repo: string, from: string, to: string): string[] {
-  return [...new Set((gitOr(repo, ['diff', '--name-only', '--no-renames', from, to]) ?? '').split('\n').filter(Boolean))];
+  return [...new Set((gitOr(repo, ['diff', '-z', '--name-only', '--no-renames', from, to]) ?? '').split('\0').filter(Boolean))];
 }
 
 /**

@@ -587,6 +587,17 @@ test("a decision from a session that has ended decides nothing, though a restart
   assert.equal(inputOf(db, 1)!.status, 'closed');
 });
 
+test('drift: a changed file and a doc whose names git quotes are read by their names', (t) => {
+  const { db, app } = world(t);
+  commit(app, { 'src/é.ts': 'export const e = 1;\n', 'docs/réglages.md': '# Réglages\n\nSee src/é.ts and src/server.ts.\n' }, 'Add two');
+  trackRepo(db, 'acme', app);
+  commit(app, { 'src/é.ts': 'export const e = 2;\n' }, 'Change é');
+  assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: drift, 1 doc cite what changed \(W1\)$/);
+  assert.match(inputOf(db, 1)!.text, /Docs that cite them \(1\):\n- docs\/réglages\.md: src\/é\.ts$/);
+  commit(app, { 'docs/réglages.md': '# Réglages\n\nSee src/é.ts.\n' }, 'Change the doc alone');
+  assert.match(checkDrift(db, 'acme', trackedOf(db, 'acme')[0]!, true), /: only docs changed$/);
+});
+
 test("drift: a renamed file the docs name, and a cited file past the first two hundred changed, are drift", (t) => {
   const { db, app } = world(t);
   commit(app, { 'README.md': '# App\n\nThe server starts in src/server.ts; see original.ts.\n', 'src/original.ts': 'export const o = 1;\n' }, 'Add original');
