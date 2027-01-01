@@ -62,6 +62,20 @@ function failingTmux(e: ReturnType<typeof setup>): void {
   e.env['PATH'] = `${bin}:${e.env['PATH'] ?? ''}`;
 }
 
+test('planning a role that failed prints the command that retries only it; a role that had not failed gets none (I524)', (t) => {
+  const e = setup(t);
+  failingTmux(e);
+  const task = basicInitiative(e, { profileDir: e.profile('acme') });
+  assert.doesNotMatch(e.cb('plan', task, '--template', 'fakepair'), /callboard retry/);
+  e.cbRaw({}, 'start', task, '--role', 'reviewer', '--force');
+  assert.equal(rows<{ status: string }>(e, "SELECT status FROM participants WHERE id = 'demo.1.reviewer'")[0]!.status, 'failed');
+  // The failed role is left as it is, so nothing is said of it.
+  assert.doesNotMatch(e.cb('plan', task, '--template', 'fakepair', '--role', 'author'), /callboard retry/);
+  const out = e.cb('plan', task, '--template', 'fakepair', '--role', 'reviewer');
+  assert.match(out, /callboard retry demo\.1\.reviewer$/m);
+  assert.doesNotMatch(out, /callboard retry demo\.1\.author/);
+});
+
 test('a new branch starts from the base\'s tip on origin, fetched at start, when the local base is behind it; the local base is left as it is (I238)', (t) => {
   const e = setup(t);
   failingTmux(e);

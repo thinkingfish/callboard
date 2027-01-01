@@ -4047,6 +4047,7 @@ function dispatch(argv: string[], given: CliIo): void {
       const v = a.values;
       for (const h of [v['author-harness'], v['reviewer-harness'], v['worker-harness']]) if (h && roleHarnessProblem(h)) die(roleHarnessProblem(h)!);
       const roles = roleOpt(v.role);
+      const failed = new Set(q.participantsOf(db, task).filter((p) => p.status === 'failed').map((p) => p.id));
       let parts;
       try {
         parts = planTask(db, task, {
@@ -4063,6 +4064,8 @@ function dispatch(argv: string[], given: CliIo): void {
       }
       if (acting) logDelegated(db, acting, `plan of ${task} (${parts.map((p) => `${p.role} ${p.harness}`).join(', ')})`, task);
       say(`Launch plan for ${task} (no sessions started; run: callboard start ${task})\n`);
+      // Planned again after it failed: start would start the task's other planned roles too.
+      for (const p of parts) if (failed.has(p.id) && p.status === 'planned') say(`${p.id} had failed. To start only it: callboard retry ${p.id}\n`);
       const t = q.task(db, task)!;
       const use = branchUse(t.repo, t.branch);
       // Where a new branch would start, as origin was last fetched: the start fetches it again (branchStart).
