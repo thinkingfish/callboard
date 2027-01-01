@@ -48,17 +48,21 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   const hits: Hit[] = [];
   let file = '';
   let line = 0;
+  // Past a file's first hunk header every line is its text: an added "++ x" reads +++ x there.
+  let header = true;
   for (const l of diff.split('\n')) {
     if (l.startsWith('diff --git ')) {
       file = '';
+      header = true;
       continue;
     }
-    if (l.startsWith('+++ ')) {
+    if (header && l.startsWith('+++ ')) {
       file = l === '+++ /dev/null' ? '' : l.slice(4).replace(/^b\//, '');
       continue;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
     if (hunk) {
+      header = false;
       line = Number(hunk[1]);
       continue;
     }

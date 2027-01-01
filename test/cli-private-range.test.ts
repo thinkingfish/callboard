@@ -409,6 +409,17 @@ test('a name in the path of an empty, a binary, or a renamed file holds the push
   assert.deepEqual(places(s.e, 'demo.1'), [[`the path <private>-empty.md in commit ${empty}`, `the path <private>.png in commit ${binary}`, `the path <private> notes.md in commit ${renamed}`]]);
 });
 
+test('an added line that reads as a file header in the diff is read as the text it is', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // In the diff these are +++ /dev/null, +++ Umbrella, and +for Umbrella.
+  a.converge({ files: [{ file: 'notes.md', text: '++ /dev/null\n++ Umbrella\nfor Umbrella\n', message: 'The change' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const at = s.e.git('rev-parse', '--short=7', 'feat/demo');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`notes.md:2 in commit ${at}`, `notes.md:3 in commit ${at}`]]);
+});
+
 test('a clean signed commit goes out where the developer has git log show signatures', (t) => {
   const s = named(t);
   // A stand-in for gpg, which signs and verifies anything.

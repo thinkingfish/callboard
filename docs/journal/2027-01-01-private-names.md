@@ -57,7 +57,10 @@ sets all three.
 **Paths come from git's list of them.** They were read from the diff's `+++`
 and `rename to` lines, which an empty or a binary file has not, so a name in
 such a file's path was missed, on main too (review round 4). The list leaves
-out deleted files, as before.
+out deleted files, as before. The diff is then read for its added lines alone,
+and only what stands before a file's first hunk is its header. An added line
+`++ x` shows as `+++ x`, and was taken for one: on main its name was reported
+as a path, and after the change above it was missed (review round 6).
 
 **Earlier checks are made again, once.** A commit found clean before this
 change may hold a name in its author. The key a check is kept by now says that
@@ -99,6 +102,9 @@ view, so its part on separate dismissals was not seen to fail.
   path was pushed, and a clean signed commit was held.
 - The same file: of an empty, a binary, and a renamed file with a name in the
   path, only the renamed one was found.
+- The same file: a file with the lines `++ /dev/null`, `++ Umbrella`, and
+  `for Umbrella` had the name in the second missed, and in the third reported
+  at the wrong place.
 - `test/cli-pref.test.ts`: `pref add` was refused as unknown.
 - `test/cli-publish-briefing.test.ts`: no item appeared for a name added after
   the PR was open.
