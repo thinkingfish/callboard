@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
 import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { basicInitiative, rows, setup, type Env } from './helpers.ts';
+import { basicInitiative, rows, seededPair, setup, type Env } from './helpers.ts';
 import { baseRefFor } from '../src/privacy.ts';
 
 interface S { revision: string; commit_sha: string; warning: string | null }
@@ -270,4 +270,15 @@ test('a local base that diverges after the branch started from origin\'s does no
   e.cb('tick');
   assert.deepEqual(rejected(e), [`submit for ${task}: ${fork.slice(0, 7)} is the base of feat/demo; did you mean the branch tip ${tip.slice(0, 7)}?`]);
   assert.equal(subs(e).length, 0);
+});
+
+test('handoff list shows what triggered each handoff, as handoff show does (I161)', (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  s.commit('draft.md', 'draft\n');
+  s.submit();
+  e.cb('tick');
+  const [h] = rows<{ id: number; trigger_key: string }>(e, 'SELECT id, trigger_key FROM handoffs');
+  assert.ok(e.cb('handoff', 'show', `H${h!.id}`).includes(`trigger ${h!.trigger_key} `));
+  assert.ok(e.cb('handoff', 'list', 'demo.1').includes(` trigger=${h!.trigger_key} `));
 });
