@@ -166,6 +166,9 @@ I427 has no test of its own, since its bound takes minutes. Measured with
   applies; `cli-publish-briefing`, a briefing that came while the advisor
   checked). One more in `cli-outage-left`, an edit refused behind a push,
   approves after the newer revision converged.
+- `workspace-rename` lists the two new text columns, `questions.approval_note`
+  and `advisor_checks.commit_sha`, as ones that hold no workspace's name. CI
+  found them missing. The quick checks had not picked that file.
 - Schema fixture `100-056bca6.sql` takes the place of `99-11372ff.sql`.
 
 ## Appendix: Skills Invoked
