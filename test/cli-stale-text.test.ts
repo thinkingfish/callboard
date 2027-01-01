@@ -11,7 +11,7 @@ import { openDb } from '../src/db.ts';
 import { execFileSync } from '../src/spawn.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { basicInitiative, beforeStatement, BIN, cbAsync, fakeGh, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, beforeStatement, BIN, cbAsync, cbHere, fakeGh, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 type Asked = { t: TestContext; e: Env; s: Seeded; id: number; first: string; gh: FakeGh };
 
@@ -288,7 +288,7 @@ onAsked('an approval that comes while a pass moves the question to a newer commi
   s.submit();
   let said = '';
   beforeStatement(t, 'UPDATE questions SET text_commit', () => { said = execFileSync(BIN, ['answer', `Q${id}`, '--approve', '--commit', seen], { cwd: e.repo, env: e.env, encoding: 'utf8' }); });
-  e.cb('tick');
+  assert.equal(cbHere(e, 'tick').status, 0);
   assert.match(said, /answered/, 'the pass carried the convergence to the close');
   assert.deepEqual(rows<{ carry: string }>(e, 'SELECT carry FROM submissions WHERE commit_sha = ?', close).map((r) => r.carry), ['journal']);
   e.cb('tick');

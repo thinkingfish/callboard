@@ -419,10 +419,17 @@ export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | n
   return new Promise((r) => child.on('close', (status) => r({ status, out })));
 }
 
+/** Runs a command in this process whatever CALLBOARD_TEST_SPAWN says: for a test that changes what the command does here, as beforeStatement does. */
+export function cbHere(e: Env, ...args: string[]): { status: number | null; out: string } {
+  const r = runInProcess(args, { cwd: e.repo, env: e.env, stdin: '' });
+  return { status: r.status, out: r.stdout + r.stderr };
+}
+
 /**
  * Runs fn once, just before this process next prepares a statement that holds
  * sql: where another process can act between a command's (or a pass's) read
- * and its write. fn runs its own commands in processes of their own (BIN).
+ * and its write. Run that command with cbHere, and fn's in processes of their
+ * own (BIN).
  */
 export function beforeStatement(t: Cleanup, sql: string, fn: () => void): void {
   const prepare = DatabaseSync.prototype.prepare;

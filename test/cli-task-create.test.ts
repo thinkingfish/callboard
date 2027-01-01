@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.ts';
 import { prepareWorktree } from '../src/launch.ts';
 import { q } from '../src/store.ts';
-import { basicInitiative, beforeStatement, BIN, rows, setup, tempDir } from './helpers.ts';
+import { basicInitiative, beforeStatement, BIN, cbHere, rows, setup, tempDir } from './helpers.ts';
 
 test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {
   const e = setup(t);
@@ -276,7 +276,7 @@ test('two tasks added at the same time never share worktree directories, whether
         return begin.call(this, sql);
       };
     });
-    const r = e.cbRaw({}, 'task', 'add', 'demo', ...mine);
+    const r = cbHere(e, 'task', 'add', 'demo', ...mine);
     DatabaseSync.prototype.exec = begin;
     assert.equal(r.status, 2, r.out);
     assert.match(r.out, new RegExp(`other\\.\\d+, whose branch is ${theirs}, was added meanwhile: nothing was added. Run it again`));

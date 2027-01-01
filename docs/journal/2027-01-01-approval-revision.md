@@ -130,6 +130,13 @@ Review round 1 found five more, each shown by a failing test before its fix:
 | `console-page`, "a newer revision that goes to review while the advisor checks…" | the dialog closes as if the approval had gone |
 | `cli-task-create`, "two tasks added at the same time…" | `task demo.2 added (branch docs-one…)` beside `docs/one` |
 
+Round 3 found that the dialog also closed as if the approval had gone when the
+board said nothing of the question, as while the review thread cannot be read. It
+now takes only an answered question for that (`console-page`, "a question gone
+from the board…", which found the dialog closed). It also found that two of the
+tests above failed under `CALLBOARD_TEST_SPAWN=1`, since they change the command
+in the test's own process. They now run it there in either mode.
+
 "An approval that comes while a pass moves the question…" is the reverse of the
 first. Its failure is shown with the guard in `settleQuestions` taken out.
 

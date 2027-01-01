@@ -4661,8 +4661,11 @@ function questionGone(d) {
   const waits = d.doc && st === 'withdrawn' && !later ? questionsOf(d.item.task).filter((x) => x.id > d.qn.id && x.status === 'waiting').at(-1) : null;
   d.next.hidden = !later;
   // The same question waits for a newer revision: an approval whose text the advisor was checking was for the one before.
-  if (d.checking && st === 'waiting') {
-    d.err.textContent = `Your approval did not go: a newer revision is under review. ${q} comes back to you for that one once its review converges. Your text is kept.`;
+  // One the board says nothing of, as while the thread cannot be read, may have gone or not.
+  if (d.checking && (st === 'waiting' || st === 'unknown')) {
+    d.left = true;
+    d.err.textContent = `${st === 'waiting' ? `Your approval did not go: a newer revision is under review. ${q} comes back to you for that one once its review converges.`
+      : `${q} is not open now, and the board cannot say what became of it: your approval may not have gone.`} Your text is kept.`;
     return;
   }
   if (later || waits) {
@@ -6884,7 +6887,7 @@ function applyBoard(board) {
     const now = board.attention.find((i) => i.key === DLG.item.key);
     if (!now) {
       // Your approval went after the advisor's check found nothing: the question is answered, so no conversation stays open for it.
-      if (DLG.checking && task(DLG.item.task) && !['waiting', 'withdrawn'].includes(answerState(DLG)) && recordedMine(DLG) !== 'no') {
+      if (DLG.checking && answerState(DLG) === 'answered' && recordedMine(DLG) !== 'no') {
         const d = DLG;
         d.checking = false;
         // A comment you wrote since has not been sent: the dialog stays with it.
@@ -6900,6 +6903,11 @@ function applyBoard(board) {
       } else if (DLG.busy) {
         // Your own answer going in, most likely: its reply, or the console's word on it, says.
       } else questionGone(DLG);
+    } else if (DLG.left) {
+      // It went off the board while the advisor checked your text, and is back.
+      DLG.left = false;
+      DLG.err.textContent = now.question.commit === DLG.qn.commit ? ''
+        : `Q${DLG.qn.id} asks again, for a newer revision than this form shows: close this and open Q${DLG.qn.id} again to approve that one. Your text is kept.`;
     }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.
     if (DLG && DLG.kind === 'answer') DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });

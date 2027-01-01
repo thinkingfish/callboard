@@ -4019,16 +4019,51 @@ test('the briefing pane shows an earlier disagreement you have not read, records
 
 test('with nothing found, the approval goes by itself: the dialog closes and says so', async () => {
   const p = loadPage({ reply: { ok: true, output: 'Q7: the advisor checks your body before it goes to the author (K1).' } });
-  const board = (attention: unknown) => JSON.stringify({ ...QBOARD, attention, advice: { consults: {}, checks: {} } });
+  const board = (attention: unknown, thread: unknown[] = []) => JSON.stringify({ ...QBOARD, attention, tasks: [{ ...taskView('demo.1'), thread }, taskView('demo.2')], advice: { consults: {}, checks: {} } });
   p.run(`B = ${board(QBOARD.attention)}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
   type(areas(p)[0]!, DOC.replace('path', 'file'));
   button(p, 'Approve')!.fire('click');
   await settle();
   assert.equal(p.run('DLG.checking'), true);
-  p.run(`applyBoard(${board([QBOARD.attention[0], QBOARD.attention[2]])});`);
+  p.run(`applyBoard(${board([QBOARD.attention[0], QBOARD.attention[2]], [{ label: 'Q7', status: 'answered', text: 'PR body ready', answer: 'open it. Use the body at /h/documents/Q7/v2-developer.md' }])});`);
   assert.equal(p.run('DLG'), null);
   assert.equal(p.run('convos.length'), 0, 'the question is answered: no conversation stays for it');
   assert.equal(String(p.run('S.msg')), "Q7: you approved your edited body, which the advisor's check found nothing in; it went to demo.1's author.");
+});
+
+test('a question gone from the board while the advisor checks your edit, with the review thread unreadable: the dialog stays and claims nothing, until the board says what became of it (I508)', async () => {
+  const gone = [QBOARD.attention[0], QBOARD.attention[2]];
+  const edited = DOC.replace('path', 'file');
+  const start = async () => {
+    const storage = memoryStore();
+    const p = loadPage({ storage, reply: { ok: true, output: 'Q7: the advisor checks your body before it goes to the author (K1).' } });
+    const show = (attention: unknown, thread: unknown[] = [], commit = 'a'.repeat(40)) => JSON.stringify({
+      ...QBOARD, attention: (attention as { question?: { id: number } }[]).map((i) => (i.question?.id === 7 ? { ...i, question: { ...i.question, commit } } : i)),
+      tasks: [{ ...taskView('demo.1'), thread }, taskView('demo.2')], advice: { consults: {}, checks: {} },
+    });
+    p.run(`B = ${show(QBOARD.attention)}; runCommand(':attention'); S.focus = 1; render(); key('a');`);
+    type(areas(p)[0]!, edited);
+    button(p, 'Approve')!.fire('click');
+    await settle();
+    p.run(`applyBoard(${show(gone)});`);
+    assert.equal(p.run('DLG && DLG.kind'), 'answer');
+    assert.match(dialog(p).text, /Q7 is not open now, and the board cannot say what became of it: your approval may not have gone\. Your text is kept\./);
+    assert.match([...storage.data.values()].join(), /The body was a file/);
+    assert.doesNotMatch(String(p.run('S.msg')), /it went to/);
+    return { p, show };
+  };
+  // Readable again: it had gone.
+  const sent = await start();
+  sent.p.run(`applyBoard(${sent.show(gone, [{ label: 'Q7', status: 'answered', text: 'x', answer: 'open it. Use the body at /h/documents/Q7/v2-developer.md' }])});`);
+  assert.equal(sent.p.run('DLG'), null);
+  assert.match(String(sent.p.run('S.msg')), /it went to demo\.1's author/);
+  // Open again, for the same revision: nothing to say. For a newer one: this form is for the older.
+  const same = await start();
+  same.p.run(`applyBoard(${same.show(QBOARD.attention)});`);
+  assert.doesNotMatch(dialog(same.p).text, /cannot say|newer revision/);
+  const newer = await start();
+  newer.p.run(`applyBoard(${newer.show(QBOARD.attention, [], 'b'.repeat(40))});`);
+  assert.match(dialog(newer.p).text, /Q7 asks again, for a newer revision than this form shows: close this and open Q7 again to approve that one\. Your text is kept\./);
 });
 
 test('the command to send a failed approval again from a terminal names the commit the form showed (I508)', async () => {
