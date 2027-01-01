@@ -79,9 +79,16 @@ name. The sweep also no longer measures the directories it does not list.
 
 `lanes show`, and `plan`, compared repositories with repositories and looked for
 one profile bound twice. They now compare a lane's profiles, repositories, tracked
-repositories, and worktrees placed outside its repositories with each other
-workspace's profiles and repositories, by where each really is. Each of the two
-workspaces gets a warning, which says which lane can read, or read and write, what.
+repositories, and worktrees with each other workspace's, by where each really is.
+Each of the two workspaces gets a warning, which says which lane can read, or read
+and write, what.
+
+- A lane writes its worktrees and only reads the repository around them. So the
+  warning names the folder that gives the most access. Round 1 of the review found
+  that the first version reported only the repository's.
+- A worktree in its own repository gets no line of its own where the repository
+  already speaks for it. Otherwise two workspaces that share a repository would get
+  one for every worktree.
 
 ## Results
 
@@ -93,6 +100,7 @@ Each test failed before its change:
 | `queue`, "a started task missing its reviewer…"; `turn-errors`, "a prompt to go on that may have been typed…" | no match for "waiting on the developer", "needs the developer" |
 | `delegate`, "the sweep lists an ended Callboard session's temp files…" | two more items, for another session's and another program's directory |
 | `cli-namespace`, "lanes show warns, for both workspaces…" | `[]`, expected the warning; its worktree case failed again before worktrees were added |
+| `cli-namespace`, "lanes show names the access a worktree gives…" (after round 1) | "repository … holds …: this lane can read it", expected "worktree … holds …: this lane can read and write it" |
 
 The end-to-end tests that quoted the old wording or the old list were changed with
 them: `e2e-docs`, `e2e-exchange`, `e2e-launch`, `e2e-solo`, and `e2e-resources`.
@@ -103,4 +111,5 @@ them: `e2e-docs`, `e2e-exchange`, `e2e-launch`, `e2e-solo`, and `e2e-resources`.
 - `superpowers:test-driven-development` — failing tests before each fix.
 - `superpowers:verification-before-completion` — checks before submitting.
 - `engineering-journal` — this entry.
+- `review-exchange`, `superpowers:receiving-code-review` — answering the review.
 - `technical-prose` — wording of this entry and the docs.

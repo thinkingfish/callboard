@@ -355,28 +355,68 @@ function workspacePaths(db: DB, client: string): WorkspacePaths {
   return { repos: [...repos], worktrees: [...worktrees], tracked: [...tracked], profiles };
 }
 
-/**
- * Warnings for each of a lane's folders that holds a profile or repository of
- * workspace `name`, or lies inside one, by where each really is: a lane sees
- * all a folder holds. laneFor names two cases itself: repositories that
- * overlap, and one profile bound to both.
- */
-function nestedWith(name: string, other: WorkspacePaths, mine: { path: string; what: string; mode: BindMode }[]): string[] {
-  const access = (mode: BindMode) => (mode === 'rw' ? 'read and write' : 'read');
-  const theirs = [
-    ...other.profiles.map((p) => ({ path: p.path, what: `${p.harness} profile`, mode: 'rw' as const })),
-    ...other.repos.map((path) => ({ path, what: 'repository', mode: 'ro' as const })),
+/** A folder a workspace's lane binds: as configured, where it really is, and what the lane may do there. */
+interface Folder {
+  path: string;
+  real: string;
+  what: string;
+  mode: BindMode;
+}
+
+/** The folders of a workspace's own that its lane binds, by what laneFor binds them as; worktrees with the access given. */
+function foldersOf(p: WorkspacePaths, worktrees: BindMode): Folder[] {
+  const as = (what: string, mode: BindMode) => (path: string): Folder => ({ path, real: realPath(path), what, mode });
+  return [
+    ...p.repos.map(as('repository', 'ro')),
+    ...p.tracked.map(as('tracked repository', 'ro')),
+    ...p.profiles.map((x) => as(`${x.harness} profile`, 'rw')(x.path)),
+    ...p.worktrees.map(as('worktree', worktrees)),
   ];
+}
+
+/**
+ * Each of `inner` that one of `outer` holds or is, with the one that gives the
+ * most access to it: a worktree is written, though the repository around it is
+ * only read. A worktree of `inner` is left out where its own repository, held
+ * with as much access, speaks for it.
+ */
+function heldBy(outer: Folder[], inner: Folder[]): Map<Folder, Folder> {
+  const best = (i: Folder) => {
+    const holds = outer.filter((o) => within(i.real, o.real));
+    return holds.find((o) => o.mode === 'rw') ?? holds[0];
+  };
+  const out = new Map<Folder, Folder>();
+  for (const i of inner) {
+    const o = best(i);
+    if (!o) continue;
+    const spokenFor = i.what === 'worktree' && inner.some((r) => r.what === 'repository' && within(i.real, r.real) && [o.mode, 'rw'].includes(best(r)?.mode ?? ''));
+    if (!spokenFor) out.set(i, o);
+  }
+  return out;
+}
+
+/**
+ * Warnings for a lane's folders that hold workspace `name`'s, or lie inside
+ * them, by where each really is: a lane sees all a folder holds. Each
+ * workspace's lanes show says the same of a pair, from its side. laneFor says
+ * three cases itself: repositories that overlap, one profile bound to both,
+ * and a tracked repository that is the other's.
+ */
+function nestedWith(name: string, mine: Folder[], theirs: Folder[]): string[] {
+  const can = (f: Folder) => `can ${f.mode === 'rw' ? 'read and write' : 'read'} it`;
+  const said = (m: Folder, o: Folder) => (o.what === 'repository' && (m.what === 'repository' || (m.what === 'tracked repository' && within(m.real, o.real))))
+    || (m.path === o.path && m.what.endsWith('profile') && o.what.endsWith('profile'));
   const out: string[] = [];
-  for (const m of mine) {
-    for (const o of theirs) {
-      if (o.what === 'repository' && m.what === 'repository') continue;
-      const [a, b] = [realPath(m.path), realPath(o.path)];
-      if (m.what === 'profile' && m.path === o.path) continue;
-      if (m.what === 'tracked repository' && o.what === 'repository' && within(a, b)) continue;
-      if (within(b, a)) out.push(`${m.what} ${m.path} holds workspace ${name}'s ${o.what} ${o.path}: this lane can ${access(m.mode)} it`);
-      else if (within(a, b)) out.push(`${m.what} ${m.path} lies inside workspace ${name}'s ${o.what} ${o.path}: workspace ${name}'s lane can ${access(o.mode)} it`);
-    }
+  const holding = heldBy(mine, theirs);
+  for (const [o, m] of holding) {
+    if (said(m, o)) continue;
+    out.push(m.real === o.real
+      ? `${m.what} ${m.path} is also workspace ${name}'s ${o.what}: this lane ${can(m)}, and workspace ${name}'s lane ${can(o)}`
+      : `${m.what} ${m.path} holds workspace ${name}'s ${o.what} ${o.path}: this lane ${can(m)}`);
+  }
+  for (const [m, o] of heldBy(theirs, mine)) {
+    if (said(m, o) || (m.real === o.real && holding.get(o) === m)) continue;
+    out.push(`${m.what} ${m.path} lies inside workspace ${name}'s ${o.what} ${o.path}: workspace ${name}'s lane ${can(o)}`);
   }
   return out;
 }
@@ -757,13 +797,7 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
 
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
     const other = workspacePaths(db, c.name);
-    warnings.push(...nestedWith(c.name, other, [
-      ...mine.repos.map((path) => ({ path, what: 'repository', mode: 'ro' as const })),
-      ...mine.tracked.map((path) => ({ path, what: 'tracked repository', mode: 'ro' as const })),
-      ...profiles.map((p) => ({ path: p.path, what: 'profile', mode: 'rw' as const })),
-      // One inside the workspace's own repository is where Callboard makes them, and the repository speaks for it.
-      ...mine.worktrees.filter((w) => !mine.repos.some((r) => within(w, r))).map((path) => ({ path, what: 'worktree', mode: extra.readOnly ? 'ro' as const : 'rw' as const })),
-    ]));
+    warnings.push(...nestedWith(c.name, foldersOf({ ...mine, profiles }, extra.readOnly ? 'ro' : 'rw'), foldersOf(other, 'rw')));
     for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
     for (const p of profiles) {
       if (!other.profiles.some((o) => o.path === p.path)) continue;

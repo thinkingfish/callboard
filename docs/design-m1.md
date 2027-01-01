@@ -1846,8 +1846,9 @@ on, what the lane cannot do, which shared or workspace paths it skipped, and
 warns when a repository or profile is also another workspace's (that workspace's
 worktrees in the repository, or its transcripts in the profile, are then
 visible), when a profile, a repository, a tracked repository, or a worktree
-placed outside the workspace's repositories holds another workspace's
-profile or repository or lies inside one (each of the two lanes says so),
+holds one of another workspace's or lies inside one (each of the two lanes
+says so, with the most access any of the folders around it gives: a
+worktree is written, its repository only read),
 and when a profile is one the developer's own sessions use outside lanes. `status` shows one `Lane` line per workspace, under its first
 initiative, for example
 `Lane      namespaced: 9 paths, 2 shared (callboard lanes show customer)`,
