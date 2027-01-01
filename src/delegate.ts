@@ -756,7 +756,7 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
     }
     case 'ack':
     case 'close': {
-      if (hasFlag(rest, 'all', 'workspace', 'initiative', 'yes')) return { refuse: `${cmd}: a delegate names each task; --all stays the developer's` };
+      if (hasFlag(rest, 'all', 'workspace', 'client', 'initiative', 'yes')) return { refuse: `${cmd}: a delegate names each task; --all stays the developer's` };
       if (hasFlag(rest, 'abandon', 'reason', 'force')) return { refuse: `${cmd}: --abandon and --force stay the developer's` };
       const tasks = positionals(rest);
       if (!tasks.length) return { refuse: `usage: ${cmd} <task>... --as ${agent}` };

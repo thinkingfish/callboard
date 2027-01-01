@@ -7,9 +7,9 @@ import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { renamedArgs } from '../src/cli.ts';
+import { renamedCommand } from '../src/cli.ts';
 import { homeId } from '../src/db.ts';
-import { basicInitiative, setup } from './helpers.ts';
+import { basicInitiative, rows, setup } from './helpers.ts';
 
 const NOTE = /The old form still works for now; use the new one\./g;
 
@@ -34,11 +34,51 @@ test('--client and the client command still work as --workspace and workspace, a
   assert.match(e.cbRaw({}, 'initiative', 'list', '--client', 'nobody').out, /no workspace nobody/);
 });
 
-test('renamedArgs leaves everything after -- alone: it belongs to the command lanes run starts', () => {
-  assert.deepEqual(renamedArgs(['lanes', 'run', 'acme', '--', 'grep', '--client', 'x']),
+test('--client in the words of an answer, a note, a title, or a progress line is left as written, and is the flag only where the command reads one', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--workspace', 'acme');
+  const plain = (sql: string) => rows<Record<string, unknown>>(e, sql).map((r) => ({ ...r }));
+  // The console passes an answer as one argument; a shell may split it.
+  for (const [n, words] of [['--client=orchard'], ['--client', 'orchard'], ['use', '--client=orchard', 'here']].entries()) {
+    const text = words.join(' ');
+    const db = new DatabaseSync(join(e.home, 'callboard.db'));
+    db.prepare("INSERT INTO questions (id, task_id, raised_by, text, status, created_at) VALUES (?, 'demo.1', 'demo.1.author', 'Which flag?', 'open', '2026-12-01T09:00:00.000Z')").run(n + 1);
+    db.close();
+    const said = [e.cb('answer', `Q${n + 1}`, ...words), e.cb('initiative', 'progress', 'demo', ...words), e.cb('task', 'title', 'demo.1', ...words), e.cb('note', 'demo.1', ...words, '--as', 'lead')];
+    assert.deepEqual(plain(`SELECT answer FROM questions WHERE id = ${n + 1}`), [{ answer: text }]);
+    assert.deepEqual(plain("SELECT progress FROM initiatives WHERE id = 'demo'"), [{ progress: text }]);
+    assert.deepEqual(plain("SELECT title FROM tasks WHERE id = 'demo.1'"), [{ title: text }]);
+    assert.deepEqual(plain('SELECT text FROM delegate_notes ORDER BY id DESC LIMIT 1'), [{ text }]);
+    assert.doesNotMatch(said.join('\n'), /--client is now/);
+  }
+  // Where the command reads the flag too, words after -- are text.
+  e.cb('idea', 'add', '--client=acme', '--', '--client=acme');
+  assert.deepEqual(plain('SELECT client, title FROM ideas ORDER BY id DESC LIMIT 1'), [{ client: 'acme', title: '--client=acme' }]);
+  // Alone after initiative, for a delegate's own record, and from a session, whose workspace is looked at before the command runs.
+  assert.match(e.cb('initiative', '--client', 'acme'), /^demo /m);
+  e.cb('worknote', 'add', '--client', 'acme', '--as', 'lead', 'Mine.');
+  assert.match(e.cb('worknote', 'list', '--client=acme', '--as', 'lead'), /Mine\./);
+  const session = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1' };
+  for (const cmd of [['status'], ['pref', 'show'], ['idea', 'list']]) {
+    const own = e.cbRaw(session, ...cmd, '--client', 'acme');
+    assert.equal(own.status, 0, own.out);
+    const other = e.cbRaw(session, ...cmd, '--client', 'globex');
+    assert.notEqual(other.status, 0, other.out);
+    assert.match(other.out, /only your own workspace's/);
+  }
+  // A delegate closes the tasks it names, and no workspace's, in either spelling.
+  for (const flag of ['--workspace=acme', '--client=acme']) assert.match(e.cbRaw({}, 'close', 'demo.1', flag, '--as', 'lead').out, /a delegate names each task/);
+  // A command that takes no workspace names the flag as it was typed.
+  assert.match(e.cbRaw({}, 'retry', 'demo.1.author', '--client', 'acme').out, /Unknown option '--client'/);
+});
+
+test('renamedCommand renames the client command alone: a flag is left to the command that reads it', () => {
+  assert.deepEqual(renamedCommand(['lanes', 'run', 'acme', '--', 'grep', '--client', 'x']),
     { argv: ['lanes', 'run', 'acme', '--', 'grep', '--client', 'x'], note: null });
-  assert.deepEqual(renamedArgs(['status', '--client=acme']).argv, ['status', '--workspace=acme']);
-  assert.equal(renamedArgs(['status', '--workspace', 'acme']).note, null);
+  assert.deepEqual(renamedCommand(['status', '--client=acme']), { argv: ['status', '--client=acme'], note: null });
+  assert.deepEqual(renamedCommand(['client', 'list']).argv, ['workspace', 'list']);
 });
 
 test('preferences and delegations saved under the old client scope apply to the workspace and read as its own', (t) => {

@@ -780,12 +780,33 @@ function repoWorkspace(db: DB, repo: string): string {
 function args<const O extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: O) {
   let a;
   try {
-    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: readingClient(argv, options), options, allowPositionals: true, strict: true });
   } catch (e) {
     die((e as Error).message);
   }
   nameNow(a.values);
   return a;
+}
+
+/**
+ * The arguments with the old --client and --client=NAME, which still work, as
+ * --workspace: up to a bare --, after which every word is text. Only for a
+ * command that reads the flag: in any other, --client is a word like the rest.
+ */
+function clientNow(tokens: string[]): string[] {
+  const end = tokens.indexOf('--');
+  return tokens.map((t, i) => (end >= 0 && i > end ? t : t.replace(/^--client(?==|$)/, '--workspace')));
+}
+
+/** A command's arguments as it parses them: where it takes --workspace, --client is that, and the command says so once. */
+function readingClient(argv: string[], options: object): string[] {
+  if (!Object.hasOwn(options, 'workspace')) return argv;
+  const out = clientNow(argv);
+  if (!clientSaid && out.some((t, i) => t !== argv[i])) {
+    clientSaid = true;
+    process.stderr.write(`callboard: --client is now --workspace. ${OLD_FORM}\n`);
+  }
+  return out;
 }
 
 /** Puts the workspace that parsed flags name under the name it has now. */
@@ -802,7 +823,7 @@ function unusedArg(view: string, arg: string, instead: string): never {
 function viewArgs<const O extends NonNullable<ParseArgsConfig['options']>>(view: string, argv: string[], options: O, instead: string, words = 0) {
   let a;
   try {
-    a = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+    a = parseArgs({ args: readingClient(argv, options), options, allowPositionals: true, strict: true });
   } catch (e) {
     const flag = (e as NodeJS.ErrnoException).code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? /'(-[^']*)'/.exec((e as Error).message)?.[1] : undefined;
     if (flag) unusedArg(view, flag, instead);
@@ -1531,7 +1552,7 @@ function namesIn(argv: string[]): Named[] {
     workspace: text, initiative: text, for: text, task: text, as: text,
     ...(argv[0] === 'log' ? { n: { ...text, short: 'n' } } : {}), ...(argv[0] === 'pref' ? { repo: text } : {}),
   };
-  const a = parseArgs({ args: argv.slice(found.words), options, allowPositionals: true, strict: false });
+  const a = parseArgs({ args: clientNow(argv.slice(found.words)), options, allowPositionals: true, strict: false });
   const flags = Object.entries(NAMING_FLAGS).flatMap(([f, kind]) => [a.values[f] ?? []].flat().flatMap((v) => (typeof v === 'string' ? named(kind, v) : [])));
   return found.spec.names ? [...flags, ...named(found.spec.names, a.positionals[0])] : flags;
 }
@@ -1556,8 +1577,8 @@ function flagValues(tokens: string[], name: string): string[] {
   return out;
 }
 
-/** Every workspace given with --workspace, by the name it has now. */
-const workspacesNamed = (tokens: string[]) => flagValues(tokens, 'workspace').map(calledNow);
+/** Every workspace given with --workspace, or the old --client, by the name it has now. */
+const workspacesNamed = (tokens: string[]) => flagValues(clientNow(tokens), 'workspace').map(calledNow);
 
 /**
  * Who runs this command. The developer when CALLBOARD_PARTICIPANT is unset;
@@ -1601,7 +1622,7 @@ const workspaceScope: Scope = (args, who) => {
 function statusScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   const scoped = workspaceScope(args, who, db);
   if ('refuse' in scoped) return scoped;
-  const tasks = parseArgs({ args, options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
+  const tasks = parseArgs({ args: clientNow(args), options: STATUS_OPTIONS, allowPositionals: true, strict: false }).positionals;
   if (tasks.some((t) => taskScope(db, t)?.client !== who.client)) {
     return { refuse: `you can read only your own workspace's tasks; for your own, run: callboard status ${who.task}`, names: tasks.flatMap((t) => named('id', t)) };
   }
@@ -1612,7 +1633,7 @@ function statusScope(args: string[], who: Agent & { client: string }, db: DB): R
 function gcScope(args: string[], who: Agent & { client: string }, db: DB): ReturnType<Scope> {
   let as: string[] | undefined;
   try {
-    as = parseArgs({ args, options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
+    as = parseArgs({ args: clientNow(args), options: GC_OPTIONS, allowPositionals: true, strict: true }).values.as;
   } catch {
     // Arguments that do not parse: gc reads them the same way, and says what is wrong.
     return workspaceScope(args, who, db);
@@ -1636,7 +1657,7 @@ function prefShowScope(args: string[], who: Agent & { client: string }, db: DB):
   for (const i of flagValues(args, 'initiative')) {
     if (q.initiative(db, i)?.client !== who.client) return mine;
   }
-  const named = ['workspace', 'for', 'initiative'].some((f) => flagValues(args, f).length);
+  const named = ['workspace', 'for', 'initiative'].some((f) => flagValues(clientNow(args), f).length);
   return named ? args : ['--workspace', who.client, ...args];
 }
 
@@ -3047,28 +3068,22 @@ function writerSignal(argv: string[]): void {
   process.stdout.write(`note ${v.replaces ? `${v.replaces} changed` : 'added'} on Callboard's next pass.\n`);
 }
 
+/** What the old form of a command or a flag says after the new one. */
+const OLD_FORM = 'The old form still works for now; use the new one.';
+
+/** Whether this command has said that --client is now --workspace. */
+let clientSaid = false;
+
 /**
- * A workspace was called a client before: --client, --client=NAME, and the
- * client command still work, as --workspace and workspace, and the command
- * says the new form once. Nothing after -- is touched: it belongs to the
- * command lanes run starts.
+ * A workspace was called a client before, and the client command still works
+ * as workspace, and says so. The flag --client is read where a command parses
+ * its flags (readingClient): only there is it known from the words of an
+ * answer or a note.
  */
-export function renamedArgs(argv: string[]): { argv: string[]; note: string | null } {
-  const out = [...argv];
-  const used = new Set<string>();
-  if (out[0] === 'client') {
-    out[0] = 'workspace';
-    used.add(`callboard client ${out[1] ?? ''} is now callboard workspace ${out[1] ?? ''}`.replace(/ +$/, ''));
-  }
-  for (let i = 0; i < out.length; i++) {
-    const t = out[i]!;
-    if (t === '--') break;
-    if (t === '--client' || t.startsWith('--client=')) {
-      out[i] = `--workspace${t.slice('--client'.length)}`;
-      used.add('--client is now --workspace');
-    }
-  }
-  return { argv: out, note: used.size ? `${[...used].join('; ')}. The old form still works for now; use the new one.` : null };
+export function renamedCommand(argv: string[]): { argv: string[]; note: string | null } {
+  if (argv[0] !== 'client') return { argv, note: null };
+  const named = (cmd: string) => `callboard ${cmd} ${argv[1] ?? ''}`.trimEnd();
+  return { argv: ['workspace', ...argv.slice(1)], note: `${named('client')} is now ${named('workspace')}. ${OLD_FORM}` };
 }
 
 /** The former names this command was given and has said the new name of. */
@@ -3107,7 +3122,7 @@ function calledNow(name: string): string {
 function sameCommand(argv: string[]): string[] {
   const [cmd, sub, ...rest] = argv;
   if (cmd === 'pref' && sub === 'list') return [cmd, 'show', ...rest];
-  if (cmd === 'initiative' && (sub === undefined || /^--workspace(=|$)/.test(sub))) return [cmd, 'list', ...argv.slice(1)];
+  if (cmd === 'initiative' && (sub === undefined || /^--(workspace|client)(=|$)/.test(sub))) return [cmd, 'list', ...argv.slice(1)];
   return argv;
 }
 
@@ -3126,7 +3141,8 @@ function dispatch(argv: string[], given: CliIo): void {
   acting = null;
   self = null;
   formerSaid = new Set();
-  const renamed = renamedArgs(argv);
+  clientSaid = false;
+  const renamed = renamedCommand(argv);
   if (renamed.note) process.stderr.write(`callboard: ${renamed.note}\n`);
   argv = laneGate(sameCommand(renamed.argv));
   const [cmd, ...rest] = argv;
