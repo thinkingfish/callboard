@@ -4811,7 +4811,7 @@ to its launches:
 | `resources.max-sessions` | none | any | the task's workspace runs that many Callboard sessions; set globally, it applies to each workspace |
 | `resources.max-pressure` | `20%` | any | PSI `some avg10` is above it |
 | `resources.reserve` | none | workspace only | (on workspace X) a launch for another workspace would leave less than its threshold plus X's reserve available |
-| `resources.cleanup-size` | `500MiB` | any | (not a gate: temp directories this large are listed for cleanup) |
+| `resources.cleanup-size` | `500MiB` | any | List each ended session’s recorded temp directory at or above this size, excluding live paths. Apply the same threshold separately to the test directory total. Launches never wait on this setting. |
 
 **Workspaces (decided with Yao).** Memory belongs to the whole machine, so
 the gate decides on machine-wide figures (available memory and pressure)
@@ -4942,9 +4942,9 @@ so a wrong record removes nothing else.
 **Sweep, report, and let the developer decide.** The developer asked
 whether a solo worker should clean up after other sessions. Decided: no.
 Callboard does it by rule, because it records what it creates, and an
-agent costs memory and is a risk unattended. At most every five minutes,
-a pass sweeps for what Callboard does not track and lists it as
-`[cleanup]`, with sizes and a command each:
+agent costs memory and is a risk unattended. On ordinary passes Callboard sweeps
+at most once every five minutes. Attention lists the following under
+`[cleanup]`, each with a command:
 
 - a tmux session named like Callboard's (`cb<tag>-<task>-<role>-L<n>`)
   with no launch in this database: one of this home's, or one of another
@@ -4952,21 +4952,22 @@ a pass sweeps for what Callboard does not track and lists it as
   home's session elsewhere is that home's to track.
   `callboard cleanup session <name>`.
 - the temp files of a Callboard session that has ended, at or above
-  `resources.cleanup-size`, by the directory its launch recorded.
+  `resources.cleanup-size`, by the directory its launch recorded here. The sweep skips live paths.
   `callboard cleanup temp <path>`. Temp directories of other programs, and
   of sessions Callboard did not launch, are not listed (callboard.277): one
   may be in use, and the item's command deletes it.
-- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), in total,
-  in those two and in `/dev/shm`, where test runs keep their files by
-  default and where Callboard looks at nothing else. The report says how
+- test temp directories (`cb-e2e-*`, `cb-test-*`, `cb-run-*`), when their combined
+  size reaches `resources.cleanup-size` across the system temp directory,
+  the configured test temp directory and `/dev/shm` (counting each root once). The report says how
   much of it is in memory.
   `callboard cleanup tests` kills matching home sessions and removes
   directories whose selected timestamps show no touch for an hour.
   An active run can look old. [Check first](guide/waiting.md#only-for-tasks-on-callboard-itself).
-- a converged or finished task whose sessions have all been idle for
-  longer than `idle-after`. `callboard close <task>`.
 
-The findings are stored in `cleanup_findings`, replaced on each sweep.
+Attention also lists a converged or finished task whose sessions have all
+been idle longer than `idle-after`. Use `callboard close <task>` when done.
+
+Each sweep replaces the findings in `cleanup_findings`.
 
 **Session logs (callboard.180).** The harnesses keep each session's raw
 log: Claude Code's transcripts under `<profile>/projects`, Codex's
@@ -4992,10 +4993,14 @@ review are in `docs/journal/2026-12-18-session-log-gc.md`. Deleting is the
 developer's; `gc --dry-run` is also a read, limited to its own workspace
 from a launched session, and with `--as <agent>` to the workspaces where
 that agent holds a delegation.
-`callboard cleanup` removes only what the developer names: a session that
-is named like Callboard's and that this database does not track, or a path strictly inside a
-temp directory that no running session uses. With `--workspace`, attention
-leaves the sweep's findings out, as they belong to no workspace.
+**Cleanup in Attention.**
+`callboard attention --workspace W` includes session temp findings for W,
+subject to delegation. Use the developer’s unfiltered `callboard attention`
+for the test total and untracked tmux sessions. Neither has a workspace.
+Check the [path and contents](guide/attention.md) before cleanup. The
+developer’s `callboard cleanup temp` can recursively remove a directory
+even without a finding. See `callboard@3252ac2:src/gate.ts:1007` and
+`callboard@3252ac2:src/cli.ts:1067`.
 
 **A stopped watcher.** On 2026-11-29 the watcher was restarted with
 `tmux respawn-pane -k` and exited within seconds, most likely because the
