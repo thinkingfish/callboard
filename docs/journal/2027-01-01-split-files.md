@@ -8,8 +8,9 @@ prs: []
 # Split the source files that are too big, as one planned stack
 
 Callboard task `callboard.274`, branch `split-files`, idea I422. Single-PR
-lifecycle for the plan and the stack's first layer. This is the plan. No code is
-written before the developer has approved it.
+lifecycle for the plan and the stack's first layer. The developer approved the
+plan and its five recommendations on 2027-01-01. Layer 1 is built: see
+[Outcome](#outcome). The other five layers are tasks of their own.
 
 ## What to decide
 
@@ -340,10 +341,8 @@ It comes with layer 1. The files of later layers hold a limit of their own until
      change, and that the layer's hand-written lines are there.
   5. Settle every other conflict by hand, keeping both sides.
   6. Compare the result with the layer's commit: only the branch's own change may be left.
-- **These steps are untried.** Before layer 1 merges, I rehearse them on a copy of
-  an open branch. The copy also adds entries to the same lists of
-  `test/areas.json` and `AGENTS.md` that the layer changes, and step 6 must show
-  both sides' entries. The lead then gets the exact commands.
+- **These steps are rehearsed**, on a copy of an open branch. The commands are in
+  [Getting past layer 1](#getting-past-layer-1).
 - `callboard.275` to `.278` are open or planned now. Layer 1 need not wait for them.
 
 ## Risks
@@ -362,9 +361,83 @@ It comes with layer 1. The files of later layers hold a limit of their own until
 
 ## Outcome
 
-Open: the plan waits for review, then for the developer's decisions.
+Layer 1 is built, on `split-files`. `cli.ts` went from 5,619 lines to 246, and
+`src/cli/` has 20 files, the longest `help.ts` (630) and `access.ts` (598).
+
+| Criterion | Result |
+| --- | --- |
+| 1. The same code | `node test/split.ts cli --check 113b91df`: of 205 declarations and blocks, 3 differ: `dispatch`, and the two gates, which call `actFor` where they set `acting`. 4 are new: `begin`, `say`, `actFor`, `noDelegate`. One changed token in `requester` is reported. CI's full check is still to run |
+| 1. Tests change only in imports | Not quite: see below |
+| 2. Blame credits at most 15% to the layer | 933 of 6,232 lines, 14.97% |
+| 3. `callboard help` at most 20 ms slower | 15 ms, the median difference over 40 paired runs. Two copies of the old code differ by 7 ms. A first run of 20 gave 31 ms on a busy machine, with no such control |
+| 4. Each change picks the same tests | Yes, in the replay above: the map places every declaration as the replay did |
+| 5. No new file over 1,000 lines | Yes |
+
+- **One test changed in more than its imports.** `test/cli-copies.test.ts` found the
+  CLI's one source by a phrase in a comment, which is now in three files. It looks for
+  a phrase of `src/cli/access.ts` instead. Two messages or comments in
+  tests name the new file.
+- **Tests run**: the 73 files that between them run every line of the old `cli.ts`
+  (from the end of its help text on) that any test is recorded to run, 4,617 of 4,880,
+  and the tests of the script, the sizes, and the areas. All passed but the one above, which
+  passes since its change. The remaining 263 lines are ones no test is recorded to run.
+- **Nothing in the new files uses another's value while it loads.** The script lists none.
+- **The check compares text, not only tokens**, so a changed comment shows too.
+- **The size test failed first**, naming the 21 files over 1,000 lines, and passes
+  with their limits. The script has tests on a small file, in `test/split.test.ts`.
+
+### Getting past layer 1
+
+Rehearsed on copies of `command-faults` (`callboard.278`), which changes 15 places in
+`cli.ts`, among them a new variable and a renamed function. I tried both orders.
+
+**A branch that changed `src/cli.ts`, open when the layer merges.** `L` is the
+layer's commit on main:
+
+```
+git merge L^                                    # main just before the layer
+OLD=$(git rev-parse HEAD)
+git checkout L -- test/split.ts test/split.json
+node test/split.ts cli                          # names what the map does not place: add it to test/split.json, run again
+npx tsc --noEmit
+node test/split.ts cli --check $OLD             # dispatch, the two gates, and the four new functions, nothing else
+git add -A && git commit -m "Split cli.ts as main does"
+git merge L                                     # conflicts
+git checkout HEAD -- src/cli.ts src/cli         # the branch's own code, from the script
+git checkout L -- test/split.json
+# settle the rest by hand, keeping both sides: AGENTS.md, test/areas.json, docs, tests
+git add -A && git commit
+git diff L HEAD                                 # only the branch's own change
+```
+
+A branch that did not change `src/cli.ts` merges main as always.
+
+**Main changed `src/cli.ts` before the layer merges**, on this branch:
+
+```
+git merge origin/main                           # conflicts
+git checkout origin/main -- src/cli.ts && rm -r src/cli
+node test/split.ts cli                          # extend the map as above
+node test/split.ts cli --check origin/main
+# settle the rest by hand, then git add -A && git commit
+```
+
+- **How far each went.** I took the first order to its end, and the second to the two
+  files left to settle by hand, with the script's files checked.
+- **What the map needed.** For `command-faults`: five names, one of them in place of an old
+  one, and a line in `begin`. The script stopped and named the five. A branch that changes
+  the first lines of `dispatch` changes the map's edits to match.
+- **The rehearsed branch** also added entries to the lists in `test/areas.json` and
+  `AGENTS.md` that the layer changes. The last step showed both sides' entries. 8 of the 9 test files I
+  ran on it passed. The ninth, `test/cli-lanes.test.ts`, failed in one test that
+  fails on that older commit of `command-faults` before the split too.
 
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
 - `technical-prose`: its wording.
+- `review-exchange`: the rounds on the plan.
+
+## Skill feedback
+
+None.
