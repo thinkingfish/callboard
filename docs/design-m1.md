@@ -1501,7 +1501,9 @@ briefing carries the values in effect for its task.
   because nothing marks one.
 - **Workspace isolation.** A task's briefings and handoffs get only its own
   workspace's and initiative's layers. `pref show --workspace W` shows global and
-  C's values; `pref show` with no flag shows global values only. Each
+  W's values. `pref show` with no flag shows global values only.
+  `privacy.names` is the exception. A view with a scope shows only how
+  many names there are, so no view prints a workspace's own list. Each
   change is logged as a `pref-set` or `pref-unset` event with no task, so no
   task's `log` shows it.
 - **Console.** The web console (`callboard.12`) is not merged yet. Its
@@ -3193,9 +3195,11 @@ case:
 - **Push.** With the latest submission's review converged, Callboard runs
   `git push origin <commit>:refs/heads/<branch>` in the task's repository,
   with the developer's own git credentials, no terminal (a credential
-  prompt fails at once), and a two-minute limit. Never `--force`: a commit
-  that does not descend from `origin/<branch>` (a rebase, or someone else's
-  push) is refused before trying, and the item gives the
+  prompt fails at once), and a two-minute limit. Except for a pending
+  stack move (see **The forced push**), Callboard never forces a push.
+  Outside that exception, if a commit does not descend from
+  `origin/<branch>` (a rebase, or someone else's push), Callboard refuses
+  before trying, and the item gives the
   `--force-with-lease` command for the developer to run. A push that git
   rejects is the same. The commit is pushed once `origin/<branch>` is it,
   by Callboard or by hand.
@@ -3456,7 +3460,8 @@ was checked for: it is checked again when origin names another, or when
 a repository that was private is public now. It also records the commit it
 read from (`read_from`), and counts only while it read every commit the
 range now holds. One from before that was recorded is made again. A new
-check with nothing more in it keeps the developer's dismissal.
+check of the same commit with nothing more in it keeps the developer's
+dismissal. Another commit starts without one.
 Origin's refs may be out of date. A copy that is behind makes the check
 read too much. One that holds commits GitHub has no longer, as after a
 rewrite of the base, would make it read too little. So before each push, a
