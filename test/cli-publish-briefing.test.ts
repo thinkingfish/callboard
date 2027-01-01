@@ -132,6 +132,54 @@ from('asked', 'a briefing that holds a name marked private is not posted, and th
   assert.doesNotMatch(e.cb('status', task), /Atlantis/);
 });
 
+from('posted', 'a name marked private once the PR is open is found in its title, body, and briefing comment, for the developer to see to, and nothing on GitHub changes', async ({ e, task, gh }) => {
+  const set = (fields: Record<string, unknown>) => gh.set(7, fields);
+  const { title, body, comments } = gh.view(7) as { title: string; body: string; comments: { body: string }[] };
+  // Text only this PR has, as GitHub shows it; the names come later.
+  set({ title: `${title} for Atlantis`, body: `${body}\n\nAsked for by Atlantis.` });
+  const line = `${body}\n\n`.split('\n').length;
+  const found = (...o: string[]) => /\[private-name\][^]*?(?=\n {2}\d+\. |\n\n|$)/.exec(e.cb('attention', ...o))?.[0] ?? '';
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  assert.equal(found(), '');
+  const writes = () => gh.calls().filter((c) => /^pr (edit|comment|create|ready|merge|close)|-X/.test(c)).length;
+  const before = writes();
+  e.cb('pref', 'add', '--workspace', 'acme', 'privacy.names', 'atlantis, One idea');
+  for (let i = 0; i < 2; i++) e.cb('tick');
+  const at = comments.at(-1)!.body.split('\n').indexOf('One idea.') + 1;
+  const item = found();
+  assert.ok(item.includes(`PR #7 (https://github.com/acme/demo/pull/7) shows a name you marked private, in the PR title:1, the PR body:${line}, the comment with briefing B1:${at}`), item);
+  assert.match(item, /gh pr edit https:\/\/github\.com\/acme\/demo\/pull\/7/);
+  assert.match(item, /Names found: atlantis, One idea/);
+  assert.match(found('--workspace', 'acme'), /\[private-name\]/);
+  for (const text of [found('--workspace', 'acme'), e.cb('status', task), e.cb('log', task)]) assert.doesNotMatch(text, /atlantis|One idea/i);
+  assert.match(e.cb('log', task), /PR #7 shows a private name in 3 place\(s\)/);
+
+  // It goes as the developer takes the names out there, place by place.
+  set({ title, body, comments: comments.map((c) => ({ ...c, body: c.body.replace('One idea.', 'An idea of Atlantis.') })) });
+  e.cb('tick');
+  assert.ok(found().includes(`in the comment with briefing B1:${at};`), found());
+  // What they said is fine there stays so wherever it moves to in the same text, and elsewhere it is asked about again.
+  e.cb('private-name', 'dismiss', task);
+  assert.equal(found(), '');
+  set({ comments: comments.map((c) => ({ ...c, body: c.body.replace('One idea.', '\nAn idea of Atlantis.') })) });
+  e.cb('tick');
+  assert.equal(found(), '');
+  set({ title: `${title} for Atlantis` });
+  e.cb('tick');
+  assert.match(found(), /the PR title:1/);
+  // A name taken off the list is private no longer.
+  e.cb('pref', 'remove', '--workspace', 'acme', 'privacy.names', 'Atlantis');
+  assert.equal(found(), '');
+  assert.equal(writes(), before, 'nothing was written to GitHub');
+
+  // A private repository may show it.
+  e.cb('pref', 'add', '--workspace', 'acme', 'privacy.names', 'Atlantis');
+  sql(e, "DELETE FROM settings WHERE key LIKE 'private_shown:%' OR key LIKE 'visibility:%'");
+  gh.visibility('PRIVATE');
+  e.cb('tick');
+  assert.equal(found(), '');
+});
+
 from('asked', 'a briefing written for the developer alone, or one on a PR whose body was approved before briefings were posted, gets no comment', async ({ e, task, gh, qn }) => {
   rewrite(e, { audience: null });
   assert.match(e.cbRaw({}, 'answer', `Q${qn}`, '--approve', '--briefing', 'B1').out, /--briefing B1: it was written for you alone, so it is not posted; leave the flag out/);

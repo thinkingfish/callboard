@@ -15,7 +15,8 @@ import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
 import { nowMs } from './clock.ts';
 import { GithubPending, githubStep, letPending } from './github.ts';
 import { progress } from './ticklock.ts';
-import { gh, githubHead } from './privacy.ts';
+import { checkShown, gh, githubHead } from './privacy.ts';
+import { markedBriefing } from './core/advisor.ts';
 import { publishesForward, readsForward } from './outage.ts';
 import { laterPass } from './cirun.ts';
 import { unreachable } from './core/ghwrites.ts';
@@ -437,12 +438,25 @@ export function watchPrs(c: { db: DB; out: (s: string) => void }, only: string |
   }
 }
 
+/** The text a polled PR shows that Callboard may have published: its title, its body, and each comment that carries a briefing. */
+function shownTexts(json: string, polled: Polled): [label: string, text: string][] {
+  const comments = (JSON.parse(json) as { comments?: { body?: string }[] }).comments ?? [];
+  return [
+    ['the PR title', polled.title ?? ''], ['the PR body', polled.body ?? ''],
+    ...comments.flatMap(({ body = '' }): [string, string][] => {
+      const briefing = markedBriefing(body);
+      return briefing ? [[`the comment with briefing ${briefing}`, body]] : [];
+    }),
+  ];
+}
+
 function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   const interval = prInterval(c.db);
   let polled: Polled;
+  let json: string;
   let step = 'gh pr view';
   try {
-    const json = gh(['pr', 'view', row.url, '--json', FIELDS]);
+    json = gh(['pr', 'view', row.url, '--json', FIELDS]);
     const viewer = viewerLogin(c.db);
     polled = readPoll(json, viewer);
     if (unsureAuthors(json, viewer).length) {
@@ -469,6 +483,8 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
       failures, msg, msg, now(), later(backoff), row.task_id);
     return;
   }
+  // On every poll, one that brings nothing new too: the list of names may have changed since.
+  checkShown(c.db, row.task_id, row, shownTexts(json, polled));
   settleSeenReady(c.db, row.task_id, polled, row.poll_started_at!);
   const fingerprint = createHash('sha256').update(JSON.stringify(polled)).digest('hex').slice(0, 16);
   const due = polled.state === 'MERGED' ? null

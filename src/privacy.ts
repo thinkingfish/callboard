@@ -334,6 +334,63 @@ export function rewriteFrom(db: DB, t: TaskRow, commit: string, remote: string |
   return { from: own ?? publishedTo(t.repo, held, commit), notOwn: own };
 }
 
+/** What a PR shows on GitHub that holds a name marked private, as last read. */
+interface Shown {
+  url: string;
+  hits: Hit[];
+  at: string;
+  /** Since when the developer says it may stay. */
+  dismissed: string | null;
+  public: boolean;
+}
+
+const shownKey = (taskId: string) => `private_shown:${taskId}`;
+const shownOf = (db: DB, taskId: string) => JSON.parse(getSetting(db, shownKey(taskId), '') || 'null') as Shown | null;
+
+/**
+ * Checks the text a task's PR shows on GitHub, each by a label, against the
+ * names marked private now: a name may be marked after the text went up. Made
+ * on each read of the PR (src/prwatch.ts), before it writes anything, since it
+ * may ask GitHub whether the repository is public. It records what attention
+ * shows the developer, and changes nothing on GitHub. What they dismissed
+ * stays so, on whichever line of that text it now is, unless there is more.
+ */
+export function checkShown(db: DB, taskId: string, pr: { url: string; number: number; repo: string }, texts: readonly (readonly [label: string, text: string])[]): void {
+  const names = privateNamesFor(db, q.task(db, taskId)!);
+  const found = texts.flatMap(([label, text]) => scanText(label, text, names));
+  const vis = found.length ? visibilityOf(`github.com/${pr.repo}`.toLowerCase(), db).visibility : 'none';
+  const hits = mayBePublic(vis) ? found : [];
+  const last = shownOf(db, taskId);
+  const had = last?.url === pr.url ? last : null;
+  if (!hits.length) {
+    if (last) setSetting(db, shownKey(taskId), '');
+    return;
+  }
+  const where = (h: Hit) => JSON.stringify([h.place.replace(/:\d+$/, ''), h.name]);
+  const seen = new Set(had?.hits.map(where));
+  const more = hits.some((h) => !seen.has(where(h)));
+  const next: Shown = { url: pr.url, hits, at: more ? now() : had!.at, dismissed: more ? null : had!.dismissed, public: vis === 'public' };
+  if (JSON.stringify(next) !== JSON.stringify(had)) setSetting(db, shownKey(taskId), JSON.stringify(next));
+  if (more) logEvent(db, 'private-name', `PR #${pr.number} shows a private name in ${placesOf(hits).length} place(s) on GitHub`, { task: taskId });
+}
+
+/** What the task's PR shows that holds a name still marked private, for attention; null when nothing does, or the developer said it may stay. */
+export function shownNames(db: DB, t: TaskRow, url: string): Shown | null {
+  const s = shownOf(db, t.id);
+  if (!s || s.url !== url || s.dismissed) return null;
+  const names = privateNamesFor(db, t);
+  const hits = s.hits.filter((h) => names.includes(h.name));
+  return hits.length ? { ...s, hits } : null;
+}
+
+/** The developer says the names the task's PR shows may stay there; false when nothing waited on that. */
+export function dismissShown(db: DB, taskId: string): boolean {
+  const s = shownOf(db, taskId);
+  if (!s || s.dismissed) return false;
+  setSetting(db, shownKey(taskId), JSON.stringify({ ...s, dismissed: now() }));
+  return true;
+}
+
 /** A check that holds back a push: names found, and the developer has not said it is fine. */
 export function blocks(row: PrivateCheckRow | null | undefined): boolean {
   return !!row && !row.dismissed_at && hitsOf(row).length > 0;

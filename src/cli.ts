@@ -37,7 +37,7 @@ import { DEFAULT_MAX_ROUNDS, GUIDED, PREF_KEYS, maskedValue, winningRow, type Pr
 import { factsOf, factsText } from './policy.ts';
 import { localDay } from './core/policy.ts';
 import { confirmFolder, placeOf, recordFolder, workspacesOf } from './repository.ts';
-import { privateCheck } from './privacy.ts';
+import { dismissShown, privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { branchEntries, commonDir } from './followup.ts';
 import { assignColors, workspaceColors } from './colors.ts';
@@ -523,7 +523,8 @@ Decisions
   ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
                                         is now, without a push; --after merges that task's PR first, and only reports.
                                         The Check line in callboard status shows how it stands
-  private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
+  private-name dismiss <task>           the private names Callboard found in the task's branch, and in what
+                                        its PR shows, are fine to publish
   derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
 Delegation (the developer's; delegates act with --as <agent>)
@@ -5028,6 +5029,12 @@ function dispatch(argv: string[], given: CliIo): void {
       if (rest[0] !== 'dismiss' || !rest[1]) die('usage: private-name dismiss <task>');
       if (!t) die(`no task ${rest[1]}`);
       const r = run(db, "UPDATE private_checks SET dismissed_at = ? WHERE task_id = ? AND dismissed_at IS NULL AND hits_json != '[]'", now(), t.id);
+      const shown = dismissShown(db, t.id);
+      if (shown) logEvent(db, 'private-name-dismissed', 'the developer said the private name its PR shows on GitHub may stay there', { task: t.id });
+      if (shown && !r.changes) {
+        say(`${t.id}: the private name may stay in its PR's text on GitHub.`);
+        return;
+      }
       if (!r.changes) {
         say(`${t.id} has no private name waiting on you; nothing changed`);
         return;
