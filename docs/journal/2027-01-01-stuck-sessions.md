@@ -1,7 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
+prs: [249]
 ---
 
 # Record how sessions end, and say when one is stuck
