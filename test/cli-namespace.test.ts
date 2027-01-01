@@ -189,3 +189,40 @@ test('lanes.shared and lanes.paths refuse the home directory, Callboard\'s home,
   assert.deepEqual(rows(e, "SELECT 1 FROM events WHERE detail LIKE '%hunter2%'"), []);
   assert.match(e.cb('pref', 'show', '--workspace', 'customer'), /lanes\.env +API_TOKEN=hunter2/);
 });
+
+test("lanes show warns, for both workspaces, when a profile or repository of one holds the other's", (t) => {
+  const { e, custRepo, custProfile, iopProfile } = twoWorkspaces(t);
+  const warnings = (w: string) => e.cb('lanes', 'show', w).split('\n').filter((l) => l.startsWith('  Warning: ')).map((l) => l.slice('  Warning: '.length));
+  assert.deepEqual([warnings('iop'), warnings('customer')], [[], []], 'apart: no warning');
+
+  // Reported: customer's profile in a folder of iop's repository.
+  const inRepo = join(e.repo, 'profiles', 'customer');
+  mkdirSync(inRepo, { recursive: true });
+  e.cb('workspace', 'set', 'customer', '--fake', inRepo);
+  assert.deepEqual(warnings('iop'), [`repository ${e.repo} holds workspace customer's fake profile ${inRepo}: this lane can read it`]);
+  assert.deepEqual(warnings('customer'), [`profile ${inRepo} lies inside workspace iop's repository ${e.repo}: workspace iop's lane can read it`]);
+
+  // A profile inside the other's profile, named through a link: a lane writes its own profile, and all it holds.
+  const inProfile = join(iopProfile, 'nested');
+  mkdirSync(inProfile);
+  const alias = join(e.dir, 'nested-alias');
+  symlinkSync(inProfile, alias);
+  e.cb('workspace', 'set', 'customer', '--fake', alias);
+  assert.deepEqual(warnings('iop'), [`profile ${iopProfile} holds workspace customer's fake profile ${alias}: this lane can read and write it`]);
+  assert.deepEqual(warnings('customer'), [`profile ${alias} lies inside workspace iop's fake profile ${iopProfile}: workspace iop's lane can read and write it`]);
+
+  // A profile that holds the other's repository.
+  e.cb('workspace', 'set', 'customer', '--fake', custProfile);
+  const held = join(custProfile, 'work');
+  mkdirSync(held);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: held, stdio: 'pipe' });
+  e.cb('initiative', 'add', 'iopmore', '--workspace', 'iop', '--name', 'Iop More', '--repo', held, '--delivery', 'off');
+  assert.deepEqual(warnings('customer'), [`profile ${custProfile} holds workspace iop's repository ${held}: this lane can read and write it`]);
+  assert.deepEqual(warnings('iop'), [`repository ${held} lies inside workspace customer's fake profile ${custProfile}: workspace customer's lane can read and write it`]);
+  // A worktree placed by hand in the other's repository.
+  const placed = join(custRepo, 'iop-author');
+  e.cb('plan', 'iopwork.1', '--template', 'fakepair', '--author-worktree', placed);
+  assert.ok(warnings('iop').includes(`worktree ${placed} lies inside workspace customer's repository ${custRepo}: workspace customer's lane can read it`), warnings('iop').join('\n'));
+  // A warning blocks nothing.
+  assert.match(e.cb('lanes', 'show', 'customer'), /Workspace customer: lane on/);
+});

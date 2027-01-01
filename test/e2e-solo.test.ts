@@ -182,7 +182,7 @@ test('a solo worker asks, gets the answer, then finishes; ack clears the item', 
   const att = e.cb('attention');
   assert.match(att, /\[decision\] Ops · ops\.1/);
   assert.match(att, /Q1 from fake-worker, blocking task ops\.1 "Refresh skills":\n\n {3}Install into ~\/\.local\/bin over the running binary\?/);
-  assert.match(e.cb('status'), /worker {3}fake-worker .*\n {13}waiting on Yao: Q1/);
+  assert.match(e.cb('status'), /worker {3}fake-worker .*\n {13}waiting on the developer: Q1/);
   await waitForScreen(e, part(e, `${task}.worker`).adapter_ref!, 'the worker at its prompt', atPrompt);
   e.cb('answer', 'Q1', 'Yes; leave the running servers alone.');
 

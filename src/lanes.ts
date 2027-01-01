@@ -278,7 +278,7 @@ export interface Lane {
   workspaceEnv: string[];
   /** Paths named in lanes.shared or lanes.paths that the lane leaves out, and why. */
   skipped: { path: string; why: string }[];
-  /** What the developer should know: a repository or profile another workspace shares. */
+  /** What the developer should know: a repository or profile another workspace shares, or that holds one of another's, or lies inside it. */
   warnings: string[];
 }
 
@@ -353,6 +353,32 @@ function workspacePaths(db: DB, client: string): WorkspacePaths {
     if (raw) profiles.push({ path: resolve(expandHome(raw)), harness });
   }
   return { repos: [...repos], worktrees: [...worktrees], tracked: [...tracked], profiles };
+}
+
+/**
+ * Warnings for each of a lane's folders that holds a profile or repository of
+ * workspace `name`, or lies inside one, by where each really is: a lane sees
+ * all a folder holds. laneFor names two cases itself: repositories that
+ * overlap, and one profile bound to both.
+ */
+function nestedWith(name: string, other: WorkspacePaths, mine: { path: string; what: string; mode: BindMode }[]): string[] {
+  const access = (mode: BindMode) => (mode === 'rw' ? 'read and write' : 'read');
+  const theirs = [
+    ...other.profiles.map((p) => ({ path: p.path, what: `${p.harness} profile`, mode: 'rw' as const })),
+    ...other.repos.map((path) => ({ path, what: 'repository', mode: 'ro' as const })),
+  ];
+  const out: string[] = [];
+  for (const m of mine) {
+    for (const o of theirs) {
+      if (o.what === 'repository' && m.what === 'repository') continue;
+      const [a, b] = [realPath(m.path), realPath(o.path)];
+      if (m.what === 'profile' && m.path === o.path) continue;
+      if (m.what === 'tracked repository' && o.what === 'repository' && within(a, b)) continue;
+      if (within(b, a)) out.push(`${m.what} ${m.path} holds workspace ${name}'s ${o.what} ${o.path}: this lane can ${access(m.mode)} it`);
+      else if (within(a, b)) out.push(`${m.what} ${m.path} lies inside workspace ${name}'s ${o.what} ${o.path}: workspace ${name}'s lane can ${access(o.mode)} it`);
+    }
+  }
+  return out;
 }
 
 /** The path with every symlink resolved, as bwrap will follow them; the path itself when it does not exist. */
@@ -731,6 +757,13 @@ export function laneFor(db: DB, client: string, extra: LaneExtra = {}): Lane {
 
   for (const c of all<{ name: string }>(db, 'SELECT name FROM clients WHERE name != ? ORDER BY name', client)) {
     const other = workspacePaths(db, c.name);
+    warnings.push(...nestedWith(c.name, other, [
+      ...mine.repos.map((path) => ({ path, what: 'repository', mode: 'ro' as const })),
+      ...mine.tracked.map((path) => ({ path, what: 'tracked repository', mode: 'ro' as const })),
+      ...profiles.map((p) => ({ path: p.path, what: 'profile', mode: 'rw' as const })),
+      // One inside the workspace's own repository is where Callboard makes them, and the repository speaks for it.
+      ...mine.worktrees.filter((w) => !mine.repos.some((r) => within(w, r))).map((path) => ({ path, what: 'worktree', mode: extra.readOnly ? 'ro' as const : 'rw' as const })),
+    ]));
     for (const r of mine.repos) if (other.repos.some((o) => within(r, o) || within(o, r))) warnings.push(`repository ${r} also holds workspace ${c.name}'s work: this lane sees its worktrees there`);
     for (const p of profiles) {
       if (!other.profiles.some((o) => o.path === p.path)) continue;

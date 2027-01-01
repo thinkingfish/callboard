@@ -1893,7 +1893,7 @@ export function describePrediction(p: Prediction): string {
   if (p.next === 'finished') return `nobody, the solo task is finished: ${p.reason}`;
   if (p.next === 'queued') return 'nobody yet: the task is queued, with no roles planned';
   if (p.next === 'planned') return 'nobody yet: the task is planned, not started';
-  return `nobody, waiting on Yao (${p.why}): ${p.reason}`;
+  return `nobody, waiting on the developer (${p.why}): ${p.reason}`;
 }
 
 /** The base a task's branch merges into: its open PR's as polled, which a retarget may have moved off the task's; else the task's. */
@@ -2611,7 +2611,7 @@ function deliverPending(c: Ctx, task: TaskRow, p: Prediction, followUps: Set<str
     // The advisor's questions and answers are not turns of the review: ensureAdvisorHandoffs cancels them. Nor is a refused signal's notice.
     if (ADVISOR_KINDS.has(h.kind) || h.kind === P.SIGNAL_REJECTED || h.kind === P.STACK_NOTE || h.kind === P.GO_ON ? false : FOLLOW_UPS.has(h.kind) ? !followUps!.has(h.trigger_key) : h.kind !== 'answer' && h.trigger_key !== current) {
       if (openQ.length > 0 && p.next === 'waiting-on-yao' && p.why === 'question') {
-        setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on Yao`);
+        setHold(c, h, `paused: question Q${openQ[0]!.id} is waiting on the developer`);
         continue;
       }
       run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${describePrediction(p)}`, h.id);

@@ -26,7 +26,7 @@ test('a queued task, then one queued after it: no hold; the first is [ready] at 
   assert.match(st, /\n {4}Stage {3}queued, ready\n/);
   assert.match(st, /\n {4}Next {4}nobody yet: the task is queued, with no roles planned\n/);
   assert.match(st, /\n {4}Start {3}ready: callboard plan demo\.1, then callboard start demo\.1/);
-  assert.doesNotMatch(st, /waiting on Yao|missing-role|no participants assigned/);
+  assert.doesNotMatch(st, /waiting on the developer|missing-role|no participants assigned/);
   // It waits for nothing, so it is [ready], and nothing else.
   let att = e.cb('attention');
   assert.match(att, /^1\. \[ready\] Initiative demo · demo\.1 [^·\n]+ · .*\n {3}Task demo\.1 "Task of demo" can start now: nothing to wait for\. It is queued, with no roles planned; Callboard does not start it by itself\.\n {3}→ callboard plan demo\.1\n {5}then callboard start demo\.1/m);
@@ -47,7 +47,7 @@ test('a queued task, then one queued after it: no hold; the first is [ready] at 
   assert.match(st, /Stage {3}planned after demo\.1, not started\n/);
   assert.match(st, /Next {4}nobody yet: the task is planned, not started\n/);
   assert.match(st, /author {3}fake-author .* planned\/unknown, seen never\n {13}planned, not started\n/);
-  assert.doesNotMatch(st, /is working|waiting on Yao/);
+  assert.doesNotMatch(st, /is working|waiting on the developer/);
   assert.doesNotMatch(e.cb('attention'), /demo\.2/);
 
   // The first task closes: the second can start now, and that needs the developer.

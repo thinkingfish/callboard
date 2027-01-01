@@ -192,7 +192,7 @@ test('one role alone: an external author is never launched; the reviewer starts 
   assert.match(e.cb('start', 'demo.2', '--role', 'reviewer'), /demo\.2\.reviewer: started/);
   assert.equal(e.sessions().filter((s) => s.includes('demo-2')).length, 1);
   const st = e.cb('status');
-  assert.match(st, /demo\.2[\s\S]*Next\s+nobody, waiting on Yao \(missing-role\): no author is assigned/);
+  assert.match(st, /demo\.2[\s\S]*Next\s+nobody, waiting on the developer \(missing-role\): no author is assigned/);
   assert.match(st, /demo\.2[\s\S]*author\s+\(none: callboard plan demo\.2 --role author, or callboard assign\)/);
 });
 
