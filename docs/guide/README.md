@@ -10,6 +10,7 @@ Callboard runs local coding agents and keeps track of whose turn it is. Start wi
 | Decide what work to schedule | [Turn an idea into scheduled work](ideas.md), [Save roles in a template](templates.md), [Run a chore with one worker](solo.md), [Run a report on a schedule](schedules.md) |
 | Track cost and quotas | [Read usage, quotas and skill comparisons](usage.md) |
 | Manage session logs and diagnose cleanup | [Set retention and preview cleanup](usage.md#manage-session-logs) |
+| Free disk space used by an ended session’s temp files | [Find the participant who can act](attention.md), under **[cleanup] for an ended session** |
 | Share coordination or add a service | [Grant specific actions to a lead](delegation.md), [Resume a lead’s work and audit instructions](delegate-handoff.md), [Read a briefing and correct an advisor](advisor.md), [Follow a docs request from writer to editor](writer.md) |
 | Follow an active task | [Read a review round and its verdict](review.md), [Find the participant who can act](attention.md) |
 | Tell which workspace a console is for | [Tell workspaces apart](accounts.md#tell-workspaces-apart) |

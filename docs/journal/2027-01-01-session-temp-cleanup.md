@@ -29,7 +29,11 @@ total. The [Attention guide](../guide/attention.md) explains how to match
 the participant and launch, compare the paths and inspect the contents.
 The first reader needed to know how the item tied a path to a launch.
 The guide now distinguishes what Callboard matched at the last sweep
-from what the operator must check today. No software changed.
+from what the operator must check today. Review exposed a gap in the live path check.
+It protects the recorded directory and its parents, but a child path can
+still pass. The guide now warns about that gap and gives inspection
+commands. Both found a hidden file held open in a scratch subdirectory.
+No software changed.
 
 ## Skill Feedback
 
@@ -43,3 +47,4 @@ from what the operator must check today. No software changed.
 - `technical-prose` for the operator instructions.
 - `sharable-artifact` (beta) for the design page.
 - `engineering-journal` for this entry.
+- `review-exchange` for the response to the editor.

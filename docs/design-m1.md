@@ -4993,6 +4993,7 @@ review are in `docs/journal/2026-12-18-session-log-gc.md`. Deleting is the
 developer's; `gc --dry-run` is also a read, limited to its own workspace
 from a launched session, and with `--as <agent>` to the workspaces where
 that agent holds a delegation.
+
 **Cleanup in Attention.**
 `callboard attention --workspace W` includes session temp findings for W,
 subject to delegation. Use the developer’s unfiltered `callboard attention`
