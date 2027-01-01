@@ -306,6 +306,13 @@ export function importer(file: string, text: string, from: string, home: Map<str
   return out;
 }
 
+/** A file with an edit made, or as it is where the edit was made before: the layer is made again each time main moves. */
+export function edited(text: string, e: Edit): string {
+  if (text.split(e.old).length === 2) return text.replace(e.old, () => e.new);
+  if (!text.includes(e.old) && text.split(e.new).length === 2) return text;
+  throw new Error(`${e.file} does not have this once, to edit: ${e.old}`);
+}
+
 /** What is declared in a file, by name; with dispatch's blocks apart when it has any. */
 function unitsOf(file: string, text: string): Unit[] {
   const s = source(file, text);
@@ -406,18 +413,14 @@ function main(argv: string[]): void {
   }
   const made = Object.keys(layer.to).filter((f) => existsSync(join(ROOT, f)));
   if (made.length) throw new Error(`${made[0]} is there already: start from the file before the split`);
-  const edited = (f: string, text: string, e: Edit) => {
-    if (text.split(e.old).length !== 2) throw new Error(`${f} does not have this once, to edit: ${e.old}`);
-    return text.replace(e.old, () => e.new);
-  };
   const [before, after] = [layer.edits.filter((e) => e.file === layer.from), layer.edits.filter((e) => e.file !== layer.from)];
-  const { files, home } = split(layer, before.reduce((t, e) => edited(layer.from, t, e), read(layer.from)));
+  const { files, home } = split(layer, before.reduce(edited, read(layer.from)));
   for (const f of git('ls-files', 'src/*.ts', 'test/*.ts').split('\n').filter((x) => x && !files.has(x) && existsSync(join(ROOT, x)))) {
     const was = read(f);
     const now = importer(f, was, layer.from, home);
     if (now !== was) files.set(f, now);
   }
-  for (const e of after) files.set(e.file, edited(e.file, files.get(e.file) ?? read(e.file), e));
+  for (const e of after) files.set(e.file, edited(files.get(e.file) ?? read(e.file), e));
   for (const [f, t] of files) {
     mkdirSync(dirname(join(ROOT, f)), { recursive: true });
     writeFileSync(join(ROOT, f), t);

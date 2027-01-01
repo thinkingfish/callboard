@@ -2,7 +2,7 @@
 // what it moves reads as before, and its check finds a change of one token.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { differences, importer, type Layer, loading, split } from './split.ts';
+import { differences, edited, importer, type Layer, loading, split } from './split.ts';
 
 const OLD = `// A tool.
 import './first.ts';
@@ -111,4 +111,12 @@ test('a name declared around its use is not imported', () => {
   const { files } = split({ from: 'src/a.ts', stays: [], edits: [], to: { 'src/a/b.ts': { about: 'B.', holds: ['f', 'g'] } } },
     "import { now, then } from './db.ts';\nfunction f(then: string): string {\n  const now = then;\n  return now;\n}\nfunction g(): string {\n  return now();\n}\n");
   assert.match(files.get('src/a/b.ts')!, /^\/\/ B\.\nimport \{ now \} from '\.\.\/db\.ts';\n/);
+});
+
+test('an edit made before is left, and one that fits nowhere, or twice, stops the script', () => {
+  const e = { file: 'src/a.ts', old: '(src/tool.ts)', new: '(src/tool/add.ts)' };
+  assert.equal(edited('see (src/tool.ts)', e), 'see (src/tool/add.ts)');
+  assert.equal(edited('see (src/tool/add.ts)', e), 'see (src/tool/add.ts)');
+  assert.throws(() => edited('see nothing', e), /src\/a\.ts does not have this once/);
+  assert.throws(() => edited('(src/tool.ts) (src/tool.ts)', e), /does not have this once/);
 });
