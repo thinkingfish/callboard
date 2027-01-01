@@ -44,7 +44,7 @@ import { DOCS_LABEL } from './core/advisor.ts';
 import { GithubUnanswered, githubStep } from './github.ts';
 import { conflictWith, dropStaleNotices, noticeWaits, signalWaiting } from './rejected.ts';
 import { SIGNAL_REJECTED } from './core/prompts.ts';
-import { type BranchUse, branchFor, branchTaken, branchTask, branchUse, defaultBranch, nextTaskId } from './tasks.ts';
+import { type BranchUse, branchFor, branchTaken, branchTask, branchUse, defaultBranch, directoryTask, nextTaskId } from './tasks.ts';
 import { isTaskHeld, notReadyReason } from './queue.ts';
 import { prSummary } from './prwatch.ts';
 import { nameProblem, nameText, taskName } from './core/names.ts';
@@ -1078,8 +1078,7 @@ export function ingestWriterTask(c: Ctx, d: Record<string, unknown>): void {
  */
 function checkoutTaken(db: DB, repo: string, branch: string): { task: string | null; why: string } | null {
   const slug = branch.replaceAll('/', '-');
-  const other = all<{ id: string; branch: string }>(db, 'SELECT id, branch FROM tasks WHERE repo = ?', repo)
-    .find((t) => t.branch !== branch && t.branch.replaceAll('/', '-') === slug);
+  const other = directoryTask(db, repo, branch);
   if (other) return { task: other.id, why: `${other.id}'s branch ${other.branch} has the same worktree directories` };
   let root: string;
   try {

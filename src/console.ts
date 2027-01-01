@@ -46,7 +46,7 @@ import { judgePrompts } from './adapters/harness.ts';
 import { PR_LIMIT, PR_SEARCHES, PR_TTL_MS, type PrEntry, type PrSource, type RepoPrs, bothPrs, mergePrSearches, readPrs } from './board.ts';
 import { type PrSnapshot, WorkerTimeout, helper, prKey } from './consoleworker.ts';
 import { parseTrack } from './core/docs.ts';
-import { branchFor, branchTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
+import { branchFor, branchOrDirectoryTaken, branchUseAsync, defaultBranch, freeBranchAsync, initiativeRepos, nextTaskId, validBranch } from './tasks.ts';
 import { repoRoot } from './launch.ts';
 import { repoAt, repoInScope, rootsFor, scanRoots, searchRepos } from './reposearch.ts';
 import { remoteOf } from './derive.ts';
@@ -1335,7 +1335,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         return;
       }
       const use = await branchUseAsync(repo, name);
-      sendJson(res, 200, { ok: true, name, suggested, valid: true, where: branchTaken(db, repo, name, use), remoteChecked: use.remoteChecked });
+      sendJson(res, 200, { ok: true, name, suggested, valid: true, where: branchOrDirectoryTaken(db, repo, name, use), remoteChecked: use.remoteChecked });
       return;
     }
     if (route === 'GET /api/diff') {

@@ -509,6 +509,40 @@ export function ensureExclude(root: string): void {
   if (!cur.split('\n').includes('.callboard-worktrees/')) appendFileSync(f, `${cur.endsWith('\n') || !cur ? '' : '\n'}.callboard-worktrees/\n`);
 }
 
+/** What git has at this path: whether it is a worktree of the repository, and the branch checked out there, null when detached. */
+function checkedOutAt(repo: string, path: string): { listed: boolean; branch: string | null } {
+  const real = realpathSync(path);
+  let listed = false;
+  let branch: string | null = null;
+  let path0: string | null = null;
+  for (const line of git(repo, ['worktree', 'list', '--porcelain']).split('\n')) {
+    if (line.startsWith('worktree ')) path0 = line.slice(9);
+    else if (path0 && existsSync(path0) && realpathSync(path0) === real) {
+      listed = true;
+      if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length);
+      else if (line === 'detached') branch = null;
+    }
+  }
+  return { listed, branch };
+}
+
+/**
+ * The first time a pair's author or reviewer starts at a path that exists
+ * already, it must be a worktree of the task's repo on the task branch, or
+ * detached for a reviewer: not another task's checkout, nor a directory of
+ * something else. Later starts take it as the session left it, as in the
+ * middle of a rebase.
+ */
+function checkPairWorktree(task: TaskRow, p: ParticipantRow): void {
+  const { listed, branch } = checkedOutAt(task.repo, p.worktree);
+  const refuse = (what: string) => {
+    throw new Error(`the path already exists and ${what}; the ${p.role} works only in a worktree of its task's branch. Move it away, or finish the task that uses it, then start again`);
+  };
+  if (!listed) refuse(`is not a worktree of ${task.repo}`);
+  if (branch === task.branch || (branch === null && p.role === 'reviewer')) return;
+  refuse(branch ? `has branch ${branch} checked out, not ${task.branch}` : `has a detached HEAD, not branch ${task.branch}`);
+}
+
 /**
  * An existing path is a solo worker's own worktree only if an earlier launch
  * of this worker created it (recorded on the participant) and it is still a
@@ -518,19 +552,7 @@ export function ensureExclude(root: string): void {
  * branch, or anything else is refused, with what is there instead.
  */
 function checkWorkerWorktree(task: TaskRow, p: ParticipantRow): void {
-  const path = p.worktree;
-  const real = realpathSync(path);
-  let listed: string | null = null;
-  let branch: string | null = null;
-  let path0: string | null = null;
-  for (const line of git(task.repo, ['worktree', 'list', '--porcelain']).split('\n')) {
-    if (line.startsWith('worktree ')) path0 = line.slice(9);
-    else if (path0 && existsSync(path0) && realpathSync(path0) === real) {
-      listed = path0;
-      if (line.startsWith('branch refs/heads/')) branch = line.slice('branch refs/heads/'.length);
-      else if (line === 'detached') branch = null;
-    }
-  }
+  const { listed, branch } = checkedOutAt(task.repo, p.worktree);
   const refuse = (what: string) => {
     throw new Error(`the path already exists and ${what}; a worker works only in a worktree of its own on ${task.branch}. Move it away, or finish the task that uses it, then start again`);
   };
@@ -547,6 +569,7 @@ export function prepareWorktree(db: DB, task: TaskRow, p: ParticipantRow, fetche
   if (existsSync(p.worktree)) {
     // A worker works only in its own worktree: never in whatever else sits at its path.
     if (p.role === 'worker') checkWorkerWorktree(task, p);
+    else if (p.worktree_created === null) checkPairWorktree(task, p);
     // Present before this launch. A record from an earlier launch stands.
     run(db, 'UPDATE participants SET worktree_created = COALESCE(worktree_created, 0) WHERE id = ?', p.id);
     return null;

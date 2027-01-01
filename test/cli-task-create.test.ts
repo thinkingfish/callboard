@@ -5,6 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
+import { prepareWorktree } from '../src/launch.ts';
+import { q } from '../src/store.ts';
 import { basicInitiative, rows, setup, tempDir } from './helpers.ts';
 
 test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {
@@ -209,4 +214,47 @@ test('task add --name and task name give a task a short name, shown beside its I
   const stranger = e.cbRaw({}, 'task', 'name', 'demo.2', 'other', '--as', 'claude-other');
   assert.equal(stranger.status, 2);
   assert.equal(rows<{ name: string }>(e, "SELECT name FROM tasks WHERE id = 'demo.2'")[0]!.name, 'lanes');
+});
+
+test("a branch whose worktree directories another task's branch has, as docs-x with docs/x, is refused by name and never picked (I57)", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--branch', 'docs/the-setup');
+  const shared = e.cbRaw({}, 'task', 'add', 'demo', '--branch', 'docs-the-setup');
+  assert.equal(shared.status, 2, shared.out);
+  assert.match(shared.out, /branch docs-the-setup would share its worktree directories with demo\.2, whose branch is docs\/the-setup: both are named docs-the-setup-<role>; name another branch, or leave out --branch for a new one/);
+  assert.match(e.cb('task', 'add', 'demo', '--name', 'docs the setup'), /\(branch docs-the-setup-2 \(new: docs-the-setup already exists as the name of demo\.2's worktree directories\);/);
+  assert.deepEqual(rows<{ branch: string }>(e, 'SELECT branch FROM tasks ORDER BY created_at, id').map((r) => r.branch), ['feat/demo', 'docs/the-setup', 'docs-the-setup-2']);
+});
+
+test("an author or a reviewer does not start in a directory that is not its own: another branch's checkout, or no worktree of the repository (I57)", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
+  const at = (role: string) => join(e.repo, '.callboard-worktrees', `feat-demo-${role}`);
+  const db = openDb(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  const prepare = (role: string) => prepareWorktree(db, q.task(db, 'demo.1')!, q.participant(db, `demo.1.${role}`)!);
+  const created = (role: string) => q.participant(db, `demo.1.${role}`)!.worktree_created;
+  const clear = () => { for (const r of ['author', 'reviewer']) { try { e.git('worktree', 'remove', '--force', at(r)); } catch { execFileSync('rm', ['-rf', at(r)]); } } };
+
+  for (const role of ['author', 'reviewer']) {
+    e.git('worktree', 'add', '-q', '-b', `else-${role}`, at(role));
+    assert.throws(() => prepare(role), { message: `the path already exists and has branch else-${role} checked out, not feat/demo; the ${role} works only in a worktree of its task's branch. Move it away, or finish the task that uses it, then start again` });
+    clear();
+    mkdirSync(at(role), { recursive: true });
+    assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /);
+    clear();
+  }
+  // Detached, as a reviewer's is: the reviewer's own, and not an author's first one.
+  for (const role of ['author', 'reviewer']) e.git('worktree', 'add', '-q', '--detach', at(role));
+  assert.throws(() => prepare('author'), /has a detached HEAD, not branch feat\/demo/);
+  assert.equal(prepare('reviewer'), null);
+  clear();
+  // One made for the task's branch is taken as it is, and stays the author's on a later start, whatever it has checked out, as in a rebase.
+  e.git('worktree', 'add', '-q', '-b', 'feat/demo', at('author'));
+  assert.equal(prepare('author'), null);
+  assert.equal(created('author'), 0);
+  execFileSync('git', ['checkout', '-q', '--detach'], { cwd: at('author') });
+  assert.equal(prepare('author'), null);
 });

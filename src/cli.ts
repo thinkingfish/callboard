@@ -79,7 +79,7 @@ import {
   handoffText as delegateHandoffText, inForceCount, standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
 } from './standing.ts';
 import { LIMITS, handoffCommand, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from './core/standing.ts';
-import { branchFor, branchSource, branchTask, branchTaken, branchUse, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
+import { branchFor, branchSource, branchOrDirectoryTaken, branchTask, branchUse, directoryTask, discardTask, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, editInitiative, setTitle, switchesSaid, switchNamesProblem, validBranch } from './tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskLabel, taskName, titleBeyond } from './core/names.ts';
 import { addSchedule, editSchedule, findSchedule, pauseSchedule, removeSchedule, resumeSchedule, scheduleListText, scheduleShowText, scheduleView, type ScheduleRow } from './schedule.ts';
 import { CATCH_UPS, PR_POLICIES, parseCadence, type CatchUp, type PrPolicy } from './core/schedule.ts';
@@ -2588,11 +2588,13 @@ function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) => void):
     } catch (e) {
       die((e as Error).message);
     }
-    named = branch === wanted ? ` (new, named from the ${branchSource({ name, title })})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
+    named = branch === wanted ? ` (new, named from the ${branchSource({ name, title })})` : ` (new: ${wanted} already exists ${branchOrDirectoryTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
   } else {
     // A named branch may be continued, but by one task at a time.
     const holder = branchTask(db, repo, branch);
     if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
+    const shares = directoryTask(db, repo, branch);
+    if (shares) die(`branch ${branch} would share its worktree directories with ${shares.id}, whose branch is ${shares.branch}: both are named ${branch.replaceAll('/', '-')}-<role>; name another branch, or leave out --branch for a new one`);
   }
   tx(db, () => {
     const at = now();
