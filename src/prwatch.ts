@@ -17,6 +17,7 @@ import { GithubPending, githubStep, letPending } from './github.ts';
 import { progress } from './ticklock.ts';
 import { gh, githubHead } from './privacy.ts';
 import { publishesForward, readsForward } from './outage.ts';
+import { laterPass } from './cirun.ts';
 import { unreachable } from './core/ghwrites.ts';
 import { all, one, run, type PrRow } from './store.ts';
 import { type ActionsJob, type CiJob, type CiPass, type EndedRun, errorsOf, fullPass, isCiJob, readCheckedNotice, readEndedRun, runEndedIn, runToRead, withEndedRun } from './core/ci.ts';
@@ -606,6 +607,12 @@ export function prHold(db: DB, pr: PrRow): string | null {
   return readyWanted(db, pr.task_id) ? `PR #${pr.number} is a draft, which Callboard is to mark ready` : `PR #${pr.number} is a draft (to mark it ready: ${readyCommand(db, pr)})`;
 }
 
+/** That checks fail on the PR's head, and that a later run of CI asked for passed there, which GitHub shows in none of the PR's checks. */
+export function failingWords(db: DB, p: PrRow): string {
+  const later = laterPass(db, p);
+  return `checks failing${later ? `, but a later run of CI (${later.run}) passed on the same commit` : ''}`;
+}
+
 /** The PR on one line, for status and the console: "PR #98 open · checks failing · changes requested". */
 export function prSummary(db: DB, p: PrRow | undefined): string | null {
   if (!p) return null;
@@ -614,7 +621,7 @@ export function prSummary(db: DB, p: PrRow | undefined): string | null {
   if (p.state === 'CLOSED') return `${head} closed without merging`;
   const parts = [p.draft ? `${head} draft` : p.state ? `${head} open` : `${head} (not polled yet)`];
   if (unapproved(db, p)) parts.push('title and body not approved yet');
-  if (p.checks === 'failing') parts.push('checks failing');
+  if (p.checks === 'failing') parts.push(failingWords(db, p));
   else if (p.checks === 'pending') parts.push('checks running');
   else if (p.checks === 'passing') parts.push('checks passing');
   if (p.mergeable === 'CONFLICTING') parts.push('conflicts with its base');

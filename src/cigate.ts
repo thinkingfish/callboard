@@ -8,7 +8,7 @@ import { chainForTask, ciDecides } from './prefs.ts';
 import { type CiJob, type CiPass, type CiVerdict, ciVerdict } from './core/ci.ts';
 import { duration } from './core/check.ts';
 import { unreachable } from './core/ghwrites.ts';
-import { askedFor, askedPass, refusal, underWay, unmade } from './cirun.ts';
+import { askedFor, askedPass, laterPass, refusal, underWay, unmade } from './cirun.ts';
 import type { AskedRun } from './core/cirun.ts';
 import { RUNS_AT_ONCE } from './core/retest.ts';
 import { hasCommits, isAncestor } from './followup.ts';
@@ -40,7 +40,7 @@ export function ciPassFor(db: DB, task: TaskRow): CiPass | null {
   return current.length === 1 ? current[0]! : Number(asked.run) > Number(own.run) ? asked : own;
 }
 
-/** Whether runs asked for speak for CI to the task's author and to attention: where CI runs the full check, once the PR carries the text the developer approved. Before that the PR's own run alone does (ciHold). */
+/** Whether runs asked for speak for CI to the task's author and to attention: where CI runs the full check, once the PR carries the text the developer approved. Before that only a pass of one counts (ciHold): no run is asked for by itself then, so one that failed or came to nothing holds nothing and is told to nobody. */
 export function appliesAsked(db: DB, task: TaskRow, pr: PrRow): boolean {
   return ciDecides(db, task) && !unapproved(db, pr) && approvedBody(db, task.id) !== undefined;
 }
@@ -85,7 +85,8 @@ export interface CiHold {
  * Why the converged commit waits on CI, or null when it does not: this
  * machine runs the full check, CI passed on the commit (whatever the base:
  * only the merge asks for the current one), or a full check of it is
- * recorded here. A round no draft PR opens for (mayDraft) is not held before
+ * recorded here. Before a body is approved, a pass of a run asked for on the
+ * commit counts too, unless a later run there outweighs it (laterPass). A round no draft PR opens for (mayDraft) is not held before
  * its body. Once a body is approved, a commit whose own need a recorded run
  * covers, as a journal's close after CI's pass on the same base, waits no
  * more either, but where Callboard itself is to merge it (mergeLacks).
@@ -98,6 +99,7 @@ export function ciHold(db: DB, task: TaskRow, on: Convergence): CiHold | null {
   if (approved ? !onIt : !mayDraft(db, task, on.round.n)) return null;
   const verdict: CiVerdict = pr && onIt ? ciVerdict(ciJobs(pr), on.commit) : { kind: 'none' };
   if (verdict.kind === 'passed') return null;
+  if (!approved && onIt && laterPass(db, pr!)) return null;
   if (approved && askedFor(db, pr!).decides?.outcome === 'passed') return null;
   if (approved && mergesItself(db, task)) {
     // Nobody but CI, or a full check on the current base, lets that merge go (mergeLacks), whatever a lead could go by.
@@ -138,8 +140,8 @@ export interface FailedChecks {
  * a failed job; its failure is told once its run is over, and again when it
  * is run again and fails again. A failure of a run asked for on the PR's
  * base as polled is told once too, and again when another one asked for on
- * the same commits fails, unless the PR conflicts with that base, which its own prompt tells; a pass there
- * outweighs what the PR's own run said. Another workflow's failure is told as
+ * the same commits fails, unless the PR conflicts with that base, which its own prompt tells; a later pass
+ * outweighs what the PR's own run said, before the approval too. Another workflow's failure is told as
  * it is anywhere else.
  */
 export function failedChecks(db: DB, task: TaskRow, pr: PrRow): FailedChecks | null {
@@ -158,7 +160,7 @@ export function failedChecks(db: DB, task: TaskRow, pr: PrRow): FailedChecks | n
     }
   }
   const v = ciVerdict(jobs, pr.head_oid!);
-  if (v.kind === 'failed' && asked?.outcome !== 'passed') return { key: `${key}:${Math.max(...jobs.filter((j) => j.result === 'failed').map((j) => Number(j.id)))}`, failing: [...v.failed, ...others] };
+  if (v.kind === 'failed' && asked?.outcome !== 'passed' && !laterPass(db, pr)) return { key: `${key}:${Math.max(...jobs.filter((j) => j.result === 'failed').map((j) => Number(j.id)))}`, failing: [...v.failed, ...others] };
   return others.length ? { key, failing: others } : null;
 }
 

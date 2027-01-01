@@ -432,6 +432,29 @@ function speaking(db: DB, pr: PrRow): { rows: CiRunRow[]; matches: Set<number>; 
 /** A request that never became a run: GitHub refused it, or it was dropped before it was sent. */
 const neverWas = (r: CiRunRow) => r.outcome === 'refused' || (r.outcome === 'cancelled' && !r.sent_at);
 
+/** A request's place among other runs (ownIsLater). */
+const placed = (r: CiRunRow) => ({ run: r.run, at: r.sent_at ?? r.asked_at, attempt: r.attempt !== null && r.attempt_at ? { n: r.attempt, at: r.attempt_at } : null });
+
+/**
+ * The run asked for that passed on the PR's head and that no later run there
+ * outweighs, or null. It stands when the base moves on, as a pass of the PR's
+ * own run does: before the developer approved the PR's text, no run is asked
+ * for by itself, so nothing else would bring the pass back. Of runs on two
+ * bases the newer run tested the newer base, but that the PR's own, started
+ * again, never outweighs a pass on the base as polled.
+ */
+export function laterPass(db: DB, pr: PrRow): { run: string } | null {
+  if (!pr.head_oid) return null;
+  const { matches } = speaking(db, pr);
+  const last = all<CiRunRow>(db, "SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND outcome IN ('passed', 'failed') ORDER BY id DESC", pr.task_id, pr.repo, pr.head_oid)
+    .find((r) => r.after_commit === null || matches.has(r.id));
+  if (last?.outcome !== 'passed') return null;
+  const own = ownRun(ciJobs(pr));
+  const base = matches.has(last.id) ? pr.base_oid : last.base;
+  const outweighed = own && (own.base === null || own.base === base ? ownIsLater(own, placed(last)) : base !== pr.base_oid && Number(own.run) > Number(last.run));
+  return outweighed ? null : { run: last.run! };
+}
+
 /**
  * The requests about the PR's head on its base, both as polled. The latest
  * run decides, whether asked for or the PR's own, so a later failure
@@ -443,9 +466,7 @@ export function askedFor(db: DB, pr: PrRow): AskedFor {
   const { rows, matches, stacked } = speaking(db, pr);
   const last = rows.find((r) => !neverWas(r));
   const own = ownRun(ciJobs(pr));
-  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, {
-    run: last.run, at: last.sent_at ?? last.asked_at, attempt: last.attempt !== null && last.attempt_at ? { n: last.attempt, at: last.attempt_at } : null,
-  });
+  const later = last && own && (own.base === null || own.base === pr.base_oid) && ownIsLater(own, placed(last));
   // One within its stack ran on another base than the PR's.
   const within = one<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE task_id = ? AND repo = ? COLLATE NOCASE AND head = ? AND after_head IS NOT NULL ORDER BY id DESC LIMIT 1', pr.task_id, pr.repo, pr.head_oid);
   // One Callboard asked for itself that came to nothing leaves the lead nothing to do: the ordinary run covers the PR.

@@ -117,6 +117,78 @@ onDraft('a failed run that is tried again and passes opens the gate, and not bef
   assert.equal(handoffs(e, 'checks').length, 1);
 });
 
+/** Main moves on GitHub to a new commit on top of it. */
+function mainMoves(h: Home): string {
+  const moved = h.e.git('commit-tree', '-p', h.main, '-m', `main moves on ${Math.random()}`, `${h.main}^{tree}`);
+  h.e.git('push', '-q', 'origin', `+${moved}:refs/heads/main`);
+  return moved;
+}
+
+/** Asks for a run of CI on PR #7 and ends it, on main as GitHub has it. */
+function runAsked(h: Home, result: 'passed' | 'failed'): number {
+  h.e.cb('ci', 'run', h.task);
+  h.e.cb('tick');
+  const { id, inputs } = h.gh.asked().at(-1)!;
+  h.gh.run({ run: id, checked: { head: h.head, base: inputs['base']! }, jobs: [{ id: id * 10, name: 'build', result, minutes: 5 }] });
+  ticks(h.e);
+  return id;
+}
+
+const prLine = (e: Env) => /^ {4}PR {6}(.*)$/m.exec(e.cb('status'))?.[1] ?? '';
+const FAILED = { jobs: [{ id: 31, name: 'build', result: 'failed' as const }] };
+
+onDraft('a pass asked for on the converged commit, after the PR\'s own run failed there, opens the gate, and main moving on does not close it (I539)', async (h) => {
+  const { e, s } = h;
+  onGithub(h, FAILED);
+  ticks(e);
+  assert.equal(handoffs(e, 'checks').length, 1);
+  assert.match(prLine(e), /checks failing( |$)/);
+  mainMoves(h);
+  ticks(e);
+  assert.equal(briefings(e) + handoffs(e, 'pr-body').length, 0);
+  const run = runAsked(h, 'passed');
+  assert.equal(briefings(e), 1, 'the advisor reads it');
+  await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
+  const id = s.askPrBody().id;
+  assert.equal(statusOf(e, id), 'open');
+  const later = new RegExp(`checks failing, but a later run of CI \\(${run}\\) passed on the same commit`);
+  assert.match(prLine(e), later);
+  assert.match(e.cb('attention'), later, 'beside the text to approve too');
+  // The PR's own run, started again, tests the old main once more: that says nothing of the new one.
+  onGithub(h, { jobs: [{ id: 41, name: 'build', result: 'failed', attempt: 2 }], attemptAt: new Date(clockNow(e) + MIN).toISOString() });
+  ticks(e);
+  assert.equal(statusOf(e, id), 'open');
+  mainMoves(h);
+  ticks(e, 3);
+  assert.equal(statusOf(e, id), 'open', 'no run comes by itself before the approval, so nothing would open it again');
+  assert.equal(handoffs(e, 'checks').length, 1, 'nor is the older failure told again');
+  // The PR's own run, newer than the pass, fails: that is how CI stands now.
+  onGithub(h, { run: 9900, jobs: [{ id: 99, name: 'build', result: 'failed' }] });
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting');
+  assert.equal(handoffs(e, 'checks').length, 2);
+  assert.match(prLine(e), /checks failing( |$)/);
+});
+
+onDraft('a failure asked for before the approval holds nothing the PR\'s own pass opened, and after an asked pass the later one decides', async (h) => {
+  const { e, s } = h;
+  onGithub(h, {});
+  await e.tickUntil('the PR-body prompt', () => handoffs(e, 'pr-body').length === 1);
+  const id = s.askPrBody().id;
+  mainMoves(h);
+  runAsked(h, 'failed');
+  assert.equal(statusOf(e, id), 'open');
+  assert.equal(handoffs(e, 'checks').length, 0);
+  // A newer failure of the PR's own run, then a pass asked for, then a failure asked for.
+  onGithub(h, { run: 9500, jobs: [{ id: 95, name: 'build', result: 'failed' }] });
+  ticks(e);
+  assert.equal(statusOf(e, id), 'waiting');
+  runAsked(h, 'passed');
+  assert.equal(statusOf(e, id), 'open');
+  runAsked(h, 'failed');
+  assert.equal(statusOf(e, id), 'waiting');
+});
+
 onDraft('a later revision puts the question back to waiting until CI passes on it, and answering meanwhile says why it waits', async (h) => {
   const { e, s } = h;
   onGithub(h, {});
