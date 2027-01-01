@@ -3488,7 +3488,15 @@ another branch of origin holds are read again: too much, never too little.
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 clears all recorded branch matches for that task together. Attention
 shows locations from the latest blocking check. Leave a real match held.
-Dismiss only if every recorded match is safe to publish. Callboard's own text reports
+Dismiss only if every recorded match is safe to publish.
+A name may be marked after text went up. So each poll of a PR also checks what
+it shows, its title, its body, and each comment that carries a briefing,
+against the list as it is now (`checkShown`), whether or not the poll brings
+anything new. A hit raises `[private-name]` too, kept as `private_shown:<task>`
+in settings. Callboard changes nothing on GitHub: the developer edits the text,
+and the next poll clears the item, or they dismiss it with the same command. A
+merged PR, or a closed task's, is polled no more, so its text is not checked.
+Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
 views, and agents' views. A name inside a path, a remote, or a branch in
 that text is replaced by `<private>` (`the path docs/<private>-notes.md`).

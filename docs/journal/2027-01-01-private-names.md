@@ -1,0 +1,87 @@
+---
+status: open
+opened: 2027-01-01
+updated: 2027-01-01
+prs: []
+---
+
+# Keep private names out of every part of a push, and change the list safely
+
+Callboard task `callboard.282`, for ideas I519, I552, and I555. Single-PR
+lifecycle: the branch `private-names` merges this entry.
+
+## Goal
+
+A name in `privacy.names` is found wherever a push or a PR shows it, and the
+developer can change the list without losing a name by accident.
+
+## What main did
+
+All three were still there on main at `109d66b0`.
+
+- **I519.** `scanBranch` read each commit's changes and message, and the
+  branch name. A commit made with a private name in its author or committer
+  was pushed.
+- **I552.** `pref set privacy.names` replaced the list and did not say what it
+  dropped. `pref show` with no scope gave the global list alone, though the
+  count shown elsewhere said that was the place to read a workspace's list.
+- **I555.** Published text was not checked again. Callboard checks a title and
+  body before it opens a PR, sets the text, or restores it, and a briefing
+  before it posts it. A PR's polls read the title and body back, only to
+  compare them with the approved ones. Nothing read them, or a posted
+  comment, against a list that had changed since.
+
+## Decisions
+
+**An identity is the developer's to change (I519).** A place reads "the author
+of commit abc1234" or "the committer of commit abc1234". The match may be the
+developer's own name or address, so the author is told to ask and not to pick
+another identity. The `[private-name]` item gives both ways on: dismiss it, or
+set another `user.name` and `user.email` and have the commits made again. A
+later commit with the same identity is held again, as every new commit is.
+
+**Earlier checks are made again, once.** A commit found clean before this
+change may hold a name in its author. The key a check is kept by now says that
+authors were read. A check with the older key is made again, and a dismissal
+stands unless the new check finds more. This needs no change to the schema.
+
+**Names still show only in the developer's unscoped view (I552).** The idea
+suggested that `pref show --workspace W` show them. That is a scoped view, so
+it still gives a count. `pref show` with no scope now lists each workspace's
+own names below the global ones. `pref add` and `pref remove` change some
+names and keep the rest. Removing a name that is not on the list changes
+nothing and fails: a misspelled name would otherwise seem removed. Output and
+the log give counts, never names.
+
+**The poll checks what the PR shows (I555).** It already reads the title, the
+body, and the comments, so the check needs no new read, except of the
+repository's visibility when a name is found. It runs on a poll that brings
+nothing new too, since only the list may have changed. Comments count only
+when they start with Callboard's briefing marker. Callboard raises an item and
+writes nothing to GitHub. A dismissal holds for a name in that text on any
+line, so an edit elsewhere in the body does not ask again.
+
+## Results
+
+Each new test was run before its fix and failed for the fault it names.
+
+- `test/cli-private-range.test.ts`: for an author's address and a committer's
+  name, for a check from before, and for git failing to read who made the
+  commits. Before the fix the branch was pushed in the first and the last, and
+  the second found nothing.
+- `test/cli-pref.test.ts`: `pref add` was refused as unknown.
+- `test/cli-publish-briefing.test.ts`: no item appeared for a name added after
+  the PR was open.
+
+## Known limits
+
+- A merged PR, and a closed task's, is no longer polled, so a name added then
+  is not looked for in its text. The guide says so. Proposed as an idea.
+- `[pr-body-edited]` quotes the PR's text in scoped views, also where that
+  holds a name marked private since. It did before this change. Proposed as an
+  idea.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: each test failed before its fix.
+- `engineering-journal`: this entry.
