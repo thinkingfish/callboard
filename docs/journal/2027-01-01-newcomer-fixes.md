@@ -99,10 +99,13 @@ Not one of the four: added here at the developer's request (Q428), in a commit o
 its own. CI failed on PR #252 (run 53129613860) in `cli-draft-pr`, "close leaves the
 draft open…", which timed out after 144 s. The fake `gh` logs `pr create` before it
 writes the PR's file. The test waited for the log line alone, then set the PR's
-fields, and the fake's later write replaced them. It now waits for the PR too.
+fields, and the fake's later write replaced them. It now waits until the fake has
+removed its `lose` file, which it does after the write.
 
-With 1.5 s added between the log line and the write, on a copy of main (`113b91df`),
-the old test failed the same way and the new wait passed.
+The fake was slowed by 1.5 s in two places, in copies of the repository. Between the
+log line and the write, the old test failed the same way. Between opening the PR's
+file and filling it, a wait for the PR's state, the first version of this fix, failed
+with `Unexpected end of JSON input` (round 6 of the review). The new wait passed both.
 
 ## Results
 
