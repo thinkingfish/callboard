@@ -45,6 +45,8 @@ export const NEVER_DELEGATED: { cmd: string; sub?: string; what: string }[] = [
   { cmd: 'workspace', what: 'workspace and profile settings' },
   { cmd: 'pref', sub: 'set', what: 'preferences' },
   { cmd: 'pref', sub: 'unset', what: 'preferences' },
+  { cmd: 'pref', sub: 'add', what: 'preferences' },
+  { cmd: 'pref', sub: 'remove', what: 'preferences' },
   { cmd: 'pref', sub: 'keep', what: 'preferences' },
   { cmd: 'pref', sub: 'confirm', what: 'preferences' },
   { cmd: 'answer', what: "answering a task's question" },

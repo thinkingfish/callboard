@@ -1494,14 +1494,15 @@ briefing carries the values in effect for its task.
 - **Push policy is advice.** Callboard enforces `push.policy` only through
   the briefing. It does not block `git push` in a session, as for solo
   workers.
-- **Who sets them.** Only the developer. `pref set` and `pref unset` are
+- **Who sets them.** Only the developer. `pref set`, `pref unset`, `pref add`, and `pref remove` are
   developer actions, refused in a session Callboard launched (see Agent
   lanes). From a session, `pref show` shows only its own workspace's
   values. The refusal does not cover a session Callboard did not launch,
   because nothing marks one.
 - **Workspace isolation.** A task's briefings and handoffs get only its own
   workspace's and initiative's layers. `pref show --workspace W` shows global and
-  W's values. `pref show` with no flag shows global values only.
+  W's values. `pref show` with no flag shows global values, and in the
+  developer's own shell the names each workspace marked private.
   `privacy.names` is the exception. A view with a scope shows only how
   many names there are, so no view prints a workspace's own list. Each
   change is logged as a `pref-set` or `pref-unset` event with no task, so no
@@ -2286,7 +2287,7 @@ delegate could not act on it. Tmux sessions and test directories the
 sweep finds belong to no workspace, so they stay the developer's.
 
 **Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
-`delivery on|off`; `workspace`; `pref set|unset`; `answer` and `answered`
+`delivery on|off`; `workspace`; `pref set|unset|add|remove`; `answer` and `answered`
 (a task's question, `[decision]`); `verdict`, including a docs task's
 `behavior-change accept|reject` and `skills accept|return`; `docs helped` and `docs readers`;
 `private-name dismiss`; `pr seen`; `delegate add|rm`; and another
@@ -3441,6 +3442,9 @@ way, the recorded one stays, and `[publish]` names the one opened.
 **Private names.** `privacy.names` is a list of names that must not
 appear in a public repository, set by the developer on the global or
 workspace layer only. For a task, the global and workspace lists are joined.
+`pref add` and `pref remove` change some names of one list and keep the rest
+(`changeNames` in `src/prefs.ts`), read and written in one transaction. They
+and `pref set` say how many names changed, never which.
 Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the branch left `origin/<base>` (a push
 publishes every commit, so a name a later commit removed still counts), the

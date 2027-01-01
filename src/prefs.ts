@@ -8,7 +8,7 @@ import { inWorkspace } from './renamemoves.ts';
 import { basisOf } from './policy.ts';
 import { localDay, revisitDate } from './core/policy.ts';
 import { nowMs } from './clock.ts';
-import { all, q, run, type TaskRow } from './store.ts';
+import { all, one, q, run, type TaskRow } from './store.ts';
 import { lanePathsRefusal, scratchExposure } from './lanes.ts';
 
 export interface Scope {
@@ -44,12 +44,14 @@ export interface Chain {
   repo?: string;
 }
 
+const onlyOn = (key: string, only: { layers: readonly Layer[]; why: string }) => `${key} is set only on a ${only.layers.map(layerName).join(' or ')} layer: ${only.why}`;
+
 /** because: why, kept with the value. revisit: when to look at a policy again (revisitDate), three months from now unless given. */
 export function setPref(db: DB, s: Scope, key: string, raw: string, o: { because?: string; revisit?: string } = {}): string {
   const value = prefKey(key).check(raw);
   const policy = NEEDS_REASON.has(key);
   const only = ONLY_ON[key];
-  if (only && !only.layers.includes(s.layer)) throw new Error(`${key} is set only on a ${only.layers.map(layerName).join(' or ')} layer: ${only.why}`);
+  if (only && !only.layers.includes(s.layer)) throw new Error(onlyOn(key, only));
   if (policy && s.layer === 'global') throw new Error(`${key} cannot be set globally: what it costs differs between repositories, so choose it where you know that, with --workspace, --initiative, or --repo`);
   if (key === 'lanes.shared' || key === 'lanes.paths') {
     const why = lanePathsRefusal(db, key, value, s.layer === 'client' ? s.scope : null);
@@ -120,6 +122,57 @@ export function unsetPref(db: DB, s: Scope, key: string): boolean {
     const r = run(db, 'DELETE FROM prefs WHERE layer = ? AND client = ? AND scope = ? AND key = ?', at.layer, at.client, at.scope, key);
     if (r.changes) logEvent(db, 'pref-unset', `${key} unset on ${whereText(at)}`);
     return r.changes > 0;
+  });
+}
+
+/** The private names set on one layer itself, never joined with another's. Its caller decides who may see them. */
+export function namesAt(db: DB, at: { layer: Layer; scope: string }): string[] {
+  const row = one<{ value: string }>(db, "SELECT value FROM prefs WHERE layer = ? AND client = '' AND scope = ? AND key = 'privacy.names'", at.layer, at.scope);
+  return row ? row.value.split('\n') : [];
+}
+
+/** The names of a that b lacks, in any case, as the check finds them. */
+export const namesNotIn = (a: readonly string[], b: readonly string[]): string[] =>
+  a.filter((n) => !b.some((x) => x.toLowerCase() === n.toLowerCase()));
+
+/**
+ * Adds names to one layer's list of private names, or takes some off it, and
+ * leaves the rest as it is. Returns what came of it in words, which give
+ * counts and never a name. Removing one that is not there throws and changes
+ * nothing: it may be misspelled, and the name meant would stay in force.
+ */
+export function changeNames(db: DB, s: Scope, change: 'add' | 'remove', raw: string): string {
+  const key = 'privacy.names';
+  const { check } = prefKey(key);
+  const given = check(raw).split('\n').filter((n, i, all) => namesNotIn([n], all.slice(0, i)).length);
+  const only = ONLY_ON[key]!;
+  if (!only.layers.includes(s.layer)) throw new Error(onlyOn(key, only));
+  const where = whereText(storedAt(db, s));
+  const count = (n: number) => `${n} name${n === 1 ? '' : 's'}`;
+  // Read and written in one transaction: two changes at once both count.
+  return inWorkspace(db, placed(s), () => {
+    const had = namesAt(db, s);
+    if (change === 'add') {
+      const fresh = namesNotIn(given, had);
+      const there = given.length - fresh.length;
+      if (fresh.length) {
+        const value = check([...had, ...fresh].join('\n'));
+        run(db, `INSERT INTO prefs (layer, client, scope, key, value, set_at) VALUES (?, '', ?, ?, ?, ?)
+                 ON CONFLICT(layer, client, scope, key) DO UPDATE SET value = excluded.value, set_at = excluded.set_at`, s.layer, s.scope, key, value, now());
+        logEvent(db, 'pref-set', `${key} on ${where}: ${count(fresh.length)} added`);
+      }
+      return `${key} on ${where}: ${count(fresh.length)} added${there ? `; ${there} ${there === 1 ? 'was' : 'were'} on it already` : ''}; it holds ${count(had.length + fresh.length)}`;
+    }
+    if (!had.length) throw new Error(`no names are marked private on ${where}, so nothing changed`);
+    const missing = namesNotIn(given, had).length;
+    if (missing) {
+      throw new Error(`${given.length === 1 ? 'that name is' : `${missing} of these ${given.length} names ${missing === 1 ? 'is' : 'are'}`} not on the list of ${where}, so nothing changed; callboard pref show, with no scope, shows each list`);
+    }
+    const left = namesNotIn(had, given);
+    if (left.length) run(db, 'UPDATE prefs SET value = ?, set_at = ? WHERE layer = ? AND scope = ? AND key = ?', left.join('\n'), now(), s.layer, s.scope, key);
+    else run(db, 'DELETE FROM prefs WHERE layer = ? AND scope = ? AND key = ?', s.layer, s.scope, key);
+    logEvent(db, left.length ? 'pref-set' : 'pref-unset', `${key} on ${where}: ${count(had.length - left.length)} removed`);
+    return `${key} on ${where}: ${count(had.length - left.length)} removed; it holds ${left.length ? count(left.length) : 'none now'}`;
   });
 }
 

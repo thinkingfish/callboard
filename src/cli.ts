@@ -41,7 +41,7 @@ import { privateCheck } from './privacy.ts';
 import { journalCommand } from './journal.ts';
 import { branchEntries, commonDir } from './followup.ts';
 import { assignColors, workspaceColors } from './colors.ts';
-import { chainForTask, deliveryDefault, heldText, keepPref, maxRoundsCommand, prefsFor, roundCapFor, roundCapSource, rowsFor, setPref, shellWord, storedAt, unsetPref, whereText, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
+import { chainForTask, changeNames, deliveryDefault, heldText, keepPref, maxRoundsCommand, namesAt, namesNotIn, prefsFor, roundCapFor, roundCapSource, rowsFor, setPref, shellWord, storedAt, unsetPref, whereText, type Chain as PrefChain, type Scope as PrefScope } from './prefs.ts';
 import { isReportOutcome, REPORT_OUTCOMES } from './core/predict.ts';
 import { stdinLines } from './stdin.ts';
 import { notifyCommand, notifyPass, notifyTimeout, setNotifyCommand, NOTIFY_TIMEOUT_SETTING, runNotify } from './notify.ts';
@@ -542,7 +542,7 @@ Delegation (the developer's; delegates act with --as <agent>)
                                                    queue, and put it back (callboard tests first)
                                         messages   deliver a message between two tasks it covers, edited or
                                                    not, or decline it; never one the delegate sent
-                                        Never delegated: delivery, workspace, pref set|unset, answer,
+                                        Never delegated: delivery, workspace, pref set|unset|add|remove, answer,
                                         answered, verdict, delegate add|rm, and another workspace's work
   delegate rm <agent> [--what <kind>[,...]] [--workspace W | --initiative I | --repo PATH]
   delegate list [--workspace W]
@@ -602,6 +602,9 @@ Preferences (the developer's settings; agents never set them)
                                         where several use it) and follow its origin's address, so a moved
                                         folder and a second clone have them. --because keeps why, for you alone
   pref unset [--workspace W | --initiative I | --repo PATH] <key>
+  pref add|remove [--workspace W] privacy.names <name>[,<name>...]
+                                        add names to the private ones of one layer, or take some off, and
+                                        keep the rest. pref show with no scope shows each layer's
   pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit WHEN]
                                         you looked at a [policy] item and keep the value: it comes back in
                                         three months, or WHEN: a date, 30d, 2w, 6m, or none for never
@@ -3758,7 +3761,7 @@ function dispatch(argv: string[], given: CliIo): void {
     }
     case 'pref': {
       const [sub, ...more] = rest;
-      if (sub !== 'set' && sub !== 'unset' && sub !== 'show' && sub !== 'keep' && sub !== 'confirm') die('usage: pref set|unset|keep|confirm|show (see callboard help)');
+      if (sub !== 'set' && sub !== 'unset' && sub !== 'add' && sub !== 'remove' && sub !== 'show' && sub !== 'keep' && sub !== 'confirm') die('usage: pref set|unset|add|remove|keep|confirm|show (see callboard help)');
       const a = args(more, { workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' }, because: { type: 'string' }, revisit: { type: 'string' } });
       const v = a.values;
       // A repository's preferences are a workspace's own, so --workspace goes with --repo and names no layer then.
@@ -3798,6 +3801,17 @@ function dispatch(argv: string[], given: CliIo): void {
         }
         return;
       }
+      if (sub === 'add' || sub === 'remove') {
+        const [key, ...words] = a.positionals;
+        if (!key || !words.length || v.for !== undefined) die(`usage: pref ${sub} [--workspace W] privacy.names <name>[,<name>...]`);
+        if (key !== 'privacy.names') die(`pref add and pref remove are for privacy.names, the one key that holds a list of names; for ${key}, use callboard pref set`);
+        try {
+          say(`${changeNames(db, scope, sub, words.join(' '))} (shown only in callboard pref show with no scope)`);
+        } catch (e) {
+          die((e as Error).message);
+        }
+        return;
+      }
       if (sub === 'set' || sub === 'unset') {
         if (v.for !== undefined) die('--for goes with pref show');
         const [key, ...words] = a.positionals;
@@ -3806,9 +3820,13 @@ function dispatch(argv: string[], given: CliIo): void {
         if (sub !== 'set' && words.length) die('pref unset takes a key and no value');
         try {
           if (sub === 'set') {
-            const value = maskedValue(key, setPref(db, scope, key, words.join(' '), reason));
+            const had = key === 'privacy.names' ? namesAt(db, scope) : [];
+            const set = setPref(db, scope, key, words.join(' '), reason);
+            const value = maskedValue(key, set);
             const where = whereText(storedAt(db, scope));
             say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
+            const dropped = key === 'privacy.names' ? namesNotIn(had, set.split('\n')).length : 0;
+            if (dropped) say(`${plural(dropped, 'name')} that ${dropped === 1 ? 'was' : 'were'} on it ${dropped === 1 ? 'is' : 'are'} not any more. To change one name and keep the rest: callboard pref add or pref remove`);
           } else {
             const where = whereText(storedAt(db, scope));
             if (!unsetPref(db, scope, key)) {
@@ -3882,6 +3900,13 @@ function dispatch(argv: string[], given: CliIo): void {
         const note = prefNote(row, !!process.env['CALLBOARD_PARTICIPANT']);
         if (note) say(`  ${''.padEnd(width)}  ${note}`);
         if (GUIDED[e.key]) say(`  ${''.padEnd(width)}  what to weigh: ${GUIDED[e.key]}`);
+      }
+      // A workspace's own names show in no view of that workspace, so the developer reads them here.
+      if (unscoped) {
+        for (const { name } of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
+          const names = namesAt(db, { layer: 'client', scope: name });
+          if (names.length) say(`  privacy.names of workspace ${name}: ${names.join(', ')}`);
+        }
       }
       if (chain.repo !== undefined && !process.env['CALLBOARD_PARTICIPANT']) {
         say(`What Callboard knows of ${placeOf(db, chain.client!, chain.repo).scope}:`);
