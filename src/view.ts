@@ -168,7 +168,7 @@ export function launchLine(db: DB, part: ParticipantRow): string {
 
 /** Handoffs of a task that are not settled yet: pending, being sent, or uncertain. */
 export function openHandoffs(db: DB, taskId: string): HandoffRow[] {
-  return all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain')", taskId);
+  return all<HandoffRow>(db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('pending', 'sending', 'uncertain') ORDER BY id", taskId);
 }
 
 /**
