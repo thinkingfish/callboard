@@ -114,10 +114,22 @@ What only takes time does not hold a PR up; what needs a person or an agent does
 | the converged commit to be pushed | a newer revision is in review |
 | Callboard to mark the draft ready | it conflicts with the base: its author merges it in |
 | the journal entry to be closed (one commit, no review) | it is to be rebased, after the PR below merged |
-| GitHub to be read again | changes requested on GitHub; a draft nobody asked to be ready; its task is parked |
+| GitHub to be read again, after a read that worked | what it lacks comes only once somebody acts (below) |
+| | changes requested on GitHub; a draft nobody asked to be ready; its task is parked |
+
+**What nobody is fetching.** A PR stays next for a result only while Callboard
+gets that result by itself. So it is held up where it lacks CI on the current
+base, by the reading its `Check` line uses, and no run is going or coming:
+GitHub refused a run in the repository, for whichever task, and none asked for
+on demand has started since (`refusal` in `src/cirun.ts`, which stops
+`nextRetests`); delivery is off; or a `[ci]` item asks somebody to act, as on a
+run that goes on too long. The same holds for a push or a read of GitHub that
+failed and has its own item. A PR whose result on the current base is there
+already is not held up by a refusal. Once a run on demand starts, the stop
+ends, and the PR merges next again, from its old place.
 
 These come from the facts `notReady` and `resultOn` (`src/retest.ts`) read,
-split into the two columns, so retests and the line agree. Where CI runs the
+with the repository's stop, split into the two columns, so retests and the line agree. Where CI runs the
 full check, what CI lacks for the next PR comes from the same reading as its
 `Check` line, including a head that only closes the journal. Where
 `check.full` is `local`, Callboard cannot know cheaply what the merger has still
@@ -138,10 +150,14 @@ with a delegate. One that is held up is the delegate's to follow up, as now.
     :merge first [TASK]                    # the same in the console; also a "first" link on the task
 
 `callboard merge <task>` and anything else prints the usage, which says that
-Callboard does not merge the PR. The answer gives the new order and what moved:
+Callboard does not merge the PR. The answer says what moved, then gives the new
+order, each PR with the state the views show, from the same function:
 
-    PR #260 (demo.4) is first to merge into main of acme/app. PR #258 (demo.2) moved
-    with it, before it: #260 is stacked on it. PR #255 (demo.1) was next and is now 3rd.
+    Moved PR #260 (demo.4) to the front of the merge line for main of acme/app,
+    with PR #258 (demo.2), which it is stacked on. The line is now:
+      1. PR #258 (demo.2)  merging next · ready to merge
+      2. PR #260 (demo.4)  behind #258 · stacked on it
+      3. PR #255 (demo.1)  3rd to merge
 
 A move is refused, with the reason, for a task whose text is not approved, that
 has no open PR, or that is in a repository with no line. Where a PR below is not
@@ -226,7 +242,13 @@ One PR, in this order of commits, each with its tests first:
 - `test/cli-merge-line.test.ts`: the command as developer, as delegate within
   and beyond its limits, and as a launched session; refusals; the log; two
   workspaces on one repository; a fork; `merge.order none`; merged out of order,
-  closed, and reopened; a lapsed approval approved again.
+  closed, and reopened; a lapsed approval approved again. Moving the upper of two
+  stacked PRs that are otherwise ready: the answer shows the lower one merging
+  next and the moved one behind it, as `callboard merge` and status then do.
+- The refusal, in `test/cli-ci-retest.test.ts`'s setting: A passed on an old main,
+  and GitHub refused a run for a third task. A is held up, a green scheduled B
+  behind it is merging next and is merged, and once a run on demand starts, A is
+  next again. With a result on the current main, A stays next through a refusal.
 - `test/retest.test.ts`, `test/cli-ci-retest-stacked.test.ts`, and
   `test/cli-schedule.test.ts`: the line's order decides.
 - Status, attention, and board built from one database agree (criterion 1), and
