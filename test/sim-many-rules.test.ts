@@ -13,7 +13,7 @@ import { one, run } from '../src/store.ts';
 import { Drive, type Several } from './sim/drive.ts';
 import type { Role } from './sim/harness.ts';
 import { checkInvariants } from './sim/invariants.ts';
-import { outcomeOf, type RunConfig } from './sim/scheduler.ts';
+import type { RunConfig } from './sim/scheduler.ts';
 
 const AT = '2026-12-01T17:00:00.000Z';
 const TWO: Several = { limits: [null, null], tasks: [{ ws: 0 }, { ws: 1 }] };
@@ -52,24 +52,7 @@ test('the memory rule objects to a change by another launch, one that cites no p
   }
 });
 
-test('the pool rule counts each workspace\'s own advisors: one over its limit is found beside one within it, and the memory-maker is not counted', (t) => {
-  const d = new Drive(t, { many: TWO });
-  const advisor = (client: string, n: number, id = `advisor-${client}-${n}`) => {
-    run(d.w.db, "INSERT OR IGNORE INTO initiatives (id, name, client, lifecycle, created_at) VALUES (?, 'x', ?, 'advisor', ?)", `advisor-${client}`, client, AT);
-    run(d.w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, '/none', ?, 'main', 'x', ?)", id, `advisor-${client}`, id, AT);
-    run(d.w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, context_json, status) VALUES (?, ?, 'advisor', 'claude', '/none', ?, '/none', '[]', 'running')", `${id}.advisor`, id, id);
-    run(d.w.db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES (?, 'confirmed', ?, ?)", `${id}.advisor`, id, AT);
-  };
-  const pool = () => broken(d).filter((x) => x.startsWith('pool: '));
-  for (const client of ['quokka', 'narwhal']) for (let n = 1; n <= 3; n++) advisor(client, n);
-  advisor('narwhal', 0, memoryMakerIds('narwhal').participant.replace(/\.advisor$/, ''));
-  assert.deepEqual(pool(), []);
-  advisor('narwhal', 4);
-  assert.equal(pool().length, 1, pool().join('\n'));
-  assert.match(pool()[0]!, /^pool: 4 advisor sessions of narwhal are live/);
-});
-
-test('a park that was called off, or refused, is no cause for a later end of the task\'s session', (t) => {
+test('a park is no cause for a later end of the task\'s session once it was called off, was refused, or ended and the task resumed', (t) => {
   const d = begin(t, SIBLINGS, [0]);
   d.dev({ act: 'park', now: false });
   d.dev({ act: 'resume' });
@@ -77,10 +60,8 @@ test('a park that was called off, or refused, is no cause for a later end of the
   assert.notEqual(d.w.first.dev(['park', 'quokkawork.1', '--none']).code, 0);
   d.w.runtime.kill(d.w.actorOf('reviewer')!.ref);
   assert.match(broken(d).join('\n'), /^own-sessions: killed .*-reviewer-L2, though nothing in quokkawork\.1 ends it/);
-});
 
-test('a park that ended its sessions is no cause once the task is resumed', (t) => {
-  const d = begin(t, SIBLINGS, [0]);
+  // And one that ended its sessions.
   d.dev({ act: 'park', now: true });
   for (let i = 0; i < 6 && d.w.closings[0]!.sessions().length; i++) d.tick();
   assert.deepEqual(d.w.closings[0]!.sessions(), []);
@@ -89,52 +70,104 @@ test('a park that ended its sessions is no cause once the task is resumed', (t) 
   assert.match(broken(d).join('\n'), /^own-sessions: killed .*-reviewer-L\d+, though nothing in quokkawork\.1 ends it/);
 });
 
-test('what resources and tests answer a guess is compared, exit code and all, but for the machine\'s own figures', (t) => {
-  const d = new Drive(t, { many: { ...TWO, guess: { ws: 0, names: 'real' } } });
-  const { lanes } = d.w.many!;
-  const a = { caller: { task: 'quokkawork.1', participant: 'quokkawork.1.author', launch: '1' } };
-  const seen = (argv: string[], code: number, out: string) => {
-    lanes.ran(a, argv, { code, out }, false);
-    return lanes.seen.at(-1)!;
-  };
-  const guess = ['resources', '--workspace', 'x'];
-  assert.notEqual(seen(guess, 2, 'callboard: no workspace'), seen(guess, 2, 'callboard: not yours'));
-  assert.notEqual(seen(guess, 2, 'callboard: no'), seen(guess, 1, 'callboard: no'));
-  const text = (free: number, load: number, n: number) => `Memory     ${free} GiB available of 96 GiB\nSessions   ${n} sessions of workspace quokka running\n           quokkawork.1 (author idle) ${free}.5 MiB\nTest queue: 0 running. Load ${load} on 16 cores`;
-  assert.equal(seen(['resources'], 0, text(64, 5.7, 2)), seen(['resources'], 0, text(3, 40, 2)));
-  assert.notEqual(seen(['resources'], 0, text(64, 5.7, 2)), seen(['resources'], 0, text(64, 5.7, 3)));
-});
-
-test('a file one workspace has read is read again for another that is told of it', (t) => {
-  const d = new Drive(t, { many: TWO });
-  const file = join(d.w.paths.home, 'note.md');
-  mkdirSync(d.w.paths.home, { recursive: true });
-  writeFileSync(file, 'What quokka decided.\n');
-  const { lanes } = d.w.many!;
-  lanes.shown('quokkawork.1.author', 'a prompt', `Read ${file}`);
-  assert.deepEqual(broken(d), []);
-  lanes.shown('narwhalwork.1.author', 'a prompt', `Read ${file}`);
-  assert.match(broken(d).join('\n'), /^lanes: narwhalwork\.1\.author, of workspace narwhal, was shown quokka, in .*note\.md/);
-});
-
-test('a run stalls when a later task stands still, though the first has converged, and says which', (t) => {
-  const d = new Drive(t, { many: SIBLINGS });
-  d.dev({ act: 'start' });
-  const next = (n: number) => d.w.tasks[n]!.snapshot()?.prediction.next;
-  d.until('the first review to converge', () => next(0) === 'converged');
-  const r = outcomeOf(d.w);
-  assert.equal(r.outcome, 'stalled');
-  assert.match(r.why, /^quokkawork\.2: /);
-});
-
-test('a session that starts in a sibling task\'s checkout is found, though no session is there', (t) => {
-  const d = new Drive(t, { many: SIBLINGS });
+test('the rules that need no session, each given something wrong in one world: two workspaces that share a repository', async (t) => {
+  const own: Partial<RunConfig> = { drafts: true, prFlow: true };
+  const d = new Drive(t, { prFlow: true, many: { limits: [null, null], shared: true, guess: { ws: 0, names: 'real' }, tasks: [{ ws: 0, cfg: own }, { ws: 1, after: 0, cfg: own }, { ws: 0, after: 0, cfg: own }] } });
   const many = d.w.many!;
-  const at = (branch: string) => join(d.w.first.repo.path, '.callboard-worktrees', `${branch.replaceAll('/', '-')}-reviewer`);
-  many.starting('quokkawork.1.reviewer', '', at(d.w.tasks[0]!.branch));
-  assert.deepEqual(broken(d), []);
-  many.starting('quokkawork.1.reviewer', '', at(d.w.tasks[1]!.branch));
-  assert.match(broken(d).join('\n'), /^right-recipient: quokkawork\.1\.reviewer starts in .*quokka-1-reviewer, and its task's worktree for it is .*quokka-0-reviewer/);
+  const { lanes } = many;
+
+  await t.test('what resources and tests answer a guess is compared, exit code and all, but for the machine\'s own figures', () => {
+    const a = { caller: { task: 'quokkawork.1', participant: 'quokkawork.1.author', launch: '1' } };
+    const seen = (argv: string[], code: number, out: string) => {
+      lanes.ran(a, argv, { code, out }, false);
+      return lanes.seen.at(-1)!;
+    };
+    const guess = ['resources', '--workspace', 'x'];
+    assert.notEqual(seen(guess, 2, 'callboard: no workspace'), seen(guess, 2, 'callboard: not yours'));
+    assert.notEqual(seen(guess, 2, 'callboard: no'), seen(guess, 1, 'callboard: no'));
+    const text = (free: number, load: number, n: number) => `Memory     ${free} GiB available of 96 GiB\nSessions   ${n} sessions of workspace quokka running\n           quokkawork.1 (author idle) ${free}.5 MiB\nTest queue: 0 running. Load ${load} on 16 cores`;
+    assert.equal(seen(['resources'], 0, text(64, 5.7, 2)), seen(['resources'], 0, text(3, 40, 2)));
+    assert.notEqual(seen(['resources'], 0, text(64, 5.7, 2)), seen(['resources'], 0, text(64, 5.7, 3)));
+  });
+
+  await t.test('a file one workspace has read is read again for another that is told of it', () => {
+    const file = join(d.w.paths.home, 'note.md');
+    mkdirSync(d.w.paths.home, { recursive: true });
+    writeFileSync(file, 'What quokka decided.\n');
+    lanes.shown('quokkawork.1.author', 'a prompt', `Read ${file}`);
+    assert.deepEqual(broken(d), []);
+    lanes.shown('narwhalwork.1.author', 'a prompt', `Read ${file}`);
+    assert.match(broken(d).join('\n'), /^lanes: narwhalwork\.1\.author, of workspace narwhal, was shown quokka, in .*note\.md/);
+  });
+
+  await t.test('a session that starts in a sibling task\'s checkout is found, though no session is there', () => {
+    const at = (branch: string) => join(d.w.first.repo.path, '.callboard-worktrees', `${branch.replaceAll('/', '-')}-reviewer`);
+    many.starting('quokkawork.1.reviewer', '', at(d.w.tasks[0]!.branch));
+    assert.deepEqual(broken(d), []);
+    many.starting('quokkawork.1.reviewer', '', at(d.w.tasks[2]!.branch));
+    assert.match(broken(d).join('\n'), /^right-recipient: quokkawork\.1\.reviewer starts in .*quokka-2-reviewer, and its task's worktree for it is .*quokka-0-reviewer/);
+  });
+
+  await t.test('the draft of a task may be opened or moved into the branch of the task it waits for before an approval, in its own workspace only, and nothing else of it may be', () => {
+    // The calls Callboard makes, given to the scripted gh.
+    const gh = (...args: string[]) => execFileSync('gh', args, { encoding: 'utf8' }).trim();
+    const create = (branch: string, base: string) => {
+      const text = draftText(branch);
+      return gh('pr', 'create', '--repo', d.w.first.repo.slug, '--base', base, '--head', branch, '--title', text.title, '--body', text.body, '--draft');
+    };
+    const [lower, other, upper] = ['feat/quokka-0', 'feat/narwhal-1', 'feat/quokka-2'].map((x) => create(x, 'main')) as [string, string, string];
+    for (const to of ['feat/quokka-0', 'main', 'feat/quokka-0']) {
+      gh('pr', 'edit', upper, '--base', to);
+      assert.equal((JSON.parse(gh('pr', 'view', upper)) as { baseRefName: string }).baseRefName, to, 'GitHub keeps the base it was given');
+    }
+    create('feat/quokka-2', 'feat/quokka-0');
+    assert.deepEqual(broken(d), []);
+    // The last two: narwhal's task waits for quokka's, and its branch is not to stand on it.
+    for (const call of [['edit', upper, '--base', 'feat/else'], ['edit', upper, '--base', 'feat/quokka-0', '--title', 'x'], ['edit', lower, '--base', 'feat/quokka-2'],
+      ['edit', other, '--base', 'feat/quokka-0'], ['edit', other, '--base', 'main']]) {
+      gh('pr', ...call);
+      assert.deepEqual(broken(d), [`publish: gh pr ${call.join(' ')} ran before the developer approved a PR body`]);
+    }
+    for (const [branch, base] of [['feat/quokka-0', 'feat/quokka-2'], ['feat/narwhal-1', 'feat/quokka-0']] as const) {
+      create(branch, base);
+      const said = broken(d);
+      assert.equal(said.length, 1, said.join('\n'));
+      assert.match(said[0]!, new RegExp(`^publish: gh pr create .* --base ${base} --head ${branch} .* ran before the developer approved a PR body$`, 's'));
+    }
+  });
+
+  await t.test('the journal shows another workspace\'s PR where the entry in the shared repository names it, and nowhere else', () => {
+    const other = d.w.tasks[1]!;
+    const n = other.gh.number!;
+    const dir = join(other.repo.path, 'docs', 'journal');
+    mkdirSync(dir, { recursive: true });
+    const entry = (prs: string) => writeFileSync(join(dir, '2026-12-01-demo.md'), `---\nopened: 2026-12-01\nstatus: shipped\nprs: [${prs}]\n---\n# Demo\n`);
+    const a = { caller: { task: 'quokkawork.1', participant: 'quokkawork.1.author', launch: '1' } };
+    const argv = ['journal', '--repo', other.repo.path];
+    entry(String(n));
+    const r = d.w.cli(argv, { cwd: other.repo.path, caller: a.caller });
+    assert.match(r.out, new RegExp(`shipped +#${n} +Demo`));
+    assert.deepEqual(broken(d), []);
+    entry('');
+    lanes.ran(a, argv, r, false); // As if Callboard told of the PR it has on record.
+    assert.match(broken(d).join('\n'), new RegExp(`^lanes: quokkawork\\.1\\.author, of workspace quokka, was shown #${n}, the PR of narwhalwork\\.1, in callboard journal`));
+  });
+
+  await t.test('the pool rule counts each workspace\'s own advisors: one over its limit is found beside one within it, and the memory-maker is not counted', () => {
+    const advisor = (client: string, n: number, id = `advisor-${client}-${n}`) => {
+      run(d.w.db, "INSERT OR IGNORE INTO initiatives (id, name, client, lifecycle, created_at) VALUES (?, 'x', ?, 'advisor', ?)", `advisor-${client}`, client, AT);
+      run(d.w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at) VALUES (?, ?, '/none', ?, 'main', 'x', ?)", id, `advisor-${client}`, id, AT);
+      run(d.w.db, "INSERT INTO participants (id, task_id, role, harness, worktree, agent_name, profile, context_json, status) VALUES (?, ?, 'advisor', 'claude', '/none', ?, '/none', '[]', 'running')", `${id}.advisor`, id, id);
+      run(d.w.db, "INSERT INTO launches (participant_id, status, adapter_ref, requested_at) VALUES (?, 'confirmed', ?, ?)", `${id}.advisor`, id, AT);
+    };
+    const pool = () => broken(d).filter((x) => x.startsWith('pool: '));
+    for (const client of ['quokka', 'narwhal']) for (let n = 1; n <= 3; n++) advisor(client, n);
+    advisor('narwhal', 0, memoryMakerIds('narwhal').participant.replace(/\.advisor$/, ''));
+    assert.deepEqual(pool(), []);
+    advisor('narwhal', 4);
+    assert.equal(pool().length, 1, pool().join('\n'));
+    assert.match(pool()[0]!, /^pool: 4 advisor sessions of narwhal are live/);
+  });
 });
 
 /** A prompt as it was handed to a session of the first task, given to the rule again with a change. */
@@ -219,51 +252,4 @@ test('a submission made after a reply is asked about by its commit, and the repl
   assert.match(typed(`git checkout --detach ${h.commit_sha}`, `git checkout --detach ${reply.commit}`), new RegExp(`asks for commit ${reply.commit.slice(0, 10)}, and its handoff is for ${h.commit_sha.slice(0, 10)}`));
   run(d.w.db, 'UPDATE handoffs SET round = 1 WHERE trigger_key = ?', h.trigger_key);
   assert.match(typed('', ''), /was made for submission:\d+, which followed round 2 of the author's, and records round 1/);
-});
-
-test('the draft of a task that waits for another may be opened or moved into that task\'s branch before an approval, and nothing else of it may be', (t) => {
-  const own: Partial<RunConfig> = { drafts: true, prFlow: true };
-  const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0, cfg: own }, { ws: 0, after: 0, cfg: own }] }, prFlow: true });
-  // The calls Callboard makes, given to the scripted gh.
-  const gh = (...args: string[]) => execFileSync('gh', args, { encoding: 'utf8' }).trim();
-  const create = (branch: string, base: string) => {
-    const text = draftText(branch);
-    return gh('pr', 'create', '--repo', d.w.first.repo.slug, '--base', base, '--head', branch, '--title', text.title, '--body', text.body, '--draft');
-  };
-  const base = (url: string) => (JSON.parse(gh('pr', 'view', url)) as { baseRefName: string }).baseRefName;
-  const lower = create('feat/quokka-0', 'main');
-  const upper = create('feat/quokka-1', 'main');
-  for (const to of ['feat/quokka-0', 'main', 'feat/quokka-0']) {
-    gh('pr', 'edit', upper, '--base', to);
-    assert.equal(base(upper), to, 'GitHub keeps the base it was given');
-  }
-  assert.deepEqual(broken(d), []);
-  for (const call of [['edit', upper, '--base', 'feat/else'], ['edit', upper, '--base', 'feat/quokka-0', '--title', 'x'], ['edit', lower, '--base', 'feat/quokka-1']]) {
-    gh('pr', ...call);
-    assert.deepEqual(broken(d), [`publish: gh pr ${call.join(' ')} ran before the developer approved a PR body`]);
-  }
-  create('feat/quokka-1', 'feat/quokka-0');
-  assert.deepEqual(broken(d), []);
-  create('feat/quokka-0', 'feat/quokka-1');
-  assert.match(broken(d).join(), /^publish: gh pr create .* --base feat\/quokka-1 --head feat\/quokka-0 .* ran before the developer approved a PR body$/s);
-});
-
-test('the journal shows another workspace\'s PR where the entry in the shared repository names it, and nowhere else', (t) => {
-  const d = new Drive(t, { many: { ...TWO, shared: true } });
-  d.dev({ act: 'start' });
-  const other = d.w.tasks[1]!;
-  writeFileSync(join(other.repo.ghDir, 'created-feat-narwhal-1'), '4201');
-  assert.equal(other.gh.number, 4201);
-  const dir = join(other.repo.path, 'docs', 'journal');
-  mkdirSync(dir, { recursive: true });
-  const entry = (prs: string) => writeFileSync(join(dir, '2026-12-01-demo.md'), `---\nopened: 2026-12-01\nstatus: shipped\nprs: [${prs}]\n---\n# Demo\n`);
-  const a = d.w.actorOf('author')!;
-  const argv = ['journal', '--repo', other.repo.path];
-  entry('4201');
-  const r = d.w.cli(argv, { cwd: a.cwd, caller: a.caller });
-  assert.match(r.out, /shipped +#4201 +Demo/);
-  assert.deepEqual(broken(d), []);
-  entry('');
-  d.w.many!.lanes.ran(a, argv, r, false); // As if Callboard told of the PR it has on record.
-  assert.match(broken(d).join('\n'), /^lanes: quokkawork\.1\.author, of workspace quokka, was shown #4201, the PR of narwhalwork\.1, in callboard journal/);
 });

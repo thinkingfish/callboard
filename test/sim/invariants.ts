@@ -74,7 +74,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
   briefing: 'One briefing for a PR: once the developer approved the PR\'s text, no briefing on the task is queued by itself, only one the developer asks for',
   advice: "The advisor's points: a task gets at most two reads by themselves, and its author the points at most once; no question waits for one read past 15 minutes; and no point counts as fixed until a question carried what the author said fixes it, the commit, the new text, or both",
-  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text, into its base or the branch of the task it waits for, where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
+  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text, into its base or the branch of the task of its workspace it waits for, where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
   lanes: "Invariant 4, lanes: no session is shown another workspace's work, a guess at a name tells it nothing, not even whether it exists, and nothing but the developer changes what is the developer's (test/sim/lanes.ts)",
@@ -213,13 +213,16 @@ function wrongCarry(t: SimTask, commit: string, from: string | null): string | n
  * What gh may write before an approval, with drafts at convergence on: a draft
  * whose text says nothing of the task, and the branch that draft merges into,
  * alone. That is the task's base, or the branch of the task it waits for
- * (docs/journal/2026-12-30-stacked-work.md, "The PR's base").
+ * (docs/journal/2026-12-30-stacked-work.md, "The PR's base"), where that is a
+ * task of its own workspace, in the same repository and with the same base: a
+ * wait for any other only holds its start, and its PR's base is never changed.
  */
 function draftCalls(t: SimTask): string[] {
   const text = draftText(t.branch);
   const after = t.w.cfg.many?.tasks[t.n]!.after;
-  const below = after === undefined ? undefined : t.w.tasks[after]!;
-  const bases = [t.base, ...(below?.repo.slug === t.repo.slug ? [below.branch] : [])];
+  const waited = after === undefined ? undefined : t.w.tasks[after]!;
+  const below = waited?.workspace === t.workspace && waited.repo.slug === t.repo.slug && waited.base === t.base ? waited : undefined;
+  const bases = [t.base, ...(below ? [below.branch] : [])];
   return bases.flatMap((base) => [
     `pr create --repo ${t.repo.slug} --base ${base} --head ${t.branch} --title ${text.title} --body ${text.body} --draft`,
     ...(below && t.gh.draft() ? [`pr edit https://github.com/${t.repo.slug}/pull/${t.gh.number} --base ${base}`] : []),
