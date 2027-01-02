@@ -23,7 +23,7 @@ import { parsePrice, priceFor } from '../core/usage.ts';
 import { STOPPED_SETTING, stoppedAfterMinutes } from '../speakers.ts';
 import { STALE_SETTING, staleAfterMinutes } from '../delegate.ts';
 import { type PendingRename, RENAME_ACTION, finishRename, formerNames, pendingRename, renameLeftText, workspaceNow } from '../renamemoves.ts';
-import { RenameRefused, newWorkspaceProblem, renameWorkspace } from '../rename.ts';
+import { RenameRefused, briefsNaming, newWorkspaceProblem, renameWorkspace } from '../rename.ts';
 import { crashPoint, pausePoint } from '../faults.ts';
 import { args, die, freshen, notTaken, say, tickLock } from './common.ts';
 import { commandWords, laneOf, onlyReads } from './access.ts';
@@ -106,6 +106,7 @@ export function workspaceCmd(c: Ctx, rest: string[]): void {
     run(db, 'DELETE FROM former_workspaces WHERE name = ?', old);
     logEvent(db, 'workspace-forgotten', `${old} no longer names workspace ${now}`);
     say(`the name ${old} is free: --workspace ${shellWord(old)} no longer goes to ${now}, and a workspace may take it`);
+    for (const l of briefsNaming(db, now, old)) say(l);
     return;
   }
   if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR] | workspace rename <old> <new> | workspace forget <old> | workspace list');

@@ -470,3 +470,34 @@ test('a question that a standby advisor took before it started keeps its place i
   assert.match(first, /advisor for workspace globex/);
   assert.match(first, /The developer is reading idea I\d+ in the console/);
 });
+
+test('rename and forget list the schedules whose saved brief has the old name as a word, each with its edit, and go through', (t) => {
+  const e = acme(t);
+  const add = (name: string, brief: string, initiative = 'demo') => {
+    writeFileSync(join(e.dir, `${name}.md`), brief);
+    e.cb('schedule', 'add', name, '--initiative', initiative, '--every', 'day', '--tz', 'UTC', '--brief-file', join(e.dir, `${name}.md`), '--template', 'solo', '--repo', e.repo);
+  };
+  add('ideas', 'Run callboard idea list --workspace acme.\n');
+  add('paused', 'See acme, then stop.\n');
+  e.cb('schedule', 'pause', 'paused', '--workspace', 'acme');
+  add('other-word', 'Read acme-tools, acmeology, and my_acme.\n');
+  add('gone', 'For acme.\n');
+  e.cb('schedule', 'rm', 'gone', '--workspace', 'acme');
+  e.cb('workspace', 'set', 'initech', '--fake', e.dir);
+  e.cb('initiative', 'add', 'theirs', '--workspace', 'initech', '--name', 'Theirs', '--goal', 'A goal', '--repo', e.repo);
+  add('not-ours', 'For acme.\n', 'theirs');
+  const listed = (out: string) => [...out.matchAll(/^ {2}callboard schedule edit .*$/gm)].map((m) => m[0]);
+  const edits = (...names: string[]) => names.map((n) => `  callboard schedule edit ${n} --workspace globex --brief-file <file>`);
+
+  const renamed = e.cb('workspace', 'rename', 'acme', 'globex');
+  assert.match(renamed, /^workspace acme is now globex/);
+  assert.match(renamed, /2 schedules.*still .*acme/);
+  assert.deepEqual(listed(renamed), edits('ideas', 'paused'));
+
+  writeFileSync(join(e.dir, 'new.md'), 'Run callboard idea list --workspace globex.\n');
+  e.cb('schedule', 'edit', 'ideas', '--workspace', 'globex', '--brief-file', join(e.dir, 'new.md'));
+  const forgot = e.cb('workspace', 'forget', 'acme');
+  assert.match(forgot, /^the name acme is free/);
+  assert.deepEqual(listed(forgot), edits('paused'));
+  assert.deepEqual(rows(e, 'SELECT name FROM former_workspaces'), []);
+});

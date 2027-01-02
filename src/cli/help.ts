@@ -14,7 +14,8 @@ Setup
   workspace rename <old> <new>          give a workspace another name, and keep all it has: tasks, history,
                                         preferences, ideas, memory. None of its sessions may be running; it
                                         names those that are, and how to end each. --workspace <old> still works
-  workspace forget <old>                free a workspace's former name: --workspace <old> stops working
+  workspace forget <old>                free a workspace's former name: --workspace <old> stops working.
+                                        Both list the schedules whose saved brief still has <old>
   initiative [list] [--workspace W]     the active initiatives: id, name, workspace, delivery, open tasks
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
