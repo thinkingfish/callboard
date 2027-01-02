@@ -20,7 +20,7 @@ import { TEST_CLOCK, advanceClock, clockText, parseClock } from '../src/clock.ts
 import { claimTag, defaultSocket, killServer, killSessions, ownSharedSessions, releaseTag, serverRunning, serverSocket, tagFree, takenTags, tagOf, testServer } from './tmux-server.ts';
 import { markTeardown } from './coverage.ts';
 import { busyFactor, type Cleanup, type Falsy, IDENTITY, meminfo, pressureFile, ROOT, sleep, tempDir, testRoot, track, waitUntil } from './base.ts';
-export { busyFactor, type Cleanup, fileTempDir, IDENTITY, meminfo, pressureFile, ROOT, sleep, tempDir, testRoot, WAIT_BUDGET_MS } from './base.ts';
+export { busyFactor, type Cleanup, fileTempDir, IDENTITY, meminfo, ownHome, pressureFile, ROOT, sleep, tempDir, testRoot, WAIT_BUDGET_MS } from './base.ts';
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
 export const BIN = join(ROOT, 'bin', 'callboard');

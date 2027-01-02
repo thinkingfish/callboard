@@ -11,6 +11,7 @@ import { availableParallelism, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { offline } from './offline.ts';
 import { ownRoot } from './place.ts';
+import './real-home.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 
@@ -52,6 +53,13 @@ export function testRoot(): string {
 /** The part of a test context the helpers use: node:test's TestContext has it. */
 export interface Cleanup {
   after: (fn: () => void) => void;
+}
+
+/** Has this process's Callboard code use `dir` as its home until the test ends: for a test that calls it directly, with no setup(t). */
+export function ownHome(t: Cleanup, dir: string): void {
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir;
+  t.after(() => void (was === undefined ? delete process.env['CALLBOARD_HOME'] : (process.env['CALLBOARD_HOME'] = was)));
 }
 
 /** Cleanups not yet run, so a process that exits early still runs them. */
