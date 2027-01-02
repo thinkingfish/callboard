@@ -3,13 +3,20 @@
 // only record, in a format nobody documents (docs/agent-harnesses.md, part 4,
 // has it with the versions). The watcher reads the lines (readOne in
 // src/agents.ts) and keeps the last turn's with the session's usage.
+import { createHash } from 'node:crypto';
 import { type DB } from './db.ts';
 import { one } from './store.ts';
 
-/** The last command of a turn that was rejected. */
-export interface Denied {
-  /** The command, or the script that ran it when its command cannot be told. */
+/** A command a script ran. */
+interface Ran {
+  /** The command, or the script when its command cannot be told, shortened to show. */
   command: string;
+  /** Tells it from every other, also from one that is shown alike. */
+  id: string;
+}
+
+/** The last command of a turn that was rejected. */
+export interface Denied extends Ran {
   /** The review's reason in its own words; null when it gave none. */
   reason: string | null;
   /** The review did not finish in time, so nobody judged the command. */
@@ -17,10 +24,10 @@ export interface Denied {
 }
 
 export interface Denials {
-  /** The command of each script that has not answered yet, by call ID. */
-  calls: Record<string, string>;
+  /** The command of each call that has not answered yet, by call ID: a script's, or a wait's on the cell of one. */
+  calls: Record<string, Ran & { cell?: string }>;
   /** The command of each script that runs on, by the cell ID a later wait names. */
-  cells: Record<string, string>;
+  cells: Record<string, Ran>;
   denied: Denied | null;
 }
 
@@ -36,18 +43,19 @@ const brief = (s: string): string => {
 const REJECTED = /^Script error:\nexec_command failed: CreateProcess \{ message: "Rejected\(/;
 
 /** The command a script runs, when it names exactly one as cmd: "…"; else the script itself. */
-function commandOf(script: string): string {
+function commandOf(script: string): Ran {
   const named = [...script.matchAll(/["']?\bcmd["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/gs)];
-  const text = named.length === 1 ? (named[0]![1] ?? named[0]![2] ?? named[0]![3]!) : null;
-  return brief(text === null ? script : text.replace(/\\n/g, '\n').replace(/\\(.)/gs, '$1'));
+  const quoted = named.length === 1 ? (named[0]![1] ?? named[0]![2] ?? named[0]![3]!) : null;
+  const text = quoted === null ? script : quoted.replace(/\\n/g, '\n').replace(/\\(.)/gs, '$1');
+  return { command: brief(text), id: createHash('sha256').update(text).digest('hex').slice(0, 16) };
 }
 
-function deniedBy(said: string, command: string): Denied {
+function deniedBy(said: string, { command, id }: Ran): Denied {
   // The error's text is printed twice as a quoted string, one inside the other.
   const text = said.replace(REJECTED, '').replace(/\\+n/g, '\n').replace(/\\+"/g, '"').replace(/^"/, '').replace(/"\)" \}\s*$/, '');
   const late = /^The automatic permission approval review did not finish/.test(text);
   const reason = /^Reason: (.+)$/m.exec(text)?.[1] ?? (late ? null : text.split('\n')[0]!);
-  return { command, reason: reason ? brief(reason) : null, late };
+  return { command, id, reason: reason ? brief(reason) : null, late };
 }
 
 /** One line of a Codex session's rollout: a turn that starts has no rejection yet, and a command that runs after all leaves none. */
@@ -70,11 +78,13 @@ export function codexDenialLine(s: Denials, line: string): void {
     if (p['name'] === 'exec' && typeof p['input'] === 'string') s.calls[id] = commandOf(p['input']);
   } else if (p['type'] === 'function_call') {
     const cell = p['name'] === 'wait' ? cellOf(p['arguments']) : null;
-    if (cell !== null && Object.hasOwn(s.cells, cell)) s.calls[id] = s.cells[cell]!;
+    if (cell !== null && Object.hasOwn(s.cells, cell)) s.calls[id] = { ...s.cells[cell]!, cell };
   } else if (Object.hasOwn(s.calls, id)) {
-    const command = s.calls[id]!;
+    const { cell, ...ran } = s.calls[id]!;
     delete s.calls[id];
-    answered(s, command, p['output']);
+    // Only the cell this call waited on has answered: another script may run the same command.
+    if (cell !== undefined) delete s.cells[cell];
+    answered(s, ran, p['output']);
   }
 }
 
@@ -88,17 +98,16 @@ function cellOf(args: unknown): string | null {
 }
 
 /** What a script's output says of the command it ran: it runs on, was rejected, or ended. */
-function answered(s: Denials, command: string, output: unknown): void {
+function answered(s: Denials, ran: Ran, output: unknown): void {
   const texts = Array.isArray(output) ? output.map((o) => String((o as { text?: unknown } | null)?.text ?? '')) : [];
   const runs = /^Script running with cell ID (\S+)/.exec(texts[0] ?? '');
   if (runs) {
-    s.cells[runs[1]!] = command;
+    s.cells[runs[1]!] = ran;
     return;
   }
-  for (const [cell, c] of Object.entries(s.cells)) if (c === command) delete s.cells[cell];
   const said = /^Script failed\n/.test(texts[0] ?? '') ? texts.find((t) => REJECTED.test(t)) : undefined;
-  if (said !== undefined) s.denied = deniedBy(said, command);
-  else if (s.denied?.command === command) s.denied = null;
+  if (said !== undefined) s.denied = deniedBy(said, ran);
+  else if (s.denied?.id === ran.id) s.denied = null;
 }
 
 /** The command rejected in a launch's last turn, as far as the watcher has read; null when none was. */

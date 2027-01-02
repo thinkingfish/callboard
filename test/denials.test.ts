@@ -49,6 +49,19 @@ test('a command whose review took a while is rejected in the output of a later w
   assert.match(said(s)!, /did not run: git push\.$/);
 });
 
+test('a script that ended takes no other script of the same command with it: the one that runs on is rejected later', () => {
+  const s = read(starts(), exec('c1', run1('"git push"')), output('c1', 'Script running with cell ID 28', ''),
+    exec('c2', run1('"git push"')), output('c2', 'Script completed', ''),
+    wait('w1', '28'), output('w1', 'Script failed', rejected(LATE), 'function_call_output'));
+  assert.match(said(s)!, /did not run: git push\.$/);
+});
+
+test('two commands that differ only past what is shown are two: one that ran does not stand for the other', () => {
+  const long = `echo ${'x'.repeat(300)}`;
+  const s = read(starts(), exec('c1', run1(`"${long} one"`)), output('c1', 'Script failed', rejected(LATE)), exec('c2', run1(`"${long} two"`)), output('c2', 'Script completed', ''));
+  assert.match(said(s) ?? '', /did not run: echo x+…$/);
+});
+
 test('a script that names its command another way is quoted itself, shortened', () => {
   const s = read(starts(), exec('c1', `await eval(load('esc'))('git push',{why:"${'x'.repeat(400)}"})`), output('c1', 'Script failed', rejected(LATE)));
   const t = said(s)!;

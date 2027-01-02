@@ -1300,7 +1300,7 @@ test('an input whose session ended its turn without deciding is an attention ite
 
   // A command its harness rejected in that turn is named, with the reason (I290).
   run(db, "INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/r', 1, 0, ?, ?)",
-    JSON.stringify({ denials: { calls: {}, cells: {}, denied: { command: 'callboard writer close W1', reason: 'The briefing forbids it.', late: false } } }), nowIso());
+    JSON.stringify({ denials: { calls: {}, cells: {}, denied: { command: 'callboard writer close W1', id: 'x', reason: 'The briefing forbids it.', late: false } } }), nowIso());
   driveWriter(w.c, 'acme');
   assert.equal(inputOf(db, 1)!.reason, "it ended its turn without deciding. Codex's approval review rejected a command in that turn, so it did not run: callboard writer close W1. The reason it gave: The briefing forbids it. Read it (attach) and tell it to decide, or start it over: callboard writer restart --workspace acme");
 

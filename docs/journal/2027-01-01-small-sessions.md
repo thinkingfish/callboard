@@ -68,27 +68,37 @@ files, read with a script of this effort that is not kept) hold 46 rejections:
 
 Two findings changed the design. Most rejections now arrive in the output of a `wait`,
 since the review outlasts the script's first answer, so the reader follows the script's
-cell. And 37 of the 46 are reviews that did not finish in time, which give no reason, so
+cell, and only that one: another script may run the same command meanwhile (round 1 of
+the review). And 37 of the 46 are reviews that did not finish in time, which give no reason, so
 the item says that rather than "rejected". In 41 of the 46 the script names its command as
 `cmd: "…"`. For the other five the item quotes the script. The format is in
 `docs/agent-harnesses.md`, part 4.
 
 ## Results
 
-Each test failed before its change:
+Each test failed before its change, with the command shown:
 
-| Test | Failure before |
+| Command and test | Failure before |
 | --- | --- |
-| `derive`, "derive is refused for a branch whose worktree directories…" | `Missing expected exception` |
-| `launch-waits`, "a start takes no place an older launch…" | `started …-demo-4-worker-L2` where it should wait |
-| `launch-waits`, "…a parked launch in it holds no place" | the unforced start did not wait |
-| `tmux-unreachable`, "a watcher that looks for tmux at another path…", with no server there and with another one | the participant was `offline`, not `running` |
-| `denials`, the reader's four tests and `[stopped]` | written against a stub that reads nothing: no command named |
-| `writer`, "an input whose session ended its turn without deciding…" | the reason named no command |
-| `cli-standing`, "a delegate reads its answers again…" | attention had no `--note`; with that fixed, the handoff named no `--answers` |
+| `npm test -- test/derive.test.ts`, "derive is refused for a branch whose worktree directories…" | `Missing expected exception` |
+| `npm test -- test/launch-waits.test.ts`, "a start takes no place an older launch…" | `started …-demo-4-worker-L2` where it should wait |
+| the same run, "…a parked launch in it holds no place" | the unforced start did not wait |
+| `npm test -- test/tmux-unreachable.test.ts`, "a watcher that looks for tmux at another path…", with no server there and with another one | the participant was `offline`, not `running` |
+| `npm test -- test/denials.test.ts test/writer.test.ts`, the reader's four tests, with a `src/denials.ts` whose reader did nothing | no rejection was found: `null` in place of the text |
+| the same run, "an input whose session ended its turn without deciding…" | the reason named no command |
+| `npm test -- --test-name-pattern='stopped. names' test/denials.test.ts`, with `[stopped]` in `src/view.ts` not looking for a rejection | the item had no sentence about it |
+| `node --test --test-name-pattern=I301 test/cli-standing.test.ts`, with `src/` as before the change | attention had no `--note`; with that fixed, the handoff named no `--answers` |
+| `npm test -- test/launch-waits.test.ts test/denials.test.ts`, on the revision of review round 1, "a start leaves each older launch the place…" | the start with a limit of 3 did not wait |
+| the same run, "a script that ended takes no other script…" and "two commands that differ only past what is shown…" | no rejection was found |
 
-`start-again`, "a launch keeps where its session was found…" was written after the code it
-tests, to cover the record a launch makes before any pass.
+The `[stopped]` test also failed in the first run of `denials`, but on its own setup: no
+pass had run, so there was no item at all (`Cannot read properties of undefined`). That
+showed nothing of the fault. The setup was fixed once the code was in, and the run in the
+table was made in round 1 of the review.
+
+`test/start-again.test.ts`, "a launch keeps where its session was found…" was written after
+the code it tests, to cover the record a launch makes before any pass. With that line set
+to `null`, it fails.
 
 ## Left open
 
