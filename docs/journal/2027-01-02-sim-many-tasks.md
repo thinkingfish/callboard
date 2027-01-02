@@ -330,7 +330,7 @@ Round 1 had two findings, both right:
 - `test/sim/tasks.ts` and `setup.ts`: the records, and the setup of every task.
   `test/sim/github.ts`: the scripted GitHub, moved out of `scheduler.ts` in a commit that
   only moves it.
-- `test/sim-many.test.ts` (12 scenarios), `test/sim-many-rules.test.ts` (13 tests that
+- `test/sim-many.test.ts` (10 tests), `test/sim-many-rules.test.ts` (6 tests, one of them with 6 parts, that
   give a rule something wrong and expect it to object), and
   `test/sim-many-seeds.test.ts` (seed 52).
 - Each world has its own directory for the test queue. Before, `callboard tests` in a
@@ -365,6 +365,7 @@ Each is fixed in a commit of its own, with a test that failed before it.
 | `callboard advisor status`, run by a session, wrote which launch serves a slot | Seed 48 | A session's command changed the database |
 | A handoff pending when its task closed was never sent after a reopen | Seeds 102, 153, 162, and 169, stalled | The review waited on a reviewer nobody had asked |
 | A catch-up review counted as received because its reader was past the round it is about, a round it had signed itself | Seeds 20 and 154, stalled | If its Enter was lost, the newer commits were never reviewed |
+| `status` showed any one of several handoffs that wait, not the oldest; which one depended on how refusals were numbered | Two scenarios joined into one, guessing | A session could learn whether a name it guessed exists |
 | Each close after a reopen logged the end of a given-up launch again | Seed 15 | The task's log said one session ended several times |
 
 The first is the kind of leak the comparison of two runs was added for in round 1 of the
@@ -415,8 +416,10 @@ workspace's, is caught by its scenario.
 
 **Time.** A seed costs more than the plan expected: 8 to 50 s of CPU, where it said 12 to 20.
 Most of it is Callboard's own git commands, 4,000 to 7,000 in a run. So `npm test` gets one
-seed, and the tests are short: 43 s of CPU for the scenarios, 21 s for the rules, and 8 s for
-the seed, 72 s in all, over the 60 planned. Seed 52 replaced seed 4, which takes 13 s.
+seed, and the tests are short. Tests with the same setup share a world, which took the three
+files from 72 s of CPU to 56: 36 s for the scenarios, 12 s for the rules, and 9 s for the seed.
+That is with a load of about 10 on 16 cores; with other tasks' runs beside them it was 70 s.
+The processes they start, which do not depend on the load, went from 8,016 to 5,854. Seed 52 replaced seed 4, which takes 13 s.
 
 ## Review of the implementation
 
@@ -475,6 +478,19 @@ GitHub. Why the other three, and the 21 not run again, stayed open was not trace
 the developer had merged an early revision into the local main by hand. The branch then no longer changes
 its entry, Callboard does not ask its author to close it, and the simulated developer waits for
 that before merging. That is proposed as an idea.
+
+Round 10 had two, both right:
+
+- The rule on publishing allowed a draft into the branch of a task in another workspace, if the
+  two share a repository and one waits for the other. Callboard stacks only tasks of one
+  workspace, repository, and base. The rule now asks the same of the simulated tasks, both for
+  that branch and for changing the base at all.
+- The new tests used 72 s of CPU, where the plan said 60 at most. Scenarios and rules with the
+  same setup now share a world. The 16 bugs that a scenario catches were put back again,
+  with three of the fixes to Callboard undone and the old rule on stalled runs: each is still caught.
+
+Joining two scenarios that guess also found the last leak in the table above. Seeds 1 to 40
+of `--many --drafts` ran again in 12 minutes with 6 jobs, and none failed.
 
 ## Decisions
 
