@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2027-01-01
-updated: 2027-01-01
+updated: 2027-01-02
 prs: []
 ---
 
@@ -56,6 +56,11 @@ a missing draft from a missing workflow run and corrected the read-error
 timer. Fresh readers held both the unexplained push and the rebase,
 found the CI commands and respected both merge holds. One inferred
 which link matched `does not descend from`, so the README quotes it.
+
+A follow-up check of callboard@0080f65:src/cli/questions.ts:45 showed
+that an approval without `--commit` can accept a newly opened question.
+Publication now directs readers to Attention to inspect the question and
+distinguishes a request to refresh text from a review, CI or advisor wait.
 
 ## Skill feedback
 
