@@ -179,7 +179,7 @@ Skill and plugin settings on the task being briefed do not carry over to the adv
 
 ### Advisors in a lane
 
-With [lanes](lanes.md) on, the pool keeps no standby. Idle standby sessions end when safe, so one you typed into can remain. A new briefing starts a fresh session with access to that task’s checkout. Allow time for launch. A follow-up can go to the session already serving the item. Outside lanes, expect spare sessions to be shed under memory pressure. Allow ten minutes after shedding and room under the launch limits for standby to refill, one launch at a time.
+With [lanes](lanes.md) on, the pool keeps no standby. Idle standby sessions end when safe, so one you typed into can remain. A new briefing starts a fresh session with access to that task’s checkout. Allow time for launch. A follow-up can go to the session already serving the item. Outside lanes, expect spare sessions to be shed under memory pressure. Reaching the workspace session limit alone leaves standby running. A waiting launch that has room goes ahead of standby refill. If it belongs to another workspace, `advisor status` says “a launch in another workspace” without naming the participant. Allow ten minutes after shedding and room under the launch limits for standby to refill, one launch at a time.
 
 If you are the advisor checking an edited PR body, read the body and the author’s draft in the `item-K<n>.md` file named in your prompt. See [publication step 3](publication.md) for what to check.
 
@@ -222,3 +222,5 @@ Operator decisions · [callboard@fe26427:src/route.ts:44](https://github.com/thi
 Startup retries · [callboard@7abde91:src/advisordown.ts:50](https://github.com/thinkingfish/callboard/blob/7abde91a8c9bcf18e95edcadc56e17ea3906724c/src/advisordown.ts#L50)
 
 Answers on replacement text · [callboard@eda5656:src/points.ts:104](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/points.ts#L104) · [callboard@eda5656:src/points.ts:324](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/points.ts#L324) · [callboard@eda5656:src/points.ts:421](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/points.ts#L421) · [callboard@eda5656:test/cli-advice.test.ts:623](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/test/cli-advice.test.ts#L623) · [callboard@eda5656:test/cli-advice.test.ts:637](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/test/cli-advice.test.ts#L637)
+
+Guide sources · [callboard@0080f65:src/advisor.ts:1092](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/advisor.ts#L1092) · [callboard@0080f65:src/launch.ts:1075](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/launch.ts#L1075)
