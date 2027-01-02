@@ -8,7 +8,8 @@ prs: []
 # Grow the simulator, part 5: several tasks and workspaces
 
 Callboard task `callboard.298`, branch `sim-many-tasks`, for idea I396. Single-PR
-lifecycle. This is the plan; no code is written yet. Part 1 and the split into
+lifecycle. The plan comes first, as its review left it. What was built, and where it
+differs, starts at [What was built](#what-was-built). Part 1 and the split into
 parts are in [2026-12-29-sim-close.md](2026-12-29-sim-close.md).
 
 ## Goal
@@ -320,3 +321,113 @@ Round 1 had two findings, both right:
   Two whole runs are now compared, and two recorded bugs of that kind are put back.
 - The limits' rules counted advisors, which the session limit does not. They are now
   left out, with a scenario and a bug for it.
+
+## What was built
+
+- `test/sim/many.ts`: the option, its events, and "only its own sessions".
+  `npm run sim -- --many` explores with it.
+- `test/sim/lanes.ts`: invariant 4. `test/sim/limits.ts`: the shared limits.
+- `test/sim/tasks.ts` and `setup.ts`: the records, and the setup of every task.
+  `test/sim/github.ts`: the scripted GitHub, moved out of `scheduler.ts` in a commit that
+  only moves it.
+- `test/sim-many.test.ts` (12 tests) and `test/sim-many-seeds.test.ts` (seed 4).
+
+For I482: `world.tasks` holds the tasks, each with its repository, base, and PRs, and
+`task after` links two of them. Still missing is an author who rebases. Callboard tells the
+author of a linked task to rebase, and the simulated one does not, so such a run stalls.
+The rules on publishing would have to allow the branch to be replaced first. Both are
+callboard.302's.
+
+### Where it differs from the plan
+
+- **A guessing run's second begins each event at the time the first began it.** Otherwise the
+  two clocks drift, since each reads the clock a different number of times. Ages
+  ("8s ago") are left out of the comparison for the same reason.
+- **Who waits, and since when, is read from the `launch_waits` table.** The world counts the
+  sessions and knows the limits by itself.
+- **A turn may take one pass more for each workspace.** A memory-maker starts outside the
+  line, and each workspace has one.
+- **No run with several tasks has a private name** (`cfg.privateName`). Those are tested
+  with one task.
+- **Random runs have no derived task.** The scenario on `docs-x` makes one.
+
+## Bugs found in Callboard
+
+Each is fixed in a commit of its own, with a test that failed before it.
+
+| Bug | Found by | Effect |
+| --- | --- | --- |
+| A refused signal sent again was listed in the session's attention only when nobody has the name it gave | Seed 42, guessing | A session could learn whether another workspace's task exists |
+| `callboard advisor status`, run by a session, wrote which launch serves a slot | Seed 48 | A session's command changed the database |
+| A handoff pending when its task closed was never sent after a reopen | Seeds 102, 153, 162, and 169, stalled | The review waited on a reviewer nobody had asked |
+| A catch-up review counted as received because its reader was past the round it is about, a round it had signed itself | Seeds 20 and 154, stalled | If its Enter was lost, the newer commits were never reviewed |
+| Each close after a reopen logged the end of a given-up launch again | Seed 15 | The task's log said one session ended several times |
+
+The first is the kind of leak the comparison of two runs was added for in round 1 of the
+plan's review: no private word is shown, and only an item is missing.
+
+Two are left, each proposed as an idea:
+
+- Under a session limit of two, two tasks can each hold one place and wait for the other's
+  (seeds 8, 126, 141, 157, and 213). It breaks no rule here, and how to avoid it is a choice.
+- A park note made while its reader works counts as received if the reader signs a round
+  before the note is typed (seed 18). The fix also touches how a park ends.
+
+## Results
+
+**Old runs.** 158 runs were compared before and after the groundwork commit: 30 seeds of each
+option, every seed in `npm test`, and the saved regressions. Event logs, outcomes, and
+what Callboard printed are the same, once random IDs are replaced. One run, drafts
+seed 13, differed in one cleanup event that depends on files on the machine. Run again, it
+gave the same result on both trees.
+
+**Exploration.** Seeds 1 to 300 of `--many` ran in 54 minutes with 8 jobs, on a machine
+busy with other work: 235 closed every task, 24 converged, 40 stalled, and 1 failed. The
+failure, seed 165, was an age in the comparison, and passes now. These runs had three of the
+five fixes: not the one for the reopened task, nor the one for the catch-up review.
+
+**Stalls.** 40 in 300 is more than with one task (1 in 80). A stall fails no run, so all 40
+were run again with the five fixes, and 11 now close. What the other 29 ended in:
+
+| Seeds | What stopped the task |
+| --- | --- |
+| 9 | A hook was lost, as the simulator makes happen |
+| 1 | A prompt's hook landed after the turn's last one, which it also makes happen |
+| 7 | The simulated author sits idle with its work undone, in most after a park or a new session. A gap in the simulated author, which one task has too |
+| 5 | A linked task must be rebased, which the simulated author cannot do |
+| 5 | The limit of two, above |
+| 1 | The park note, above |
+| 1 | The run ended while a reviewer was starting again after a crash |
+
+**After the fixes.** With all five, seeds 301 to 340 of `--many` ran in 452 s with 5 jobs: 34
+closed, 6 stalled, none failed. 30 seeds of `--closing` also closed without a failure.
+So did 40 plain seeds, on the fifth fix before its last tidying. 15 seeds of `--drafts`, run
+before that fix, had no failure and one stall.
+
+**Repeats.** Seeds 4, 52, and 148 gave the same run twice, and on replay.
+
+**Bugs put back.** All 19 fail by the rule named in the table. Random runs (seeds 1 to 18) found
+nine of the first ten by themselves. The one they missed, a task that waits for another
+workspace's, is caught by its scenario.
+
+**Time.** A seed costs more than the plan expected: 8 to 50 s of CPU, where it said 12 to 20.
+Most of it is Callboard's own git commands, 4,000 to 7,000 in a run. So `npm test` gets one
+seed, and the scenarios are short: 41 s and 13 s of CPU, 54 s in all.
+
+## Decisions
+
+- **`test/e2e-lanes.test.ts` stays.** It also looks for another workspace's preferences and
+  goal in the prompts. The simulator has no private words for those.
+- **A handoff that may have arrived stays cancelled after a reopen.** Sending it again could
+  deliver it twice.
+- **The simulated author does not rebase.** It was tried: the rules on publishing then
+  failed, because they take a replaced branch for a fault.
+
+## Appendix: Skills Invoked
+
+| Skill | Used for |
+| --- | --- |
+| `review-exchange` | The rounds on the plan |
+| `superpowers:receiving-code-review` | The findings of round 1 of the plan |
+
+No feedback on either.
