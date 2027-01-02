@@ -13,7 +13,7 @@ import { execFileSync } from '../../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
+import { advance, basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 /** demo.1 converged with its PR-body question open, and fake gh. */
 function pairTask(e: Env): { task: string; gh: FakeGh; s: Seeded } {
@@ -79,6 +79,21 @@ test('the PR opens only on the converged commit as GitHub has it: a branch GitHu
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
   assert.equal(publishItem(e), '');
   assert.deepEqual(rows<{ status: string }>(e, "SELECT status FROM publishes WHERE step = 'open' ORDER BY id").map((r) => r.status), ['failed', 'failed', 'failed', 'failed', 'failed', 'done']);
+});
+
+test('a push to a path on this machine that GitHub cannot be asked about waits for GitHub, as any outage does, and asks nobody', async (t) => {
+  const e = setup(t);
+  const { gh } = pairTask(e);
+  await e.tickUntil('the PR-body question', () => openQuestion(e));
+  gh.failRef('Post "https://api.github.com/graphql": unexpected EOF');
+  e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
+  await e.tickUntil('the push recorded', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'push' AND status = 'failed'").length === 1);
+  assert.equal(publishItem(e), '', 'nothing for the developer to do');
+  assert.match(e.cb('attention'), /\[github\][^]*unexpected EOF/);
+  gh.failRef(null);
+  advance(e, 65_000);
+  await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);
+  assert.doesNotMatch(e.cb('attention'), /\[(github|publish)\]/);
 });
 
 test('a failing gh pr edit leaves the newly approved body for the developer, with the command; it goes on retry; a merged PR takes no new body', async (t) => {
