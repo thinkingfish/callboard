@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { type DB, getSetting, openDbReadOnly } from './db.ts';
 import { dbPath } from './paths.ts';
 import { TMUX_SERVER_SETTING, adapterNow } from './adapters/tmux.ts';
+import { sessionsStarted } from './store.ts';
 import { type PrEntry, type PrSource, type RepoPrs, buildBoard, readPrs } from './board.ts';
 import { type UsageQuery, type UsageReport, usageReport } from './usage.ts';
 import { insideTestRoot, nowMs } from './clock.ts';
@@ -222,7 +223,7 @@ function buildIn(c: Ctx, client: string | null, prs: PrSnapshot): BoardDone {
 
 function serve(role: WorkerRole, path: string): void {
   const db = openDbReadOnly(path);
-  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''));
+  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''), () => sessionsStarted(db));
   const c: Ctx = {
     db,
     get adapter() {

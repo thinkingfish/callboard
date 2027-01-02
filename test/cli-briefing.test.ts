@@ -13,7 +13,7 @@ import { openDb } from '../src/db.ts';
 import { buildBoard, type BriefingView } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { shortBriefing } from './briefing-fixtures.ts';
-import { clockNow, advance, basicInitiative, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { clockNow, advance, basicInitiative, fakeGh, inHome, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 const SEAT = 'advisor-acme.advisor';
 const BODY = '## TL;DR\nRetries stop after three tries.\n\n## Changes\n- One.\n';
@@ -306,7 +306,7 @@ function shown(e: Env, task: string): BriefingView {
   const db = openDb(join(e.home, 'callboard.db'));
   const adapter = { name: 'tmux', inspect: () => ({ kind: 'gone' }), status: () => ({ kind: 'gone' }), attachCommand: (r: string) => r, sessions: () => new Map() } as unknown as TmuxAdapter;
   try {
-    return buildBoard({ db, adapter, out: () => {} }).tasks.find((x) => x.id === task)!.briefing!;
+    return inHome(e.home, () => buildBoard({ db, adapter, out: () => {} })).tasks.find((x) => x.id === task)!.briefing!;
   } finally {
     db.close();
   }

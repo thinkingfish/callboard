@@ -480,11 +480,13 @@ A delegate's own record, per workspace (from a delegate: --as <agent>, or its la
   worknote change F<n> "<text>" --as <agent> | worknote done F<n> [--note "<how>"] --as <agent>
   worknote list [--agent A] [--workspace W] [--all]
                                         a delegate's working notes: what it follows and why
-  delegate handoff <agent> [--workspace W] | delegate handoff --as <agent> [--peek]
+  delegate handoff <agent> [--workspace W] | delegate handoff --as <agent> [--peek] [--answers]
                                         everything a fresh session of any harness resumes from: its
                                         delegations, instructions, notes, held items, open questions
                                         and answers since its last handoff, and the tasks it follows.
-                                        A delegate's run is recorded, unless --peek; yours never is
+                                        A delegate's run is recorded, unless --peek; yours never is.
+                                        --answers lists every answer to its questions instead, old and
+                                        new, and records nothing
   ask --as <agent> [--workspace W] [--file F]... "<question>"
                                         a delegate's question to you that names no task, with up to 5
                                         files; attention lists it, and you answer it as any question

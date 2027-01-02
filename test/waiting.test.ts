@@ -484,16 +484,20 @@ test('a lock one reading of /proc/locks skips, as the kernel does when a lock be
     const r = { n: 0, read: () => texts[r.n++] ?? null };
     return r;
   };
-  // A reading that skipped it differs from the next, so the reading goes on until two agree; any that has it is enough.
-  const later = readings(skipped, whole, whole, skipped);
-  assert.deepEqual(procLocks(later.read)!(file), [holder]);
-  assert.equal(later.n, 3, 'it stops at the first two readings that agree');
-  // Readings that never agree stop at LOCK_READINGS, and count a holder in any of them.
-  const changing = readings(...Array.from({ length: LOCK_READINGS - 1 }, (_, i) => `${skipped}\n${'x'.repeat(i)}`), whole, whole);
-  assert.equal(heldInProcLocks(changing.read)!(file), true);
-  assert.equal(changing.n, LOCK_READINGS);
-  // Two that agree and lack it: nothing went between their pages, so nothing held it.
-  assert.equal(heldInProcLocks(readings(skipped, skipped, whole).read)!(file), false);
+  // Two readings alike prove nothing: a process that takes and drops one lock again and again makes the kernel skip the
+  // same line in each, and the texts are the same. So a file nobody was seen to hold is looked for again.
+  const again = readings(skipped, skipped, skipped, whole, skipped);
+  assert.deepEqual(procLocks(again.read)!(file), [holder]);
+  assert.equal(again.n, 4, 'it stops at the first reading that has it');
+  // In none of LOCK_READINGS readings: nobody holds it, and no later question reads again.
+  const free = readings(...Array.from({ length: LOCK_READINGS }, () => skipped), whole);
+  const nobody = heldInProcLocks(free.read)!;
+  assert.deepEqual([nobody(file), nobody(file)], [false, false]);
+  assert.equal(free.n, LOCK_READINGS);
+  // A file that is not there has no holder, and is not looked for.
+  const missing = readings(skipped, whole);
+  assert.deepEqual(procLocks(missing.read)!(`${file}.missing`), []);
+  assert.equal(missing.n, 1);
   assert.equal(procLocks(() => null), null, 'no reading at all: /proc/locks cannot be read');
 });
 

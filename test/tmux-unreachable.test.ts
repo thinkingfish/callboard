@@ -10,13 +10,15 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { TmuxAdapter, TmuxTimeout, TmuxUnreachable } from '../src/adapters/tmux.ts';
-import { openDb, type DB } from '../src/db.ts';
+import { openDb, setSetting, type DB } from '../src/db.ts';
+import { ctx } from '../src/cli/common.ts';
 import { all, q, run } from '../src/store.ts';
 import { reconcileLaunches, refreshParticipants, type Ctx } from '../src/engine.ts';
 import { recordTmux, waitOf } from '../src/gate.ts';
 import { launchParticipant, startWaiting } from '../src/launch.ts';
 import { resumeTask } from '../src/park.ts';
-import { tempDir, waitFor } from './helpers.ts';
+import { attention } from '../src/view.ts';
+import { ownHome, tempDir, waitFor } from './helpers.ts';
 import { noSockets } from './sockets.ts';
 
 const SERVER = 'cb-lost';
@@ -81,6 +83,7 @@ function server(t: TestContext): Lost {
 
 /** demo.1 with an author on that session, its launch in the given state. */
 function author(t: TestContext, s: Lost, launch: string, status: string): { db: DB; c: Ctx } {
+  ownHome(t, s.dir);
   const db = openDb(join(s.dir, 'callboard.db'));
   t.after(() => db.close());
   const at = new Date().toISOString();
@@ -257,3 +260,60 @@ test('a retry right after tmux answers again, before any pass, starts no second 
   }
   assert.deepEqual([...s.a.sessions().keys()], [REF]);
 });
+
+/** Runs fn in a process that looks for tmux under another directory, as a watcher started with another TMUX_TMPDIR does. */
+function elsewhere<T>(dir: string, fn: () => T): T {
+  const was = process.env['TMUX_TMPDIR'];
+  const other = join(dir, 'elsewhere');
+  mkdirSync(other, { recursive: true });
+  process.env['TMUX_TMPDIR'] = other;
+  try {
+    return fn();
+  } finally {
+    if (was === undefined) delete process.env['TMUX_TMPDIR'];
+    else process.env['TMUX_TMPDIR'] = was;
+  }
+}
+
+for (const answers of [false, true]) {
+  test(`a watcher that looks for tmux at another path${answers ? ', where another server answers,' : ''} takes no session for ended while its own server runs (I385)`, async (t) => {
+    if (noSockets(t)) return;
+    const s = server(t);
+    const { db } = author(t, s, 'confirmed', 'running');
+    setSetting(db, 'tmux_server', SERVER);
+    const c = ctx(db);
+    const status = () => q.participant(db, 'demo.1.author')!.status;
+    refreshParticipants(c);
+    assert.equal(status(), 'running');
+    if (answers) {
+      assert.equal(elsewhere(s.dir, () => s.tm('new-session', '-d', '-s', 'other', 'cat')).status, 0);
+      const pid = Number(elsewhere(s.dir, () => s.tm('display-message', '-p', '#{pid}')).stdout);
+      assert.ok(pid > 0);
+      t.after(() => process.kill(pid, 'SIGKILL'));
+    }
+    const before = c.adapter.timeouts;
+    elsewhere(s.dir, () => step(() => refreshParticipants(c)));
+    assert.equal(status(), 'running');
+    assert.ok(c.adapter.timeouts > before, 'a pass can tell');
+    // Nor does a pass, or a start of any role, which would start a server there, go on.
+    elsewhere(s.dir, () => assert.throws(() => c.adapter.sessions(), TmuxUnreachable));
+    for (const launch of ['started', 'unconfirmed']) {
+      run(db, 'UPDATE launches SET status = ? WHERE id = 1', launch);
+      elsewhere(s.dir, () => step(() => reconcileLaunches(c)));
+      assert.equal(q.latestLaunch(db, 'demo.1.author')!.status, launch);
+    }
+    run(db, "UPDATE launches SET status = 'confirmed' WHERE id = 1");
+    await elsewhere(s.dir, () => assert.rejects(c.adapter.inspectAsync(REF), TmuxUnreachable));
+    // It says where the sessions are, and how to look there.
+    elsewhere(s.dir, () => recordTmux(c, false));
+    const item = attention(c).find((i) => i.kind === 'tmux')!;
+    assert.match(item.text, new RegExp(`run on the tmux server at ${s.dir}/tmux-\\d+/${SERVER}, and the watcher looks for them at another place`));
+    assert.match(item.action, new RegExp(`start it again with TMUX_TMPDIR=${s.dir}`));
+    refreshParticipants(c);
+    assert.equal(status(), 'running');
+    // Once their server has exited, they have ended wherever Callboard looks.
+    await s.die();
+    elsewhere(s.dir, () => refreshParticipants(c));
+    assert.equal(status(), 'offline');
+  });
+}

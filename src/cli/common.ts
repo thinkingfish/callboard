@@ -8,7 +8,7 @@ import { type DB, getSetting, openDb, openDbReadOnly } from '../db.ts';
 import { LANE_ENV } from '../lanes.ts';
 import { dbPath } from '../paths.ts';
 import { readBeforeClose } from '../prwatch.ts';
-import { type Requester, all, one, q } from '../store.ts';
+import { type Requester, all, one, q, sessionsStarted } from '../store.ts';
 import { TMUX_SERVER_SETTING, type TmuxAdapter, TmuxTimeout, adapterNow } from '../adapters/tmux.ts';
 import { type Ctx, ingestSpool, reconcileLaunches, refreshParticipants } from '../engine.ts';
 import type { TemplateRole } from '../launch.ts';
@@ -172,7 +172,7 @@ export function stdinIsTerminal(): boolean {
 export function ctx(db: DB): Ctx {
   // Read for each use: the watcher keeps this context for every pass. An
   // adapter passed in (the simulator's runtime) is used as it is.
-  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''));
+  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''), () => sessionsStarted(db));
   const given = io.adapter;
   return {
     db,

@@ -43,6 +43,7 @@ import { unpostedBriefing, unreached, unsent } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, forCommit, openedBeside, overCommit, publishProblem, type PublishInput } from './publishing/publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
+import { deniedIn, deniedText } from './denials.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
@@ -1063,6 +1064,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
   const read = c.adapter.readCommand(part.adapter_ref!);
+  const launch = q.latestLaunch(c.db, part.id);
+  const denied = launch ? deniedIn(c.db, launch.id) : null;
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     // A delegate's message can be its work while another session has the task's turn.
@@ -1071,7 +1074,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
       : `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. `) +
       (stop.error
         ? errorText(c, part, stop.error)
-        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
+        : `${denied ? `${deniedText(denied)} ` : ''}It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
       (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
     // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
@@ -1147,7 +1150,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     }
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
-      const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
+      const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id} --note "<what you replied>"`;
       const from = qn.kind === 'no-pr'
         ? `Q${qn.id} from Callboard, on task ${t.id} "${t.title || t.branch}"`
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
@@ -1363,7 +1366,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({
       key: `decision:Q${qn.id}`, kind: 'decision', initiative: `Delegate ${agent} of ${qn.client}`, task: '-', at: qn.created_at, participant: null,
       ...askedItem(from, qn, files.length ? [`Attached: ${files.join(', ')}.`] : []), brief: `${from}; the question is in callboard attention`,
-      action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id}`,
+      action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id} --note "<what you replied>"`,
     });
   }
   // Schedules: a run that could not be queued, due times skipped in a row, an auto-merge run's PR that needs you.

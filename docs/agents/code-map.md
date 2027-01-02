@@ -124,7 +124,9 @@ and the rules a change there keeps. There is no need to read it whole.
   sessions' transcripts (subagents' too) and rollouts, including each
   response's tokens by class (`usage_calls`) and the skills a Codex session
   invoked (its rollout's MCP calls), the status line's quota figures, and each
-  profile's windows; `src/background.ts` finds the background work an idle
+  profile's windows; `src/denials.ts` reads from a Codex rollout the command
+  its approval review rejected in the last turn, which `[stopped]` and
+  `[writer-waiting]` name; `src/background.ts` finds the background work an idle
   session waits on in its process tree, and whether it makes progress (the
   watcher samples its CPU time), `src/testqueue.ts` the test-queue place of a
   command that waits for a test run, and `src/inharness.ts` the work it waits
@@ -145,7 +147,8 @@ and the rules a change there keeps. There is no need to read it whole.
   `src/core/testqueue.ts` holds the order, the lanes' rules, and what a run is
   expected to cost, which `test/admission.ts` reads too, and the estimates.
   `src/testqueuefiles.ts` holds the runner's files themselves, which the
-  runner reads through it without loading the database.
+  runner reads through it without loading the database. `src/testrunsapart.ts`
+  finds, in `/proc`, the runs of another queue directory, which are only named.
 
 ## Publishing, GitHub, CI, and checks
 

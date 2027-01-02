@@ -1954,10 +1954,12 @@ carries what they would read instead:
   with the check), and the questions about the item so far. A look at the
   author's own text (purpose `look`) gets the same file without an edit.
 
-  To check a delayed consult, the developer finds its `advisor-consult`
-  handoff in `callboard handoff list`. Running `callboard handoff show H<n>`
-  with that ID shows the trigger (such as `consult:C4`), the `created` and
-  `sent` times, and the exact prompt. Callboard creates the handoff when
+  To trace C4, run `callboard handoff list` outside the lane. Find the
+  `advisor-consult` row with `trigger=consult:C4`. A reassignment such as
+  `trigger=consult:C4#2` has its own H number. An `advisor-case` row is
+  separate. Run `callboard handoff show H1` with the chosen row’s H number
+  for the exact prompt, `created` and `sent` times and any receipt.
+  Callboard creates the handoff when
   it assigns the question, so `created` is the assignment time. A file
   path points to the copy Callboard wrote then. If the prompt gives a
   command, a successful read returns the item as it stands when the
@@ -2556,7 +2558,9 @@ instructions not in force and the questions answered. The next handoff
 lists those it did not see, so a change in the same millisecond, or one
 made between gathering and recording, is in the next one, and no handoff
 repeats one. A first handoff lists every answer, and no instruction as
-ended: nothing was followed from Callboard before it. Waking the lead to
+ended: nothing was followed from Callboard before it. `--answers` lists
+every answer to the delegate's questions instead, whatever was recorded, and
+records nothing. Waking the lead to
 refresh its notes is a later task.
 
 **A question that names no task.** A delegate asks the developer from
@@ -3044,6 +3048,16 @@ would prompt the author, or the developer has already approved an edited
 text that the advisor still checks, the question stays the developer's as
 it is, with `ageLine` beside it.
 
+**Which revision you approved** is a separate question. Even when a
+journal-only or base-only update needs no new wording, a newer submission
+before the PR carries the approved text requires another approval.
+While the advisor checks an edit, the same Q returns after convergence.
+A clean check for the older revision sends nothing, even if Q has already
+reopened. A check from before Callboard stored the commit also needs a
+fresh approval. For a recorded approval that hasn’t taken effect,
+`lapseApprovals` withdraws the question and creates a replacement unless
+a later PR-body question already exists. See [Publication step 3](guide/publication.md#steps).
+
 The journal step comes after the PR opens, so the entry's close names the
 PR: that one commit replaces both the close before the PR and the `prs:`
 commit after it. Filling `prs:` at merge instead was rejected:
@@ -3116,8 +3130,10 @@ original sentence.
 - To fix the wording in Q1, the developer presses `i`, edits the body to
   read “The command displays the result and saves it to a file”, and chooses
   **Approve**. Unless the `advisor` preference is `off`, the advisor checks
-  the edited body first. With no findings, approval goes through and the
-  edited sentence becomes the public PR body. If the dialog lists findings,
+  the edited body first. With no findings and Q1 still on the revision the
+  developer approved, the edit can go through. If a newer revision
+  overtakes the check, inspect its diff and approve Q1 again after
+  convergence, even if the wording still fits. If the dialog lists findings,
   the developer can revise the body and choose **Approve** again, or choose
   **Approve anyway**.
 - To ask the author for a revision, the developer writes “Please describe
@@ -3232,7 +3248,11 @@ does next is one pure function's to say (`nextPublish`,
   for automatic retry. Plain `HTTP 502: Bad Gateway` alone doesn’t.
   Follow the item in [Publication step 5](guide/publication.md#steps).
   Recognized network errors and timeouts group tasks in one `[github]` item, showing a
-  publication ahead of a read for the same task. Approval stands. Guarded
+  publication ahead of a read for the same task. An outage alone preserves
+  approval. A newer submission before the PR carries the approved text
+  invalidates it, even on an open PR. Check the diff and approve again
+  after convergence. Once the text lands, later revisions need no repeat
+  approval for it. Guarded
   publication attempts resume after 1, 2, 4, 8, 16 then 30 minutes, capped
   there. An answered call can advance reads. A previously unreachable poll
   or publication succeeding also advances waiting publications. An inapplicable
@@ -3248,8 +3268,8 @@ does next is one pure function's to say (`nextPublish`,
   with `callboard pr --task T --url <url>`; when a newer approval
   replaces it, or a later push of Callboard's succeeded; when the PR closed or
   merged; and, for a step that needs a converged review (a push, an open, a
-  ready), when a new submission reopened it. An edit of the text needs none,
-  so a refused one stays while the PR is open. Origin moving
+  ready), when a new submission reopened it. A refused edit drops away
+  when the new submission invalidates its approval. Origin moving
   ahead of a failed push does not clear it: that is someone else's
   commit, not the converged one. Each operation (a push of one commit, opening
   the PR or setting a body for one question) is judged by its own latest
@@ -4830,8 +4850,8 @@ reads `/proc/locks` instead, which lists held flocks by device
 and inode and takes no lock. The kernel writes the file a page at a time
 by position in its list of locks, so a lock freed elsewhere during a
 reading can shift a lock held all along out of it. So the watcher reads
-it until two readings in a row agree, or ten times, and counts a lock
-held in any reading. A session in a lane runs its
+it again, up to ten times in all, before it believes that nobody holds a
+ticket or run file that is there, and counts a lock held in any reading. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts
@@ -4925,6 +4945,13 @@ Callboard doing as told. When both hold a launch, both are said. `status`,
 worked out afresh rather than read from `launch_waits`, whose text is from
 the last try: "session limit: 2nd in line, 12 of 12 sessions
 (resources.max-sessions)".
+
+A start without `--force` takes no place that an older launch of its
+workspace waits for (`placesTaken` in `src/gate.ts`): when an older one that
+could start now would have no place left under its own limit, the start joins
+the line, and its outcome names that launch. One that could not start now, as
+one of a parked task or one its own initiative's limit holds, keeps no place
+from it.
 
 `src/launchwaits.ts` decides what a wait asks, and of whom. There is one
 item for a task, labeled with its causes:
@@ -5184,7 +5211,12 @@ such session". The adapter's later calls fail at once for 10 s. A command
 that fails at once says as little, unless tmux says it has no such session
 or no process listens on its socket path any longer: it throws
 `TmuxUnreachable`, a `TmuxTimeout`. So does an answer from a new server
-while an earlier one still listens on the same path. The pass
+while an earlier one still listens on the same path. And so does a session
+not found where this process looks that runs on the server it was started on:
+a launch keeps the socket path of its server (`launches.place`, which only the
+adapter reads), and the adapter asks there before it says a session has gone.
+A watcher started with another `TMUX_TMPDIR`, or another server name, then
+lists `[tmux]` with the right directory and ends nothing. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is
@@ -5613,6 +5645,14 @@ files per run or quick check, with elapsed time and budget. Use `--json`
 for all reported files. An older runner can leave that list empty. A
 whole-run estimate is separate from each file’s limit. For the lane
 alternative see [Waiting, step 11](guide/waiting.md#only-for-tasks-on-callboard-itself).
+
+A run whose queue directory is another one (`XDG_RUNTIME_DIR` set to it)
+waits for no run of this queue, but uses the same machine. On Linux
+`callboard tests` finds such runs in `/proc`, by their command and
+environment (`src/testrunsapart.ts`), and names each with its directory and
+task, after the queue. They are not counted and cannot be moved. Runs that
+the runner's own tests start are left out: those under another run, and
+those whose queue is in a test run's own directory.
 
 For scripts, replace boolean assumptions about `held` with `limit` for
 slow end-to-end capacity, `place` for the single quick place and null for
