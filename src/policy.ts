@@ -16,7 +16,7 @@ import { GithubPending, githubStep } from './github.ts';
 import { shellWord, whereText } from './prefs.ts';
 import { githubSlug, visibilityOf } from './privacy.ts';
 import { ciJobs } from './prwatch.ts';
-import { prRemote } from './publish.ts';
+import { prRemote } from './publishing/publish.ts';
 import { foldersOf } from './repository.ts';
 import { readCpu, readMemory } from './resources.ts';
 import { all, type PrRow } from './store.ts';

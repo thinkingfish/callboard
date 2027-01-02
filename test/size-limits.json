@@ -13,7 +13,7 @@
     "src/gate.ts": { "lines": 1200, "why": "older than the limit" },
     "src/lanes.ts": { "lines": 1200, "why": "older than the limit" },
     "src/launch.ts": { "lines": 1200, "why": "older than the limit" },
-    "src/publish.ts": { "lines": 1500, "why": "older than the limit" },
+    "src/publishing/publish.ts": { "lines": 1500, "why": "older than the limit" },
     "src/view.ts": { "lines": 1800, "why": "layer 3 of docs/journal/2027-01-01-split-files.md splits it" },
     "src/writer.ts": { "lines": 1700, "why": "older than the limit" },
     "test/admission.ts": { "lines": 1300, "why": "older than the limit" },

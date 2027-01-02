@@ -1,7 +1,7 @@
 // The rules for a write to GitHub whose answer was lost: what the PR's text
 // says of an edit, and whether a PR is the one Callboard opened. Pure: the
-// child that writes (src/ghwrite.ts) and the pass that settles it
-// (src/publish.ts) both read them.
+// child that writes (src/publishing/ghwrite.ts) and the pass that settles it
+// (src/publishing/publish.ts) both read them.
 
 /** A PR body as GitHub may return it: line ends and trailing white space do not count as an edit. */
 export function sameBody(a: string, b: string): boolean {

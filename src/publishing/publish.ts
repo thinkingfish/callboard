@@ -24,25 +24,25 @@
 // What to do next is one pure function's to say (nextPublish,
 // src/core/publish.ts): publishPass reads the facts it asks for and does it.
 import { fileURLToPath } from 'node:url';
-import { fetchBase } from './launch.ts';
-import { execFileSync } from './spawn.ts';
-import { type DB, getSetting, logEvent, now, tx } from './db.ts';
-import { normalizeRemote, remoteOf } from './derive.ts';
-import { hasCommits, isAncestor } from './followup.ts';
-import { blocks, checkCommit, checkedCommit, checkedThere, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
-import { placesOf, redact, scanText } from './core/privacy.ts';
-import { githubRefPath } from './core/check.ts';
-import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
-import { nextPublish, NOT_THERE, UNCHECKED, type Act, type Ask, type Attempt } from './core/publish.ts';
-import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from './github.ts';
-import { nextTry, publishesForward, readsForward, unreached, unsent } from './outage.ts';
-import { dropOthersDrafts, failingWords, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from './prwatch.ts';
-import { draftAtConvergence } from './prefs.ts';
-import { baseOf, belowBranch, goingInto, groundOf, measuredFrom, moveOf, movePending, rebaseOwed, stackHold } from './stackwork.ts';
-import { storeVersion } from './documents.ts';
-import { copiesArgs } from './copies.ts';
-import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from './store.ts';
-import { lineDiff, type DiffLine } from './core/document.ts';
+import { fetchBase } from '../launch.ts';
+import { execFileSync } from '../spawn.ts';
+import { type DB, getSetting, logEvent, now, tx } from '../db.ts';
+import { normalizeRemote, remoteOf } from '../derive.ts';
+import { hasCommits, isAncestor } from '../followup.ts';
+import { blocks, checkCommit, checkedCommit, checkedThere, gh, githubHead, githubSlug, mayBePublic, privateNamesFor, visibilityOf } from '../privacy.ts';
+import { placesOf, redact, scanText } from '../core/privacy.ts';
+import { githubRefPath } from '../core/check.ts';
+import { LISTED_FIELDS, STOPPED, draftText, editOutcome, listArgs, lostOpen, newestBefore, openedSince, sameBody, sameTitle, textAmong, unreachable, type ListedPr, type PrText, type WriteRead, type WriteSpec } from '../core/ghwrites.ts';
+import { nextPublish, NOT_THERE, UNCHECKED, type Act, type Ask, type Attempt } from '../core/publish.ts';
+import { type CallRow, type Ended, firstLine, gotNoAnswer, letPending, settleWrites, startWrite, writeError, writeFile, writeOf } from '../github.ts';
+import { nextTry, publishesForward, readsForward, unreached, unsent } from '../outage.ts';
+import { dropOthersDrafts, failingWords, parsePrUrl, pollAgain, publishesFor, readyWanted, samePr, unapproved, viewerLogin } from '../prwatch.ts';
+import { draftAtConvergence } from '../prefs.ts';
+import { baseOf, belowBranch, goingInto, groundOf, measuredFrom, moveOf, movePending, rebaseOwed, stackHold } from '../stackwork.ts';
+import { storeVersion } from '../documents.ts';
+import { copiesArgs } from '../copies.ts';
+import { all, one, q, run, type DocumentRow, type PrRow, type PublishRow, type QuestionRow, type TaskRow } from '../store.ts';
+import { lineDiff, type DiffLine } from '../core/document.ts';
 
 type Out = { db: DB; out: (s: string) => void };
 
@@ -393,7 +393,7 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
   });
 }
 
-/** The child that reads, checks, and writes in one process (src/ghwrite.ts), told what to do by the spec.json beside its answers. */
+/** The child that reads, checks, and writes in one process (src/publishing/ghwrite.ts), told what to do by the spec.json beside its answers. */
 function guarded(task: TaskRow, spec: WriteSpec): Pick<Parameters<typeof startWrite>[1], 'command' | 'files'> {
   return {
     files: { 'spec.json': JSON.stringify(spec) },

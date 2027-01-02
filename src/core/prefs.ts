@@ -538,7 +538,7 @@ export function renderPrefs(eff: readonly Effective[], repo: { journal: boolean;
   if (trailer) lines.push(`- End every commit message with:\n${indent(trailer, '    ')}`);
   const footer = valueOf(eff, 'pr.footer');
   if (footer) lines.push(`- End every PR body with:\n    ${footer}`);
-  // A pair task's branch is pushed by Callboard (src/publish.ts); the policy covers any other push.
+  // A pair task's branch is pushed by Callboard (src/publishing/publish.ts); the policy covers any other push.
   if (repo.pair) {
     const when = draftsAtConvergence(eff) ? "and opens a draft PR once its review converges, before the developer approves the PR's title and body" : 'once the developer approves its PR body';
     lines.push(`- Callboard pushes this task's branch ${when}: never push it yourself. ` +

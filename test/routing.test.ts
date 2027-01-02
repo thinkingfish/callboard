@@ -148,7 +148,7 @@ test('check-scope.json may name the advisor\'s classes; a part that cannot be re
 
 test('this repository has its database, publishing, permissions, and engine read, and docs, tests, and the console page skipped', () => {
   const decl = (parseScopeDecl(readFileSync(join(ROOT, 'check-scope.json'), 'utf8')) as ScopeDecl).advisor!;
-  for (const f of ['src/db.ts', 'src/engine.ts', 'src/core/predict.ts', 'src/publish.ts', 'src/ghwrite.ts', 'src/briefingpost.ts', 'src/privacy.ts', 'src/core/lanes.ts', 'src/rejected.ts']) {
+  for (const f of ['src/db.ts', 'src/engine.ts', 'src/core/predict.ts', 'src/publishing/publish.ts', 'src/publishing/ghwrite.ts', 'src/publishing/briefingpost.ts', 'src/privacy.ts', 'src/core/lanes.ts', 'src/rejected.ts']) {
     assert.equal(pathFacts([f], decl).readPath?.file, f, f);
   }
   assert.equal(pathFacts(['src/console.html', 'docs/guide/a.md', 'test/x.test.ts', 'README.md'], decl).onlySkipped, 'docs, tests, and the console page');

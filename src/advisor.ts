@@ -30,7 +30,7 @@
 import { execFileSync } from './spawn.ts';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { forCommit, newerRevision } from './publish.ts';
+import { forCommit, newerRevision } from './publishing/publish.ts';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run, withVerdicts } from './store.ts';
@@ -68,7 +68,7 @@ import { taskLabel, titleBeyond } from './core/names.ts';
 import { advisorAtLimit, advisorDown, clearDown, downWords, noteLimit } from './advisordown.ts';
 import { turnError } from './turnerrors.ts';
 import { failedToStart } from './startagain.ts';
-import { keptHere, namedBriefing, offeredBriefing, offeredText, postState, publicText, saysNothing } from './briefingpost.ts';
+import { keptHere, namedBriefing, offeredBriefing, offeredText, postState, publicText, saysNothing } from './publishing/briefingpost.ts';
 import { adviceStands, codeChange, dropPointTexts, findingsLeft, findingsText, questionBeside, heldByAdvice, passedLooks, passedText, passedTitle, pointLooks, pointsStand, pointViews, requestLook, secondRead, skipWait, textLeft, textOpen } from './points.ts';
 import { type ChangeAt, decideRoute } from './route.ts';
 import { SAMPLE_EVERY, SAMPLE_SIZE } from './core/routing.ts';
