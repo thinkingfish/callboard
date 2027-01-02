@@ -1502,6 +1502,27 @@ export function waitingTurns(c: Ctx, client?: string, procs: () => Procs = lazyP
   return quietTurns(c, client, procs).waiting;
 }
 
+/**
+ * A session Callboard takes to be working, as no hook said that its turn
+ * ended, though it has shown an idle prompt with no hook for idle-after: its
+ * last hook was lost, or came in the wrong order. The hooks stay the
+ * evidence, so nothing is typed into it, and the developer is asked to look.
+ * Null while it may work: its screen says so, or what it started still moves.
+ */
+function heldWorking(c: Ctx, part: ParticipantRow, began: string | null, procs: () => Procs): { since: string; action: string } | null {
+  if (part.status !== 'running' || part.state !== 'working' || !part.adapter_ref) return null;
+  const last = one<{ at: string | null }>(c.db, 'SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ?', q.latestLaunch(c.db, part.id)?.id ?? 0)?.at;
+  const since = [last, began].filter((x): x is string => !!x).sort().at(-1);
+  const waitedMs = since ? nowMs() - Date.parse(since) : 0;
+  if (!since || waitedMs < idleAfterMinutes(c.db) * 60_000) return null;
+  // Asked last, and only then: the screen of each working session would cost every view a call to tmux.
+  const info = unlessStuck(() => c.adapter.inspect(part.adapter_ref!), null);
+  if (!info || info.tag !== part.adapter_tag || !c.adapter.screenLooksIdle(info).idle) return null;
+  const bg = idleBackground(procs, { ...part, state: 'idle' });
+  if (procsUnknown(c, procs) || (bg && !bg.stale && waitedMs <= waitingAfterMinutes(c.db) * 60_000)) return null;
+  return { since, action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; if it is idle, type a word into it, and once it has answered: callboard release ${part.id}` };
+}
+
 /** The states of a participant with no session. */
 const NOT_THERE = new Set(['planned', 'offline', 'failed']);
 
@@ -1515,6 +1536,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     "SELECT t.*, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
+    if (parkState(t)) continue; // Its sessions are being ended, or have been: the [parked] line says what it waits on.
     let p: Prediction;
     let rounds: Round[];
     try {
@@ -1522,8 +1544,20 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     } catch {
       continue;
     }
+    const held = (part: ParticipantRow, began: string | null, waits: string) => {
+      const h = heldWorking(c, part, began, procs);
+      if (!h) return;
+      items.push({
+        key: `idle:${t.id}:${part.id}:held:${h.since}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: h.since, section: 'wrong', action: h.action,
+        text: `${sessionName(c.db, part)} looks idle, but no hook has said since ${h.since} that its turn ended, so Callboard takes it to be working and types nothing into it (${waits}).`,
+      });
+    };
+    const turnOf = isTurn(p) ? p.target?.participantId : undefined;
+    for (const part of t.delivery ? all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE task_id = ? AND state = 'working' ORDER BY id", t.id) : []) {
+      const h = part.id !== turnOf && one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
+      if (h) held(part, null, `H${h.id} waits for it`);
+    }
     if (!isTurn(p) || !p.target) continue;
-    if (parkState(t)) continue; // Its sessions are being ended, or have been: the [parked] line says what it waits on.
     if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);
@@ -1533,6 +1567,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     const who = sessionName(c.db, part);
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
+      if (part.state === 'working') held(part, since, p.reason);
       if (part.state !== 'idle' || !part.state_at) continue;
       // Stopped without a signal after Callboard's or a delegate's prompt: listed sooner, as [stopped].
       if (unsignalledStop(c, part, procs)) continue;

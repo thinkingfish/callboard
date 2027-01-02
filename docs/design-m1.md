@@ -2855,6 +2855,15 @@ an answer, can move it before that pass, and the time on record is then
 the turn's before it, so until a pass has recorded a turn nobody is idle,
 or stopped, on it (callboard.221).
 
+**Held as working.** A session whose last hook was lost, or whose prompt hook
+landed after its turn's end, stays `working` for Callboard, which then types
+nothing into it. Once it has had no hook for `idle-after` and its screen shows
+an empty input prompt and no sign of work, it is listed here too, if it has the
+turn or a prompt waits for it. Work it started that still makes progress holds
+this back until `waiting-after`. Callboard does not change the state by itself:
+the item asks you to look, type into the session, and release it. The hooks of
+that turn put its state right (callboard.299).
+
 **Waiting, not idle.** A launched session that finished its turn while
 work it started still runs and makes progress (for example `npm run check`
 waiting in the test queue, or a long build) needs nothing from you: it is
