@@ -579,7 +579,8 @@ export class World implements RuntimeHost, ActorHost {
   printed = '';
 
   dev(argv: string[]): CliResult {
-    this.knownSeq = this.seq();
+    // Commands about ideas and the advisor read no session's hooks.
+    if (argv[0] !== 'idea' && argv[0] !== 'advisor') this.knownSeq = this.seq();
     const done = this.closing?.command(argv);
     const r = runCli(argv, { cwd: this.paths.repo, adapter: this.silence?.tmux.command() ?? this.runtime, db: this.db });
     done?.();
