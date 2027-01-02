@@ -420,6 +420,89 @@ test('an added line that reads as a file header in the diff is read as the text 
   assert.deepEqual(places(s.e, 'demo.1'), [[`notes.md:2 in commit ${at}`, `notes.md:3 in commit ${at}`]]);
 });
 
+test('the added lines of a file git shows no diff of are read: one marked -diff, a binary one, and text in UTF-16', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // Git reads attributes where the check runs, in the task's repository.
+  writeFileSync(join(s.e.repo, '.git', 'info', 'attributes'), '*.lock -diff\n');
+  const files: [string, string | Buffer][] = [
+    ['deps.lock', 'one\nfor Umbrella\n'], ['logo.bin', 'x\0y\nmade by umbrella\0z'],
+    ['strings.txt', Buffer.from('\ufeffone\r\nfor Umbrella\r\n', 'utf16le')], ['clean.bin', 'x\0y'],
+  ];
+  for (const [file, text] of files) writeFileSync(join(a.worktree, file), text);
+  s.e.git('-C', a.worktree, 'add', '-A');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const at = s.e.git('rev-parse', '--short=7', 'feat/demo');
+  assert.deepEqual(places(s.e, 'demo.1'), [['deps.lock:2', 'logo.bin:2', 'strings.txt:2'].map((p) => `${p} in commit ${at}`)]);
+});
+
+test('a file is read as it is, whatever converter the developer set for its diff, and however many times it holds a name', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  writeFileSync(join(s.e.repo, '.git', 'info', 'attributes'), '*.bin diff=hide\n');
+  // A converter that says nothing of the file.
+  s.e.git('config', 'diff.hide.textconv', 'true');
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(a.worktree, file), text);
+    s.e.git('-C', a.worktree, 'add', '-A');
+    s.e.git('-C', a.worktree, 'commit', '-qm', 'A step');
+    return s.e.git('rev-parse', '--short=7', 'feat/demo');
+  };
+  const hidden = commit('data.bin', '\0Umbrella\n');
+  const check = () => s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.ok(check().out.includes(`  - data.bin:1 in commit ${hidden}\n`), check().out);
+  const many = commit('many.dat', '\0Umbrella\n'.repeat(150_000));
+  a.submit();
+  a.review('converged');
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const [found] = places(s.e, 'demo.1');
+  // The first lines of each file, and how many more.
+  assert.deepEqual(found, [`data.bin:1 in commit ${hidden}`, ...Array.from({ length: 20 }, (_, i) => `many.dat:${i + 1} in commit ${many}`), `many.dat, 149980 more lines in commit ${many}`]);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+  const [told] = promptsOf(s.e, 'demo.1', 'private');
+  assert.ok(told!.prompt.length < 20_000, `the prompt has ${told!.prompt.length} characters`);
+});
+
+test('a commit too large for one answer of git is read in parts, and a file too large by itself holds the push and is named', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // A limit of 1 MB in place of 64, to keep the files small.
+  s.e.env['CALLBOARD_GIT_ANSWER_MB'] = '1';
+  const big = (file: string | Buffer, kb: number) => writeFileSync(Buffer.concat([Buffer.from(`${a.worktree}/`), Buffer.from(file)]), Buffer.alloc(kb * 1024, 'x'));
+  const check = () => s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  const commit = (file: string, text: string) => {
+    s.e.git('-C', a.worktree, 'add', '-A');
+    a.commit(file, text);
+    return s.e.git('rev-parse', '--short=7', 'feat/demo');
+  };
+  for (const f of ['a.bin', 'b.bin']) big(f, 600);
+  const parts = commit('notes.md', 'for Umbrella\n');
+  const found = check();
+  assert.equal(found.status, 1, found.out);
+  assert.ok(found.out.includes(`  - notes.md:1 in commit ${parts}\n`), found.out);
+  s.e.git('-C', a.worktree, 'reset', '-q', '--soft', 'main');
+  const clean = commit('notes.md', 'for no one\n');
+  assert.equal(check().status, 0, clean);
+
+  big('umbrella big.bin', 1100);
+  // A path that is not UTF-8, which cannot be given back to git.
+  big(Buffer.from('caf\xe9.bin', 'latin1'), 1);
+  const whole = commit('notes.md', 'for someone\n');
+  a.submit();
+  a.review('converged');
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const why = `<private> big.bin in commit ${whole}: it is more than 1 MB; caf\ufffd.bin in commit ${whole}: its path is not UTF-8`;
+  const item = s.e.cb('attention');
+  assert.ok(item.includes(why), item);
+  assert.match(item, /take it out of the commits that add it/);
+  assert.equal(check().status, 2);
+  assert.ok(check().out.includes(why), check().out);
+});
+
 test('a clean signed commit goes out where the developer has git log show signatures', (t) => {
   const s = named(t);
   // A stand-in for gpg, which signs and verifies anything.
@@ -465,4 +548,23 @@ test('a commit checked before authors were read is checked again, and a dismissa
   exec(s.e, `UPDATE private_checks SET ${old}`);
   ticks(s, 1);
   assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
+});
+
+test('a dismissal from before a file had its later lines counted stands, unless there are more of them', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'off');
+  a.converge({ files: [{ file: 'one.md', text: 'for Umbrella\n'.repeat(22) }] });
+  ticks(s, 1);
+  const at = s.e.git('rev-parse', '--short=7', 'feat/demo');
+  assert.equal(places(s.e, 'demo.1')[0]!.at(-1), `one.md, 2 more lines in commit ${at}`);
+  // As an earlier Callboard recorded it: each line by itself, and dismissed.
+  const before = (lines: number) => exec(s.e, `UPDATE private_checks SET names_key = substr(names_key, 1, 16) || '+people', dismissed_at = '2026-12-01T00:00:00.000Z',
+    hits_json = '${JSON.stringify(Array.from({ length: lines }, (_, i) => ({ place: `one.md:${i + 1} in commit ${at}`, name: 'Umbrella' })))}'`);
+  before(22);
+  ticks(s, 1);
+  assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
+  before(21);
+  ticks(s, 1);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
 });

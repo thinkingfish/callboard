@@ -14,7 +14,8 @@ Setup
   workspace rename <old> <new>          give a workspace another name, and keep all it has: tasks, history,
                                         preferences, ideas, memory. None of its sessions may be running; it
                                         names those that are, and how to end each. --workspace <old> still works
-  workspace forget <old>                free a workspace's former name: --workspace <old> stops working
+  workspace forget <old>                free a workspace's former name: --workspace <old> stops working.
+                                        Both list the schedules whose saved brief still has <old>
   initiative [list] [--workspace W]     the active initiatives: id, name, workspace, delivery, open tasks
   initiative add <id> --workspace W --name N [--goal G] [--repo PATH] [--delivery on|off]
                                         --delivery: whether Callboard types handoffs into its sessions;
@@ -500,7 +501,8 @@ Preferences (the developer's settings; agents never set them)
   pref unset [--workspace W | --initiative I | --repo PATH] <key>
   pref add|remove [--workspace W] privacy.names <name>[,<name>...]
                                         add names to the private ones of one layer, or take some off, and
-                                        keep the rest. pref show with no scope shows each layer's
+                                        keep the rest. pref show with no scope shows each layer's.
+                                        add looks for them, once, in PRs that are merged or of closed tasks
   pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit WHEN]
                                         you looked at a [policy] item and keep the value: it comes back in
                                         three months, or WHEN: a date, 30d, 2w, 6m, or none for never

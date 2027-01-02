@@ -12,21 +12,49 @@ export interface Hit {
 /** What stands in for a private name inside a path or label that is shown. */
 export const REDACTED = '<private>';
 
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+/** Text as names are compared in: lower case, where a Greek sigma is the same letter at a word's end. Each character of it by itself folds to its own part of this. */
+const fold = (s: string): string => s.toLowerCase().replaceAll('ς', 'σ');
 
-/** The text with every listed name, in any case, replaced by <private>: for paths and labels that are shown. */
+/**
+ * The text with every listed name, as namesIn finds it, replaced by
+ * <private>: for paths and labels that are shown. Lower case may be longer
+ * than the text, so what is found there is taken back to the characters it
+ * came from. Names that overlap, one with itself too, are replaced together.
+ */
 export function redact(text: string, names: readonly string[]): string {
-  let out = text;
-  for (const n of [...names].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRe(n), 'gi'), REDACTED);
-  return out;
+  const low = fold(text);
+  const spans: [from: number, to: number][] = [];
+  for (const n of names.map(fold)) {
+    for (let i = n ? low.indexOf(n) : -1; i >= 0; i = low.indexOf(n, i + 1)) spans.push([i, i + n.length]);
+  }
+  if (!spans.length) return text;
+  // Where the character behind each place of the folded text starts and ends in the text.
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let at = 0;
+  for (const ch of text) {
+    for (let i = fold(ch).length; i > 0; i--) {
+      starts.push(at);
+      ends.push(at + ch.length);
+    }
+    at += ch.length;
+  }
+  let out = '';
+  let done = 0;
+  let last = -1;
+  for (const [a, b] of spans.sort((x, y) => x[0] - y[0] || y[1] - x[1])) {
+    const [from, to] = [starts[a]!, ends[b - 1]!];
+    if (from >= last) out += text.slice(done, from) + REDACTED;
+    last = Math.max(last, to);
+    done = last;
+  }
+  return out + text.slice(done);
 }
 
 /** Case-insensitive, anywhere in the text: a name inside a longer word still counts. */
 export function namesIn(text: string, names: readonly string[]): string[] {
-  const low = text.toLowerCase();
-  return names.filter((n) => low.includes(n.toLowerCase()));
+  const low = fold(text);
+  return names.filter((n) => low.includes(fold(n)));
 }
 
 /** Each line of a text that holds a name, numbered from 1, as "<label>:<line>". */
@@ -38,11 +66,15 @@ export function scanText(label: string, text: string, names: readonly string[]):
   return hits;
 }
 
+/** The lines of one file that are each given as a place of a name; the rest are counted, since a binary file may hold it any number of times. */
+const LINES_GIVEN = 20;
+
 /**
  * Names in the added lines of a unified diff (git diff --no-color --unified=0
- * -M), numbered as in the new file. Removed lines are not published by the
+ * --text -M), numbered as in the new file. Removed lines are not published by the
  * branch, so they do not count. Paths are scanPaths's: a diff gives an empty
- * or a binary file's in no line of its own.
+ * file's in no line of its own. Past LINES_GIVEN lines of a file for a name,
+ * one more place says how many more there are.
  */
 export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   const hits: Hit[] = [];
@@ -50,8 +82,15 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   let line = 0;
   // Past a file's first hunk header every line is its text: an added "++ x" reads +++ x there.
   let header = true;
+  /** How many lines of this file hold each name. */
+  const lines = new Map<string, number>();
+  const endFile = () => {
+    for (const [name, n] of lines) if (n > LINES_GIVEN) hits.push({ place: `${redact(file, names)}, ${n - LINES_GIVEN} more line${n === LINES_GIVEN + 1 ? '' : 's'}`, name });
+    lines.clear();
+  };
   for (const l of diff.split('\n')) {
     if (l.startsWith('diff --git ')) {
+      endFile();
       file = '';
       header = true;
       continue;
@@ -68,13 +107,31 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     }
     if (!file) continue;
     if (l.startsWith('+')) {
-      for (const name of namesIn(l.slice(1), names)) hits.push({ place: `${redact(file, names)}:${line}`, name });
+      // Text in UTF-16 has a NUL beside each ASCII letter.
+      for (const name of namesIn(l.slice(1).replaceAll('\0', ''), names)) {
+        const n = (lines.get(name) ?? 0) + 1;
+        lines.set(name, n);
+        if (n <= LINES_GIVEN) hits.push({ place: `${redact(file, names)}:${line}`, name });
+      }
       line++;
     } else if (l.startsWith(' ')) {
       line++;
     }
   }
+  endFile();
   return hits;
+}
+
+/**
+ * Whether a place that counts a file's further lines (scanDiff) says no more
+ * than these hits did: an earlier Callboard gave each line by itself.
+ */
+export function countedIn(h: Hit, before: readonly Hit[]): boolean {
+  const m = /^(.*), (\d+) more lines?( in commit [0-9a-f]+)$/s.exec(h.place);
+  if (!m) return false;
+  const [, file, more, commit] = m;
+  const lines = before.filter((b) => b.name === h.name && b.place.startsWith(`${file}:`) && b.place.endsWith(commit!) && /^\d+$/.test(b.place.slice(file!.length + 1, -commit!.length)));
+  return lines.length >= LINES_GIVEN + Number(more);
 }
 
 /** Names in the paths a commit changes, adds, or renames to, from git's --name-only -z. */

@@ -7,12 +7,13 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { measuredFrom } from './stackwork.ts';
 import { type DB, getSetting, logEvent, now, setSetting } from './db.ts';
-import { nowMs } from './clock.ts';
+import { insideTestRoot, nowMs } from './clock.ts';
+import { callboardHome } from './paths.ts';
 import { githubRead, letPending } from './github.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
 import { identityText, noBaseText, notOwnText, resetText } from './core/prompts.ts';
-import { inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPaths, scanPeople, scanText, type Hit } from './core/privacy.ts';
+import { countedIn, inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPaths, scanPeople, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
 /** Runs gh read-only; throws with gh's own first line of error. Under the tick lock it waits only so long, then throws GithubPending (src/github.ts). */
@@ -41,6 +42,12 @@ export type Visibility = 'public' | 'private' | 'internal' | 'none' | 'unknown';
 
 const VISIBILITY_TTL_MS = 60 * 60 * 1000;
 
+/** What gh said of a repository on GitHub within the hour, or null. */
+export function knownVisibility(db: DB, slug: string): Visibility | null {
+  const [v, at] = getSetting(db, `visibility:${slug}`, '').split(' ');
+  return v && at && nowMs() - Date.parse(at) < VISIBILITY_TTL_MS ? v as Visibility : null;
+}
+
 /**
  * Whether a repository's origin is public, from gh. No origin is none; a
  * remote gh cannot answer for is unknown, which counts as possibly public.
@@ -50,15 +57,12 @@ export function visibilityOf(remote: string | null, db?: DB): { visibility: Visi
   if (!remote) return { visibility: 'none', why: null };
   const slug = githubSlug(remote);
   if (!slug) return { visibility: 'unknown', why: `${remote} is not on GitHub, so Callboard cannot ask whether it is public` };
-  const key = `visibility:${slug}`;
-  if (db) {
-    const [v, at] = getSetting(db, key, '').split(' ');
-    if (v && at && nowMs() - Date.parse(at) < VISIBILITY_TTL_MS) return { visibility: v as Visibility, why: null };
-  }
+  const known = db && knownVisibility(db, slug);
+  if (known) return { visibility: known, why: null };
   try {
     const v = String((JSON.parse(gh(['repo', 'view', slug, '--json', 'visibility'])) as { visibility?: string }).visibility ?? '').toLowerCase();
     if (v !== 'public' && v !== 'private' && v !== 'internal') return { visibility: 'unknown', why: `gh reported visibility "${v}" for ${slug}` };
-    if (db) setSetting(db, key, `${v} ${now()}`);
+    if (db) setSetting(db, `visibility:${slug}`, `${v} ${now()}`);
     return { visibility: v, why: null };
   } catch (e) {
     letPending(e);
@@ -81,22 +85,36 @@ const PLAIN = ['-c', 'i18n.logOutputEncoding=UTF-8', '-c', 'core.quotePath=false
 /** Git's answer about the commits a push sends (exactGit), or null where it fails. */
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', [...PLAIN, ...args], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+    return execFileSync('git', [...PLAIN, ...args], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: answerMb() * 1024 * 1024 });
   } catch {
     return null;
   }
 }
 
 /** Git could not read what a check for private names needs, so whether the commits hold one is not known: never the same as none found. */
-export class Unscanned extends Error {}
+export class Unscanned extends Error {
+  /** The answer itself was the trouble: more than git may give at once, or a list of paths too long for a command. */
+  tooLong = false;
+  /** Files of a commit cannot be read, and will not be on another try. */
+  files = false;
+}
+
+/** The most git may answer at once, in MB; a test home may set less. */
+function answerMb(): number {
+  const set = process.env['CALLBOARD_GIT_ANSWER_MB'];
+  return set && insideTestRoot(callboardHome()) ? Number(set) : 64;
+}
+const tooLarge = () => `it is more than ${answerMb()} MB`;
 
 /** Git's answer, where a failure must not pass for an empty one: throws Unscanned with git's own reason, which may hold a name. */
 function read(repo: string, args: string[], what: string): string {
   try {
-    return execFileSync('git', [...PLAIN, ...args], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    return execFileSync('git', [...PLAIN, ...args], { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: answerMb() * 1024 * 1024 });
   } catch (e) {
     const { stderr, code, message } = e as Error & { stderr?: string; code?: string };
-    throw new Unscanned(`git could not read ${what}: ${code === 'ENOBUFS' ? 'it is more than 64 MB' : stderr?.trim().split('\n')[0] || message.split('\n')[0]}`);
+    const failed = new Unscanned(`git could not read ${what}: ${code === 'ENOBUFS' ? tooLarge() : stderr?.trim().split('\n')[0] || message.split('\n')[0]}`);
+    failed.tooLong = code === 'ENOBUFS' || code === 'E2BIG';
+    throw failed;
   }
 }
 
@@ -146,16 +164,74 @@ export function forkPoint(repo: string, base: string, commit: string): string | 
  * than two parents) and still exits 0, so such a merge, and any merge on a git
  * without it, gets the diff against its first parent instead: that also
  * counts what the merge brought in, which over-reports but misses nothing.
- * Throws Unscanned when git gives neither. paths: instead of the diff, the
- * path of each file in it that the commit leaves there, each ended by a NUL.
+ * Throws Unscanned when git gives neither. Every file is read as text, also
+ * one git shows no diff of: a binary one, or one its attributes mark -diff. It
+ * is read as the push sends it, not as a converter of the developer's gives it.
+ * paths: instead of the diff, the path of each file in it that the commit
+ * leaves there, each ended by a NUL. only: the diff of those files alone.
  */
-function commitDiff(repo: string, sha: string, parents: number, paths = false): string {
-  const flags = ['--format=', '--no-color', '--no-ext-diff', '-M', ...(paths ? ['--name-only', '-z', '--diff-filter=d'] : ['--unified=0'])];
+function commitDiff(repo: string, sha: string, parents: number, o: { paths?: boolean; only?: readonly string[] } = {}): string {
+  // A deleted file adds no line, so its old text is left out of the answer.
+  const flags = ['--format=', '--no-color', '--no-ext-diff', '-M', '--diff-filter=d', ...(o.paths ? ['--name-only', '-z'] : ['--unified=0', '--text', '--no-textconv'])];
   const what = `the changes of commit ${sha.slice(0, 7)}`;
-  if (parents < 2) return read(repo, ['show', ...flags, sha], what);
-  const firstParent = () => read(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha], what);
+  const files = o.only ? ['--', ...o.only.map((p) => `:(top,literal)${p}`)] : [];
+  if (parents < 2) return read(repo, ['show', ...flags, sha, ...files], what);
+  const firstParent = () => read(repo, ['diff', ...flags.slice(1), `${sha}^1`, sha, ...files], what);
   if (parents > 2) return firstParent();
-  return git(repo, ['show', '--remerge-diff', ...flags, sha]) ?? firstParent();
+  try {
+    return read(repo, ['show', '--remerge-diff', ...flags, sha, ...files], what);
+  } catch (e) {
+    // Too long an answer is read in parts, which the longer one against a parent would only make more of.
+    if (!(e instanceof Unscanned) || e.tooLong) throw e;
+    return firstParent();
+  }
+}
+
+/** Commits with files too large to read, by repository and commit, and why: that does not change, so no pass reads up to the limit again to find it out. */
+const unreadable = new Map<string, string>();
+
+/**
+ * The names in the lines one commit adds. Where git's answer would be longer
+ * than it may be, the commit is read in parts, by file, each half again in
+ * halves as needed. A file renamed there is then read whole, as an added one:
+ * that over-reports but misses nothing. Throws Unscanned, naming each, when
+ * there are files that cannot be read even alone.
+ */
+function scanAdded(repo: string, sha: string, parents: number, paths: string, names: readonly string[]): Hit[] {
+  const key = `${repo}\0${sha}`;
+  const fail = (why: string): never => {
+    unreadable.set(key, why);
+    throw Object.assign(new Unscanned(why), { files: true });
+  };
+  const known = unreadable.get(key);
+  if (known) return fail(known);
+  const left: string[] = [];
+  const parts = (only: readonly string[]): Hit[] => {
+    // Naming no file, git would answer for all of them.
+    if (!only.length) return [];
+    try {
+      return scanDiff(commitDiff(repo, sha, parents, { only }), names);
+    } catch (e) {
+      if (!(e instanceof Unscanned) || !e.tooLong) throw e;
+      if (only.length === 1) {
+        left.push(`${only[0]} in commit ${sha.slice(0, 7)}: ${tooLarge()}`);
+        return [];
+      }
+      const half = only.length >> 1;
+      return [...parts(only.slice(0, half)), ...parts(only.slice(half))];
+    }
+  };
+  try {
+    return scanDiff(commitDiff(repo, sha, parents), names);
+  } catch (e) {
+    if (!(e instanceof Unscanned) || !e.tooLong) throw e;
+  }
+  const files = paths.split('\0').filter(Boolean);
+  // A path that is not UTF-8 cannot be given back to git, which would find no such file and say nothing.
+  const odd = files.filter((p) => p.includes('\ufffd'));
+  const hits = parts(files.filter((p) => !odd.includes(p)));
+  left.push(...odd.map((p) => `${p} in commit ${sha.slice(0, 7)}: its path is not UTF-8, and the commit's changes are more than ${answerMb()} MB`));
+  return left.length ? fail(`git could not read ${left.join('; ')}`) : hits;
 }
 
 /** The branch of origin's whose commits count as published, as last fetched. */
@@ -206,16 +282,18 @@ export function scanBranch(repo: string, since: string | null, commit: string, b
   const commits = read(repo, ['rev-list', '--parents', range], 'the list of commits').split('\n').filter(Boolean).reverse();
   for (const line of commits) {
     const [sha, ...parents] = line.split(' ');
-    const found = [...scanPaths(commitDiff(repo, sha!, parents.length, true), names), ...scanDiff(commitDiff(repo, sha!, parents.length), names)];
-    hits.push(...found.map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
+    const paths = commitDiff(repo, sha!, parents.length, { paths: true });
+    const found = [...scanPaths(paths, names), ...scanAdded(repo, sha!, parents.length, paths, names)];
+    for (const h of found) hits.push({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` });
   }
   const logged = (fields: string[], what: string) => {
     const records = logRecords(read(repo, ['log', '-z', `--format=${fields.join('%x00')}`, range], what), fields.length, commits.length);
     if (!records) throw new Unscanned(`git gave an incomplete answer for ${what}`);
     return records;
   };
-  hits.push(...scanMessages(logged(['%H', '%B'], 'the commit messages'), names));
-  hits.push(...scanPeople(logged(['%H', '%an', '%ae', '%cn', '%ce'], 'who made the commits'), names));
+  // One by one: a call takes only so many arguments, and there may be more hits than that.
+  for (const h of scanMessages(logged(['%H', '%B'], 'the commit messages'), names)) hits.push(h);
+  for (const h of scanPeople(logged(['%H', '%an', '%ae', '%cn', '%ce'], 'who made the commits'), names)) hits.push(h);
   if (branch) hits.push(...scanText('the branch name', branch, names).map((h) => ({ ...h, place: 'the branch name' })));
   return hits;
 }
@@ -253,7 +331,7 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
     const why = redact(e.message, names);
     const had = unscanned(db, t.id);
     if (had?.commit !== commit || had.why !== why) {
-      setSetting(db, unscannedKey(t.id), JSON.stringify({ commit, why, at: now() }));
+      setSetting(db, unscannedKey(t.id), JSON.stringify({ commit, why, at: now(), files: e.files }));
       logEvent(db, 'private-name', `commit ${commit.slice(0, 10)} could not be checked for private names, so it is not pushed: ${why}`, { task: t.id });
     }
     throw e;
@@ -262,29 +340,31 @@ export function checkCommit(db: DB, t: TaskRow, commit: string): PrivateCheckRow
 
 const unscannedKey = (taskId: string) => `private_unscanned:${taskId}`;
 
-/** The commit of a task whose latest check could not be made, why (with no name in it), and since when; null when it was made. */
-export const unscanned = (db: DB, taskId: string): { commit: string; why: string; at: string } | null =>
-  JSON.parse(getSetting(db, unscannedKey(taskId), '') || 'null') as { commit: string; why: string; at: string } | null;
+/** The commit of a task whose latest check could not be made, why (with no name in it), since when, and whether for files that no other try reads; null when it was made. */
+export const unscanned = (db: DB, taskId: string): { commit: string; why: string; at: string; files?: boolean } | null =>
+  JSON.parse(getSetting(db, unscannedKey(taskId), '') || 'null') as { commit: string; why: string; at: string; files?: boolean } | null;
 
 /** checkCommit's check itself. */
 function checked(db: DB, t: TaskRow, commit: string, names: string[]): PrivateCheckRow | null {
-  // A check from before authors and committers were read has the list's hash alone: its dismissal stands, but it is made again.
+  // A check from before authors and committers were read has the list's hash alone, and one from before every file was
+  // read as text has +people: its dismissal stands, but it is made again.
   const list = namesKey(names);
-  const key = `${list}+people`;
+  const key = `${list}+text`;
   const had = checkedCommit(db, t.id, commit);
   const remote = originOf(t.repo);
   const vis = visibilityOf(remote, db);
   // A result holds for the repository it was checked for: origin may point elsewhere since, or that repository
   // may have been made public. A check that scanned holds while the names are the same and it read every commit
   // that a push would publish now, so a dismissal stays.
-  const same = had && (had.names_key === key || had.names_key === list) && had.remote === remote ? had : null;
+  const same = had && [key, `${list}+people`, list].includes(had.names_key) && had.remote === remote ? had : null;
   if (same && !mayBePublic(vis.visibility)) return same;
   const from = publishedTo(t.repo, heldBase(db, t, remote).held, commit);
   if (same && same.names_key === key && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
   const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, from, commit, t.branch, names) : [];
   // Read again over other commits: what the developer dismissed stays so unless there is more.
-  const seen = new Set(same ? hitsOf(same).map((h) => JSON.stringify([h.place, h.name])) : []);
-  const more = hits.some((h) => !seen.has(JSON.stringify([h.place, h.name])));
+  const before = same ? hitsOf(same) : [];
+  const seen = new Set(before.map((h) => JSON.stringify([h.place, h.name])));
+  const more = hits.some((h) => !seen.has(JSON.stringify([h.place, h.name])) && !countedIn(h, before));
   run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at, read_from)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(task_id, commit_sha) DO UPDATE SET names_key = excluded.names_key, remote = excluded.remote, visibility = excluded.visibility,
@@ -364,14 +444,15 @@ const shownOf = (db: DB, taskId: string) => JSON.parse(getSetting(db, shownKey(t
  * Checks the text a task's PR shows on GitHub, each by a label, against the
  * names marked private now: a name may be marked after the text went up. Made
  * on each read of the PR (src/prwatch.ts), before it writes anything, since it
- * may ask GitHub whether the repository is public. It records what attention
+ * may ask GitHub whether the repository is public, and on the one read of a PR
+ * no longer polled (src/pastprs.ts), which knows that. It records what attention
  * shows the developer, and changes nothing on GitHub. What they dismissed
  * stays so, on whichever line of that text it now is, unless there is more.
  */
-export function checkShown(db: DB, taskId: string, pr: { url: string; number: number; repo: string }, texts: readonly (readonly [label: string, text: string])[]): void {
+export function checkShown(db: DB, taskId: string, pr: { url: string; number: number; repo: string }, texts: readonly (readonly [label: string, text: string])[], known?: Visibility): void {
   const names = privateNamesFor(db, q.task(db, taskId)!);
   const found = texts.flatMap(([label, text]) => scanText(label, text, names));
-  const vis = found.length ? visibilityOf(`github.com/${pr.repo}`.toLowerCase(), db).visibility : 'none';
+  const vis = found.length ? known ?? visibilityOf(`github.com/${pr.repo}`.toLowerCase(), db).visibility : 'none';
   const hits = mayBePublic(vis) ? found : [];
   const last = shownOf(db, taskId);
   const had = last?.url === pr.url ? last : null;
@@ -454,7 +535,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     } catch (e) {
       return { code: 2, text: redact(`cannot read ${f}: ${(e as Error).message}`, names) };
     }
-    hits.push(...scanText(f, text, names));
+    for (const h of scanText(f, text, names)) hits.push(h);
   }
   const checked = redact(`each commit of ${t.branch} that origin/${t.base}, as last known here, does not hold, their messages, authors, and committers, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };

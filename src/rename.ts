@@ -18,6 +18,7 @@ import { closeInProgress } from './close.ts';
 import { parkState } from './park.ts';
 import { shellWord } from './prefs.ts';
 import { originOf } from './rejected.ts';
+import { schedulesOf } from './schedule.ts';
 import { readSpool } from './spool.ts';
 import { plural } from './view.ts';
 import { type Move, pendingRename, present, RENAME_SETTING, renameLeftText, RENAME_ACTION, workspaceNow } from './renamemoves.ts';
@@ -321,6 +322,21 @@ function renameRows(db: DB, from: string, to: string, moves: readonly Move[]): v
   }
 }
 
+/**
+ * For a workspace that was renamed: its schedules whose saved brief still has
+ * the old name as a word, each with the command that edits it, one line each.
+ * Callboard does not change the briefs: the word may mean something else there.
+ */
+export function briefsNaming(db: DB, client: string, old: string): string[] {
+  const word = new RegExp(`(?<![\\p{L}\\p{N}_-])${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'u');
+  const found = schedulesOf(db, client).filter((s) => word.test(s.brief));
+  if (!found.length) return [];
+  return [
+    `${plural(found.length, 'schedule')} still ${found.length === 1 ? 'has' : 'have'} the name ${old} in the saved brief, which each run is given. Where it means the workspace, put ${client} there (callboard schedule show <name> prints the brief):`,
+    ...found.map((s) => `  callboard schedule edit ${shellWord(s.name)} --workspace ${shellWord(client)} --brief-file <file>`),
+  ];
+}
+
 /** What to restart, resume, and know once the rename is done. */
 function renamedText(db: DB, from: string, to: string, folders: number): string[] {
   const n = (sql: string) => one<{ n: number }>(db, sql, to)!.n;
@@ -328,6 +344,7 @@ function renamedText(db: DB, from: string, to: string, folders: number): string[
   return [
     `workspace ${from} is now ${to}: ${plural(n("SELECT COUNT(*) AS n FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.client = ? AND i.lifecycle NOT IN ('advisor', 'writer')"), 'task')}, ${plural(n('SELECT COUNT(*) AS n FROM ideas WHERE client = ?'), 'idea')} kept${folders ? `; ${plural(folders, 'folder')} moved` : ''}`,
     `--workspace ${shellWord(from)} still works, and goes to ${to}. To free the name: callboard workspace forget ${shellWord(from)}`,
+    ...briefsNaming(db, to, from),
     `Restart each console, or watch --console, started with --workspace ${shellWord(from)}: it shows an empty board until then. It keeps its port and its URL.`,
     'The watcher needs no restart, unless it has run since before this Callboard was installed.',
     ...(parked.length ? ['Parked tasks, to resume when you want:', ...parked.map((t) => `  callboard resume ${t.id}`)] : []),

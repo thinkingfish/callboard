@@ -9,7 +9,7 @@ import { CLOSE_GRACE_SETTING, closeGrace } from '../close.ts';
 import { getTemplate, repoRoot } from '../launch.ts';
 import { ago, plural, waitingAfterMinutes } from '../view.ts';
 import { LOST_GRACE_SETTING, PARK_TIMEOUT_SETTING, lostGrace, parkTimeout } from '../park.ts';
-import { GUIDED, type PrefNote, maskedValue, winningRow } from '../core/prefs.ts';
+import { GUIDED, type PrefNote, maskedValue, prefKey, winningRow } from '../core/prefs.ts';
 import { factsOf, factsText } from '../policy.ts';
 import { localDay } from '../core/policy.ts';
 import { confirmFolder, placeOf, workspacesOf } from '../repository.ts';
@@ -23,7 +23,8 @@ import { parsePrice, priceFor } from '../core/usage.ts';
 import { STOPPED_SETTING, stoppedAfterMinutes } from '../speakers.ts';
 import { STALE_SETTING, staleAfterMinutes } from '../delegate.ts';
 import { type PendingRename, RENAME_ACTION, finishRename, formerNames, pendingRename, renameLeftText, workspaceNow } from '../renamemoves.ts';
-import { RenameRefused, newWorkspaceProblem, renameWorkspace } from '../rename.ts';
+import { RenameRefused, briefsNaming, newWorkspaceProblem, renameWorkspace } from '../rename.ts';
+import { checkPastPrs } from '../pastprs.ts';
 import { crashPoint, pausePoint } from '../faults.ts';
 import { args, die, freshen, notTaken, say, tickLock } from './common.ts';
 import { commandWords, laneOf, onlyReads } from './access.ts';
@@ -106,6 +107,7 @@ export function workspaceCmd(c: Ctx, rest: string[]): void {
     run(db, 'DELETE FROM former_workspaces WHERE name = ?', old);
     logEvent(db, 'workspace-forgotten', `${old} no longer names workspace ${now}`);
     say(`the name ${old} is free: --workspace ${shellWord(old)} no longer goes to ${now}, and a workspace may take it`);
+    for (const l of briefsNaming(db, now, old)) say(l);
     return;
   }
   if (sub !== 'set' || !name) die('usage: workspace set <name> [--claude DIR] [--codex DIR] [--fake DIR] | workspace rename <old> <new> | workspace forget <old> | workspace list');
@@ -130,6 +132,11 @@ export function workspaceCmd(c: Ctx, rest: string[]): void {
   assignColors(db);
   say(`workspace ${name} saved`);
   return;
+}
+
+/** Says what the PRs that no poll reads any more show of names just marked private. */
+function lookBack(db: DB, scope: PrefScope, names: string[]): void {
+  for (const l of checkPastPrs(db, scope.layer === 'client' ? scope.scope : null, names)) say(l);
 }
 
 /** callboard pref. */
@@ -182,6 +189,8 @@ export function prefCmd(c: Ctx, rest: string[]): void {
     if (key !== 'privacy.names') die(`pref add and pref remove are for privacy.names, the one key that holds a list of names; for ${key}, use callboard pref set`);
     try {
       say(`${changeNames(db, scope, sub, words.join(' '))} (shown only in callboard pref show with no scope)`);
+      // Those on the list already too: to look again where GitHub did not answer.
+      if (sub === 'add') lookBack(db, scope, prefKey(key).check(words.join(' ')).split('\n'));
     } catch (e) {
       die((e as Error).message);
     }
@@ -202,6 +211,8 @@ export function prefCmd(c: Ctx, rest: string[]): void {
         say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
         const dropped = key === 'privacy.names' ? namesNotIn(had, set.split('\n')).length : 0;
         if (dropped) say(`${plural(dropped, 'name')} that ${dropped === 1 ? 'was' : 'were'} on it ${dropped === 1 ? 'is' : 'are'} not any more. To change one name and keep the rest: callboard pref add or pref remove`);
+        const fresh = key === 'privacy.names' ? namesNotIn(set.split('\n'), had) : [];
+        if (fresh.length) lookBack(db, scope, fresh);
       } else {
         const where = whereText(storedAt(db, scope));
         if (!unsetPref(db, scope, key)) {

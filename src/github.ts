@@ -442,7 +442,7 @@ function readNow(c: Command & { limitMs?: number }): string {
   if (given) throw new Error(firstLine(given.err) ?? `Command failed: ${[c.file, ...c.args].join(' ')}`);
   const limitMs = c.limitMs ?? 20_000;
   try {
-    return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limitMs });
+    return execFileSync(c.file, c.args, { cwd: c.cwd, env: c.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: limitMs, maxBuffer: 64 * 1024 * 1024 });
   } catch (e) {
     const err = e as { code?: string; stderr?: string; message: string };
     if (err.code === 'ENOENT') throw new Error(`${c.file} is not installed or not on PATH`);

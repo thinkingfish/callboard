@@ -32,7 +32,7 @@ import { localTime } from './ideas.ts';
 import { goesOnAt, type TurnError } from './turnerrors.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
 import { blockingCheck, hitsOf, privateNamesFor, shownNames, unscanned } from './privacy.ts';
-import { inIdentity, placesOf, placesSummary, redact } from './core/privacy.ts';
+import { inIdentity, namesIn, placesOf, placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
 import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
@@ -882,7 +882,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     items.push({
       ...base, key: `private-name:${t.id}:${unread.commit}:unread`, kind: 'private-name', at: unread.at,
       text: `Commit ${unread.commit.slice(0, 10)} of ${t.id} could not be checked for private names, so Callboard does not push it: ${unread.why}.`,
-      action: `nothing, if it clears by itself: Callboard tries again on each pass. If it stays, look at the repository: git -C ${t.repo} fsck`,
+      action: unread.files ? `have the author take it out of the commits that add it, and submit again: while names are marked private, Callboard pushes no commit it cannot check`
+        : `nothing, if it clears by itself: Callboard tries again on each pass. If it stays, look at the repository: git -C ${t.repo} fsck`,
     });
   }
   const check = blockingCheck(c.db, t.id);
@@ -958,11 +959,16 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     const what = drift.title ? (body.length ? 'a title and body' : 'a title') : 'a body';
     // Indented as attention indents an item's text.
     const shown = changed.slice(0, DRIFT_LINES).map((l) => `     ${l.op} ${l.text}`).join('\n');
+    const text = `PR #${pr.number} (${pr.url}) has ${what} that differ${drift.title && body.length ? '' : 's'} from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
+      `${body.length ? `${diffSummary(drift.approved, drift.github)} ` : ''}(- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`;
+    // Either text may hold a name marked private since it was written.
+    const listed = privateNamesFor(c.db, t);
+    const names = namesIn(text, listed);
     items.push({
       ...base, key: `pr-body-edited:${t.id}:${pr.number}:${createHash('sha256').update(drift.title ? JSON.stringify([drift.title.github, drift.github]) : drift.github).digest('hex').slice(0, 12)}`, kind: 'pr-body-edited', at: pr.polled_at,
-      text: `PR #${pr.number} (${pr.url}) has ${what} that differ${drift.title && body.length ? '' : 's'} from the one you approved in Q${drift.qn.id}: someone edited it on GitHub. ` +
-        `${body.length ? `${diffSummary(drift.approved, drift.github)} ` : ''}(- yours, + GitHub's):\n${shown}${changed.length > DRIFT_LINES ? `\n     … ${changed.length - DRIFT_LINES} more changed lines` : ''}`,
+      text: redact(text, listed),
       action: `put yours back: callboard pr restore ${t.id}; or keep GitHub's as the approved ${drift.title ? (body.length ? 'title and body' : 'title') : 'body'}: callboard pr keep ${t.id}`,
+      ...(unscoped && names.length ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
   const seen = pr.seen_at ?? '';

@@ -180,6 +180,31 @@ from('posted', 'a name marked private once the PR is open is found in its title,
   assert.equal(found(), '');
 });
 
+from('posted', 'the item for an edited body keeps a name marked private since out of both texts it quotes', async ({ e, task, gh }) => {
+  const item = (...o: string[]) => /\[pr-body-edited\][^]*?(?=\n *\d+\. \[|\n\n|$)/.exec(e.cb('attention', ...o))?.[0] ?? '';
+  // The approved body has one of the names, GitHub's the other, and the PR's address a third.
+  const { body } = gh.view(7) as { body: string };
+  const approved = body.split('\n').find((l) => /[a-z]{4}/.test(l) && !l.startsWith('#'))!;
+  const word = /[a-z]{4,}/i.exec(approved)![0];
+  gh.set(7, { body: body.replace(approved, 'Asked for by ATLANTIS.') });
+  await e.tickUntil('the edit seen', () => item() !== '');
+  assert.ok(item().includes(`- ${approved}`) && item().includes('+ Asked for by ATLANTIS.'), item());
+  e.cb('pref', 'add', '--workspace', 'acme', 'privacy.names', `Atlantis, ${word}, acme/demo`);
+  for (const scope of [['--workspace', 'acme'], []]) {
+    const [text, names] = item(...scope).split('   Names found: ');
+    assert.match(text!, /\+ Asked for by <private>\./);
+    assert.ok(text!.includes(`- ${approved.replaceAll(new RegExp(word, 'gi'), '<private>')}`), text);
+    assert.doesNotMatch(text!, new RegExp(`atlantis|acme/demo|${word}`, 'i'));
+    assert.equal(names?.split('\n')[0], scope.length ? undefined : `Atlantis, ${word}, acme/demo`);
+  }
+  assert.doesNotMatch(e.cb('status', task), /atlantis/i);
+  // A name is hidden wherever it is found, also where its lower case is longer than itself (test/followup.test.ts has more).
+  gh.set(7, { body: `For ${'\u0130stanbul'.toLowerCase()}.` });
+  e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', '\u0130stanbul');
+  await e.tickUntil('the other edit seen', () => item().includes('Names found: \u0130stanbul'));
+  assert.ok(item('--workspace', 'acme').includes('+ For <private>.'), item('--workspace', 'acme'));
+});
+
 from('posted', 'a dismissal of what the PR shows leaves a held push held, and one of the commits leaves the PR\'s item; no scoped view shows a name in the PR\'s address', async ({ e, task, gh, s }) => {
   const pushed = e.git('rev-parse', 'feat/demo');
   e.cb('pref', 'add', 'privacy.names', 'One idea, Umbrella, acme/demo');
