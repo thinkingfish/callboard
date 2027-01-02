@@ -1795,7 +1795,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'briefings', 'sampled', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'advisor_checks', 'second', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'advisor_points', 'late', 'INTEGER NOT NULL DEFAULT 0');
-  // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
+  // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/publishing/briefingpost.ts).
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
   // A briefing has one length now: what was set for its depth says nothing.
   db.exec("DELETE FROM prefs WHERE key = 'briefing.depth'");

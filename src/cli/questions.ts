@@ -10,8 +10,8 @@ import { answeredClose, answeredCloseReason, beginClose, closeTask } from '../cl
 import { type Ending, ackVia, blockedByQuestion, clock, endedTasks, endingAck, endingOf, pendingRoundChange, plural, staleReport } from '../view.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from '../core/document.ts';
 import { answerWithDocument, QuestionMoved, stillAsked, storeVersion } from '../documents.ts';
-import { draftRefusal, prRemote, prTitle, privateInBody, requestReady } from '../publish.ts';
-import { namedBriefing, offeredBriefing } from '../briefingpost.ts';
+import { draftRefusal, prRemote, prTitle, privateInBody, requestReady } from '../publishing/publish.ts';
+import { namedBriefing, offeredBriefing } from '../publishing/briefingpost.ts';
 import { logDelegated } from '../delegate.ts';
 import { QUESTION_FILES, delegateWorkspace } from '../standing.ts';
 import { handoffCommand } from '../core/standing.ts';

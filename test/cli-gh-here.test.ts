@@ -122,7 +122,7 @@ test('the child that opens, edits, or marks ready gives the same here: what it r
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir);
     writeFileSync(join(dir, 'spec.json'), JSON.stringify(spec));
-    const { program, here } = bothWays(e, { file: process.execPath, args: [join(ROOT, 'src', 'ghwrite.ts'), dir], dir });
+    const { program, here } = bothWays(e, { file: process.execPath, args: [join(ROOT, 'src', 'publishing', 'ghwrite.ts'), dir], dir });
     // Node's warnings are the program's own.
     (program as { err: string }).err = (program as { err: string }).err.replace(/^\(.*\n/gm, '');
     assert.deepEqual(here, program, name);

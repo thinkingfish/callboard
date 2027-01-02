@@ -4,9 +4,9 @@
 // decision (nextPublish), the real child that reads, checks, and writes
 // (guardedWrite), and the real rules for a lost answer (newestBefore,
 // openedSince, lostOpen), against a small model of GitHub. What joins them,
-// the rows src/publish.ts keeps, is modeled here; that it keeps them so is
+// the rows src/publishing/publish.ts keeps, is modeled here; that it keeps them so is
 // for the CLI tests of lost answers (test/cli-slow-github.test.ts,
-// test/cli-draft-pr.test.ts) and the simulator.
+// test/publishing/cli-draft-pr.test.ts) and the simulator.
 //
 // The model's GitHub takes a second PR from the same branch, which the real
 // one refuses while the first is open: here only Callboard keeps from it.
@@ -17,11 +17,11 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import * as rules from '../src/core/ghwrites.ts';
-import { draftText, listArgs, type ListedPr, type WriteRead, type WriteSpec } from '../src/core/ghwrites.ts';
-import { nextPublish, type Act, type Ask, type Attempt } from '../src/core/publish.ts';
-import { guardedWrite, type RunCommand } from '../src/guardedwrite.ts';
-import { tempDir } from './base.ts';
+import * as rules from '../../src/core/ghwrites.ts';
+import { draftText, listArgs, type ListedPr, type WriteRead, type WriteSpec } from '../../src/core/ghwrites.ts';
+import { nextPublish, type Act, type Ask, type Attempt } from '../../src/core/publish.ts';
+import { guardedWrite, type RunCommand } from '../../src/publishing/guardedwrite.ts';
+import { tempDir } from '../base.ts';
 
 const SLUG = 'acme/demo';
 const BRANCH = 'feat/demo';
@@ -67,7 +67,7 @@ interface Parts {
   write: typeof guardedWrite;
   newestBefore: typeof rules.newestBefore;
   lostOpen: typeof rules.lostOpen;
-  /** The number an open is guarded by, of those kept (openingOf in src/publish.ts). */
+  /** The number an open is guarded by, of those kept (openingOf in src/publishing/publish.ts). */
   guard: (s: State) => number | null;
 }
 const REAL: Parts = { decide: nextPublish, write: guardedWrite, newestBefore: rules.newestBefore, lostOpen: rules.lostOpen, guard: (s) => s.newest.open ?? s.newest.draft };
@@ -141,7 +141,7 @@ function after(from: State, name: Name, parts: Parts, dir: string): State | null
     return null;
   }
 
-  // As openDraft, open, and create in src/publish.ts.
+  // As openDraft, open, and create in src/publishing/publish.ts.
   const step = act.do;
   const flight: NonNullable<State['flight']> = {
     step, approval: s.approved, commit: s.commit, after: step === 'open' ? parts.guard(s) : s.newest.draft, drafted: s.newest.draft !== null, read: null, url: null,
@@ -175,7 +175,7 @@ function after(from: State, name: Name, parts: Parts, dir: string): State | null
   return s;
 }
 
-/** As settleOpen in src/publish.ts. */
+/** As settleOpen in src/publishing/publish.ts. */
 function settle(s: State, lists: boolean, parts: Parts): State {
   const x = s.flight!;
   s.flight = null;

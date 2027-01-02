@@ -1,10 +1,10 @@
-// What the child that writes to GitHub does (src/ghwrite.ts): it reads what
+// What the child that writes to GitHub does (src/publishing/ghwrite.ts): it reads what
 // the write depends on, writes down what it read, checks it, and only then
 // writes. How it runs gh and git is the caller's, so a test can give it
 // GitHub's answers in its own process (test/gh-here.ts).
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STOPPED, textAmong, type PrText, type WriteRead, type WriteSpec } from './core/ghwrites.ts';
+import { STOPPED, textAmong, type PrText, type WriteRead, type WriteSpec } from '../core/ghwrites.ts';
 
 /** Runs gh or git, and says whether it ended well, with its output; err says why when it could not start. */
 export type RunCommand = (file: string, args: string[]) => { ok: boolean; out: string; err: string };

@@ -1,7 +1,7 @@
 // What Callboard does next with a task's PR: push the converged commit, open
 // the PR, set its text, mark it ready, or leave it be. One pure function
-// decides, and src/publish.ts reads the facts it asks for and does what it
-// says. test/publish-decision.test.ts checks it in every case.
+// decides, and src/publishing/publish.ts reads the facts it asks for and does what it
+// says. test/publishing/publish-decision.test.ts checks it in every case.
 
 /** The latest attempt at a step for what it is for now: none, or one that ended well; one that failed, which waits for the developer, or for its next try by itself; or a failed one to try again now. */
 export type Attempt = 'none' | 'failed' | 'retry';

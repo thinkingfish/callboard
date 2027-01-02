@@ -1,14 +1,14 @@
 // The child that opens a PR, edits one's title and body, or marks one ready for a pass
 // (src/github.ts starts it): it reads what the write depends on, writes down
-// what it read, checks it, and only then writes (src/guardedwrite.ts), in one
+// what it read, checks it, and only then writes (src/publishing/guardedwrite.ts), in one
 // process, so no pass interval falls between the check and the write however
 // slow GitHub is.
-// Usage: node src/ghwrite.ts <dir>
+// Usage: node src/publishing/ghwrite.ts <dir>
 //   reads <dir>/spec.json (WriteSpec), writes <dir>/read.json (WriteRead),
 //   and exits as gh did, with its output; or with STOPPED, having written
 //   nothing.
 import { guardedWrite } from './guardedwrite.ts';
-import { spawnSync } from './spawn.ts';
+import { spawnSync } from '../spawn.ts';
 
 const r = guardedWrite(process.argv[2]!, (file, args) => {
   const p = spawnSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });

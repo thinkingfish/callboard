@@ -7,9 +7,9 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openDb } from '../src/db.ts';
-import { run } from '../src/store.ts';
-import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededConverged, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { openDb } from '../../src/db.ts';
+import { run } from '../../src/store.ts';
+import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededConverged, seededPair, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 const TIMEOUT = 'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout';
 const NO_ROUTE = 'ssh: connect to host github.com port 22: Connection timed out';
