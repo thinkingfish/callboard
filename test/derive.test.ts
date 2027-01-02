@@ -111,6 +111,21 @@ test('derive is refused for a branch that is already a task in that repository',
   assert.throws(() => w.propose({}), new RegExp(`feat/x in ${w.target} is already task demo\\.2`));
 });
 
+test("derive is refused for a branch whose worktree directories another task's branch has, when asked and when approved (I562)", (t) => {
+  const w = world(t);
+  const other = (id: string, branch: string) => run(w.db, "INSERT INTO tasks (id, initiative_id, repo, branch, created_at) VALUES (?, 'demo', ?, ?, ?)", id, w.target, branch, '2026-01-01T00:00:00.000Z');
+  other('demo.2', 'feat/x');
+  assert.throws(() => w.propose({ branch: 'feat-x' }),
+    { message: 'branch feat-x would share its worktree directories with demo.2, whose branch is feat/x: both are named feat-x-<role>; name another branch' });
+  // Asked for first, and approved once another task has the directories: nothing is added, and the scope stays as it was.
+  const dv = w.propose({ branch: 'feat-y' });
+  other('demo.3', 'feat/y');
+  assert.throws(() => acceptDerivation(w.c, dv.id, 'repo'), /demo\.3, whose branch is feat\/y, was added meanwhile/);
+  assert.equal(one<{ status: string }>(w.db, 'SELECT status FROM derivations WHERE id = ?', dv.id)!.status, 'proposed');
+  assert.equal(one(w.db, "SELECT 1 FROM tasks WHERE branch = 'feat-y'"), undefined);
+  assert.deepEqual(scopeOf(w.db, 'demo'), []);
+});
+
 test('accepting with --add-scope repo adds the repository itself, not its owner, to the scope', (t) => {
   const w = world(t);
   const dv = w.propose({});

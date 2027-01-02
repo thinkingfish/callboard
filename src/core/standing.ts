@@ -236,6 +236,7 @@ export function renderHandoff(h: HandoffData): string {
   out.push('', '## To resume', '');
   out.push(
     `- This handoff again: callboard delegate handoff ${as} (records it; --peek does not)`,
+    `- Every answer you were given, again: callboard delegate handoff ${as} --answers`,
     `- Instructions in force, with their uses: callboard instruction list ${as}`,
     `- When you act under one: callboard instruction use G<n> --task <task> ${as}`,
     `- Your working notes: callboard worknote list ${as}; add one: callboard worknote add --kind waiting|promise|check|note [--task <task>] "<text>" ${as}`,

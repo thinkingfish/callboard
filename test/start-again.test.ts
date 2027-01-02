@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { all, one, q, run, type LaunchRow } from '../src/store.ts';
+import { all, one, q, run, sessionsStarted, type LaunchRow } from '../src/store.ts';
 import { reconcileLaunches } from '../src/engine.ts';
 import { attention, delegatedText, statusText } from '../src/view.ts';
 import { retryParticipant, startTask, startWaiting } from '../src/launch.ts';
@@ -34,6 +34,22 @@ function world(t: Cleanup) {
   };
 }
 type World = ReturnType<typeof world>;
+
+test('a launch keeps where its session was found at once, before any pass: the watcher may look at another place (I385)', (t) => {
+  const w = world(t);
+  const a = w.c.adapter;
+  let at: string | undefined;
+  const launch = a.launch.bind(a);
+  const status = a.status.bind(a);
+  a.launch = (...args) => { at = '/there/tmux-1/default'; return launch(...args); };
+  a.status = (ref) => (at ? { tag: 't', launchId: 1, alive: true, exitStatus: null, place: at } : status(ref));
+  startTask(w.db, a, 'demo.1');
+  assert.deepEqual(w.launches().map((l) => l.place), ['/there/tmux-1/default']);
+  assert.deepEqual(sessionsStarted(w.db).map((s) => ({ ...s })), [{ ref: w.launches()[0]!.adapter_ref, place: '/there/tmux-1/default' }]);
+  // One that has ended is looked for nowhere.
+  run(w.db, "UPDATE participants SET status = 'offline'");
+  assert.deepEqual(sessionsStarted(w.db), []);
+});
 
 const statuses = (w: World) => w.launches().map((l) => l.status);
 

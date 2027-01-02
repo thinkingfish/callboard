@@ -175,6 +175,11 @@ export function directoryTask(db: DB, repo: string, name: string): { id: string;
   return one<{ id: string; branch: string }>(db, "SELECT id, branch FROM tasks WHERE repo = ? AND branch != ? AND replace(branch, '/', '-') = ? ORDER BY created_at, id", repo, name, name.replaceAll('/', '-')) ?? null;
 }
 
+/** Why a branch whose worktree directories another task has (directoryTask) is refused, up to what to do about it. */
+export function sharesDirectories(name: string, other: { id: string; branch: string }): string {
+  return `branch ${name} would share its worktree directories with ${other.id}, whose branch is ${other.branch}: both are named ${name.replaceAll('/', '-')}-<role>; name another branch`;
+}
+
 /** A branch, or its worktree directories, that another task got since it was found free. */
 export class BranchClaimed extends Error {}
 

@@ -1698,6 +1698,8 @@ export function refreshParticipants(c: Ctx): void {
       state = 'exited';
       status = 'offline';
     } else {
+      // One started before places were kept, or whose start tmux did not answer.
+      if (info.place) run(c.db, 'UPDATE launches SET place = ? WHERE id = ? AND place IS NULL', info.place, info.launchId);
       const ev = eventState(c.db, p);
       const screen = c.adapter.screenLooksIdle(info);
       state = ev.state;
