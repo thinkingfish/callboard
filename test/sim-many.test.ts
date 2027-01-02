@@ -178,6 +178,23 @@ test('a guess at another workspace\'s names tells a session nothing: not in an a
   assert.equal(r.seen!.filter((x) => x.includes(': callboard attention\n')).length, 3, 'its attention was compared after each batch');
 });
 
+test('a session that reads the advisor\'s status changes nothing, though the advisor\'s launch waited and has just been made', (t) => {
+  const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0 }] } });
+  d.dev({ act: 'start' });
+  d.do({ k: 'memory', short: true }); // Before a pass, so no advisor is on standby to take the work.
+  const advisor = () => waiting(d).some((x) => x.endsWith('.advisor'));
+  for (let i = 0; i < 20 && !advisor(); i++) { // Not until(): that brings memory back first.
+    for (const who of ['author', 'reviewer'] as Role[]) d.finishTurn(who);
+    d.tick();
+  }
+  assert.ok(advisor(), 'the converged task waits for an advisor');
+  d.do({ k: 'memory', short: false });
+  d.tick();
+  assert.ok(!advisor(), 'and it started');
+  const n = readsFor({ task: '', workspace: '', initiative: '', repo: '' }).findIndex((r) => r.join(' ') === 'advisor status');
+  d.do({ k: 'read', who: 'author', n });
+});
+
 test('a session that runs every read there is sees nothing of another workspace: not what its task waits for, whose launch is ahead, or whose sessions run', (t) => {
   const d = new Drive(t, { many: { limits: [2, null], shared: true, tasks: [{ ws: 0 }, { ws: 1 }, { ws: 1 }, { ws: 0, after: 1 }] } });
   start(d, 0);

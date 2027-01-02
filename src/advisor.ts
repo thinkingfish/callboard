@@ -885,7 +885,8 @@ function slotState(c: Ctx, p: ParticipantRow): { s: SessionRow | undefined; laun
   const launch = latest && LIVE.includes(latest.status) && !exitedSession(p, latest) ? latest : undefined;
   // A launch that waited for memory is made later, by the watcher: the first one since the row was written is its session.
   if (s && s.launch_id === null && latest && latest.requested_at >= s.assigned_at) {
-    run(db, 'UPDATE advisor_sessions SET launch_id = ? WHERE participant = ?', latest.id, p.id);
+    // A session's command that reads the advisor's status records nothing.
+    if (!c.session) run(db, 'UPDATE advisor_sessions SET launch_id = ? WHERE participant = ?', latest.id, p.id);
     s.launch_id = latest.id;
   }
   const waiting = !!s && s.launch_id === null && !!waitOf(db, p.id);
