@@ -32,6 +32,15 @@ onTwo('the author is asked once for the rebase, with what changed below and the 
   assert.equal(promptsOf(s.e, 'demo.2', 're-review').length, 0);
 });
 
+onTwo('the files that changed below are named as they are, not as git quotes them (I544)', (s) => {
+  s.a.commit('é.md', 'one\n', 'Add a file');
+  s.a.submit();
+  s.a.review('converged');
+  s.e.cb('tick');
+  const { prompt } = promptsOf(s.e, 'demo.2', 'restack').find((h) => h.status === 'pending')!;
+  assert.match(prompt, /In "é\.md"/);
+});
+
 onTwo('a PR text asked for before a clean rebase comes back without a prompt to its author: the task\'s own change is the same (I402)', (s) => {
   s.e.cb('tick');
   const { id } = s.b.askPrBody();

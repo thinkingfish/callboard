@@ -549,3 +549,17 @@ test('a session Callboard does not know, or of a closed task, reads nothing and 
   // An unknown participant's refusal raises the item at once.
   assert.match(e.cb('attention'), /a session claiming to be participant nosuch\.1\.author was refused a command that a session cannot run: callboard status/);
 });
+
+test('advisor item refused in an advisor\'s lane names the restart that sends the question to a session outside it; any other read there does not (I158)', (t) => {
+  const e = setup(t);
+  const as = (role: string, ...argv: string[]) => e.cbRaw({ CALLBOARD_PARTICIPANT: `advisor-iop.${role}`, CALLBOARD_TASK: 'advisor-iop', CALLBOARD_LAUNCH: '1', CALLBOARD_LANE: 'iop' }, ...argv);
+  const item = as('advisor', 'advisor', 'item', 'idea:I1');
+  assert.notEqual(item.status, 0);
+  assert.match(item.out, /started in workspace iop's lane/);
+  assert.match(item.out, /callboard advisor restart --workspace iop/);
+  assert.doesNotMatch(item.out, /Your prompts carry what you need/);
+  for (const r of [as('advisor', 'advisor', 'status'), as('author', 'advisor', 'item', 'idea:I1')]) {
+    assert.match(r.out, /Your prompts carry what you need/);
+    assert.doesNotMatch(r.out, /advisor restart/);
+  }
+});

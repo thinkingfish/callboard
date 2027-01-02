@@ -89,7 +89,7 @@ Then clear the item with the displayed `callboard signal dismiss N`. Dismissal d
 
 **Leave unlisted directories alone**, even a 2 GiB directory beside the listed one. It could belong to another program, a session Callboard didn’t launch or a live session. A session may also have ended since the last sweep. Check again after the next sweep. Never take a missing finding as permission to delete.
 
-The developer’s command can remove an unlisted directory. The path must be strictly inside the system temp directory or `CALLBOARD_TEST_TMP` if set. Callboard refuses a recorded live session directory and its parents. **That check doesn’t protect paths inside the live directory.**
+The developer’s command can remove an unlisted directory. The path must be strictly inside the system temp directory or `CALLBOARD_TEST_TMP` if set. Callboard refuses a recorded live session directory, its parents and every path inside it, also through a link, and names the session.
 
 **[cleanup] for test files** appears when the combined size of test directories reaches the same threshold. As developer, run `callboard attention` without `--workspace` for this total and for untracked tmux sessions. Check for active runs before using `callboard cleanup tests`. The one-hour inactivity rule applies only when removing test directories. See [Waiting, step 11](waiting.md#only-for-tasks-on-callboard-itself) for the shared memory count and what gets removed.
 

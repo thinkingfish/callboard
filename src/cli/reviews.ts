@@ -214,7 +214,7 @@ export function handoffCmd(c: Ctx, rest: string[]): void {
     const rows = all<HandoffRow>(db, `SELECT * FROM handoffs ${target ? 'WHERE task_id = ?' : ''} ORDER BY id`, ...(target ? [target] : []));
     for (const h of rows) {
       const to = q.participant(db, h.to_participant);
-      say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} sent=${h.sent_at ?? '-'} received=${h.received_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
+      say(`H${h.id} ${h.task_id} ${h.kind} → ${to?.agent_name} [${h.status}]${h.round !== null ? ` round ${h.round}` : ''}${h.commit_sha ? ` @${h.commit_sha.slice(0, 10)}` : ''} trigger=${h.trigger_key} sent=${h.sent_at ?? '-'} received=${h.received_at ?? '-'} read=${h.read_at ?? '-'} acted=${h.acted_at ?? '-'}${h.hold_reason ? `\n    ${h.hold_reason}` : ''}`);
     }
     return;
   }

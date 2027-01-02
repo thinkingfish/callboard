@@ -215,7 +215,7 @@
         "src/clock.ts", "src/core/testqueue.ts", "src/gate.ts", "src/launchwaits.ts", "src/paths.ts", "src/resources.ts", "src/testqueue.ts", "src/testqueuefiles.ts"
       ],
       "tests": [
-        "test/cli-test-files.test.ts", "test/clock.test.ts", "test/e2e-resources.test.ts", "test/launch-waits.test.ts", "test/resources.test.ts",
+        "test/cli-cleanup-temp.test.ts", "test/cli-test-files.test.ts", "test/clock.test.ts", "test/e2e-resources.test.ts", "test/launch-waits.test.ts", "test/resources.test.ts",
         "test/testlanes.test.ts", "test/testqueue.test.ts"
       ]
     },

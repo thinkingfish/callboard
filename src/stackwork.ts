@@ -406,9 +406,9 @@ export function owedRebase(db: DB, task: TaskRow, commit: string): OwedRebase | 
   const [m, before] = movesOf(db, task.id);
   if (belowOf(db, m).below === 'merged') return null;
   const cut = cutOf(db, task, commit);
-  const git = (...args: string[]) => {
+  const git = (end: '\n' | '\0', ...args: string[]) => {
     try {
-      return execFileSync('git', args, { cwd: task.repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean);
+      return execFileSync('git', args, { cwd: task.repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split(end).filter(Boolean);
     } catch {
       return [];
     }
@@ -423,10 +423,10 @@ export function owedRebase(db: DB, task: TaskRow, commit: string): OwedRebase | 
         : from && mergedText(db, from) ? `The work of ${from.id}, which ${task.branch} builds on, is in ${task.base} now.`
         : `${task.id} no longer depends on ${from?.id ?? 'another task'}, so ${task.branch} is to stand on ${task.base}, without that task's changes.`;
   const merge = cut ? tryMerge(task.repo, m!.target, commit, cut) : null;
-  const commits = same && cut ? git('log', '--reverse', '--format=%h %s', `${cut}..${m!.target}`) : [];
+  const commits = same && cut ? git('\n', 'log', '--reverse', '--format=%h %s', `${cut}..${m!.target}`) : [];
   return {
     move: m!.id, old: commit, onto: m!.target, cut, why,
-    changed: same && cut ? { commits: commits.length > LISTED_COMMITS ? [`${commits.length - LISTED_COMMITS} earlier commits`, ...commits.slice(-LISTED_COMMITS)] : commits, files: git('diff', '--name-only', cut, m!.target) } : null,
+    changed: same && cut ? { commits: commits.length > LISTED_COMMITS ? [`${commits.length - LISTED_COMMITS} earlier commits`, ...commits.slice(-LISTED_COMMITS)] : commits, files: git('\0', 'diff', '-z', '--name-only', cut, m!.target) } : null,
     conflicts: merge?.kind === 'conflict' ? merge.files : merge?.kind === 'clean' ? [] : null,
   };
 }

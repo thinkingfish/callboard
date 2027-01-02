@@ -6,6 +6,7 @@ import type { DB } from '../db.ts';
 import { LANE_ENV } from '../lanes.ts';
 import { writeSpool } from '../spool.ts';
 import { one, q } from '../store.ts';
+import { shellWord } from '../prefs.ts';
 import { checkDelegated, taskScope } from '../delegate.ts';
 import { type Self, delegateWorkspace } from '../standing.ts';
 import { itemOf } from '../advisor.ts';
@@ -376,6 +377,11 @@ export function laneGate(argv: string[]): string[] {
         const plain = `${shown}: this is the developer's action; raise it with callboard ask --task ${task} "<what you need and why>" instead${insteadHint(argv, task)}`;
         if (caller.kind === 'agent') refuseAgent(caller, argv, 'developer', plain);
         die(plain);
+      }
+      // Given to an advisor only outside a lane: this session's lane, fixed when it started, was turned off since.
+      if (argv[0] === 'advisor' && argv[1] === 'item' && caller.kind === 'agent' && caller.participant.endsWith('.advisor')) {
+        die(`${shown}: this session started in workspace ${inLane}'s lane, which cannot reach Callboard's database. If your prompt names a file with the item, read that. If it gave you this command, the lane was turned off after this session started: ` +
+          `read what your case holds of the item, and say in your answer (for a check, as a finding) what you could not read and that the developer can run callboard advisor restart --workspace ${shellWord(inLane)}, then ask or approve again: a session started now is outside the lane`);
       }
       die(argv[0] === 'private-check'
         ? `private-check: this session runs in workspace ${inLane}'s lane, which cannot reach Callboard's database, where the private names are. Before a push, ask the developer to run it: callboard ask --task ${task} "<what you are about to push>"`
