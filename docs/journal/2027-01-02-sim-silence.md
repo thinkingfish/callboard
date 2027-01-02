@@ -142,9 +142,15 @@ breaks it. Names in parentheses are where the fix is now.
    handoff twice unless the developer resent it, and with `--closing`, the
    watcher's `/exit` arrives once. *Bugs: a prompt that timed out goes back to
    waiting; the earlier `/exit` is forgotten (`exitTyped`).*
-4. **Perhaps typed is not "not typed".** Once Callboard asked for a paste and
-   got no answer, the handoff is uncertain until a receipt or the developer
-   settles it. *Bug: `deliver` drops `unsure`.*
+4. **Perhaps typed is not "not typed".** From the request for the paste to the
+   answer to the Enter, any call with no answer leaves the handoff uncertain,
+   until a receipt or the developer settles it. That holds right after the
+   pass, before anything arrives late. It covers the look-up of the session's
+   pace between the two: when that times out, the adapter's pause keeps the
+   Enter from being sent, and the text stays in the input box. A timeout of
+   `load-buffer` alone typed nothing, so that handoff goes out later as usual.
+   *Bugs: `deliver` drops `unsure` after an unanswered paste; the same, only
+   after an unanswered Enter.*
 5. **Silence stops the pass, and is said.** After a call with no answer, the
    pass types nothing more. Attention lists `[tmux]` after that pass, and no
    longer after one that tmux answered throughout. *Bugs: a pass types again
@@ -165,12 +171,28 @@ Invariants 1 and 3 hold as now, on arrival too. Invariant 5 holds with
    write whose process is gone counts as done; a failed poll drops the PR.*
 8. **GitHub's silence holds up nobody.** One pass waits at most 3 s for
    GitHub in all. *Bug: #181's first half, no limit on the wait.*
-9. **An outage ends by itself.** At the end of a run, with GitHub back and the
-   longest pause (30 minutes) over, the approved PR is open on the converged
-   commit with the approved text, and `[github]` is gone, with no
-   `pr retry`. If a call's process was lost, `[publish]` may ask the developer
-   instead. *Bugs: a broken connection is not known for an outage (I495); a
-   failed publish gets no next try.*
+9. **An outage ends by itself.** Each approval is carried out once GitHub
+   answers again, with no `pr retry`, and `[github]` then goes. *Bugs: a broken
+   connection is not known for an outage (I495); a failed publish gets no next
+   try.*
+
+Rule 9 is judged by what GitHub held, not by how the run ends:
+
+- **Carried out** means that GitHub once held the PR open and ready, on the
+  converged commit, with the approved text. The world notes when it first did,
+  and the note outlives the merge and the close.
+- **An approval stops counting** when a newer one or a newer submission
+  replaces it, or the developer parks, closes, or abandons the task, or merges
+  the PR as it is. A park only suspends it.
+- **The drain.** A run that would end with an approval still to carry out goes
+  on first: GitHub and tmux are back, and the clock moves past the longest
+  pause (30 minutes) three times, with a few passes and the sessions' steps
+  after each. The developer does not merge or close meanwhile. This depends
+  only on the world's note, so it happens in a quiet run too, and when Callboard
+  has recorded no next try.
+- **No help.** The developer runs `pr retry` only when `[publish]` asks, and the
+  world notes each. `[publish]` may ask only where a call's process was lost. If
+  it asks after nothing but an outage, the rule fails, whatever follows.
 
 The `publish` rules hold as now, and are checked both when Callboard asks and
 when GitHub acts, since an approval may have been replaced in between.
@@ -179,10 +201,13 @@ Rule 9 is the only one about progress. The others of that kind are I394's.
 
 ## Tests
 
-- **`test/sim-silence.test.ts`**: about eight driven scenarios, which between
+- **`test/sim-silence.test.ts`**: about ten driven scenarios, which between
   them fail on every bug above; one may cover several. One more run takes the
   task from approval to merge, and every kind of call to GitHub on the way
-  first meets an outage.
+  first meets an outage. Its PR merges at the end, and rule 9
+  is judged by the note from before. One scenario pastes, times out on the
+  Enter, and looks at the handoff before tmux goes on; another does the same at
+  the pace look-up, and a third at `load-buffer`.
 - **`test/sim-silence-seeds.test.ts`**: about four seeds, chosen so that
   together they take every event.
 - **Unit tests** of the changes in `src/`.
@@ -195,10 +220,10 @@ real tmux that this only models.
 
 | What | CPU, estimated from the probe |
 | --- | --- |
-| About 8 scenarios, at 2 to 3 s | 20 s |
+| About 10 scenarios, at 2 to 3 s | 25 s |
 | The run with an outage at each kind of call | 8 s |
-| Four seeds, at about 5 s | 20 s |
-| Total | 48 s, of the 60 s allowed |
+| Four seeds, at about 5 s, with their drains | 22 s |
+| Total | 55 s, of the 60 s allowed |
 
 If it comes to more, seeds go first. Neither file may pass the 75 s in
 `test/cpu-limits.json`.
@@ -254,6 +279,13 @@ CI runs the full check, since the tmux adapter changes. I run the quick check.
 - A tmux that answers each call slowly, but in time.
 - `callboard cleanup`, the console, and lanes while tmux is silent.
 
+## Review of the plan
+
+Round 1 found that rule 9 asked for an open PR at the end of a run, where a
+healthy run has merged it, and that a quiet run could end before a retry was
+due and hide that none was. It is now judged by what GitHub held, after a drain. It
+also found that rule 4 covered an unanswered paste and not an unanswered Enter.
+
 ## Outcome
 
 Open: the plan is under review.
@@ -262,3 +294,4 @@ Open: the plan is under review.
 
 - `superpowers:using-superpowers`: loaded at the start of the session.
 - `engineering-journal`: this entry.
+- `superpowers:receiving-code-review`, `review-exchange`: the review rounds.
