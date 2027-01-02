@@ -284,6 +284,8 @@ test('from the repositories view: a pair task is added, planned, and started, an
   assert.equal((await getJson<{ where: string }>(c, `/api/branch?repo=${q(e.repo)}&name=taken`)).where, 'here');
   // demo.1 is queued on feat/demo, which git does not have yet: still not free.
   assert.equal((await getJson<{ where: string }>(c, `/api/branch?repo=${q(e.repo)}&name=feat/demo`)).where, "as demo.1's branch");
+  // feat-demo would share demo.1's worktree directories (I57).
+  assert.equal((await getJson<{ where: string }>(c, `/api/branch?repo=${q(e.repo)}&name=feat-demo`)).where, "as the name of demo.1's worktree directories");
   assert.equal((await getJson<{ valid: boolean }>(c, `/api/branch?repo=${q(e.repo)}&name=${q('bad..name')}`)).valid, false);
 
   // Add and plan, then Start now.

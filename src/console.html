@@ -425,6 +425,8 @@ const Drafts = {
     let inPage = page();
     return {
       value: Drafts.load(key),
+      /** Whether what is kept is still what this form opened with or kept last: another tab has written nothing since. */
+      last: () => (REFUSED.has(key) ? page() === inPage : Drafts.stored(key) === inStorage),
       save(value) {
         if (Drafts.save(key, value)) inStorage = PUT[key];
         inPage = page();
@@ -4016,7 +4018,9 @@ function openDialog(item) {
   const delegate = qn.delegate || null;
   // An asker with no task here, such as the writer, is named by its question.
   const who = asker ? asker.agent : delegate || qn.agent || 'the asker';
-  const draft = draftFor(qn, item.task) || {};
+  // With nothing written yet, a form that asks again starts from your approval that did not go.
+  const was = qn.again;
+  const draft = draftFor(qn, item.task) || (was ? { ...(was.body === null ? {} : { body: was.body }), comment: was.comment, ready: was.ready === null ? undefined : was.ready ? '--ready' : '--draft' } : {});
   const ready = doc && qn.pr && qn.pr.choice ? readyChoice(qn.pr.choice, draft.ready, () => keep()) : null;
   const keep = () => saveDraft(qn.id, { body: body ? body.value() : null, comment: comment.value(), ...(ready && ready.changed() ? { ready: ready.flag() } : {}) });
   const stack = doc && t && t.stack ? stackOverview(item.task) : null;
@@ -4376,6 +4380,8 @@ async function submitAnswer(approve, anyway) {
   // The briefing you had before you when you approved: Callboard posts that one, and none that came since.
   const posts = approve && d.posts ? d.posts() : null;
   if (posts) args.push(`--briefing=B${posts}`);
+  // The revision you had before you: Callboard refuses the approval once the question is for another.
+  if (approve && d.qn.commit) args.push(`--commit=${d.qn.commit}`);
   // An earlier attempt whose reply was lost: its word no longer counts.
   stopFollowing(d);
   const tr = { id: actionId(), sent: Date.now(), cancelling: false, cancelConfirmed: false, settled: false, lost: false, abort: null };
@@ -4607,7 +4613,7 @@ function stopFollowing(d) {
 function retryText(d, lower) {
   const s = d.sent || {};
   const button = s.approve ? (s.anyway ? 'Approve anyway' : 'Approve') : d.doc ? 'Send comment' : 'Send answer';
-  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}${s.pick ? ` ${s.pick}` : ''}` : '';
+  const terminal = s.approve && !s.edited && !s.text ? ` or run in a terminal: callboard answer Q${d.qn.id} --approve${s.anyway ? ' --anyway' : ''}${s.pick ? ` ${s.pick}` : ''}${d.qn.commit ? ` --commit ${d.qn.commit.slice(0, 10)}` : ''}` : '';
   return `${lower ? 'press' : 'Press'} ${button} to send it again,${terminal ? terminal : ' or answer it in a terminal with callboard answer'}.`;
 }
 
@@ -4654,6 +4660,14 @@ function questionGone(d) {
   // Only a PR body waits for its review.
   const waits = d.doc && st === 'withdrawn' && !later ? questionsOf(d.item.task).filter((x) => x.id > d.qn.id && x.status === 'waiting').at(-1) : null;
   d.next.hidden = !later;
+  // The same question waits for a newer revision: an approval whose text the advisor was checking was for the one before.
+  // One the board says nothing of, as while the thread cannot be read, may have gone or not.
+  if (d.checking && (st === 'waiting' || st === 'unknown')) {
+    d.left = true;
+    d.err.textContent = `${st === 'waiting' ? `Your approval did not go: a newer revision is under review. ${q} comes back to you for that one once its review converges.`
+      : `${q} is not open now, and the board cannot say what became of it: your approval may not have gone.`} Your text is kept.`;
+    return;
+  }
   if (later || waits) {
     const to = `Q${later ? later.question.id : waits.id}`;
     d.err.textContent = `${q} was replaced: ${d.who} asks for this PR body again as ${to}${later ? '' : ', which comes to you once its review converges'}. ` +
@@ -4931,6 +4945,8 @@ function openNewTask(targets, from) {
     ini: ini.value, newId: newId.value, newName: newName.value, newGoal: newGoal.value, newWorkspace: newWorkspace.value,
     tpl: tpl.value, swap: swap.checked, title: title.value, tname: tname.value, branch: branch.value, branchEdited: NT.branchEdited, base: base.value, after: after.value,
   });
+  // What was not typed or chosen here, as a looked-up branch or a closed form, never replaces what another tab kept since.
+  const keepOwn = () => { if (own.last()) keep(); };
   const iniId = () => (ini.value === '+new' ? newId.value.trim() : ini.value);
   // From the choices the form offers, not the board, which by now may lack the workstream or be only its error.
   const workspaceNow = () => (ini.value === '+new' ? newWorkspace.value : (choices.find((s) => s.id === ini.value) || {}).client || '');
@@ -4976,7 +4992,7 @@ function openNewTask(targets, from) {
     branchNote.textContent = problems.length ? problems.map((x) => x.problem).join('; ')
       : out.length ? out.map((x) => x.note).join('; ') : NT.branchEdited ? 'free here and on origin' : `named from the ${tname.value.trim() ? 'name' : 'title'}; free here and on origin. Type to name it yourself`;
     // Closed while git was asked: the draft may be a newer form's by now.
-    if (!NT.dlg || DLG === NT.dlg) keep();
+    if (!NT.dlg || DLG === NT.dlg) keepOwn();
     return problems.map((x) => x.problem);
   }
   let timer = null;
@@ -5186,7 +5202,7 @@ function openNewTask(targets, from) {
     h('div', { class: 'help-line' },
       'Add and plan adds the task held (callboard task add --hold) and shows its launch plan (callboard plan); nothing starts, and no delegate starts it, until you choose. ',
       'Esc leaves a text box; Esc again, or Cancel, closes this and keeps what you wrote. In the form, i writes the brief, p shows it rendered (a brief you start from opens that way, with the focus on it), and t the title.'));
-  NT.dlg = { kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
+  NT.dlg = { kind: 'new', again: () => (NT.busy ? null : ['new', repos, idea ? idea.id : null]), ws: () => (NT.busy ? NT.ws : workspaceNow()), el, keep: keepOwn, err, submit, problem, checkBranch, fields: { ini, newId, newName, newGoal, newWorkspace, tpl, swap, title, tname, branch, base, after, readers, tracks, brief }, NT, keys: (e) => {
     if (e.key === 'i') { e.preventDefault(); brief.focus(); return true; }
     if (e.key === 'p') { e.preventDefault(); brief.toggle('preview'); return true; }
     if (e.key === 't') { e.preventDefault(); title.focus(); return true; }
@@ -5770,7 +5786,7 @@ function checkSection(qn, who, onAnyway) {
     anyway.hidden = !open;
     if (!open) return el.replaceChildren();
     const head = k.status === 'waiting'
-      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. If it finds nothing, your approval goes to ${who} at once.`)
+      ? h('div', { class: 'hold' }, `The advisor is checking your body (v${k.version}, K${k.id}, asked ${k.asked})${k.reason ? `: ${k.reason}` : ''}. ${k.passed ? `${k.passed === 'older' ? 'Your approval was for an older revision' : 'Callboard did not keep which revision your approval was for'}, so it does not go by itself: approve again.` : `If it finds nothing, your approval goes to ${who} at once.`}`)
       : k.status === 'failed'
         ? h('div', { class: 'bad' }, `The advisor could not check your body (K${k.id}): ${k.reason}. Approve again to check it again, or Approve anyway.`)
         : h('div', { class: 'hold' }, `The advisor's check of your body v${k.version} found ${plural(k.items.length, 'thing')} to look at (K${k.id}). Fix the body and Approve again, or Approve anyway, which is recorded.`);
@@ -6871,7 +6887,7 @@ function applyBoard(board) {
     const now = board.attention.find((i) => i.key === DLG.item.key);
     if (!now) {
       // Your approval went after the advisor's check found nothing: the question is answered, so no conversation stays open for it.
-      if (DLG.checking && task(DLG.item.task) && answerState(DLG) !== 'withdrawn' && recordedMine(DLG) !== 'no') {
+      if (DLG.checking && answerState(DLG) === 'answered' && recordedMine(DLG) !== 'no') {
         const d = DLG;
         d.checking = false;
         // A comment you wrote since has not been sent: the dialog stays with it.
@@ -6887,6 +6903,11 @@ function applyBoard(board) {
       } else if (DLG.busy) {
         // Your own answer going in, most likely: its reply, or the console's word on it, says.
       } else questionGone(DLG);
+    } else if (DLG.left) {
+      // It went off the board while the advisor checked your text, and is back.
+      DLG.left = false;
+      DLG.err.textContent = now.question.commit === DLG.qn.commit ? ''
+        : `Q${DLG.qn.id} asks again, for a newer revision than this form shows: close this and open Q${DLG.qn.id} again to approve that one. Your text is kept.`;
     }
     // The asker's session as it stands now; once the question is gone, no command is offered for it.
     if (DLG && DLG.kind === 'answer') DLG.attach.update(now && now.question ? now.question.attach : { command: null, note: `Q${DLG.qn.id} is no longer open, so its asker's session is not offered here any more` });

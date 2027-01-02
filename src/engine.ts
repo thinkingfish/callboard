@@ -45,7 +45,7 @@ import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDi
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { everPushed, logOnce, mayDraft, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publish.ts';
+import { everPushed, lapsedApprovals, logOnce, mayDraft, newerRevision, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publish.ts';
 import { pausedRead } from './outage.ts';
 import { postBriefings, settlePosts } from './briefingpost.ts';
 import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
@@ -1158,6 +1158,36 @@ function seenFresh(db: DB, task: TaskRow, round: number): boolean {
 }
 
 /**
+ * An approval is for the revision the developer saw: one that a newer
+ * revision overtook before it took effect counts no more, and a question of
+ * its own asks them again, with their text and what they chose (heldApproval).
+ * None does where a later PR body was asked for since.
+ */
+function lapseApprovals(c: Ctx, task: TaskRow): void {
+  const { db } = c;
+  for (const qn of lapsedApprovals(db, task.id)) {
+    tx(db, () => {
+      const later = one<{ id: number }>(db, "SELECT id FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status != 'withdrawn' AND id > ? ORDER BY id DESC LIMIT 1", task.id, qn.id);
+      run(db, "UPDATE questions SET status = 'withdrawn', lapsed_doc = approved_doc, approved_doc = NULL WHERE id = ?", qn.id);
+      const why = `you approved it for ${qn.commit_sha!.slice(0, 10)}, and its author submitted a newer revision, ${newerRevision(db, task.id, qn.commit_sha)!.slice(0, 10)}, before that took effect`;
+      const answer = one<{ id: number; to_participant: string }>(db, "SELECT id, to_participant FROM handoffs WHERE task_id = ? AND trigger_key = ? AND status = 'pending'", task.id, `answer:Q${qn.id}`);
+      if (answer) {
+        run(db, "UPDATE handoffs SET status = 'cancelled', hold_reason = ? WHERE id = ?", `superseded: ${why}`, answer.id);
+        logEvent(db, 'handoff-cancelled', `H${answer.id} answer: ${why}`, { task: task.id, participant: answer.to_participant });
+      }
+      if (later) return logEvent(db, 'question-withdrawn', `Q${qn.id} withdrawn: ${why}; Q${later.id} came after it`, { task: task.id });
+      const r = run(db, "INSERT INTO questions (task_id, raised_by, text, status, created_at, kind, commit_sha, text_commit, title, context, again_for) VALUES (?, ?, ?, 'waiting', ?, 'pr-body', ?, ?, ?, ?, ?)",
+        task.id, qn.raised_by, qn.text, now(), qn.commit_sha, qn.text_commit, qn.title, qn.context, qn.id);
+      const [asked, ...versions] = q.documents(db, qn.id);
+      const mine = versions.find((v) => v.id === qn.approved_doc);
+      for (const v of mine ? [asked!, mine] : [asked!]) storeVersion(db, r.lastId, v.by as 'agent' | 'developer', v.text, v.source);
+      logEvent(db, 'question-withdrawn', `Q${qn.id} withdrawn: ${why}; Q${r.lastId} asks you again once the review converges`, { task: task.id });
+      c.out(`your approval of Q${qn.id} on ${task.id} was for an older revision: Q${r.lastId} asks again`);
+    });
+  }
+}
+
+/**
  * Keeps each unanswered PR-body question where bodyState puts it: one that
  * waits is raised when the review converges, for its commit, unless its author has to renew its text first (textToRenew); one still
  * unanswered goes back to waiting when a newer revision is submitted, so it
@@ -1167,6 +1197,7 @@ function seenFresh(db: DB, task: TaskRow, round: number): boolean {
  * newer submission, a later convergence, commits, or a PR) is withdrawn too.
  */
 function settleQuestions(c: Ctx, task: TaskRow, snap: TaskSnapshot): void {
+  lapseApprovals(c, task);
   const state = bodyState(c, task, snap);
   const converged = snap.converged;
   // Whether the advisor reads this convergence is known before its question asks.
@@ -1216,7 +1247,7 @@ function settleQuestions(c: Ctx, task: TaskRow, snap: TaskSnapshot): void {
       // One that waits keeps the commit you were last shown it for: back for another, it is news.
       const renew = textToRenew(c, task, { ...qn, status: 'waiting' }, converged);
       if (!renew) {
-        run(c.db, "UPDATE questions SET text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ?", converged.commit, qn.id);
+        run(c.db, "UPDATE questions SET text_commit = COALESCE(text_commit, commit_sha), commit_sha = ? WHERE id = ? AND status = 'open'", converged.commit, qn.id);
         offer(c.db, { ...qn, commit_sha: converged.commit });
         continue;
       }

@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openDb } from '../src/db.ts';
+import { run } from '../src/store.ts';
 import { ROOT, agentDid, atPrompt, basicInitiative, rows, setup, waitFor, waitForScreen, type Env } from './helpers.ts';
 
 
@@ -289,7 +291,11 @@ test('a worker never launches into a path that is not its own worktree; a retry 
   basicInitiative(e, { profileDir: e.profile('acme') });
   e.cb('template', 'set', 'fakesolo', '--worker', 'fake');
   const add = (branch: string) => e.cb('task', 'add', 'demo', '--repo', e.repo, '--branch', branch);
-  for (const b of ['chore/x', 'chore-x', 'chore/y', 'chore/z', 'chore/w']) add(b);
+  for (const b of ['chore/x', 'chore-x-later', 'chore/y', 'chore/z', 'chore/w']) add(b);
+  // As a task added before task add refused a branch that shares another's directories.
+  const old = openDb(join(e.home, 'callboard.db'));
+  run(old, "UPDATE tasks SET branch = 'chore-x' WHERE id = 'demo.3'");
+  old.close();
   for (const t of ['demo.2', 'demo.3', 'demo.4', 'demo.5', 'demo.6']) e.cb('plan', t, '--template', 'fakesolo');
   const own = part(e, 'demo.2.worker').worktree;
   assert.equal(part(e, 'demo.3.worker').worktree, own, 'chore/x and chore-x map to the same path');

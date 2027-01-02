@@ -30,6 +30,7 @@
 import { execFileSync } from './spawn.ts';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { forCommit, newerRevision } from './publish.ts';
 import { type DB, getSetting, logEvent, now, setSetting, tx } from './db.ts';
 import { nowMs } from './clock.ts';
 import { type HandoffRow, type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, questionTask, run, withVerdicts } from './store.ts';
@@ -48,7 +49,7 @@ import { dropWait, globalThresholds, heldLaunches, isShort, launchGate, waitOf, 
 import { deferring } from './park.ts';
 import { readMemory } from './resources.ts';
 import { ago, plural } from './view.ts';
-import { answerWithDocument } from './documents.ts';
+import { answerWithDocument, QuestionMoved } from './documents.ts';
 import { harnessLaned } from './lanes.ts';
 import { inWorkspace, renameHolds } from './renamemoves.ts';
 import { docsShow, isDocsTask, readersOf } from './docs.ts';
@@ -185,6 +186,8 @@ export interface CheckRow {
   purpose: 'edit' | 'look';
   /** edit: the briefing the approval named, which goes with it. */
   briefing_id: number | null;
+  /** edit: the commit the question was for when they approved: the revision the approval counts for. Null for one begun before that was kept. */
+  commit_sha: string | null;
   /** look: when the developer read its findings. */
   read_at: string | null;
   /** look: 1 when it checks the author's fixes of the advisor's points, and what changed since. */
@@ -1378,7 +1381,7 @@ function startFresh(c: Ctx, client: string, slot: number, u: Unit, task: TaskRow
   }
   const on = refusedStart(db, r);
   if (on) return noteWait(c, u, `its advisor session ${on}; it goes to a fresh session`);
-  if (!r.outcome.startsWith('started') && !r.outcome.startsWith('waiting:')) return failUnit(c, u, `the advisor's launch was ${r.outcome}`);
+  if (!r.outcome.startsWith('started') && !r.outcome.startsWith('waiting:')) return failUnit(c, u, `the advisor's launch was ${r.why ?? r.outcome}`);
   c.out(`${u.item}: an advisor session (${p.id}) starts for it (${r.outcome})`);
   assign(c, u, q.participant(db, p.id)!);
 }
@@ -1395,7 +1398,7 @@ function afterLaunch(c: Ctx, b: BriefingRow, r: StartResult): void {
   }
   const on = refusedStart(c.db, r);
   if (on) return passOn(c.db, b, on);
-  setBriefing(c.db, b, 'failed', `the advisor's launch was ${r.outcome}`);
+  setBriefing(c.db, b, 'failed', `the advisor's launch was ${r.why ?? r.outcome}`);
 }
 
 /** Gives a question or a check to a slot's session: recorded on it, and a handoff that types it in when the session is free. */
@@ -1985,8 +1988,19 @@ export function ingestChecked(c: Ctx, d: Record<string, unknown>): void {
     }
     const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', k.question_id);
     const version = one<{ text: string }>(db, 'SELECT text FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
-    if (qn && qn.status === 'open' && version) {
-      answerWithDocument(db, qn, { approve: true, comment: k.comment, body: version.text, ready: k.pr_ready === null ? undefined : k.pr_ready === 1, briefing: k.briefing_id }, `after the advisor's check K${k.id} found nothing`);
+    const passed = qn && approvalPassed(db, k, qn);
+    if (qn && qn.status === 'open' && passed) {
+      logEvent(db, 'advisor-check', `K${k.id}: your approval of Q${qn.id} did not go: ${passed === 'older' ? `it was for ${k.commit_sha!.slice(0, 10)}, and ${newerRevision(db, k.task_id, k.commit_sha)!.slice(0, 10)} came since` : 'Callboard did not keep which revision it was for'}`, { task: k.task_id });
+      c.out(`Q${k.question_id}: the advisor's check found nothing; your approval ${passed === 'older' ? 'was for an older revision' : 'names no revision'}, so you approve again`);
+    } else if (qn && qn.status === 'open' && version) {
+      try {
+        answerWithDocument(db, qn, { approve: true, comment: k.comment, body: version.text, ready: k.pr_ready === null ? undefined : k.pr_ready === 1, briefing: k.briefing_id }, `after the advisor's check K${k.id} found nothing`);
+      } catch (e) {
+        // You answered it in the meantime: that stands.
+        if (!(e instanceof QuestionMoved)) throw e;
+        c.out(`Q${k.question_id}: the advisor's check found nothing; ${e.message}`);
+        return;
+      }
       run(db, "UPDATE advisor_checks SET decision = 'sent', decided_at = ? WHERE id = ?", now(), k.id);
       c.out(`Q${k.question_id}: the advisor's check found nothing; your approval goes to the author`);
     }
@@ -3649,33 +3663,77 @@ export function checkOf(db: DB, questionId: number): CheckRow | undefined {
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE question_id = ? ORDER BY id DESC LIMIT 1', questionId);
 }
 
-/** Whether the developer approved an edited text of this question and its check is not settled: the text is theirs, and what comes of it too. */
+/** Whether the text is one the developer approved, so that it is theirs, and what comes of it too: an edited one whose check is not settled, or one they are asked about again (lapseApprovals). */
 export function approvalUnderWay(db: DB, questionId: number): boolean {
-  return !!one(db, "SELECT 1 FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status != 'replaced'", questionId);
+  return !!one(db, 'SELECT 1 FROM questions WHERE id = ? AND again_for IS NOT NULL', questionId) || !!one(db, "SELECT 1 FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status != 'replaced'", questionId);
 }
+
+/** What an approval gave besides the text: to offer it again, in a command and in the console's form. */
+interface Given { body: { path: string; text: string } | null; comment: string; ready: boolean | null }
+
+/** An approval that did not go, with what the developer is told of it and the command that gives it again. */
+export interface HeldApproval extends Given { text: string; command: string }
 
 /**
- * What the developer is told where the advisor found nothing in the edited
- * text they approved, while its question waited for a newer revision: the
- * approval did not go, since they have not seen that revision; and the command
- * that approves that text as they did. Null otherwise.
+ * What the developer is told of an approval of theirs that did not go, and
+ * what gives it again as they did: one for an older revision than the
+ * question is for now, whether its edited text was still being checked or it
+ * had yet to take effect; or one whose text the advisor found nothing in
+ * while the question waited. Null otherwise.
  */
-export function heldApproval(db: DB, questionId: number): { text: string; command: string } | null {
-  const k = one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status = 'clean' ORDER BY id DESC LIMIT 1", questionId);
-  const command = k && withoutCheck(db, k);
-  return command ? { text: 'The advisor checked your edited text and found nothing, but your approval did not go, since the question waited then.', command } : null;
+export function heldApproval(db: DB, questionId: number): HeldApproval | null {
+  const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', questionId);
+  if (!qn?.task_id) return null;
+  const task = qn.task_id;
+  const older = (seen: string | null): string | null => {
+    const at = newerRevision(db, task, seen) && (qn.commit_sha !== seen ? qn.commit_sha : newerRevision(db, task, seen));
+    return at ? `Your approval was for ${seen!.slice(0, 10)}, an older revision than ${at.slice(0, 10)}, so it does not count for this one: approve again.` : null;
+  };
+  const k = one<CheckRow>(db, "SELECT * FROM advisor_checks WHERE question_id = ? AND purpose = 'edit' AND decision IS NULL AND status != 'replaced' ORDER BY id DESC LIMIT 1", questionId);
+  if (k) {
+    const passed = older(k.commit_sha) ?? (k.status === 'clean' && approvalPassed(db, k, qn) === 'unknown' ? 'Callboard did not keep which revision your approval was for, so it did not go: approve again.' : null);
+    if (k.status !== 'clean' && !passed) return null;
+    const given = checkedText(db, k);
+    const found = k.status === 'clean' ? 'The advisor checked your edited text and found nothing' : '';
+    const text = passed ? [passed, found && `${found}.`].filter(Boolean).join(' ') : `${found}, but your approval did not go, since the question waited then.`;
+    return given && { ...given, text, command: approveCommand(db, task, questionId, given, k.briefing_id) };
+  }
+  const was = qn.again_for === null ? undefined : one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', qn.again_for);
+  const text = was && older(was.commit_sha);
+  if (!text) return null;
+  const mine = q.documents(db, questionId).filter((v) => v.by === 'developer').at(-1);
+  const given = { body: mine ?? null, comment: was.approval_note ?? '', ready: was.pr_ready === null ? null : was.pr_ready === 1 };
+  return { ...given, text, command: approveCommand(db, task, questionId, given, was.briefing_id) };
 }
 
-/** The command that approves the edited text a check is of, as the developer did, without the check: with their comment, and the briefing they named while it may still go on the PR. Null when the text is gone. */
-function withoutCheck(db: DB, k: CheckRow): string | null {
-  const text = one<{ path: string }>(db, 'SELECT path FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
-  const ready = k.pr_ready === null ? '' : k.pr_ready ? ' --ready' : ' --draft';
-  let briefing = '';
+/** What the approval gave whose edited text a check is of. Null when the text is gone. */
+function checkedText(db: DB, k: CheckRow): Given | null {
+  const body = one<{ path: string; text: string }>(db, 'SELECT path, text FROM documents WHERE question_id = ? AND version = ?', k.question_id, k.version);
+  return body ? { body, comment: k.comment, ready: k.pr_ready === null ? null : k.pr_ready === 1 } : null;
+}
+
+/** The command that gives an approval again: an edited text without its check, with the comment, the choice, and the briefing named while it may still go on the PR. */
+function approveCommand(db: DB, taskId: string, questionId: number, g: Given, briefing: number | null): string {
+  let named = '';
   try {
-    if (k.briefing_id !== null) briefing = ` --briefing B${namedBriefing(db, k.task_id, `B${k.briefing_id}`)}`;
+    if (briefing !== null) named = ` --briefing B${namedBriefing(db, taskId, `B${briefing}`)}`;
   } catch { /* A later one took its place, or it was posted: naming it would refuse the approval. */ }
-  const comment = k.comment ? ` --comment=${shellWord(k.comment)}` : '';
-  return text ? `callboard answer Q${k.question_id} --approve${ready} --body ${shellWord(text.path)}${briefing}${comment} --anyway` : null;
+  return `callboard answer Q${questionId} --approve${g.ready === null ? '' : g.ready ? ' --ready' : ' --draft'}${g.body ? ` --body ${shellWord(g.body.path)}` : ''}${named}${g.comment ? ` --comment=${shellWord(g.comment)}` : ''}${forQuestion(db, questionId)}${g.body ? ' --anyway' : ''}`;
+}
+
+/** The commit the question is for, as a command that approves it names it. */
+const forQuestion = (db: DB, questionId: number): string => forCommit(one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ?', questionId));
+
+/** Whether an approval a check is of can go no more by itself: it was for an older revision than the question is for, or Callboard did not keep which (a check from before it did). */
+export function approvalPassed(db: DB, k: CheckRow, qn: QuestionRow): 'older' | 'unknown' | null {
+  if (k.commit_sha === null) return qn.commit_sha === null ? null : 'unknown';
+  return newerRevision(db, k.task_id, k.commit_sha) ? 'older' : null;
+}
+
+/** The command that approves the edited text a check is of, as the developer did, without the check. Null when the text is gone. */
+function withoutCheck(db: DB, k: CheckRow): string | null {
+  const given = checkedText(db, k);
+  return given && approveCommand(db, k.task_id, k.question_id, given, k.briefing_id);
 }
 
 /** Whether an approval with this edited body is checked first: a PR body, on work the advisor is on for. */
@@ -3700,8 +3758,8 @@ export function requestCheck(db: DB, qn: QuestionRow, version: number, comment: 
     }
     run(db, "UPDATE advisor_checks SET decision = 'revised', decided_at = ? WHERE id = ?", now(), k.id);
   }
-  const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, comment, pr_ready, briefing_id, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
-    workspaceOfTask(db, questionTask(qn)), qn.id, qn.task_id, version, comment, ready === undefined ? null : ready ? 1 : 0, briefing, now());
+  const r = run(db, "INSERT INTO advisor_checks (client, question_id, task_id, version, comment, pr_ready, briefing_id, commit_sha, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)",
+    workspaceOfTask(db, questionTask(qn)), qn.id, qn.task_id, version, comment, ready === undefined ? null : ready ? 1 : 0, briefing, qn.commit_sha, now());
   logEvent(db, 'advisor-check', `K${r.lastId}: the advisor checks your body v${version} for Q${qn.id} before the approval goes`, { task: qn.task_id });
   return one<CheckRow>(db, 'SELECT * FROM advisor_checks WHERE id = ?', r.lastId)!;
 }
@@ -3736,10 +3794,10 @@ export function checkText(db: DB, questionId: number): string {
   const head = `K${k.id}: the advisor's check of your body v${k.version} for Q${questionId}, asked ${ago(k.requested_at)}`;
   const decided = k.decision === 'anyway' ? `\nYou approved it anyway ${ago(k.decided_at)}.` : k.decision === 'revised' ? `\nYou approved a newer body since.` : k.decision === 'sent' ? '\nYour approval went to the author.' : '';
   switch (k.status) {
-    case 'waiting': return `${head}: in progress${k.reason ? ` (${k.reason})` : ''}. To approve without it: callboard answer Q${questionId} --approve --body <file> --anyway`;
+    case 'waiting': return `${head}: in progress${k.reason ? ` (${k.reason})` : ''}. To approve without it: callboard answer Q${questionId} --approve --body <file>${forQuestion(db, questionId)} --anyway`;
     case 'clean': return `${head}: nothing found.${decided}`;
-    case 'findings': return `${head}: ${plural(k.count ?? 0, 'finding')}.\n\n${k.findings}${decided || `\n\nFix the body and approve again, or approve anyway: callboard answer Q${questionId} --approve --body <file> --anyway`}`;
-    case 'failed': return `${head}: it could not be done: ${k.reason}.${decided || ` Approve again, or approve anyway: callboard answer Q${questionId} --approve --body <file> --anyway`}`;
+    case 'findings': return `${head}: ${plural(k.count ?? 0, 'finding')}.\n\n${k.findings}${decided || `\n\nFix the body and approve again, or approve anyway: callboard answer Q${questionId} --approve --body <file>${forQuestion(db, questionId)} --anyway`}`;
+    case 'failed': return `${head}: it could not be done: ${k.reason}.${decided || ` Approve again, or approve anyway: callboard answer Q${questionId} --approve --body <file>${forQuestion(db, questionId)} --anyway`}`;
     default: return `${head}: replaced (${k.reason}).`;
   }
 }
@@ -3763,7 +3821,7 @@ export function advisorStopped(db: DB, client: string): { text: string; action: 
   const edits = units.flatMap((u) => (u.kind === 'check' && u.k.purpose === 'edit' ? [u.k] : []));
   const none = !edits.length ? 'No PR waits for the advisor.'
     : `Your ${edits.length > 1 ? 'approvals' : 'approval'} of ${edits.map((k) => `Q${k.question_id}`).join(', ')} ${edits.length > 1 ? 'wait for those checks' : 'waits for that check'}; no other PR waits for the advisor.`;
-  const anyway = edits.map((k) => `; to send your approval of Q${k.question_id} without the check: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file> --anyway`}`).join('');
+  const anyway = edits.map((k) => `; to send your approval of Q${k.question_id} without the check: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file>${forQuestion(db, k.question_id)} --anyway`}`).join('');
   const restart = `callboard advisor restart --workspace ${client}`;
   if (down.kind === 'limit') {
     const limit = `The advisor of ${client} is at a usage limit: "${down.why}".`;
@@ -3812,7 +3870,7 @@ export function overdueWork(db: DB, nowMs: number): { key: string; task: string 
   for (const k of all<CheckRow>(db, "SELECT * FROM advisor_checks WHERE status = 'waiting' AND purpose = 'edit' ORDER BY id")) {
     // While Callboard still tries to start a session the workspace has no item: an approval that waits then has its own.
     if (!old(k.requested_at) || k.reason?.startsWith(POOL_FULL) || (waitsWith(k.client, !!k.advisor, `K${k.id}`) && advisorStopped(db, k.client))) continue;
-    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file> --anyway`}` });
+    out.push({ key: `K${k.id}`, task: k.task_id, client: k.client, participant: k.advisor, at: k.requested_at, text: `the advisor's check K${k.id} of your PR body for Q${k.question_id} has waited ${ago(k.requested_at).replace(/ ago$/, '')}: ${k.reason ?? 'the advisor has not finished it'}. To approve without it: ${withoutCheck(db, k) ?? `callboard answer Q${k.question_id} --approve --body <file>${forQuestion(db, k.question_id)} --anyway`}` });
   }
   return out;
 }

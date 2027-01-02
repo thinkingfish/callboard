@@ -5,7 +5,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from '../src/spawn.ts';
-import { basicInitiative, rows, setup, tempDir } from './helpers.ts';
+import { mkdirSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { openDb } from '../src/db.ts';
+import { prepareWorktree } from '../src/launch.ts';
+import { q } from '../src/store.ts';
+import { basicInitiative, beforeStatement, BIN, cbHere, rows, setup, tempDir } from './helpers.ts';
 
 test('task add without --repo uses the initiative\'s repository, and is refused, saying why, when it has none or several', (t) => {
   const e = setup(t);
@@ -209,4 +215,91 @@ test('task add --name and task name give a task a short name, shown beside its I
   const stranger = e.cbRaw({}, 'task', 'name', 'demo.2', 'other', '--as', 'claude-other');
   assert.equal(stranger.status, 2);
   assert.equal(rows<{ name: string }>(e, "SELECT name FROM tasks WHERE id = 'demo.2'")[0]!.name, 'lanes');
+});
+
+test("a branch whose worktree directories another task's branch has, as docs-x with docs/x, is refused by name and never picked (I57)", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('task', 'add', 'demo', '--branch', 'docs/the-setup');
+  const shared = e.cbRaw({}, 'task', 'add', 'demo', '--branch', 'docs-the-setup');
+  assert.equal(shared.status, 2, shared.out);
+  assert.match(shared.out, /branch docs-the-setup would share its worktree directories with demo\.2, whose branch is docs\/the-setup: both are named docs-the-setup-<role>; name another branch, or leave out --branch for a new one/);
+  assert.match(e.cb('task', 'add', 'demo', '--name', 'docs the setup'), /\(branch docs-the-setup-2 \(new: docs-the-setup already exists as the name of demo\.2's worktree directories\);/);
+  assert.deepEqual(rows<{ branch: string }>(e, 'SELECT branch FROM tasks ORDER BY created_at, id').map((r) => r.branch), ['feat/demo', 'docs/the-setup', 'docs-the-setup-2']);
+});
+
+test("an author or a reviewer does not start in a directory that is not its own: another branch's checkout, or no worktree of the repository (I57)", (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('plan', 'demo.1', '--template', 'fakepair');
+  const at = (role: string) => join(e.repo, '.callboard-worktrees', `feat-demo-${role}`);
+  const db = openDb(join(e.home, 'callboard.db'));
+  t.after(() => db.close());
+  const prepare = (role: string) => prepareWorktree(db, q.task(db, 'demo.1')!, q.participant(db, `demo.1.${role}`)!);
+  const created = (role: string) => q.participant(db, `demo.1.${role}`)!.worktree_created;
+  const clear = () => { for (const r of ['author', 'reviewer']) { try { e.git('worktree', 'remove', '--force', at(r)); } catch { execFileSync('rm', ['-rf', at(r)]); } } };
+
+  for (const role of ['author', 'reviewer']) {
+    e.git('worktree', 'add', '-q', '-b', `else-${role}`, at(role));
+    assert.throws(() => prepare(role), { message: `the path already exists and has branch else-${role} checked out, not feat/demo; the ${role} works only in a worktree of its task's branch. Move it away, or finish the task that uses it, then start again` });
+    clear();
+    mkdirSync(at(role), { recursive: true });
+    assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /);
+    clear();
+  }
+  // A directory made anew where a worktree was: git lists the worktree there still, but a command run in it works on the checkout around it.
+  for (const role of ['author', 'reviewer']) {
+    e.git('worktree', 'add', '-q', ...(role === 'author' ? ['-b', 'feat/demo'] : ['--detach']), at(role));
+    renameSync(at(role), `${at(role)}-aside`);
+    mkdirSync(at(role));
+    assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /, role);
+    // So it does where another repository is there now, whatever its branch is called, or detached.
+    for (const made of [['-b', 'unrelated'], ['-b', 'feat/demo'], ['-b', 'feat/demo', 'detached']]) {
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: at(role) });
+      git('init', '-q', ...made.slice(0, 2));
+      git('commit', '-q', '--allow-empty', '-m', 'x');
+      if (made[2]) git('checkout', '-q', '--detach');
+      assert.throws(() => prepare(role), /^Error: the path already exists and is not a worktree of /, `${role}, ${made.join(' ')}`);
+      execFileSync('rm', ['-rf', join(at(role), '.git')]);
+    }
+    assert.equal(created(role), null);
+    execFileSync('rm', ['-rf', at(role), `${at(role)}-aside`]);
+    e.git('worktree', 'prune');
+  }
+  e.git('branch', '-D', 'feat/demo');
+  // Detached, as a reviewer's is: the reviewer's own, and not an author's first one.
+  for (const role of ['author', 'reviewer']) e.git('worktree', 'add', '-q', '--detach', at(role));
+  assert.throws(() => prepare('author'), /has a detached HEAD, not branch feat\/demo/);
+  assert.equal(prepare('reviewer'), null);
+  clear();
+  // One made for the task's branch is taken as it is, and stays the author's on a later start, whatever it has checked out, as in a rebase.
+  e.git('worktree', 'add', '-q', '-b', 'feat/demo', at('author'));
+  assert.equal(prepare('author'), null);
+  assert.equal(created('author'), 0);
+  execFileSync('git', ['checkout', '-q', '--detach'], { cwd: at('author') });
+  assert.equal(prepare('author'), null);
+});
+
+test('two tasks added at the same time never share worktree directories, whether the branch is named or picked (I57)', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  basicInitiative(e, { id: 'other', profileDir: e.profile('acme') });
+  for (const [mine, theirs] of [[['--branch', 'docs-one'], 'docs/one'], [['--name', 'docs two'], 'docs/two']] as const) {
+    // The other command adds its task once this one has looked, and before it writes.
+    const begin = DatabaseSync.prototype.exec;
+    beforeStatement(t, "replace(branch, '/', '-')", () => {
+      DatabaseSync.prototype.exec = function (this: DatabaseSync, sql: string) {
+        if (sql === 'BEGIN IMMEDIATE') {
+          DatabaseSync.prototype.exec = begin;
+          execFileSync(BIN, ['task', 'add', 'other', '--repo', e.repo, '--branch', theirs], { cwd: e.repo, env: e.env });
+        }
+        return begin.call(this, sql);
+      };
+    });
+    const r = cbHere(e, 'task', 'add', 'demo', ...mine);
+    DatabaseSync.prototype.exec = begin;
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, new RegExp(`other\\.\\d+, whose branch is ${theirs}, was added meanwhile: nothing was added. Run it again`));
+  }
+  assert.deepEqual(rows<{ branch: string }>(e, "SELECT branch FROM tasks WHERE branch LIKE 'docs%' ORDER BY branch").map((r) => r.branch), ['docs/one', 'docs/two']);
 });

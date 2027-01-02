@@ -345,6 +345,19 @@ test('work given to a session tmux refuses to make waits for the next try: brief
   assert.ok(check().advisor);
 });
 
+test("a launch Callboard refuses fails its briefing and its question with why, and not with a command to start the advisor's session by hand (I543)", (t) => {
+  const w = world(t, 'demo.1');
+  w.due('demo.2');
+  run(w.db, "UPDATE briefings SET status = 'skipped' WHERE task_id = 'demo.2'");
+  run(w.db, "INSERT INTO advisor_consults (client, item, task_id, question, asked_at, status) VALUES ('acme', 'brief:demo.2', 'demo.2', 'Why?', ?, 'waiting')", iso());
+  (w.c.adapter as unknown as { commandProblem: () => string }).commandProblem = () => 'the command is too long';
+  w.pass();
+  const consult = one<{ status: string; reason: string }>(w.db, 'SELECT status, reason FROM advisor_consults')!;
+  const why = "the advisor's launch was blocked: the command is too long. Shorten those";
+  assert.deepEqual([w.briefing('demo.1').status, w.briefing('demo.1').reason], ['failed', why]);
+  assert.deepEqual([consult.status, consult.reason], ['failed', why]);
+});
+
 test('advisor restart that tmux refuses counts as one failure, and keeps every briefing', (t) => {
   const w = world(t, 'demo.1', 'demo.2');
   w.pass();

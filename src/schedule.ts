@@ -38,7 +38,7 @@ import { githubHead, githubSlug } from './privacy.ts';
 import { pollAgain, prHold, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
 import { SCHEDULE_ORIGIN, notReadyReason } from './queue.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
-import { defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
+import { claimBranch, defaultBranch, freeBranch, nextTaskId } from './tasks.ts';
 import type { AttentionItem } from './view.ts';
 import {
   PLACEHOLDERS, cadenceText, changeCadence, dateStart, dueBy, dueDate, editedCadence, fillBrief, nextDueOf, runBranch, runName, runTitle, scheduleNameProblem, unknownPlaceholders,
@@ -324,6 +324,7 @@ function queueRun(c: Ctx, s: ScheduleRow, { at, tz }: Due, missed: number): void
     const base = s.base ?? defaultBranch(repo);
     const previous = w.last ? previousText(db, s, w.last, id) : null;
     tx(db, () => {
+      claimBranch(db, repo, branch);
       run(db, `INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
         id, s.initiative_id, repo, branch, base, runTitle(s.title, date), runName(s.name, date), `${SCHEDULE_ORIGIN}${s.name}`, fillBrief(s.brief, { since: w.since, until: w.until, previous: previous?.text ?? null }), now(), s.template);

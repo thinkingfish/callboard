@@ -9,7 +9,7 @@ import { type Ctx, type TaskSnapshot, bodyWait, describePrediction, isSolo, noPr
 import { answeredClose, answeredCloseReason, beginClose, closeTask } from '../close.ts';
 import { type Ending, ackVia, blockedByQuestion, clock, endedTasks, endingAck, endingOf, pendingRoundChange, plural, staleReport } from '../view.ts';
 import { DOC_LIMIT, QUESTION_KINDS, approves, closesWithNoPr, isQuestionKind } from '../core/document.ts';
-import { answerWithDocument, storeVersion } from '../documents.ts';
+import { answerWithDocument, QuestionMoved, stillAsked, storeVersion } from '../documents.ts';
 import { draftRefusal, prRemote, prTitle, privateInBody, requestReady } from '../publish.ts';
 import { namedBriefing, offeredBriefing } from '../briefingpost.ts';
 import { logDelegated } from '../delegate.ts';
@@ -21,7 +21,7 @@ import { TERMINAL_PLACEHOLDER, acting, args, die, failLine, filterOf, freshenSes
 
 /** The --approve, --comment, and --body form of answer, for a question that carries a document. */
 export function docReply(db: DB, qn: QuestionRow, argv: string[]): { approve: boolean; comment: string; body: string | null; anyway: boolean; ready?: boolean; briefing?: number | null } {
-  const a = args(argv, { briefing: { type: 'string' }, approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
+  const a = args(argv, { commit: { type: 'string' }, briefing: { type: 'string' }, approve: { type: 'boolean' }, comment: { type: 'string' }, body: { type: 'string' }, anyway: { type: 'boolean' }, ready: { type: 'boolean' }, draft: { type: 'boolean' } });
   if (a.positionals.length) die(`answer with --approve or --comment takes no other text: put it in --comment`);
   // A plain question takes a comment, which is its answer text; only a document can be approved or edited.
   if (qn.kind !== 'pr-body' && (a.values.approve || a.values.body !== undefined)) die(`Q${qn.id} carries no document to approve or edit: answer it with your text, or --comment TEXT`);
@@ -41,6 +41,15 @@ export function docReply(db: DB, qn: QuestionRow, argv: string[]): { approve: bo
   if (a.values.anyway && !a.values.approve) die('--anyway goes with --approve: it approves without the advisor\'s check, or despite it');
   if (a.values.ready && a.values.draft) die('choose one of --ready and --draft');
   for (const f of ['ready', 'draft'] as const) if (a.values[f] && (!a.values.approve || qn.kind !== 'pr-body')) die(`--${f} goes with --approve of a PR body`);
+  // The commit the question was for when its form was opened: the approval is for that one.
+  const seen = a.values.commit;
+  if (seen !== undefined) {
+    if (!a.values.approve || qn.kind !== 'pr-body') die('--commit goes with --approve of a PR body: it names the commit you saw it for');
+    if (!/^[0-9a-f]{7,64}$/.test(seen)) die(`--commit takes a commit, not "${seen}"`);
+    if (qn.status === 'open' && qn.commit_sha && !qn.commit_sha.startsWith(seen)) {
+      die(`Q${qn.id} is for ${qn.commit_sha.slice(0, 10)} now, and you saw it for ${seen.slice(0, 10)}: nothing was recorded. Open it again, and approve it for the newer revision`);
+    }
+  }
   let briefing: number | null = null;
   if (a.values.briefing !== undefined) {
     if (!a.values.approve || qn.kind !== 'pr-body') die('--briefing goes with --approve of a PR body: it names the briefing to post on the PR');
@@ -153,7 +162,7 @@ export function answeredCmd(c: Ctx, rest: string[], cmd: string): void {
   if (!qn) die(`no question Q${id}`);
   // --approve, --comment, and --body answer a question that carries a document;
   // anything else is the answer text, as always.
-  const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing)(=|$)/.test(x)) ? docReply(db, qn, rest.slice(1)) : null;
+  const flags = cmd === 'answer' && rest.slice(1).some((x) => /^--(approve|comment|body|anyway|ready|draft|briefing|commit)(=|$)/.test(x)) ? docReply(db, qn, rest.slice(1)) : null;
   const doc = flags && qn.kind === 'pr-body' ? flags : null;
   const text = cmd === 'answer' ? (flags ? (flags.approve ? 'open it' : flags.comment) : rest.slice(1).join(' ').trim()) : '';
   if (cmd === 'answer' && !text) die('answer needs the answer text');
@@ -199,11 +208,24 @@ export function answeredCmd(c: Ctx, rest: string[], cmd: string): void {
     const places = privateInBody(db, t, prTitle(t, qn), mine ?? q.documents(db, id)[0]?.text ?? '', mine !== null ? 'your version of the body' : 'the body', open ? prRemote(open) : undefined);
     if (places.length) die(`Q${id} not approved: a name marked private (not shown here) is in ${places.join(', ')}. Callboard would publish it as approved. Remove it and approve again, or answer with a comment for the author.`);
   }
+  // Each write below checks first that the question is still the one read above.
+  const unlessMoved = <T>(write: () => T): T => {
+    try {
+      return write();
+    } catch (e) {
+      if (e instanceof QuestionMoved) die(e.message);
+      throw e;
+    }
+  };
+  const answering = <T>(write: () => T): T => unlessMoved(() => tx(db, () => {
+    stillAsked(db, qn);
+    return write();
+  }));
   if (cmd === 'answer') {
     // An approved body you edited: the advisor checks it before the approval goes, unless you approve --anyway.
     const asked = doc ? q.documents(db, id)[0] : undefined;
     if (doc && doc.approve && !doc.anyway && doc.body !== null && asked && doc.body !== asked.text && checksBody(db, qn)) {
-      const k = tx(db, () => {
+      const k = answering(() => {
         const mine = q.documents(db, id).filter((v) => v.by === 'developer').at(-1);
         const saved = mine && mine.text === doc.body ? mine : storeVersion(db, id, 'developer', doc.body!, null);
         return { check: requestCheck(db, qn, saved.version, doc.comment, doc.ready, doc.briefing), saved };
@@ -213,24 +235,24 @@ export function answeredCmd(c: Ctx, rest: string[], cmd: string): void {
         `otherwise its findings show in the console's approval dialog and in: callboard advisor check Q${id}. To approve without the check: add --anyway`);
       return;
     }
-    if (doc) {
-      // A check this answer leaves behind: overridden (--anyway), or made moot by a comment or another body.
-      const k = approvedAnyway(db, qn, doc.anyway ? 'anyway' : 'revised');
-      if (k && doc.anyway) say(`approved without the advisor's check K${k.id}${k.status === 'findings' ? ` and its ${k.count === 1 ? 'finding' : `${k.count} findings`}` : ''}; that is recorded`);
-    }
+    // A check this answer leaves behind: overridden (--anyway), or made moot by a comment or another body.
+    const leftBehind = () => {
+      const k = approvedAnyway(db, qn, doc!.anyway ? 'anyway' : 'revised');
+      if (k && doc!.anyway) say(`approved without the advisor's check K${k.id}${k.status === 'findings' ? ` and its ${k.count === 1 ? 'finding' : `${k.count} findings`}` : ''}; that is recorded`);
+    };
     // Marked under way with the answer, so no pass closes the task at the same time.
     let closing: (() => void) | null = null;
     // A briefing the approval could have named and did not: said, since it stays off the PR.
     const offered = qn.kind === 'pr-body' && (doc ? doc.approve && !doc.briefing : approves(text)) ? offeredBriefing(db, questionTask(qn)) : null;
     const unnamed = offered && `the advisor's briefing B${offered.id} stays here, off the PR: this approval did not name it (--briefing B${offered.id})`;
     if (doc) {
-      const reply = answerWithDocument(db, qn, doc);
+      const reply = unlessMoved(() => answerWithDocument(db, qn, doc, '', leftBehind));
       if (reply.saved) say(`your version of the body is saved as ${reply.saved.path}`);
       if (unnamed) say(unnamed);
     } else {
       // 'open it' typed as the answer to a PR body approves the copy the developer read.
       const approved = qn.kind === 'pr-body' && approves(text) ? (q.documents(db, id)[0]?.id ?? null) : null;
-      tx(db, () => {
+      answering(() => {
         run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'callboard', answered_at = ?, approved_doc = ? WHERE id = ?", text, now(), approved, id);
         logEvent(db, 'answer', `Q${id} answered through Callboard${approved ? ' (approved)' : ''}: ${text}`, { task: qn.task_id });
         if (approved !== null) requestReady(db, qn);
@@ -267,8 +289,10 @@ export function answeredCmd(c: Ctx, rest: string[], cmd: string): void {
       ? `Q${id} answered; ${qn.raised_by} reads it in ${handoffCommand(qn.raised_by, qn.client ?? '')}`
       : `Q${id} answered; Callboard delivers it to the asker when that session is idle`);
   } else {
-    run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
-    logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
+    answering(() => {
+      run(db, "UPDATE questions SET status = 'answered', answer = ?, answered_via = 'terminal', answered_at = ? WHERE id = ?", note ?? TERMINAL_PLACEHOLDER, now(), id);
+      logEvent(db, 'answer', `Q${id} marked answered in the terminal`, { task: qn.task_id });
+    });
     say(qn.task_id === null ? `Q${id} marked answered` : `Q${id} marked answered; the exchange resumes`);
   }
   return;

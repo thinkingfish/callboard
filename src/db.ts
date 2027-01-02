@@ -1805,6 +1805,12 @@ export function setUp(db: DB): void {
   addColumn(db, 'writer_inputs', 'retry_at', 'TEXT');
   // Which commits a check for private names read: one from before is made again (checkCommit in src/privacy.ts).
   addColumn(db, 'private_checks', 'read_from', 'TEXT');
+  // An approval is for the commit the developer saw: the one an edited text's check began with; the note given with an approval; the version
+  // approved, once a newer revision came before that took effect; and the question that approval was of, on the one that asks again.
+  addColumn(db, 'advisor_checks', 'commit_sha', 'TEXT');
+  addColumn(db, 'questions', 'approval_note', 'TEXT');
+  addColumn(db, 'questions', 'lapsed_doc', 'INTEGER');
+  addColumn(db, 'questions', 'again_for', 'INTEGER');
   // Briefings read before reads were counted were read once.
   if (!(db.prepare('PRAGMA table_info(briefings)').all() as { name: string }[]).some((c) => c.name === 'reads')) {
     addColumn(db, 'briefings', 'reads', 'INTEGER NOT NULL DEFAULT 0');

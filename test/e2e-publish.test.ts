@@ -275,11 +275,15 @@ test('a failed gh pr create stays before the developer after a later push; on re
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
   await e.tickUntil('the PR refused', () => /could not open the PR/.test(e.cb('attention')));
 
-  // A later revision converges and is pushed: the failure to open the PR is still the developer's to see.
+  // A later revision converges, and the developer approves the text for it: it is pushed, and the failure to open the PR is theirs to see.
   const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
   s.review('converged');
+  await e.tickUntil('the question again', () => openQuestion(e));
+  const again = openQuestion(e)!.id;
+  e.cb('answer', `Q${again}`, '--approve');
   await e.tickUntil('the new commit pushed', () => onOrigin(gh, 'feat/demo') === next);
-  assert.match(e.cb('attention'), /\[publish\][^\n]*\n {3}Callboard could not open the PR for feat\/demo with the body you approved in Q1: HTTP 502: Bad Gateway\./);
+  await e.tickUntil('the PR refused again', () => /could not open the PR/.test(e.cb('attention')));
+  assert.match(e.cb('attention'), new RegExp(`\\[publish\\][^\\n]*\\n {3}Callboard could not open the PR for feat/demo with the body you approved in Q${again}: HTTP 502: Bad Gateway\\.`));
 
   // Someone else pushes on top of it before the developer asks again: the PR is not opened on their commit.
   const other = e.git('commit-tree', '-p', next, '-m', 'Someone else', `${next}^{tree}`);
@@ -289,7 +293,7 @@ test('a failed gh pr create stays before the developer after a later push; on re
   e.cb('pr', 'retry', task);
   await e.tickUntil('the moved branch reported', () => /is no longer the converged commit/.test(e.cb('attention')));
   const att = e.cb('attention');
-  assert.match(att, new RegExp(`Callboard could not open the PR for feat/demo with the body you approved in Q1: feat/demo on origin is no longer the converged commit ${next.slice(0, 10)}: pushing it again to check, git refused \\(.*rejected.*\\)\\. Callboard opens the PR only on the commit whose review converged`));
+  assert.match(att, new RegExp(`Callboard could not open the PR for feat/demo with the body you approved in Q${again}: feat/demo on origin is no longer the converged commit ${next.slice(0, 10)}: pushing it again to check, git refused \\(.*rejected.*\\)\\. Callboard opens the PR only on the commit whose review converged`));
   assert.match(att, /→ fix the cause\n {5}then callboard pr retry demo\.1/);
   assert.equal(gh.calls().filter((c) => c.startsWith('pr create')).length, creates, 'gh pr create was not run');
   assert.equal(onOrigin(gh, 'feat/demo'), other, 'nothing was forced');
@@ -364,6 +368,8 @@ test('every push goes only where Callboard checks: the push before opening the P
   // A later revision converges: its push is refused too, so it reaches neither the mirror nor origin.
   const next = submitAsAuthor(s, 'draft.md', 'draft v2\n');
   s.review('converged');
+  await e.tickUntil('the question again', () => openQuestion(e));
+  e.cb('answer', `Q${openQuestion(e)!.id}`, '--approve');
   await e.tickUntil('the push refused', () => e.cb('attention').includes(`could not push ${next.slice(0, 10)}`));
   assert.equal(onOrigin(gh, 'feat/demo'), commit, 'nothing pushed');
   for (const [what, text] of [['attention', e.cb('attention')], ['publishes', JSON.stringify(rows(e, 'SELECT * FROM publishes'))], ['events', JSON.stringify(rows(e, 'SELECT * FROM events'))]]) {

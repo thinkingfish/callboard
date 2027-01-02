@@ -361,9 +361,10 @@ export function checkAll(bound: number, props: readonly Property[] = PROPERTIES,
   let sequences = 0;
   for (const config of configs) {
     const preds: Prediction[] = [];
-    // The world without pauses after each prefix. A pause keeps its parent's,
-    // and the same event after the same world gives the same object, so every
-    // sequence with the same events apart from pauses shares one world here.
+    // The world without pauses after each prefix. Before the first pause it is
+    // the sequence's own, so what is kept under it here goes once the walk has
+    // left it. A pause keeps its parent's, and the same event after the same
+    // world gives the same object, which sequences that pause there share.
     const bare: World[] = [];
     const barePred = new WeakMap<World, Prediction>();
     const bareNext = new WeakMap<World, Map<Ev, World>>();
@@ -379,7 +380,8 @@ export function checkAll(bound: number, props: readonly Property[] = PROPERTIES,
       const d = node.seq.length;
       const e = node.seq[d - 1];
       bare.length = d;
-      bare.push(!e ? node.world : PAUSES.has(e.kind) ? bare[d - 1]! : step(bare[d - 1]!, e));
+      const own: boolean = !node.seq.some((x) => PAUSES.has(x.kind));
+      bare.push(own ? node.world : PAUSES.has(e!.kind) ? bare[d - 1]! : step(bare[d - 1]!, e!));
       const withoutPauses = (): Prediction => {
         const w = bare[d]!;
         if (w === node.world) return p;

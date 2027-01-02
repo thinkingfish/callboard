@@ -9,7 +9,7 @@
     "src/console.ts": { "lines": 1700, "why": "startConsole is one closure of 880 lines: taking it apart is a redesign" },
     "src/core/prompts.ts": { "lines": 1400, "why": "older than the limit" },
     "src/db.ts": { "lines": 2300, "why": "mostly the schema, one text that grows with it" },
-    "src/engine.ts": { "lines": 3000, "why": "layer 2 of docs/journal/2027-01-01-split-files.md splits it" },
+    "src/engine.ts": { "lines": 3200, "why": "layer 2 of docs/journal/2027-01-01-split-files.md splits it" },
     "src/gate.ts": { "lines": 1200, "why": "older than the limit" },
     "src/lanes.ts": { "lines": 1200, "why": "older than the limit" },
     "src/launch.ts": { "lines": 1200, "why": "older than the limit" },

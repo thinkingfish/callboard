@@ -55,30 +55,37 @@ function one(seed: number, printLog: boolean): Line {
 const from = Number(a.values.seed ?? a.values.from ?? 1);
 const count = a.values.seed ? 1 : Number(a.values.seeds ?? 100);
 
+const jobs = Math.max(1, Math.min(Number(a.values.jobs ?? 4), count));
+const lines: Line[] = [];
+const t0 = Date.now();
+
+// Neither branch calls process.exit() once it has written: what a full pipe has not taken yet would be lost.
 if (a.values.worker) {
   // For the driver's own test (test/sim-driver.test.ts): a worker that dies before it reports.
   const fault = process.env['CALLBOARD_SIM_WORKER_EXIT'];
   if (fault) process.exit(Number(fault));
   for (let s = from; s < from + count; s++) process.stdout.write(`${JSON.stringify(one(s, false))}\n`);
-  process.exit(0);
+} else {
+  await explore();
 }
 
-// Made here, before the workers start: they put their seeds' files in it, and it goes when this process ends.
-simTempRoot();
-const jobs = Math.max(1, Math.min(Number(a.values.jobs ?? 4), count));
-const lines: Line[] = [];
-const t0 = Date.now();
-if (jobs === 1 || a.values.log || a.values.seed) {
-  for (let s = from; s < from + count; s++) {
-    const l = one(s, !!a.values.log || !!a.values.seed);
-    lines.push(l);
-    report(l);
+/** Runs the seeds and prints what they found. */
+async function explore(): Promise<void> {
+  // Made here, before the workers start: they put their seeds' files in it, and it goes when this process ends.
+  simTempRoot();
+  if (jobs === 1 || a.values.log || a.values.seed) {
+    for (let s = from; s < from + count; s++) {
+      const l = one(s, !!a.values.log || !!a.values.seed);
+      lines.push(l);
+      report(l);
+    }
+  } else {
+    // Seeds are dealt out round robin, so slow seeds spread over the workers.
+    const groups: number[][] = Array.from({ length: jobs }, () => []);
+    for (let s = from, i = 0; s < from + count; s++, i++) groups[i % jobs]!.push(s);
+    await Promise.all(groups.map((g) => worker(g)));
   }
-} else {
-  // Seeds are dealt out round robin, so slow seeds spread over the workers.
-  const groups: number[][] = Array.from({ length: jobs }, () => []);
-  for (let s = from, i = 0; s < from + count; s++, i++) groups[i % jobs]!.push(s);
-  await Promise.all(groups.map((g) => worker(g)));
+  summary();
 }
 
 async function worker(seeds: number[]): Promise<void> {
@@ -102,21 +109,23 @@ function report(l: Line): void {
   process.stdout.write(`seed ${l.seed}: ${l.failure ? `${k ? `known issue ${k.id}` : 'FAILED'} ${l.failure.inv}` : l.outcome} (${l.events} events, ${(l.ms / 1000).toFixed(1)}s)${l.outcome === 'stalled' && !l.failure ? ` — ${l.why}` : ''}${l.stuck ? `\n  stuck: ${l.stuck}` : ''}\n`);
 }
 
-const failed = lines.filter((l) => l.failure);
-const unknown = failed.filter((l) => !knownOf(l));
-// What the seeds exercised: in how many runs each kind of event happened.
-const seen = new Map<string, number>();
-for (const l of lines) for (const k of Object.keys(l.kinds)) seen.set(k, (seen.get(k) ?? 0) + 1);
-process.stdout.write(`\nRuns in which each happened:\n${[...seen].sort().map(([k, n]) => `  ${k.padEnd(28)} ${n}`).join('\n')}\n`);
-const by = (o: string) => lines.filter((l) => !l.failure && l.outcome === o).length;
-process.stdout.write(`\n${lines.length} seeds in ${((Date.now() - t0) / 1000).toFixed(0)}s: ${unknown.length} failed, ${failed.length - unknown.length} hit a known issue, `
-  + `${by('closed')} closed, ${by('converged')} converged and left open, ${by('stalled')} stalled; ${lines.filter((l) => l.stuck).length} had a session stuck working\n`);
-for (const f of failed) {
-  const k = knownOf(f);
-  process.stdout.write(`\n${k ? `[known issue ${k.id}] ` : ''}${f.failure!.message}\n`);
-  // A simulator failure is not an invariant's: there is nothing to shrink it against.
-  if (a.values['no-shrink'] || (k && !a.values['shrink-known']) || f.failure!.inv === 'simulator') continue;
-  const s = shrink(config(f.seed), (m) => process.stdout.write(`${m}\n`));
-  if (s) process.stdout.write(`minimal run (${s.log.length} events) written to ${writeRegression(s)}\n${formatLog(s.log)}\n`);
+function summary(): void {
+  const failed = lines.filter((l) => l.failure);
+  const unknown = failed.filter((l) => !knownOf(l));
+  // What the seeds exercised: in how many runs each kind of event happened.
+  const seen = new Map<string, number>();
+  for (const l of lines) for (const k of Object.keys(l.kinds)) seen.set(k, (seen.get(k) ?? 0) + 1);
+  process.stdout.write(`\nRuns in which each happened:\n${[...seen].sort().map(([k, n]) => `  ${k.padEnd(28)} ${n}`).join('\n')}\n`);
+  const by = (o: string) => lines.filter((l) => !l.failure && l.outcome === o).length;
+  process.stdout.write(`\n${lines.length} seeds in ${((Date.now() - t0) / 1000).toFixed(0)}s: ${unknown.length} failed, ${failed.length - unknown.length} hit a known issue, `
+    + `${by('closed')} closed, ${by('converged')} converged and left open, ${by('stalled')} stalled; ${lines.filter((l) => l.stuck).length} had a session stuck working\n`);
+  for (const f of failed) {
+    const k = knownOf(f);
+    process.stdout.write(`\n${k ? `[known issue ${k.id}] ` : ''}${f.failure!.message}\n`);
+    // A simulator failure is not an invariant's: there is nothing to shrink it against.
+    if (a.values['no-shrink'] || (k && !a.values['shrink-known']) || f.failure!.inv === 'simulator') continue;
+    const s = shrink(config(f.seed), (m) => process.stdout.write(`${m}\n`));
+    if (s) process.stdout.write(`minimal run (${s.log.length} events) written to ${writeRegression(s)}\n${formatLog(s.log)}\n`);
+  }
+  process.exitCode = unknown.length ? 1 : 0;
 }
-process.exit(unknown.length ? 1 : 0);

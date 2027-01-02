@@ -48,10 +48,48 @@ type Out = { db: DB; out: (s: string) => void };
 
 export { sameBody };
 
-/** The task's latest approved PR-body question, with the body version the developer approved. */
+/**
+ * The commit of a revision the author handed in after the one given, which
+ * the developer saw, or null: with a submission, or with a round of the
+ * review. The one they saw may have come either way too.
+ */
+export function newerRevision(db: DB, taskId: string, seen: string | null): string | null {
+  const last = q.latestSubmission(db, taskId);
+  if (!seen || !last) return null;
+  const own = one<{ id: number | null }>(db, 'SELECT MAX(id) AS id FROM submissions WHERE task_id = ? AND commit_sha = ?', taskId, seen)?.id;
+  const round = one<{ n: number | null }>(db, 'SELECT MAX(n) AS n FROM rounds WHERE task_id = ? AND commit_sha = ?', taskId, seen)?.n;
+  if (last.commit_sha !== seen && (own ? last.id > own : !!round && last.rounds_before >= round)) return last.commit_sha;
+  const reply = round ? one<{ commit_sha: string }>(db, "SELECT commit_sha FROM rounds WHERE task_id = ? AND role = 'author' AND n > ? AND commit_sha != ? ORDER BY n DESC LIMIT 1", taskId, round, seen) : undefined;
+  return reply?.commit_sha ?? null;
+}
+
+/**
+ * Whether an approval counts no more: the author submitted a newer revision
+ * before it took effect, which is when the PR carries its text, or that of a
+ * later one. One from before Callboard published is its author's to act on.
+ */
+function lapsed(db: DB, qn: QuestionRow): boolean {
+  const pr = q.pr(db, qn.task_id!);
+  if (pr?.state === 'MERGED' || (pr?.body_question ?? 0) >= qn.id) return false;
+  return (qn.answered_at ?? '') >= getSetting(db, 'publishes_since', '') && newerRevision(db, qn.task_id!, qn.commit_sha) !== null;
+}
+
+/** What a command that approves the question names its commit with, so that it is refused once the question is for another: " --commit <sha>", or "". */
+export const forCommit = (qn: QuestionRow | undefined): string => (qn?.commit_sha ? ` --commit ${qn.commit_sha.slice(0, 10)}` : '');
+
+/** The task's approved PR-body questions, the latest first. */
+const approvals = (db: DB, taskId: string) =>
+  all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL ORDER BY id DESC", taskId);
+
+/** The approvals of the task that lapsed and were not asked again yet, the oldest first. None while GitHub may still take one: what comes of that decides. */
+export function lapsedApprovals(db: DB, taskId: string): QuestionRow[] {
+  const step = writeOf(db, taskId)?.step;
+  return step === 'open' || step === 'body' ? [] : approvals(db, taskId).filter((x) => lapsed(db, x)).reverse();
+}
+
+/** The task's latest approved PR-body question whose approval counts, with the body version the developer approved. */
 export function approvedBody(db: DB, taskId: string): { qn: QuestionRow; doc: DocumentRow } | undefined {
-  const qn = one<QuestionRow>(db,
-    "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL ORDER BY id DESC LIMIT 1", taskId);
+  const qn = approvals(db, taskId).find((x) => !lapsed(db, x));
   const doc = qn ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', qn.approved_doc) : undefined;
   return qn && doc ? { qn, doc } : undefined;
 }
@@ -60,7 +98,8 @@ export function approvedBody(db: DB, taskId: string): { qn: QuestionRow; doc: Do
 export function bodyOnPr(db: DB, pr: PrRow): { qn: QuestionRow; doc: DocumentRow } | undefined {
   if (pr.body_question === null) return undefined;
   const qn = one<QuestionRow>(db, 'SELECT * FROM questions WHERE id = ? AND task_id = ?', pr.body_question, pr.task_id);
-  const doc = qn?.approved_doc ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', qn.approved_doc) : undefined;
+  const text = qn?.approved_doc ?? qn?.lapsed_doc;
+  const doc = text ? one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', text) : undefined;
   return qn && doc ? { qn, doc } : undefined;
 }
 
@@ -654,10 +693,10 @@ function setBody(c: Out, task: TaskRow, pr: PrRow, a: Approval): void {
   settlePublishes(c, task.id);
 }
 
-/** The texts the developer approved for the task before this question, the oldest first: a write whose answer was lost may have put one on the PR. */
+/** The texts the developer approved for the task before this question, those that lapsed too, the oldest first: a write whose answer was lost may have put one on the PR. */
 function approvedBefore(db: DB, task: TaskRow, question: number): (PrText & { question: number })[] {
-  return all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL AND id < ? ORDER BY id", task.id, question)
-    .map((x) => ({ question: x.id, title: prTitle(task, x), body: one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', x.approved_doc!)!.text }));
+  return all<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND kind = 'pr-body' AND COALESCE(approved_doc, lapsed_doc) IS NOT NULL AND id < ? ORDER BY id", task.id, question)
+    .map((x) => ({ question: x.id, title: prTitle(task, x), body: one<DocumentRow>(db, 'SELECT * FROM documents WHERE id = ?', (x.approved_doc ?? x.lapsed_doc)!)!.text }));
 }
 
 const viewText = (url: string) => ['pr', 'view', url, '--json', 'title,body'];
@@ -1345,7 +1384,7 @@ export function bodyDrift(db: DB, pr: PrRow | undefined): BodyDrift | null {
 function refuseUnasked(db: DB, task: TaskRow, pr: PrRow | undefined): void {
   if (!pr || pr.body_question !== null || !unapproved(db, pr)) return;
   const open = q.openQuestions(db, task.id).find((x) => x.kind === 'pr-body');
-  throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve` : ', and its author has not asked you to'}`);
+  throw new Error(`you have not approved a title and body for ${task.id}'s PR #${pr.number} yet${open ? `; approve them first: callboard answer Q${open.id} --approve${forCommit(open)}` : ', and its author has not asked you to'}`);
 }
 
 /** The drafts Callboard opened for the task whose text the developer has not approved and that are not known to be closed, as its close names them, and why its branch must stay. */

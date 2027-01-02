@@ -21,7 +21,7 @@ import { addTracked, setReaders } from '../docs.ts';
 import { parseTrack } from '../core/docs.ts';
 import { byWhom } from '../delegate.ts';
 import {
-  branchFor, branchSource, branchTaken, branchTask, branchUse, discardTask, editInitiative, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches,
+  BranchClaimed, branchFor, branchOrDirectoryTaken, branchSource, branchTask, branchUse, claimBranch, directoryTask, discardTask, editInitiative, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches,
   setTitle, switchNamesProblem, switchesSaid,
 } from '../tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskName } from '../core/names.ts';
@@ -170,13 +170,27 @@ export function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) =>
     } catch (e) {
       die((e as Error).message);
     }
-    named = branch === wanted ? ` (new, named from the ${branchSource({ name, title })})` : ` (new: ${wanted} already exists ${branchTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
+    named = branch === wanted ? ` (new, named from the ${branchSource({ name, title })})` : ` (new: ${wanted} already exists ${branchOrDirectoryTaken(db, repo, wanted, branchUse(repo, wanted)) ?? 'in the repository'})`;
   } else {
     // A named branch may be continued, but by one task at a time.
     const holder = branchTask(db, repo, branch);
     if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
+    const shares = directoryTask(db, repo, branch);
+    if (shares) die(`branch ${branch} would share its worktree directories with ${shares.id}, whose branch is ${shares.branch}: both are named ${branch.replaceAll('/', '-')}-<role>; name another branch, or leave out --branch for a new one`);
   }
-  tx(db, () => {
+  // Looked at again where nothing else can write: another task may have been added since.
+  const addTask = (write: () => void): void => {
+    try {
+      tx(db, () => {
+        claimBranch(db, repo, branch!);
+        write();
+      });
+    } catch (e) {
+      if (e instanceof BranchClaimed) die(`${e.message}: nothing was added. Run it again, or name another branch with --branch`);
+      throw e;
+    }
+  };
+  addTask(() => {
     const at = now();
     run(db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, name, origin, brief, created_at, template, idea, held_at, skills_off, plugins_off) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       id, ini, repo, branch!, a.values.base ?? 'main', title, name, a.values.origin ?? '', brief, at, template ?? null, idea?.id ?? null, a.values.hold ? at : null,

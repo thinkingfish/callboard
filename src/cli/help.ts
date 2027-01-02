@@ -364,7 +364,7 @@ reason. It never edits docs itself. Each docs task's PR body, its verdicts, docs
 
 Decisions
   answer Q<id> "<answer>"               answer through Callboard; delivered to the asker
-  answer Q<id> --approve [--briefing B<n>] [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft]
+  answer Q<id> --approve [--briefing B<n>] [--body F|-] [--comment TEXT] [--anyway] [--ready | --draft] [--commit SHA]
                                         approve a PR-body question ("open it"). --body: your edited body, which the
                                         advisor checks first (advisor check Q<id>); --anyway: approve without the check
                                         (- reads it from stdin), saved as a new version the asker must use.
@@ -372,6 +372,7 @@ Decisions
                                         read the repository sees it; without it, none is posted.
                                         A PR Callboard opens, or its draft with no approved text yet, is marked ready
                                         for review; --draft keeps it a draft. An approved draft stays one: --ready
+                                        marks it ready. --commit: refuse unless the question is still for that commit
   answer Q<id> --comment TEXT [--body F|-]
                                         send a comment instead: the asker revises and asks again
   answered Q<id> [--note TEXT]          you replied in the terminal; resume the exchange

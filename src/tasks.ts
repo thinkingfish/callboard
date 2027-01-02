@@ -141,7 +141,7 @@ export async function branchUseAsync(repo: string, name: string): Promise<Branch
 export async function freeBranchAsync(db: DB, repo: string, name: string): Promise<string> {
   for (let i = 1; i < 100; i++) {
     const b = i === 1 ? name : `${name}-${i}`;
-    if (!branchTask(db, repo, b) && !branchWhere(await branchUseAsync(repo, b))) return b;
+    if (!branchTask(db, repo, b) && !directoryTask(db, repo, b) && !branchWhere(await branchUseAsync(repo, b))) return b;
   }
   throw new Error(`${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; name another branch`);
 }
@@ -166,11 +166,38 @@ export function branchTaken(db: DB, repo: string, name: string, u: BranchUse): s
   return task ? `as ${task}'s branch` : branchWhere(u);
 }
 
-/** name, or name-2, name-3, ...: the first that no task has and that exists neither locally nor on origin. */
+/**
+ * Another task whose sessions' worktrees have the same directories as this
+ * branch's would, or null: planning names them by the branch with each /
+ * made -, so docs/x and docs-x share them.
+ */
+export function directoryTask(db: DB, repo: string, name: string): { id: string; branch: string } | null {
+  return one<{ id: string; branch: string }>(db, "SELECT id, branch FROM tasks WHERE repo = ? AND branch != ? AND replace(branch, '/', '-') = ? ORDER BY created_at, id", repo, name, name.replaceAll('/', '-')) ?? null;
+}
+
+/** A branch, or its worktree directories, that another task got since it was found free. */
+export class BranchClaimed extends Error {}
+
+/** Throws BranchClaimed when a task has the branch or its worktree directories. Call it in the transaction that adds a task. */
+export function claimBranch(db: DB, repo: string, name: string): void {
+  const same = branchTask(db, repo, name);
+  const other = same ? { id: same, branch: name } : directoryTask(db, repo, name);
+  if (other) throw new BranchClaimed(`${other.id}, whose branch is ${other.branch}, was added meanwhile`);
+}
+
+/** branchTaken, and whether another task's worktrees would have the branch's directories: "as the name of demo.3's worktree directories". */
+export function branchOrDirectoryTaken(db: DB, repo: string, name: string, u: BranchUse): string | null {
+  const taken = branchTaken(db, repo, name, u);
+  if (taken) return taken;
+  const other = directoryTask(db, repo, name);
+  return other ? `as the name of ${other.id}'s worktree directories` : null;
+}
+
+/** name, or name-2, name-3, ...: the first that no task has, whose worktree directories no task has, and that exists neither locally nor on origin. */
 export function freeBranch(db: DB, repo: string, name: string): string {
   for (let i = 1; i < 100; i++) {
     const b = i === 1 ? name : `${name}-${i}`;
-    if (!branchTask(db, repo, b) && !branchWhere(branchUse(repo, b))) return b;
+    if (!branchTask(db, repo, b) && !directoryTask(db, repo, b) && !branchWhere(branchUse(repo, b))) return b;
   }
   throw new Error(`${name} and ${name}-2 to ${name}-99 are all taken in ${repo}; pass --branch`);
 }

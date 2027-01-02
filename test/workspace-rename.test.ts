@@ -22,7 +22,7 @@ import { tempDir } from './helpers.ts';
 /** The TEXT columns that hold no workspace's name, or hold it only as history, prose, or a harness's own record. A column in neither list fails the test below: sort it here or in RENAME_COLUMNS. */
 const NO_NAME: Record<string, string> = {
   acks: 'commit_sha via by_agent',
-  advisor_checks: 'comment status reason findings decision purpose',
+  advisor_checks: 'comment status reason findings decision purpose commit_sha',
   advisor_consults: 'item question status reason answer',
   advisor_memory_log: 'action before after prompted_by item',
   advisor_memory_signals: 'spool_name',
@@ -75,7 +75,7 @@ const NO_NAME: Record<string, string> = {
   prs: 'url repo state merge_commit head_oid base_oid mergeable checks failing_json review_decision fingerprint pushed_oid error linear_history body head_repo head_ref base_ref unsettled_json ci_json ci_passed_json title',
   publishes: 'step commit_sha status error command before_json repo ref over_sha',
   question_files: 'source path text',
-  questions: 'text context status answer answered_via kind commit_sha text_commit title advice advice_from advice_closed offer_text',
+  questions: 'text context status answer approval_note answered_via kind commit_sha text_commit title advice advice_from advice_closed offer_text',
   readers: 'text',
   rejected_signals: 'reason payload told',
   relays: 'trigger_key',

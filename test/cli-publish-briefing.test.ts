@@ -325,7 +325,7 @@ from('asked', 'a PR that merges before the watcher next polls it still carries t
 from('asked', "the terminal's PR-body question gives the approval that posts the briefing on the PR, and says who sees it there", async ({ e, task }) => {
   const shown = e.cb('attention');
   assert.match(shown, /Approving with --briefing B1 also posts that briefing as a comment on the PR, where anyone who can read the repository sees it; without it, it stays here\./);
-  assert.match(shown, /callboard answer Q\d+ --approve --briefing B1 \[--body <your edited copy>\]/);
+  assert.match(shown, /callboard answer Q\d+ --approve --briefing B1 --commit [0-9a-f]{10} \[--body <your edited copy>\]/);
   assert.match(shown, new RegExp(`Read it: callboard briefing show ${task.replace('.', '\\.')}\\.`));
 });
 
@@ -425,9 +425,13 @@ from('posted', "an approval the advisor's clean check sends later posts no brief
   e.cb('pref', 'set', 'advisor', 'on');
   assert.match(e.cb('answer', `Q${again.id}`, '--approve', '--body', body), /the advisor checks your body before it goes to the author \(K\d+\)/);
   const k = rows<{ id: number }>(e, "SELECT id FROM advisor_checks WHERE purpose = 'edit'")[0]!.id;
-  // A catch-up converges and is briefed while the check runs.
-  await catchUp(e, s, gh, 1);
+  // The same commit is briefed again while the check runs: a newer one would end the approval.
   e.cb('pref', 'set', 'advisor', 'off');
+  const later = new DatabaseSync(join(e.home, 'callboard.db'));
+  later.prepare(`INSERT INTO briefings (task_id, round, commit_sha, client, status, created_at, written_at, text, depth, audience)
+    SELECT task_id, round + 1, commit_sha, client, 'written', ?, ?, text, 'short', 'pr' FROM briefings WHERE id = 1`).run(...Array(2).fill(new Date(clockNow(e)).toISOString()));
+  later.close();
+  for (let i = 0; i < 3; i++) e.cb('tick');
   assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'nothing more while the check runs');
   // The check is given to an advisor session, which finds nothing, so the approval goes by itself.
   const db = new DatabaseSync(join(e.home, 'callboard.db'));
@@ -442,7 +446,7 @@ from('posted', "an approval the advisor's clean check sends later posts no brief
   for (let i = 0; i < 3; i++) e.cb('tick');
   assert.equal(rows(e, "SELECT 1 FROM advisor_checks WHERE id = ? AND status = 'clean' AND decision = 'sent'", k).length, 1, 'the check found nothing and sent the approval');
   assert.equal(rows(e, 'SELECT 1 FROM questions WHERE id = ? AND approved_doc IS NOT NULL', again.id).length, 1, 'the approval went');
-  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'the catch-up, which no approval announced, stays here');
+  assert.deepEqual(markers(gh), ['<!-- callboard briefing B1 -->'], 'the later one, which no approval announced, stays here');
   assert.match(e.cb('briefing', 'show', task).split('\n')[0]!, /kept here: you approved the PR's text with another briefing, B1/);
 });
 

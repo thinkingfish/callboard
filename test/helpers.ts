@@ -23,7 +23,7 @@ import { busyFactor, type Cleanup, type Falsy, IDENTITY, meminfo, pressureFile, 
 export { busyFactor, type Cleanup, fileTempDir, IDENTITY, meminfo, pressureFile, ROOT, sleep, tempDir, testRoot, WAIT_BUDGET_MS } from './base.ts';
 export { killServer, serverSocket, testServer } from './tmux-server.ts';
 
-const BIN = join(ROOT, 'bin', 'callboard');
+export const BIN = join(ROOT, 'bin', 'callboard');
 
 /**
  * Whether e.cb and its kin run a command as bin/callboard in a process of its
@@ -417,6 +417,31 @@ export function cbAsync(e: Env, ...args: string[]): Promise<{ status: number | n
   child.stdout.on('data', (d) => (out += d));
   child.stderr.on('data', (d) => (out += d));
   return new Promise((r) => child.on('close', (status) => r({ status, out })));
+}
+
+/** Runs a command in this process whatever CALLBOARD_TEST_SPAWN says: for a test that changes what the command does here, as beforeStatement does. */
+export function cbHere(e: Env, ...args: string[]): { status: number | null; out: string } {
+  const r = runInProcess(args, { cwd: e.repo, env: e.env, stdin: '' });
+  return { status: r.status, out: r.stdout + r.stderr };
+}
+
+/**
+ * Runs fn once, just before this process next prepares a statement that holds
+ * sql: where another process can act between a command's (or a pass's) read
+ * and its write. Run that command with cbHere, and fn's in processes of their
+ * own (BIN).
+ */
+export function beforeStatement(t: Cleanup, sql: string, fn: () => void): void {
+  const prepare = DatabaseSync.prototype.prepare;
+  const restore = () => void (DatabaseSync.prototype.prepare = prepare);
+  t.after(restore);
+  DatabaseSync.prototype.prepare = function (this: DatabaseSync, text: string) {
+    if (text.includes(sql)) {
+      restore();
+      fn();
+    }
+    return prepare.call(this, text);
+  };
 }
 
 /** The least time between two ticks of tickUntil, from the end of one to the start of the next. */
