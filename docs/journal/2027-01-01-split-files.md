@@ -2,7 +2,7 @@
 status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: [253]
+prs: [253, 260]
 ---
 
 # Split the source files that are too big, as one planned stack
