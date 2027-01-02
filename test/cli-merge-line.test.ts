@@ -16,11 +16,16 @@ const onReady = (name: string, fn: (h: Home) => void | Promise<void>) => cases.p
 
 const adapter = { name: 'tmux', inspect: () => null, status: () => null, attachCommand: () => '', sessions: () => new Map() } as unknown as TmuxAdapter;
 const boardOf = (e: Env) => {
+  // Built in this process, whose home must be the test's own: the build reads the tick lock there.
+  const home = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = e.home;
   const db = openDb(join(e.home, 'callboard.db'));
   try {
     return buildBoard({ db, adapter, out: () => {} }, {}).tasks;
   } finally {
     db.close();
+    if (home === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = home;
   }
 };
 
