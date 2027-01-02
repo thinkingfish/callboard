@@ -182,8 +182,8 @@ Rule 9 is judged by what GitHub held, not by how the run ends:
   converged commit, with the approved text. The world notes when it first did,
   and the note outlives the merge and the close.
 - **An approval stops counting** when a newer one or a newer submission
-  replaces it, or the developer parks, closes, or abandons the task, or merges
-  the PR as it is. A park only suspends it.
+  replaces it, or the developer closes or abandons the task, or merges the PR
+  as it is. While the task is parked, it waits.
 - **The drain.** A run that would end with an approval still to carry out goes
   on first: GitHub and tmux are back, and the clock moves past the longest
   pause (30 minutes) three times, with a few passes and the sessions' steps
@@ -204,8 +204,8 @@ Rule 9 is the only one about progress. The others of that kind are I394's.
 - **`test/sim-silence.test.ts`**: about ten driven scenarios, which between
   them fail on every bug above; one may cover several. One more run takes the
   task from approval to merge, and every kind of call to GitHub on the way
-  first meets an outage. Its PR merges at the end, and rule 9
-  is judged by the note from before. One scenario pastes, times out on the
+  first meets an outage. Its PR merges at the end, and rule 9 is judged by the
+  note from before. One scenario pastes, times out on the
   Enter, and looks at the handoff before tmux goes on; another does the same at
   the pace look-up, and a third at `load-buffer`.
 - **`test/sim-silence-seeds.test.ts`**: about four seeds, chosen so that
