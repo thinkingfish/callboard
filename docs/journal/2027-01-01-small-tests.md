@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
-updated: 2027-01-01
-prs: []
+updated: 2027-01-02
+prs: [265]
 ---
 
 # Small faults in test runs
