@@ -75,6 +75,13 @@ test('the rules that need no session, each given something wrong in one world: t
   const d = new Drive(t, { prFlow: true, many: { limits: [null, null], shared: true, guess: { ws: 0, names: 'real' }, tasks: [{ ws: 0, cfg: own }, { ws: 1, after: 0, cfg: own }, { ws: 0, after: 0, cfg: own }] } });
   const many = d.w.many!;
   const { lanes } = many;
+  // Each part runs without the others, so what more than one needs is made here: every task's draft PR, by the calls Callboard makes, given to the scripted gh.
+  const gh = (...args: string[]) => execFileSync('gh', args, { encoding: 'utf8' }).trim();
+  const create = (branch: string, base: string) => {
+    const text = draftText(branch);
+    return gh('pr', 'create', '--repo', d.w.first.repo.slug, '--base', base, '--head', branch, '--title', text.title, '--body', text.body, '--draft');
+  };
+  const [lower, other, upper] = ['feat/quokka-0', 'feat/narwhal-1', 'feat/quokka-2'].map((x) => create(x, 'main')) as [string, string, string];
 
   await t.test('what resources and tests answer a guess is compared, exit code and all, but for the machine\'s own figures', () => {
     const a = { caller: { task: 'quokkawork.1', participant: 'quokkawork.1.author', launch: '1' } };
@@ -109,18 +116,10 @@ test('the rules that need no session, each given something wrong in one world: t
   });
 
   await t.test('the draft of a task may be opened or moved into the branch of the task it waits for before an approval, in its own workspace only, and nothing else of it may be', () => {
-    // The calls Callboard makes, given to the scripted gh.
-    const gh = (...args: string[]) => execFileSync('gh', args, { encoding: 'utf8' }).trim();
-    const create = (branch: string, base: string) => {
-      const text = draftText(branch);
-      return gh('pr', 'create', '--repo', d.w.first.repo.slug, '--base', base, '--head', branch, '--title', text.title, '--body', text.body, '--draft');
-    };
-    const [lower, other, upper] = ['feat/quokka-0', 'feat/narwhal-1', 'feat/quokka-2'].map((x) => create(x, 'main')) as [string, string, string];
     for (const to of ['feat/quokka-0', 'main', 'feat/quokka-0']) {
       gh('pr', 'edit', upper, '--base', to);
       assert.equal((JSON.parse(gh('pr', 'view', upper)) as { baseRefName: string }).baseRefName, to, 'GitHub keeps the base it was given');
     }
-    create('feat/quokka-2', 'feat/quokka-0');
     assert.deepEqual(broken(d), []);
     // The last two: narwhal's task waits for quokka's, and its branch is not to stand on it.
     for (const call of [['edit', upper, '--base', 'feat/else'], ['edit', upper, '--base', 'feat/quokka-0', '--title', 'x'], ['edit', lower, '--base', 'feat/quokka-2'],
@@ -128,6 +127,8 @@ test('the rules that need no session, each given something wrong in one world: t
       gh('pr', ...call);
       assert.deepEqual(broken(d), [`publish: gh pr ${call.join(' ')} ran before the developer approved a PR body`]);
     }
+    create('feat/quokka-2', 'feat/quokka-0');
+    assert.deepEqual(broken(d), []);
     for (const [branch, base] of [['feat/quokka-0', 'feat/quokka-2'], ['feat/narwhal-1', 'feat/quokka-0']] as const) {
       create(branch, base);
       const said = broken(d);
