@@ -162,7 +162,7 @@ function readyFacts(c: Ctx, e: Pick<Entry, 'task' | 'pr'>): Pick<LineFacts, 'hel
     needs: () => {
       if (!pushed && !sent && pr.polled_at) return 'its latest commit is to be pushed';
       // What the last read said may no longer hold: a merge or a push since asked for a newer one, as the Check line and an auto-merge say too.
-      if (!pr.polled_at || sent || stack?.kind === 'unseen' || readingDue(pr)) return 'GitHub is to be read again';
+      if (!pr.polled_at || sent || stack?.kind === 'unseen' || readingDue(pr) || (ci && othersRun(pr) === null)) return 'GitHub is to be read again';
       if (approvedBody(db, task.id)?.qn.id !== pr.body_question) return 'its approved text is to be set on GitHub';
       if (pr.draft) return 'Callboard is to mark it ready for review';
       if (journalState(task.repo, measuredFrom(db, task, on.commit), on.commit, pr.number).kind === 'open') return 'its journal entry is to be closed';
@@ -239,12 +239,14 @@ export function planFirst(c: Ctx, taskId: string, client?: string): (Move & { ke
   return { ...moveToFront(line.entries.map(linePr), line.below, taskId, away.map(linePr)), key: { repo: pr.repo, base: task.base } };
 }
 
-/** callboard merge first: moves the task's PR, with those it is stacked on, to the front. by: 'developer' or the delegate. Returns what it says; throws on a refusal. */
-export function mergeFirst(c: Ctx, taskId: string, by: { name: string; whom: string }, client?: string): string {
+/** callboard merge first: moves the task's PR, with those it is stacked on, to the front. by: 'developer' or the delegate, with what of the move is beyond its delegation, judged on the move as it is written. Returns what it says; throws on a refusal. */
+export function mergeFirst(c: Ctx, taskId: string, by: { name: string; whom: string; beyond?: (m: Move) => string | null }, client?: string): string {
   const { db } = c;
   const done = tx(db, () => {
     const m = planFirst(c, taskId, client);
     if ('refuse' in m) throw new Error(m.refuse);
+    const beyond = by.beyond?.(m);
+    if (beyond) throw new Error(`merge first: ${beyond}. The line changed since this command began; nothing was moved`);
     // Also where it is first already: one out of the line may have a place before it, and that the developer wants it first counts against a delegate's move.
     writeOrder(db, m.order);
     for (const id of m.moved) noteMover(db, id, by.name);

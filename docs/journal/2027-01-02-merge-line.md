@@ -303,6 +303,14 @@ that failed before:
   up. A first PR that only waits, as for its journal's close, is still passed
   over for the pair until it is ready, as before this change.
 
+The second review found two more:
+
+- The delegate's limits were checked before the move took its lock, so a move of
+  the developer's in between was overridden. The gate and the write now ask the
+  same function, `beyondMerge`, and the write asks it under the lock.
+- After an upgrade the new column is empty until the next read, and a running
+  check was missed. Until then, any check that runs counts as another's.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:using-superpowers`: loaded at the session's start.

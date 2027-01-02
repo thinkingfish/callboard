@@ -72,6 +72,12 @@ onReady('a green PR is not ready to merge while a newer read of it, or a check b
   ticks(e);
   assert.match(checkLine(e, 1), /CI passed/);
   assert.equal(line(e)[0], 'demo.1: merging next · checks running');
+  // Polled by a version that did not keep which check runs, until the next read says.
+  inDb(e, 'UPDATE prs SET others_pending = NULL, fingerprint = NULL WHERE number = 1');
+  assert.equal(line(e)[0], 'demo.1: merging next · checks running');
+  lint(h, 1, 'COMPLETED', 'SUCCESS');
+  ticks(e);
+  assert.equal(line(e)[0], 'demo.1: merging next · ready to merge');
   lint(h, 1, 'COMPLETED', 'CANCELLED');
   ticks(e);
   assert.deepEqual(line(e).slice(0, 2), ['demo.1: 1st in line, not ready · a check ended without a result', 'demo.2: merging next · ready to merge']);

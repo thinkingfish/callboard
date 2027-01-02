@@ -5,8 +5,36 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { TmuxAdapter } from '../src/adapters/tmux.ts';
+import { actFor, begin } from '../src/cli/common.ts';
+import { mergeCmd } from '../src/cli/merging.ts';
+import { openDb } from '../src/db.ts';
+import { type Acting, checkDelegated } from '../src/delegate.ts';
+import type { Ctx } from '../src/engine.ts';
 import { rows } from './helpers.ts';
 import { asked, type Case, end, type Home, inDb, line, lint, mainMoves, on, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
+
+/** Runs callboard merge here for a delegate its gate let through before; what it says as it exits with 2. */
+function letThrough(c: Ctx, gate: Acting, argv: string[]): string {
+  const { exit } = process;
+  const { write } = process.stderr;
+  const session = process.env['CALLBOARD_PARTICIPANT'];
+  let said = '';
+  delete process.env['CALLBOARD_PARTICIPANT'];
+  process.stderr.write = ((s: string) => { said += s; return true; }) as typeof process.stderr.write;
+  process.exit = ((code: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+  try {
+    begin({});
+    actFor(gate);
+    assert.throws(() => mergeCmd(c, argv), /^Error: exit 2$/);
+  } finally {
+    begin({});
+    process.exit = exit;
+    process.stderr.write = write;
+    if (session !== undefined) process.env['CALLBOARD_PARTICIPANT'] = session;
+  }
+  return said;
+}
 
 const cases: Case[] = [];
 const onReady = (name: string, fn: (h: Home) => void | Promise<void>) => cases.push({ name, fn });
@@ -53,6 +81,31 @@ onReady('a delegate moves a PR only past those it covers, and never past one the
   e.cb('merge', 'first', 'demo.2', '--as', 'lead');
   refused(e, 'merge', 'first', 'demo.3', '--as', 'lead');
   assert.match(e.cb('merge', 'first', 'demo.3'), /^Moved PR #3/);
+});
+
+onReady('a delegate\'s move is judged again when it is written: a move of the developer\'s, or of a PR it does not cover, since its command was let through refuses it', (h) => {
+  const { e } = h;
+  e.cb('initiative', 'add', 'mine', '--workspace', 'acme', '--name', 'Mine', '--repo', e.repo);
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--initiative', 'demo');
+  for (const [name, between, why] of [
+    ['one the developer wants first, where it is already', () => e.cb('merge', 'first', 'demo.1'), /would pass the PR of demo\.1, which the developer moved to the front/],
+    ['one it does not cover', () => { inDb(e, "UPDATE tasks SET initiative_id = 'mine' WHERE id = 'demo.3'"); e.cb('merge', 'first', 'demo.3'); }, /would move or pass the PR of demo\.3, for which lead holds no converged delegation/],
+  ] as const) {
+    inDb(e, 'UPDATE tasks SET merge_place = NULL, merge_place_by = NULL');
+    const db = openDb(join(e.home, 'callboard.db'));
+    try {
+      const c = { db, adapter: {} as TmuxAdapter, out: () => {} };
+      const gate = checkDelegated(c, ['merge', 'first', 'demo.2'], 'lead');
+      assert.ok('agent' in gate, name);
+      between();
+      const then = line(e);
+      assert.match(letThrough(c, gate, ['first', 'demo.2']), why, name);
+      assert.deepEqual(line(e), then, name);
+    } finally {
+      db.close();
+    }
+  }
+  assert.equal(rows(e, "SELECT 1 FROM events WHERE kind IN ('merge-first', 'delegated') AND detail LIKE '%by lead%'").length, 0);
 });
 
 onReady('a PR whose approval lapsed is in no order but its own: a delegate cannot pass another by moving the one it pulled ahead, and CI tests in the order shown', (h) => {

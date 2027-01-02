@@ -6,6 +6,7 @@
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
+import type { Move } from './core/mergeline.ts';
 import { planFirst } from './mergeline.ts';
 import { stackHold } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
@@ -704,6 +705,27 @@ const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => nam
 const COVERED = 'the kinds are converged (ack, close, ci run, merge first), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), tests (tests first), and messages (message deliver, message decline); every delegate may post status with note, and name a task it covers with task name';
 
 /**
+ * What a move in the merge line would do that is not the delegate's to do, or
+ * null. Asked by the gate, and again under the lock the move is written
+ * under (mergeFirst): the line, the delegation, or whom the developer wants
+ * first may have changed between. client: the workspace of a launched session.
+ */
+export function beyondMerge(db: DB, move: Move, agent: string, client?: string): string | null {
+  const inLane = (t: string) => client === undefined || taskScope(db, t)?.client === client;
+  const mine = (t: string) => inLane(t) && coveringTask(db, 'converged', t, agent).length > 0;
+  const named = (ids: string[]) => {
+    const seen = ids.filter(inLane);
+    return [seen.join(', '), ids.length > seen.length && `${seen.length ? 'and ' : ''}${ids.length - seen.length} of another workspace`].filter(Boolean).join(' ');
+  };
+  // One out of the line for now has a place in it still, which a delegate takes no more than another's.
+  const past = [...move.passed, ...move.out];
+  const others = [...move.moved, ...past].filter((t) => !mine(t));
+  if (others.length) return `it would move or pass the PR of ${named(others)}, for which ${agent} holds no converged delegation`;
+  const yours = past.filter((t) => q.task(db, t)!.merge_place_by === 'developer');
+  return yours.length ? `it would pass the PR of ${named(yours)}, which the developer moved to the front` : null;
+}
+
+/**
  * Whether a delegation lets agent take the action argv names (without
  * --as), and under which kind. A launched session passes its workspace, and
  * acts only within it.
@@ -801,16 +823,8 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
       if (!mine('converged', id)) return none(`${agent} holds no converged delegation for ${id}`);
       const plan = planFirst(c, id, client);
       if ('refuse' in plan) return { refuse: `merge first: ${plan.refuse}` };
-      const named = (ids: string[]) => {
-        const seen = ids.filter(inLane);
-        return [seen.join(', '), ids.length > seen.length && `${seen.length ? 'and ' : ''}${ids.length - seen.length} of another workspace`].filter(Boolean).join(' ');
-      };
-      // One out of the line for now has a place in it still, which a delegate takes no more than another's.
-      const past = [...plan.passed, ...plan.out];
-      const others = [...plan.moved, ...past].filter((t) => !mine('converged', t));
-      if (others.length) return none(`it would move or pass the PR of ${named(others)}, for which ${agent} holds no converged delegation`);
-      const yours = past.filter((t) => q.task(db, t)!.merge_place_by === 'developer');
-      if (yours.length) return none(`it would pass the PR of ${named(yours)}, which the developer moved to the front`);
+      const beyond = beyondMerge(db, plan, agent, client);
+      if (beyond) return none(beyond);
       return { agent, kind: 'converged', tasks: plan.moved };
     }
     case 'plan':

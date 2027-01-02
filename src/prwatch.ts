@@ -670,8 +670,13 @@ export function failingChecks(p: PrRow): FailingCheck[] {
   return p.failing_json ? (JSON.parse(p.failing_json) as FailingCheck[]) : [];
 }
 
-/** Whether a check besides the CI check's jobs is still running, as last polled. */
-export const othersRun = (p: PrRow): boolean => p.others_pending === 1;
+/**
+ * Whether a check besides the CI check's jobs is still running, as last
+ * polled. A version that did not keep it may have polled last: then any check
+ * that runs counts, and null where a failure hides whether one does.
+ */
+export const othersRun = (p: PrRow): boolean | null =>
+  p.others_pending !== null ? p.others_pending === 1 : p.checks === 'failing' ? null : p.checks === 'pending';
 
 export function unsettledChecks(p: PrRow): UnsettledCheck[] {
   return p.unsettled_json ? (JSON.parse(p.unsettled_json) as UnsettledCheck[]) : [];

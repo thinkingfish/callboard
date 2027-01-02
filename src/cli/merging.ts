@@ -1,6 +1,6 @@
 // callboard merge: the merge line, and moving a PR to its front.
 import type { Ctx } from '../engine.ts';
-import { byWhom, logDelegated } from '../delegate.ts';
+import { beyondMerge, byWhom, logDelegated } from '../delegate.ts';
 import { mergeFirst, mergeText } from '../mergeline.ts';
 import { acting, args, attempt, die, knownWorkspace, say } from './common.ts';
 import { agentWorkspace } from '../gate.ts';
@@ -14,7 +14,9 @@ export function mergeCmd(c: Ctx, rest: string[]): void {
     const id = positionals[0];
     if (!id || positionals.length !== 1) die(USAGE);
     const by = acting;
-    const done = attempt(() => mergeFirst(c, id, { name: by?.agent ?? 'developer', whom: byWhom(by) }, agentWorkspace(db) ?? knownWorkspace(db, values.workspace)));
+    const own = agentWorkspace(db);
+    const client = own ?? knownWorkspace(db, values.workspace);
+    const done = attempt(() => mergeFirst(c, id, { name: by?.agent ?? 'developer', whom: byWhom(by), ...(by && { beyond: (m) => beyondMerge(db, m, by.agent, own) }) }, client));
     if (by) logDelegated(db, by, `merge first ${id}`, id);
     say(done);
     return;
