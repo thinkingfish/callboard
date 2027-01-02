@@ -26,6 +26,9 @@ import { checkAtDelivery, checkInvariants, type Delivery, INVARIANTS, type Invar
 import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './developer.ts';
 import { Closing, type ClosingConfig } from './closing.ts';
 import { Rng } from './rng.ts';
+import { describeSilence, Silence, type SilenceConfig, type SilenceEv } from './silence.ts';
+import type { SimGithub } from './github.ts';
+import type { SimTmux } from './tmuxserver.ts';
 import { SimRuntime, type RuntimeHost } from './runtime.ts';
 import { type CliResult, type Paths, SimClock, enterWorld, gitEnvAt, gitIn, makePaths, openWorldDb, removePaths, runCli, type Caller } from './world.ts';
 import { advisorIds, memoryMakerIds } from '../../src/advisor.ts';
@@ -79,6 +82,8 @@ export interface RunConfig {
    * (test/sim/closing.ts). Never drawn by configFor: closingFor(seed) adds it.
    */
   closing?: ClosingConfig;
+  /** tmux and GitHub that stop answering (test/sim/silence.ts). Never drawn by configFor: withSilence(cfg) adds it. */
+  silence?: SilenceConfig;
 }
 
 /** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
@@ -157,7 +162,8 @@ export type Ev =
   | { k: 'hook'; who: Who; ev: string }
   /** An idle session starts a turn of its own, as Claude Code does when a background command of its ends (cfg.closing). */
   | { k: 'own-turn'; who: Role }
-  | { k: 'dev'; a: DevAct };
+  | { k: 'dev'; a: DevAct }
+  | SilenceEv;
 
 /** One logged event, with the events that happened while Callboard waited inside it: [pause index, events]. */
 export interface Entry {
@@ -173,6 +179,7 @@ export function describeEv(e: Ev): string {
     case 'hook': return `${e.who} ${e.ev} hook lands`;
     case 'own-turn': return `${e.who} starts a turn of its own`;
     case 'dev': return `developer: ${describeDev(e.a)}`;
+    default: return describeSilence(e);
   }
 }
 
@@ -306,10 +313,13 @@ export class World implements RuntimeHost, ActorHost {
   readonly cfg: RunConfig;
   readonly paths: Paths;
   readonly clock: SimClock;
-  readonly runtime: SimRuntime;
+  /** The sessions as they are, whatever tmux answers. */
+  readonly runtime: SimRuntime | SimTmux;
   readonly db: DB;
   readonly ctx: Ctx;
-  readonly gh: SimGh;
+  readonly gh: SimGh | SimGithub;
+  /** With cfg.silence: the tmux and GitHub that can stop answering, and the rules for it. */
+  readonly silence: Silence | null;
   /** With cfg.closing: the record invariant 5 is judged by. */
   readonly closing: Closing | null;
   /** What happens at each point Callboard waits, when a test drives the run itself (test/sim/drive.ts). */
@@ -372,10 +382,11 @@ export class World implements RuntimeHost, ActorHost {
     this.advice = cfg.advice ?? null;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
-    this.runtime = new SimRuntime(this);
     this.db = openWorldDb();
-    this.ctx = { db: this.db, adapter: this.runtime, out: (l) => this.note(`  callboard: ${l}`) };
-    this.gh = new SimGh(this);
+    this.silence = cfg.silence ? new Silence(this, cfg.silence) : null;
+    this.runtime = this.silence?.tmux.observer ?? new SimRuntime(this);
+    this.ctx = { db: this.db, adapter: this.silence?.tmux.watcher ?? this.runtime, out: (l) => this.note(`  callboard: ${l}`) };
+    this.gh = this.silence?.github ?? new SimGh(this);
     this.gh.template();
     this.closing = cfg.closing ? new Closing(this, cfg.closing) : null;
     this.clock.onSleep = () => this.pause('sleep');
@@ -411,7 +422,7 @@ export class World implements RuntimeHost, ActorHost {
   }
 
   cli(argv: string[], o: { cwd: string; caller: Caller; stdin?: string }): CliResult {
-    return runCli(argv, { ...o, adapter: this.runtime });
+    return runCli(argv, { ...o, adapter: this.silence?.tmux.command() ?? this.runtime });
   }
 
   git(cwd: string, args: string[]): string {
@@ -509,6 +520,7 @@ export class World implements RuntimeHost, ActorHost {
     if (!this.current || this.depth > (this.passInside ? 1 : 0)) return;
     const idx = this.pauses++;
     const applied: Ev[] = [];
+    let own: Ev[] | null = null;
     this.depth++;
     try {
       if (this.script) {
@@ -523,6 +535,11 @@ export class World implements RuntimeHost, ActorHost {
             this.apply(e);
             applied.push(e);
           }
+        }
+      } else if (!this.fair && (own = this.silence?.at(point) ?? null)) {
+        for (const e of own) {
+          this.apply(e);
+          applied.push(e);
         }
       } else if (this.fair) {
         const e = this.concurrentChoices()[0]?.x;
@@ -548,6 +565,8 @@ export class World implements RuntimeHost, ActorHost {
 
   /** A watcher pass is running inside a close of the developer's. */
   private passInside = false;
+  /** A watcher pass is running. */
+  inPass = false;
 
   /** Whether a watcher pass can run where Callboard waits: inside a close of the developer's, which waits without the tick lock. */
   private mayPass(): boolean {
@@ -560,10 +579,13 @@ export class World implements RuntimeHost, ActorHost {
   printed = '';
 
   dev(argv: string[]): CliResult {
-    this.knownSeq = this.seq();
+    // Commands about ideas and the advisor read no session's hooks.
+    if (argv[0] !== 'idea' && argv[0] !== 'advisor') this.knownSeq = this.seq();
     const done = this.closing?.command(argv);
-    const r = runCli(argv, { cwd: this.paths.repo, adapter: this.runtime, db: this.db });
+    this.silence?.commanding(argv);
+    const r = runCli(argv, { cwd: this.paths.repo, adapter: this.silence?.tmux.command() ?? this.runtime, db: this.db });
     done?.();
+    this.silence?.command(argv, r);
     this.printed = r.out;
     this.note(`  $ callboard ${argv.join(' ')} → ${r.code}${r.code ? `:\n${r.out.trim().split('\n').map((l) => `      ${l}`).join('\n')}` : ''}`);
     return r;
@@ -600,7 +622,7 @@ export class World implements RuntimeHost, ActorHost {
     const task = q.task(this.db, this.taskId);
     let value: ReturnType<typeof taskSnapshot> | null = null;
     try {
-      value = task ? taskSnapshot(this.ctx, task) : null;
+      value = task ? taskSnapshot(this.silence?.look ?? this.ctx, task) : null;
     } catch {
       value = null;
     }
@@ -636,6 +658,7 @@ export class World implements RuntimeHost, ActorHost {
     if (this.advice && one(this.db, "SELECT 1 FROM questions WHERE status = 'waiting' AND advice IN ('advisor', 'check')")) out.push({ w: 0.3, x: { k: 'jump', ms: 16 * 60_000 } });
     out.push(...this.concurrentChoices());
     for (const c of devChoices(this, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x } });
+    if (this.silence) out.push(...this.silence.choices());
     return out;
   }
 
@@ -652,6 +675,8 @@ export class World implements RuntimeHost, ActorHost {
         return !!this.closing && !!this.actorOf(e.who)?.canOwnTurn;
       case 'dev':
         return devEnabled(this, e.a);
+      default:
+        return !!this.silence?.enabled(e);
     }
   }
 
@@ -682,7 +707,13 @@ export class World implements RuntimeHost, ActorHost {
         const from = this.clock.t;
         const open = () => !q.task(this.db, this.taskId)?.closed_at;
         const wasOpen = open();
-        tick(this.ctx);
+        this.inPass = true;
+        try {
+          if (this.silence) this.silence.pass(() => tick(this.ctx));
+          else tick(this.ctx);
+        } finally {
+          this.inPass = false;
+        }
         if (wasOpen && open()) this.passedAt = from;
         this.passes++;
         for (const x of waiting) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
@@ -702,6 +733,9 @@ export class World implements RuntimeHost, ActorHost {
         return;
       case 'dev':
         devAct(this, e.a);
+        return;
+      default:
+        this.silence!.act(e);
     }
   }
 
@@ -722,6 +756,8 @@ export class World implements RuntimeHost, ActorHost {
 
   /** The fair next event: sessions first, then held hooks, then the developer's needed actions, then a pass. */
   fairNext(round: number): Ev {
+    const back = this.silence?.fairNext();
+    if (back) return back;
     for (const who of ROLES) if (this.actorOf(who)?.ready) return { k: 'actor', who };
     for (const who of ROLES) for (const ev of this.inflightEvents(who)) return { k: 'hook', who, ev };
     const dev = devChoices(this, true);
@@ -759,6 +795,7 @@ export class World implements RuntimeHost, ActorHost {
   }
 
   close(): void {
+    this.silence?.close();
     try {
       this.db.close();
     } catch {
@@ -768,7 +805,7 @@ export class World implements RuntimeHost, ActorHost {
 }
 
 /** Runs one simulation: from its seed, or by replaying a log. Never throws for an invariant: the result carries the failure. */
-export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean; fairEvents?: number } = {}): RunResult {
+export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean; fairEvents?: number; /** A bug to put in, before the first event. */ bug?: (db: DB) => void } = {}): RunResult {
   const t0 = Date.now();
   const paths = makePaths();
   const clock = new SimClock();
@@ -784,6 +821,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
     w = new World(cfg, paths, clock);
     {
       setUp(w);
+      opts.bug?.(w.db);
       const check = (i: number, e: Ev) => {
         const v = checkInvariants(w!, e.k !== 'jump');
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w!.notes);
@@ -819,6 +857,16 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           ok = step({ e }, false);
         }
       }
+      // With silence: what GitHub still owes, and whether it came. False when it owes nothing.
+      const recover = (): boolean => {
+        if (!w!.silence?.owed()) return false;
+        for (const e of w!.silence.drain()) if (!(ok = step({ e }, false))) return true;
+        // What the drain found after its last event.
+        const v = w!.silence.check();
+        if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w!.notes);
+        ok = !v.length;
+        return true;
+      };
       if (ok) w.setFair(true);
       if (ok && !w.over()) {
         let quiet = 0;
@@ -828,8 +876,13 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const fp = w.fingerprint();
           quiet = fp === last ? quiet + 1 : 0;
           last = fp;
-          if (quiet >= 12 && !w.gh.mergeUnseen()) break;
+          if (ok && quiet >= 12 && !w.gh.mergeUnseen()) {
+            if (!recover()) break;
+            quiet = 0;
+          }
         }
+        // The events may have run out first.
+        if (ok && !w.over()) recover();
       }
       if (ok && w.closing) {
         const v = finish(w);
@@ -854,6 +907,8 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
 
 /** Past park-timeout, two more passes, and invariant 5 at the end of the run: outside the event log, since every run ends so. */
 export function finish(w: World): Violation[] {
+  // With silence: tmux and GitHub answer by then.
+  for (let e = w.silence?.fairNext(); e; e = w.silence?.fairNext()) w.top({ e }, false);
   w.clock.advance(601_000);
   for (let i = 0; i < 2; i++) w.top({ e: { k: 'tick' } }, false);
   w.closing!.atEnd();

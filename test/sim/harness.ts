@@ -335,6 +335,11 @@ export class Actor {
     return true;
   }
 
+  /** Writes a file in an advisor's case, whose directory goes when its task closes: the write then fails, and the command after it. */
+  private inCase(file: string, text: string): void {
+    if (existsSync(dirname(file))) writeFileSync(file, text);
+  }
+
   private take(s: Step): void {
     switch (s.a) {
       case 'start':
@@ -439,7 +444,7 @@ export class Actor {
       case 'brief': {
         // Something to say most times, so what follows a disagreement is reached; nothing the rest.
         const say = SECTIONS.filter(() => this.rng.chance(0.6));
-        if (say.length) writeFileSync(s.file, say.map((x) => `## ${x.title}\n- ${x.key} of ${s.task}. [unverified]`).join('\n\n'));
+        if (say.length) this.inCase(s.file, say.map((x) => `## ${x.title}\n- ${x.key} of ${s.task}. [unverified]`).join('\n\n'));
         const r = this.cli(['briefing', 'submit', '--task', s.task, ...(say.length ? ['--file', s.file] : ['--nothing'])]);
         this.log.push(`● callboard briefing submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
@@ -448,12 +453,12 @@ export class Actor {
         this.propose(s.task, s.developer);
         return;
       case 'reply':
-        writeFileSync(s.file, 'Yes: per operation, not per request. [checked]');
+        this.inCase(s.file, 'Yes: per operation, not per request. [checked]');
         this.run(['advisor', 'reply', s.c, '--file', s.file]);
         return;
       case 'check': {
         const finds = this.rng.chance(0.3);
-        if (finds) writeFileSync(s.file, '- [left out] A failed cold start now reports success. Round 2.');
+        if (finds) this.inCase(s.file, '- [left out] A failed cold start now reports success. Round 2.');
         this.run(['advisor', 'checked', s.k, ...(finds ? ['--file', s.file] : ['--none'])]);
         return;
       }

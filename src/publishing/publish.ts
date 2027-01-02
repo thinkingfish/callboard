@@ -352,7 +352,7 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     finish(() => recordFailure(c, task, { step: 'push', commit_sha: commit, question_id: null, error, command }, lost, event, said));
   const ok = end.code === 0;
   let there: string | null = null;
-  let why = '';
+  let unread: string | null = null;
   if (!ok || local) {
     // git reports a push to a path on this machine as done, but GitHub has the commit only if that path reaches it; and
     // a push whose answer was lost may have arrived: ask GitHub.
@@ -360,7 +360,7 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
       there = githubHead(slug, task.branch, task.repo);
     } catch (e) {
       letPending(e);
-      why = `: gh could not read it (${(e as Error).message})`;
+      unread = (e as Error).message;
     }
   }
   if (!ok && there !== commit) {
@@ -375,13 +375,20 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     const error = lost ? withoutCredentials(lost) : pushError(`${end.err}\n${end.out}`);
     return failed(error, pushCommand(task, commit, lease ?? undefined), `git push of ${commit.slice(0, 10)} to ${task.branch} failed: ${error}`, `git push failed: ${error}`, lost);
   }
+  if (ok && local && unread !== null) {
+    // Nobody knows whether GitHub has it: the next try asks again.
+    const to = `${task.branch} on ${slug}`;
+    return failed(
+      `git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, and whether ${to} has it could not be checked: gh could not read it (${unread})`,
+      null, `could not check whether ${to} has ${commit.slice(0, 10)}, which git pushed to a path on this machine: ${unread}`, `push not checked: gh could not read ${to}: ${unread}`, unreachable(unread));
+  }
   if (ok && local && there !== commit) {
     // Not done. origin/<branch> is left as git set it (a fetch elsewhere may move it at any time): pushed() does not trust it here.
     return failed(
       `git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, but ${task.branch} on ${slug} ` +
-        `${why ? `could not be checked${why}` : there ? `is at ${there.slice(0, 10)}` : 'does not exist'}, so GitHub does not have the converged commit. ` +
+        `${there ? `is at ${there.slice(0, 10)}` : 'does not exist'}, so GitHub does not have the converged commit. ` +
         `Check where origin pushes (git remote get-url --push --all origin)`,
-      null, `did not push ${commit.slice(0, 10)} to ${task.branch} on ${slug}: GitHub's branch is not it`, `not pushed: GitHub's ${task.branch} is not ${commit.slice(0, 10)}`, unreachable(why));
+      null, `did not push ${commit.slice(0, 10)} to ${task.branch} on ${slug}: GitHub's branch is not it`, `not pushed: GitHub's ${task.branch} is not ${commit.slice(0, 10)}`, null);
   }
   finish(() => {
     // origin/<branch> is git's to move (a fetch elsewhere may move it at any time); the watcher polls the PR at once instead.

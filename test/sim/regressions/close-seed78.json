@@ -1,0 +1,643 @@
+{
+ "name": "a session exits and is seen dead; the watcher then looks at another tmux server, takes it for gone, and finishes the close, which leaves its dead pane",
+ "inv": "close",
+ "seed": 78,
+ "cfg": {
+  "seed": 78,
+  "author": {
+   "harness": "codex",
+   "mis": {
+    "hookDelay": 0.1,
+    "replyBeforeHook": 0,
+    "hookLoss": 0,
+    "unsubmitted": 0.1,
+    "slowSubmit": 0,
+    "exitDialog": false,
+    "crash": 0,
+    "ask": 0.6,
+    "noVerdict": 0,
+    "subagentTurnEnd": 0
+   }
+  },
+  "reviewer": {
+   "harness": "codex",
+   "mis": {
+    "hookDelay": 0,
+    "replyBeforeHook": 0,
+    "hookLoss": 0,
+    "unsubmitted": 0,
+    "slowSubmit": 0.2,
+    "exitDialog": false,
+    "crash": 0.005,
+    "ask": 0.6,
+    "noVerdict": 0,
+    "subagentTurnEnd": 0
+   }
+  },
+  "findingsRounds": 1,
+  "concurrency": 0.6,
+  "prFlow": true,
+  "privateName": "Zanzibar",
+  "dev": {
+   "type": 0.15,
+   "draft": 0
+  },
+  "maxEvents": 300,
+  "fairEvents": 400,
+  "closing": {
+   "reopens": 2,
+   "dev": {
+    "abandon": 0,
+    "park": 0,
+    "ack": 1,
+    "byHand": 0
+   },
+   "ignoreExit": 0,
+   "ownTurn": 0.3,
+   "litter": 0,
+   "stray": 0,
+   "gap": 0,
+   "passes": 2
+  },
+  "silence": {
+   "tmux": 0.03,
+   "tmuxKinds": [
+    "stopped",
+    "unlinked",
+    "replaced",
+    "elsewhere"
+   ],
+   "github": 0.15,
+   "githubKinds": [
+    "killed"
+   ],
+   "end": 1
+  }
+ },
+ "log": [
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 61000
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "answer",
+     "q": 1
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 61000
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     11,
+     [
+      {
+       "k": "tmux",
+       "t": "stopped"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "tmux",
+    "t": null
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "type",
+     "who": "reviewer"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 5000
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "release",
+     "who": "reviewer"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 300000
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "type",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 1000
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "answer",
+     "q": 2
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "clear",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 30000
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 1000
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "type",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "author"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     7,
+     [
+      {
+       "k": "actor",
+       "who": "author"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "resolve",
+     "h": 5
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   },
+   "during": [
+    [
+     0,
+     [
+      {
+       "k": "tmux",
+       "t": "replaced"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "ack"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "close"
+    }
+   },
+   "during": [
+    [
+     3,
+     [
+      {
+       "k": "tick"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "reopen"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "tmux",
+    "t": null
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "clear",
+     "who": "author"
+    }
+   }
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 61000
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "close"
+    }
+   },
+   "during": [
+    [
+     21,
+     [
+      {
+       "k": "tick"
+      },
+      {
+       "k": "tick"
+      }
+     ]
+    ],
+    [
+     44,
+     [
+      {
+       "k": "actor",
+       "who": "author"
+      }
+     ]
+    ]
+   ]
+  },
+  {
+   "e": {
+    "k": "jump",
+    "ms": 1000
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "tmux",
+    "t": "elsewhere"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "actor",
+    "who": "reviewer"
+   }
+  },
+  {
+   "e": {
+    "k": "tick"
+   }
+  },
+  {
+   "e": {
+    "k": "dev",
+    "a": {
+     "act": "close"
+    }
+   },
+   "during": [
+    [
+     5,
+     [
+      {
+       "k": "tick"
+      },
+      {
+       "k": "tick"
+      }
+     ]
+    ]
+   ]
+  }
+ ],
+ "found": "Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)\n  An exited leftover is cleaned up: every session of demo.1 had exited before the pass, which left cbb2b5-demo-1-reviewer-L2's dead pane: a pass whose tmux was another server had recorded it as gone\nseed 78; event log (78 events):\n   1. reviewer step\n          $ callboard pref set privacy.names Zanzibar → 0\n          $ callboard workspace set acme --claude /dev/shm/cb-sim-VyAo5X/profile-claude --codex /dev/shm/cb-sim-VyAo5X/profile-codex → 0\n          $ callboard initiative add demo --workspace acme --name Demo --goal Ship the demo --repo /dev/shm/cb-sim-VyAo5X/repo → 0\n          $ callboard task add demo --repo /dev/shm/cb-sim-VyAo5X/repo --branch feat/demo --title Demo task --brief Write the draft. → 0\n          $ callboard template set simpair --author codex --reviewer codex → 0\n          $ callboard plan demo.1 --template simpair → 0\n          $ callboard delivery on demo → 0\n          $ callboard start demo.1 → 0\n   2. reviewer step\n   3. watcher pass\n          callboard: P1 demo.1: codex-author is working: no submission yet; the author is working\n   4. author step\n   5. reviewer step\n   6. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n   7. clock +61s\n   8. author step\n   9. author step\n  10. author step\n          author-L1: agent-turn-complete hook reached the spool\n  11. watcher pass\n          callboard: question Q1 opened on demo.1\n          callboard: launch L1 confirmed (demo.1.author)\n          callboard: launch L2 confirmed (demo.1.reviewer)\n          callboard: P2 demo.1: nobody, waiting on the developer (question): question Q1 is open: Should the draft cover retries per request or per operation?\n  12. developer: answer Q1\n          $ callboard answer Q1 Per operation. → 0\n  13. watcher pass\n          callboard: P3 demo.1: codex-author is working: no submission yet; the author is working\n          author-L1 took a prompt (H1)\n          callboard: H1 sent to codex-author\n  14. author step\n  15. author step\n  16. author step\n  17. clock +61s\n  18. author step\n          author-L1: agent-turn-complete hook reached the spool\n  19. watcher pass\n        (while Callboard waits, pause 11) tmux stops answering\n          callboard: submission S1 recorded for demo.1\n          callboard: P4 demo.1: codex-reviewer's turn: author submitted a9cb129d3b (HEAD) for review\n          callboard: tmux does not answer; shown in attention\n  20. tmux answers again, from the right server\n  21. watcher pass\n  22. developer: type reviewer\n          reviewer-L2 took a prompt typed by the developer\n  23. watcher pass\n  24. reviewer step\n  25. clock +5s\n  26. reviewer step\n  27. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  28. watcher pass\n          callboard: demo.1.reviewer was typed into; delivery held until callboard release demo.1.reviewer\n  29. developer: release reviewer\n          $ callboard release demo.1.reviewer → 0\n  30. watcher pass\n  31. clock +300s\n  32. developer: type author\n  33. watcher pass\n          reviewer-L2 took a prompt (H2)\n          callboard: H2 sent to codex-reviewer\n          callboard: tmux answers again\n  34. reviewer step\n  35. reviewer step\n  36. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  37. watcher pass\n          callboard: question Q2 opened on demo.1\n          callboard: P5 demo.1: nobody, waiting on the developer (question): question Q2 is open: Should the review cover retries per request or per operation?\n  38. clock +1s\n  39. developer: answer Q2\n          $ callboard answer Q2 Per operation. → 0\n  40. developer: clear author\n  41. clock +30s\n  42. clock +1s\n  43. watcher pass\n          callboard: P6 demo.1: codex-reviewer's turn: author submitted a9cb129d3b (HEAD) for review\n          reviewer-L2 took a prompt (H3)\n          callboard: H3 sent to codex-reviewer\n  44. reviewer step\n  45. reviewer step\n  46. watcher pass\n  47. reviewer step\n  48. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  49. watcher pass\n          callboard: P7 demo.1: codex-author's turn: reviewer round 1 has findings\n          author-L1 took a prompt (H4)\n          callboard: H4 sent to codex-author\n  50. author step\n  51. developer: type author\n  52. author step\n  53. author step\n  54. watcher pass\n        (while Callboard waits, pause 7) author step\n          callboard: P8 demo.1: codex-reviewer's turn: author round 2 answers the review\n          author-L1: agent-turn-complete hook reached the spool\n          reviewer-L2 took a prompt (H5)\n          callboard: H5 sent to codex-reviewer\n  55. watcher pass\n  56. reviewer step\n  57. watcher pass\n        (while Callboard waits, pause 0) another tmux server takes the path, and the first runs on\n          callboard: tmux does not answer; shown in attention\n  58. reviewer step\n  59. reviewer step\n  60. watcher pass\n          callboard: P9 demo.1: nobody, the review has converged: reviewer round 3 has verdict converged\n  61. reviewer step\n          reviewer-L2: agent-turn-complete hook reached the spool\n  62. developer: acknowledge the convergence\n          $ callboard ack demo.1 → 0\n  63. watcher pass\n  64. developer: close the task\n        (while Callboard waits, pause 3) watcher pass\n          $ callboard close demo.1 → 0\n  65. developer: reopen the task\n          $ callboard reopen demo.1 → 0\n  66. tmux answers again, from the right server\n  67. developer: clear author\n  68. clock +61s\n  69. watcher pass\n          callboard: tmux answers again\n  70. developer: close the task\n        (while Callboard waits, pause 21) watcher pass\n        (while Callboard waits, pause 21) watcher pass\n        (while Callboard waits, pause 44) author step\n          $ callboard close demo.1 → 0\n  71. clock +1s\n  72. watcher pass\n  73. the watcher looks for tmux where another server is\n  74. reviewer step\n  75. watcher pass\n          callboard: tmux does not answer; shown in attention\n  76. developer: close the task\n        (while Callboard waits, pause 5) watcher pass\n        (while Callboard waits, pause 5) watcher pass\n          callboard: demo.1: finished its close, now that the session(s) it left have exited\n          callboard: tmux answers again\n          $ callboard close demo.1 → 0\n  77. tmux answers again, from the right server\n  78. watcher pass",
+ "todo": "known issue dead-pane-elsewhere: a session seen dead is no longer looked for where it was started, so a pass whose tmux is another server takes it for gone, finishes the close, and leaves its dead pane"
+}

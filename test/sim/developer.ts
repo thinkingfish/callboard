@@ -23,6 +23,8 @@ export type DevAct =
   | { act: 'retry'; who: Role }
   | { act: 'resume' }
   | { act: 'merge' }
+  /** With silence (cfg.silence): callboard pr retry, when attention's [publish] asks for it. */
+  | { act: 'pr-retry' }
   /**
    * Has the author revise the draft and submit it again (revise), or ask the
    * developer a question (author-asks): only in a run whose configuration
@@ -56,6 +58,7 @@ export function describeDev(a: DevAct): string {
     case 'resolve': return `resolve H${a.h}`;
     case 'verdict': return `verdict round ${a.n}`;
     case 'merge': return 'merge the PR';
+    case 'pr-retry': return 'have the publish tried again';
     case 'revise': return 'have the author revise the draft';
     case 'author-asks': return 'have the author ask a question';
     case 'resume': return 'resume the task';
@@ -97,8 +100,19 @@ function journalClosed(w: World): boolean {
   }
 }
 
+/** What needs a look at a session, or typing into it: nothing a tmux that does not answer them allows. */
+const AT_SESSION = new Set<DevAct['act']>(['type', 'draft', 'clear', 'exit', 'resolve', 'revise', 'author-asks']);
+
 /** The developer's possible actions now, each with how likely it is to be taken. */
 export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
+  const out = choicesNow(w, essentialOnly);
+  const s = w.silence;
+  if (!s) return out;
+  if (!q.task(w.db, w.taskId)?.closed_at && s.asks()) out.push({ w: 1, x: { act: 'pr-retry' } });
+  return out.filter((c) => (s.tmux.reachable || !AT_SESSION.has(c.x.act)) && !(s.draining && (c.x.act === 'merge' || c.x.act === 'close')));
+}
+
+function choicesNow(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
   const out: { w: number; x: DevAct }[] = [];
   // The schedule's runs wait for the developer, who closes them sooner or later; the schedule is paused and resumed now and then.
   if (w.cfg.schedule && !essentialOnly) {
@@ -255,6 +269,9 @@ export function devAct(w: World, a: DevAct): void {
       return;
     case 'resume':
       w.dev(['resume', w.taskId]);
+      return;
+    case 'pr-retry':
+      w.dev(['pr', 'retry', w.taskId]);
       return;
     case 'merge':
       w.gh.merge();
