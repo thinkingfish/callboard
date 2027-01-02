@@ -317,10 +317,12 @@ Each in a scratch copy, with a scenario that runs clean without it.
 | A draft is never marked ready | Part 3 |
 | `resumeFor` sends nothing again | **Does not fail.** `[idle]` names the reviewer, and the run ends `told` |
 | `[session-ended]` is not listed | **Does not fail.** `[idle]` says the session is offline |
-| I577, as the code stands | **Does not fail.** `[idle]` names the reviewer |
+| I577, not put back: the code as it stands | **Does not fail.** `[idle]` names the reviewer |
 
-The last three are not as planned. After 30 minutes, `[idle]` lists any session
-that has the turn and does nothing, and it is true and asks for a look. So the
+Of the 13 put back, 11 fail. The last three rows are not as planned. After
+`idle-after` (30 minutes), or `waiting-after` (two hours) while background work
+of its own still moves, `[idle]` lists any session that has the turn and does
+nothing, and it is true and asks for a look. So the
 rule holds: the developer is told, if late and without the cause. These bugs
 cost the developer time, not the task, and a rule about silence does not see
 them. I577 therefore needs no entry in `known.ts`. Seeds 28, 47, 65, and 158 of
@@ -379,6 +381,19 @@ fix. A rebase that folds such commits together leaves the point open for the
 developer, which costs them a look. The model never takes a change back, so no
 seed finds this. Three tests in `test/cli-advice-rebase.test.ts` do.
 
+### What the advisor found
+
+The developer's advisor read the change after the review converged.
+
+- One more false match: the patches were read as UTF-8, which turns any two
+  bytes that are not into the same mark, so a fix in Latin-1 text passed for
+  another. They are now compared as bytes, and `test/followup-fix.test.ts` has
+  the case.
+- Two limits of the rule. Part 1 judges the latest submission alone, and takes
+  any review signed after it for its own, whatever commit that round names. And
+  a run at rest moves 31 minutes at a time, and may stop after two moves that
+  change nothing: past `idle-after`, and not past `waiting-after`.
+
 ## Outcome
 
 Done, on branch `sim-progress`, which merges as this task's one PR.
@@ -388,8 +403,10 @@ Done, on branch `sim-progress`, which merges as this task's one PR.
 3. Met: 500 seeds on the code and the rule as they stand after round 4, with 5
    workers in each of two lanes at a load of 10 to 28. None fails, and none hits
    a known issue. The same seeds passed before that round too. After the fix of
-   round 6, which only changes when an advisor's point counts, the 200 seeds of
-   `--progress` and the 35 of `--advice` ran once more: none failed.
+   round 6 the 200 seeds of `--progress` and the 35 of `--advice` ran once more,
+   and none failed. After the change to compare bytes, all 335 with an advisor
+   did, those with `--progress --closing` and `--progress --silence` included:
+   none failed.
 
    | Seeds | Runs | Time | Failed | Closed | PR ready, left open | Told |
    | --- | --- | --- | --- | --- | --- | --- |
