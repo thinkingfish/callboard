@@ -330,7 +330,11 @@ Round 1 had two findings, both right:
 - `test/sim/tasks.ts` and `setup.ts`: the records, and the setup of every task.
   `test/sim/github.ts`: the scripted GitHub, moved out of `scheduler.ts` in a commit that
   only moves it.
-- `test/sim-many.test.ts` (12 tests) and `test/sim-many-seeds.test.ts` (seed 4).
+- `test/sim-many.test.ts` (12 scenarios), `test/sim-many-rules.test.ts` (9 tests that
+  give a rule something wrong and expect it to object), and
+  `test/sim-many-seeds.test.ts` (seed 52).
+- Each world has its own directory for the test queue. Before, `callboard tests` in a
+  simulated session read the machine's real queue.
 
 For I482: `world.tasks` holds the tasks, each with its repository, base, and PRs, and
 `task after` links two of them. Still missing is an author who rebases. Callboard tells the
@@ -381,38 +385,57 @@ what Callboard printed are the same, once random IDs are replaced. One run, draf
 seed 13, differed in one cleanup event that depends on files on the machine. Run again, it
 gave the same result on both trees.
 
-**Exploration.** Seeds 1 to 300 of `--many` ran in 54 minutes with 8 jobs, on a machine
-busy with other work: 235 closed every task, 24 converged, 40 stalled, and 1 failed. The
-failure, seed 165, was an age in the comparison, and passes now. These runs had three of the
-five fixes: not the one for the reopened task, nor the one for the catch-up review.
+**Exploration.** Seeds 1 to 340 of `--many` ran in 65 minutes with 9 jobs, on a machine
+busy with other work, with all five fixes and every rule as it is now: 281 closed every task, 24
+converged, 35 stalled, and none failed. An earlier run of seeds 1 to 300 had found the bugs
+above. Its memory rules checked nothing (see the review below), so its
+counts are not given here.
 
-**Stalls.** 40 in 300 is more than with one task (1 in 80). A stall fails no run, so all 40
-were run again with the five fixes, and 11 now close. What the other 29 ended in:
+**Stalls.** 35 in 340 is more than with one task (1 in 80). A stall fails no run, so each was
+run again to see what stopped it:
 
 | Seeds | What stopped the task |
 | --- | --- |
-| 9 | A hook was lost, as the simulator makes happen |
-| 1 | A prompt's hook landed after the turn's last one, which it also makes happen |
-| 7 | The simulated author sits idle with its work undone, in most after a park or a new session. A gap in the simulated author, which one task has too |
+| 12 | A hook was lost, as the simulator makes happen |
+| 2 | A prompt's hook landed after the turn's last one, which it also makes happen |
+| 8 | The simulated author sits idle with its work undone, after a park and resume. A gap in the simulated author, which one task has too |
 | 5 | A linked task must be rebased, which the simulated author cannot do |
 | 5 | The limit of two, above |
 | 1 | The park note, above |
-| 1 | The run ended while a reviewer was starting again after a crash |
+| 2 | The run ended too early: one while a reviewer was starting again after a crash, one while the developer retried a close and an unconfirmed prompt had not yet been reported |
 
-**After the fixes.** With all five, seeds 301 to 340 of `--many` ran in 452 s with 5 jobs: 34
-closed, 6 stalled, none failed. 30 seeds of `--closing` also closed without a failure.
-So did 40 plain seeds, on the fifth fix before its last tidying. 15 seeds of `--drafts`, run
-before that fix, had no failure and one stall.
+**The older options.** 30 seeds each of plain, `--closing`, `--drafts`, and `--advice` ran on
+the same rules. All 120 closed, and none failed.
 
 **Repeats.** Seeds 4, 52, and 148 gave the same run twice, and on replay.
 
-**Bugs put back.** All 19 fail by the rule named in the table. Random runs (seeds 1 to 18) found
+**Bugs put back.** All 19 fail by the rule named in the table, also with the rules as they are now. Random runs (seeds 1 to 18) found
 nine of the first ten by themselves. The one they missed, a task that waits for another
 workspace's, is caught by its scenario.
 
 **Time.** A seed costs more than the plan expected: 8 to 50 s of CPU, where it said 12 to 20.
 Most of it is Callboard's own git commands, 4,000 to 7,000 in a run. So `npm test` gets one
-seed, and the scenarios are short: 41 s and 13 s of CPU, 54 s in all.
+seed, and the tests are short: 41 s of CPU for the scenarios, 11 s for the rules, and 9 s for
+the seed, 61 s in all. Seed 52 replaced seed 4, which takes 13 s.
+
+## Review of the implementation
+
+Round 4 had six findings, all right. Each fix has a test in `test/sim-many-rules.test.ts` that
+fails on the code reviewed.
+
+- Two queries of the memory rules were never given the workspace, so they returned nothing and
+  the rules passed everything, with one task too. This mattered most: 340 seeds and the older
+  options were run again with the rules working.
+- The rule on the number of advisors looked only for a workspace named `acme`, which no run
+  with several tasks has.
+- A park that had ended, or was called off, still excused the end of a session later.
+- The comparison of two runs skipped `resources` and `tests` entirely. Now it leaves out only
+  what they say about the machine. A file shown to one workspace also counted as read for
+  every other.
+- A run was judged by its first open task. Now one that has not converged makes the run
+  stalled, and the report names it. No run counted as converged before had hidden a stall.
+- A session started in another task's checkout, and a prompt that names another task's round
+  or commit, were not noticed.
 
 ## Decisions
 
@@ -427,7 +450,7 @@ seed, and the scenarios are short: 41 s and 13 s of CPU, 54 s in all.
 
 | Skill | Used for |
 | --- | --- |
-| `review-exchange` | The rounds on the plan |
-| `superpowers:receiving-code-review` | The findings of round 1 of the plan |
+| `review-exchange` | The rounds of the review |
+| `superpowers:receiving-code-review` | The findings on the plan and on the implementation |
 
 No feedback on either.
