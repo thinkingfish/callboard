@@ -404,8 +404,12 @@ Done, on branch `sim-silence`, which merges as this task's one PR.
 4. Met: silence seeds 160, 217, and 231, and closing seeds 15 and 66, gave the
    same log twice and on replay. A replay of a run that stalled goes on for 12
    events past the log, as it did before.
-5. Met: 40.6 s for the scenarios and 11.7 s for the seed, as the test runner
-   measured on a busy machine, and about 4 s for the new regression.
+5. Met on a machine with room, and passed by a little on a busy one. Alone at a
+   load of about 10 on 16 cores, the three files took 51 s: 31 s for the
+   scenarios, 9 s for the seed, and 11 s for the tests of the rules. The new
+   regression adds about 4 s. In the recorded check at a load of about 20, the
+   scenarios took 38 s and the tests of the rules 15 s, which brings all of it
+   to some 65 s. No file is near its own limit of 75 s.
 
 No end-to-end test was removed.
 
