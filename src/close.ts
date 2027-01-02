@@ -13,7 +13,7 @@ import { draftsLeft } from './publishing/publish.ts';
 import { measuredFrom, mergedAway } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { closesWithNoPr } from './core/document.ts';
-import { deliverable, holdReopened, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { CLOSED_UNSENT, deliverable, holdReopened, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, answerCommand, blockedByQuestion, endingAck, endingBehindQuestion, endingOf, endingText, questionRef } from './view.ts';
@@ -790,7 +790,7 @@ function recordClose(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): void
         run(c.db, "UPDATE reports SET acked_at = ?, acked_via = 'close' WHERE id = ?", now(), end.report.id);
         logEvent(c.db, 'ack', `report R${end.report.id} acknowledged by callboard close`, { task: task.id });
       }
-      const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'task closed' WHERE task_id = ? AND status IN ('pending', 'uncertain')", task.id).changes;
+      const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = CASE status WHEN 'pending' THEN ? ELSE 'task closed' END WHERE task_id = ? AND status IN ('pending', 'uncertain')", CLOSED_UNSENT, task.id).changes;
       logEvent(c.db, 'close', `closed as ${outcome}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}${cancelled ? `; ${cancelled} pending handoff(s) cancelled` : ''}`, { task: task.id });
     });
     const acked = end?.kind === 'converged' ? ` (round ${end.round.n} acknowledged)` : end?.kind === 'finished' ? ` (report R${end.report.id} acknowledged)` : '';

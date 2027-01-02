@@ -2169,19 +2169,22 @@ export function submissionOwed(db: DB, h: HandoffRow): { command: string; author
   return { command: `callboard submit --task ${h.task_id} --revision ${h.commit_sha}`, author, seenTo };
 }
 
+/** Why a close cancelled a handoff that was still pending, so never sent; one it cancelled otherwise may have arrived (recordClose in src/close.ts). */
+export const CLOSED_UNSENT = 'task closed before it was sent';
+
 /**
  * A handoff deliverPending cancelled because the prediction moved away from
- * its trigger. Only a pending handoff is cancelled that way, so it was never
- * sent.
+ * its trigger, or a close of the task since reopened. Only a pending handoff
+ * is cancelled for these reasons, so it was never sent.
  */
 function superseded(h: HandoffRow): boolean {
-  return h.status === 'cancelled' && !!h.hold_reason?.startsWith('superseded:');
+  return h.status === 'cancelled' && (!!h.hold_reason?.startsWith('superseded:') || h.hold_reason === CLOSED_UNSENT);
 }
 
 /**
  * Puts a superseded handoff back to pending when its trigger is current
- * again: the developer lowered the cap and raised it again, or changed a
- * verdict and changed it back. It was never sent, so it is still delivered
+ * again: the developer lowered the cap and raised it again, changed a
+ * verdict and changed it back, or reopened the task. It was never sent, so it is still delivered
  * at most once. Its prompt is composed anew, under its own id.
  */
 function revive(c: Ctx, task: TaskRow, h: HandoffRow, hold: string | null, commit: string | null, prompt: string): void {
