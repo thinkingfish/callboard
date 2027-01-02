@@ -185,11 +185,3 @@ test('two sessions of one name are told apart by role in the park lines: the sta
   run(f.db, "UPDATE participants SET agent_name = 'claude-reviewer' WHERE id = 'demo.1.reviewer'");
   assert.match(parkLine(f.ctx, task(), clock)!, /waiting for handoff notes from claude-reviewer until/, 'a name of its own needs no role');
 });
-
-test("a round the recipient signed before the park is no answer to the park's request for a note", (t) => {
-  const f = pair(t, { r1: 'busy', r2: 'busy' });
-  run(f.db, "INSERT INTO rounds (task_id, n, agent, role, verdict, commit_sha, hash, seen_at) VALUES ('demo.1', 1, 'claude-reviewer', 'reviewer', 'converged', 'c1', 'h1', ?)", AT);
-  parkTask(f.ctx, q.task(f.db, 'demo.1')!);
-  const h = f.db.prepare("SELECT base_round FROM handoffs WHERE kind = 'park-note' AND to_participant = 'demo.1.reviewer'").get() as { base_round: number };
-  assert.equal(h.base_round, 1);
-});

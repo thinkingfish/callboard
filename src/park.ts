@@ -206,9 +206,9 @@ function askForNote(c: Ctx, t: TaskRow, p: ParticipantRow): void {
   tx(c.db, () => {
     const r = run(c.db,
       `INSERT INTO handoffs (task_id, trigger_key, kind, to_participant, branch, round, base_round, prompt, status, created_at)
-       SELECT ?, ?, ?, ?, ?, NULL, (SELECT COALESCE(MAX(n), 0) FROM rounds WHERE task_id = ?), '', 'pending', ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND park_requested_at = ?
+       SELECT ?, ?, ?, ?, ?, NULL, 0, '', 'pending', ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ? AND park_requested_at = ?
          AND parked_at IS NULL AND (resumed_at IS NULL OR resumed_at < park_requested_at))`,
-      t.id, key, PARK_NOTE, p.id, t.branch, t.id, now(), t.id, t.park_requested_at ?? '');
+      t.id, key, PARK_NOTE, p.id, t.branch, now(), t.id, t.park_requested_at ?? '');
     if (!r.changes) return;
     run(c.db, 'UPDATE handoffs SET prompt = ? WHERE id = ?', P.parkNotePrompt(taskCtx(c.db, t), { id: r.lastId, reason: t.park_reason, until }), r.lastId);
     logEvent(c.db, 'handoff-created', `H${r.lastId} ${PARK_NOTE} to ${p.agent_name}`, { task: t.id, participant: p.id });

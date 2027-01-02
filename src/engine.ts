@@ -2569,7 +2569,8 @@ function readItsRound(task: TaskRow, h: HandoffRow, target: ParticipantRow, roun
 
 /** Evidence that a handoff's recipient answered it: a round signed after it, a read position past its round, or a signal since it was typed. */
 function answeredEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
-  const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
+  // A round is no answer to a park's request for a note: one may be signed before the request is typed, and read after.
+  const acted = h.kind === PARK_NOTE ? undefined : rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
   if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
   const task = q.task(c.db, h.task_id)!;
   if (readItsRound(task, h, target, rounds)) {
