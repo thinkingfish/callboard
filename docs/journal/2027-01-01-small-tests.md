@@ -64,8 +64,11 @@ cases:
 **Lock files of the real home (I409).** A temporary log in `src/ticklock.ts`, in
 a run of 112 unit files, named two: `advisor-memory` and `usage`. Each builds a
 view from a database of its own, but the view looks at the watcher and tick
-locks of the home the environment names. Both files now have a home of their own
-(`ownHome` in `test/base.ts`). The guard, `test/real-home.ts`, is loaded in
+locks of the home the environment names. CI's first full run with the guard
+(53267781974) named four CLI files that do the same in the test's own process:
+`cli-briefing`, `cli-carry`, `cli-stale-text`, and `cli-standing`. Its
+end-to-end files named none. All six now name a home of their own (`ownHome`
+and `inHome` in `test/base.ts`). The guard, `test/real-home.ts`, is loaded in
 every test file's process: it refuses such an open, and fails the file even when
 the code under test swallows the refusal. It does not see a process that a test
 starts.
@@ -91,7 +94,7 @@ Each new test failed before its change:
 | `testqueue`, "callboard tests names the runs that wait in a queue directory of their own…" | none named, expected two (the view's fields were there, empty) |
 
 With the guard and before their fix, 7 tests of `advisor-memory` and 6 of
-`usage` failed. The split has no failing test: the limit itself is the check.
+`usage` failed, and the four CLI files failed in CI. The split has no failing test: the limit itself is the check.
 
 ## Deferred
 

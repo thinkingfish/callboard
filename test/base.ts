@@ -62,6 +62,18 @@ export function ownHome(t: Cleanup, dir: string): void {
   t.after(() => void (was === undefined ? delete process.env['CALLBOARD_HOME'] : (process.env['CALLBOARD_HOME'] = was)));
 }
 
+/** What `fn` returns with `dir` as this process's Callboard home, for the one call: for a view of a test home's database, as buildBoard makes it. */
+export function inHome<T>(dir: string, fn: () => T): T {
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir;
+  try {
+    return fn();
+  } finally {
+    if (was === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = was;
+  }
+}
+
 /** Cleanups not yet run, so a process that exits early still runs them. */
 const pending = new Set<() => void>();
 let hooked = false;

@@ -14,7 +14,7 @@ import { laneDirName } from '../src/core/lanes.ts';
 import { useClockSource } from '../src/clock.ts';
 import { gatherHandoff, recordHandoff } from '../src/standing.ts';
 import { renderHandoff } from '../src/core/standing.ts';
-import { basicInitiative, frozenClock, rows, setup, type Env } from './helpers.ts';
+import { basicInitiative, frozenClock, ownHome, rows, setup, type Env } from './helpers.ts';
 
 /** acme (initiative demo, task demo.1) with claude-lead's delegation; beta (initiative other, task other.1) with claude-beta's. */
 function world(t: Parameters<typeof setup>[0]): Env {
@@ -334,6 +334,7 @@ test('a handoff records what it gathered, so a change after the gathering is in 
   e.cb('ask', 'Add this brief?', ...as());
   e.cb('tick');
   e.cb('delegate', 'handoff', ...as());
+  ownHome(t, e.home);
   const db = openDb(join(e.home, 'callboard.db'));
   t.after(() => db.close());
   const adapter = { attachCommand: (ref: string) => `tmux attach -t '=${ref}'`, sessions: () => new Map() } as unknown as TmuxAdapter;
@@ -402,6 +403,7 @@ test('a delegate of two workspaces can run every command its handoff and its que
 test('an instruction that expires while a handoff is gathered is shown in force or recorded as stopped, never both, and its end is reported once', (t) => {
   const e = world(t);
   e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.', '--until', '2099-01-01T00:00');
+  ownHome(t, e.home);
   const db = openDb(join(e.home, 'callboard.db'));
   t.after(() => db.close());
   const adapter = { attachCommand: (ref: string) => ref, sessions: () => new Map() } as unknown as TmuxAdapter;

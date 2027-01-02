@@ -136,7 +136,7 @@ the runner adds “Running then”.
 A test that makes a temp directory or a Callboard home uses `tempDir(t)` or
 `setup(t)` from `test/helpers.ts`, which remove it when the test ends. A test
 that calls Callboard's code directly, with a database of its own, also calls
-`ownHome(t, dir)`: a view looks at the locks of the home the environment names,
+`ownHome(t, dir)`, or makes the one call in `inHome(dir, fn)`: a view looks at the locks of the home the environment names,
 whatever database it was given. A test file that opens the watcher or tick lock
 of your real home is refused and fails, and its output names the lock
 (`test/real-home.ts`).

@@ -11,7 +11,7 @@ import { openDb } from '../src/db.ts';
 import { execFileSync } from '../src/spawn.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { basicInitiative, beforeStatement, BIN, cbAsync, cbHere, fakeGh, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, beforeStatement, BIN, cbAsync, cbHere, fakeGh, inHome, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 type Asked = { t: TestContext; e: Env; s: Seeded; id: number; first: string; gh: FakeGh };
 
@@ -28,7 +28,7 @@ function written(e: Env, id: number): string {
   const db = openDb(join(e.home, 'callboard.db'));
   try {
     const adapter = { name: 'tmux', inspect: () => null, status: () => null, attachCommand: (r: string) => r, sessions: () => new Map() } as unknown as TmuxAdapter;
-    return buildBoard({ db, adapter, out: () => {} }).attention.find((i) => i.question?.id === id)?.question?.written ?? '';
+    return inHome(e.home, () => buildBoard({ db, adapter, out: () => {} })).attention.find((i) => i.question?.id === id)?.question?.written ?? '';
   } finally {
     db.close();
   }
