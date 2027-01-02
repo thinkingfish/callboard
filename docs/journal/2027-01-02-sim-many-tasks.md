@@ -469,9 +469,9 @@ failed on two rules written for one task or one repository. Callboard was right 
 Then seeds 1 to 60 ran with each of `--many --drafts`, `--many --journal`, and `--many`, in
 36 minutes with 9 jobs: none of the 180 failed. Seed 18 with `--drafts` has a review made for a
 submission that followed a reply, round 8's case. 40 runs converged with a task left open, 25 of them with
-`--journal`. In 27 of the 40 a task waits for another. Six of those were run again: most were waiting on
-that link, for a rebase the simulated author does not do or for the lower branch to reach
-GitHub. The other 13 were all run again. In five a session is never seen to finish, so the close is refused. In the rest
+`--journal`. In 27 of the 40 a task waits for another. Six of those were run again: three were held by
+that link, two for a rebase the simulated author does not do and one for the lower branch to reach
+GitHub. Why the other three, and the 21 not run again, stayed open was not traced. The other 13 were all run again. In five a session is never seen to finish, so the close is refused. In the rest
 the developer had merged an early revision into the local main by hand. The branch then no longer changes
 its entry, Callboard does not ask its author to close it, and the simulated developer waits for
 that before merging. That is proposed as an idea.
