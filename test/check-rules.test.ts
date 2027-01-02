@@ -4,7 +4,7 @@
 // command, since they serve every repository.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './helpers.ts';
 import { resolvePrefs } from '../src/core/prefs.ts';
@@ -44,6 +44,21 @@ test("AGENTS.md: every round runs what the change's scope gives, the docs and co
   assert.doesNotMatch(agents, /must pass before you sign an author round/);
   const scripts = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;
   assert.equal(scripts['check:quick'], 'node --disable-warning=ExperimentalWarning test/run.ts --quick');
+});
+
+// Every session loads AGENTS.md whole, so what only some sessions need is in
+// docs/agents/, and AGENTS.md says when to read each file.
+const AGENTS_LIMIT = 15_000;
+
+test('AGENTS.md, which every session loads, stays under its limit', () => {
+  assert.equal(readFileSync(join(ROOT, 'CLAUDE.md'), 'utf8').trim(), '@AGENTS.md', 'CLAUDE.md only imports AGENTS.md: text there is loaded too, and Codex never reads it');
+  const size = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8').length;
+  assert.ok(size <= AGENTS_LIMIT, `AGENTS.md has ${size} characters, over its limit of ${AGENTS_LIMIT}: put what only some sessions need in a file of docs/agents/`);
+});
+
+test('AGENTS.md names each file of docs/agents/, and none that is not there', () => {
+  const named = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8').match(/docs\/agents\/[\w-]+\.md/g) ?? [];
+  assert.deepEqual([...new Set(named)].sort(), readdirSync(join(ROOT, 'docs/agents')).map((f) => `docs/agents/${f}`).sort());
 });
 
 test('the author is told that a plan goes to the reviewer with submit --plan, never the harness\'s plan view, and waits for no approval of it', () => {
