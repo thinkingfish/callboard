@@ -330,7 +330,7 @@ Round 1 had two findings, both right:
 - `test/sim/tasks.ts` and `setup.ts`: the records, and the setup of every task.
   `test/sim/github.ts`: the scripted GitHub, moved out of `scheduler.ts` in a commit that
   only moves it.
-- `test/sim-many.test.ts` (12 scenarios), `test/sim-many-rules.test.ts` (9 tests that
+- `test/sim-many.test.ts` (12 scenarios), `test/sim-many-rules.test.ts` (10 tests that
   give a rule something wrong and expect it to object), and
   `test/sim-many-seeds.test.ts` (seed 52).
 - Each world has its own directory for the test queue. Before, `callboard tests` in a
@@ -415,8 +415,8 @@ workspace's, is caught by its scenario.
 
 **Time.** A seed costs more than the plan expected: 8 to 50 s of CPU, where it said 12 to 20.
 Most of it is Callboard's own git commands, 4,000 to 7,000 in a run. So `npm test` gets one
-seed, and the tests are short: 41 s of CPU for the scenarios, 11 s for the rules, and 9 s for
-the seed, 61 s in all. Seed 52 replaced seed 4, which takes 13 s.
+seed, and the tests are short: 41 s of CPU for the scenarios, 13 s for the rules, and 9 s for
+the seed, 63 s in all, a little over the 60 planned. Seed 52 replaced seed 4, which takes 13 s.
 
 ## Review of the implementation
 
@@ -436,6 +436,16 @@ fails on the code reviewed.
   stalled, and the report names it. No run counted as converged before had hidden a stall.
 - A session started in another task's checkout, and a prompt that names another task's round
   or commit, were not noticed.
+
+Round 6 had two, both right, on that last rule. It read a prompt's first lines and not its steps, and
+only asked that a round exist. But the simulated reviewer acts on the commit in `git checkout`, and
+the simulated author replies to the round in the first line, so a wrong step next to a right line
+would have been hidden. What a prompt should say now follows from what its handoff was made for:
+a submission's commit, a round's, or the tip a round recorded. Each step is held to
+it alone: the checkout, `--commit`, the range to read, `--replies-to`, and the earlier
+rounds listed.
+Seeds 1 to 120 of `--many` ran again with it in 21 minutes with 10 jobs: none failed, and
+the same seeds stalled as before.
 
 ## Decisions
 
