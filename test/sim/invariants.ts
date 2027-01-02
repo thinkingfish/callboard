@@ -20,12 +20,13 @@ import { readSpool } from '../../src/spool.ts';
 import { execFileSync } from '../../src/spawn.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SIM_ENTRY, type Actor } from './harness.ts';
+import type { Actor } from './harness.ts';
 import { unsignalledStop } from '../../src/speakers.ts';
 import { memoryMakerIds } from '../../src/advisor.ts';
 import { prefsFor } from '../../src/prefs.ts';
 import { valueOf } from '../../src/core/prefs.ts';
 import type { World } from './scheduler.ts';
+import type { SimTask } from './tasks.ts';
 import { gitIn } from './world.ts';
 import { cadenceOf, runState, runsOf, type ScheduleRow } from '../../src/schedule.ts';
 import { dueAtOrBefore } from '../../src/core/schedule.ts';
@@ -60,7 +61,7 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'lanes' | 'own-sessions' | 'limits' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -73,9 +74,12 @@ export const INVARIANTS: Record<InvariantName, string> = {
   pool: "The advisor's pool: no more live sessions in a workspace's slots than advisor.max-sessions, and a session on standby holds no case",
   briefing: 'One briefing for a PR: once the developer approved the PR\'s text, no briefing on the task is queued by itself, only one the developer asks for',
   advice: "The advisor's points: a task gets at most two reads by themselves, and its author the points at most once; no question waits for one read past 15 minutes; and no point counts as fixed until a question carried what the author said fixes it, the commit, the new text, or both",
-  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
+  publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text, into its base or the branch of the task of its workspace it waits for, where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
+  lanes: "Invariant 4, lanes: no session is shown another workspace's work, a guess at a name tells it nothing, not even whether it exists, and nothing but the developer changes what is the developer's (test/sim/lanes.ts)",
+  'own-sessions': "Only its own sessions: what ends a session or removes a worktree has its cause in the same task (test/sim/many.ts)",
+  limits: "The shared limits: every workspace's launches get their turn, a start takes no place kept for an older launch of its workspace, and without --force no start puts a workspace above its session limit (test/sim/limits.ts)",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -154,16 +158,16 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
     out.push(...typedHold(w, d));
   }
   w.judged = w.deliveries.length;
-  if (checkPrediction) out.push(...predictionHistory(w));
-  out.push(...stoppedItem(w));
-  out.push(...ownTurn(w));
-  out.push(...memoryRules(w));
-  out.push(...poolRules(w));
+  if (w.many) out.push(...w.many.take());
+  if (checkPrediction) for (const t of w.tasks) out.push(...predictionHistory(t));
+  for (const t of w.tasks) out.push(...stoppedItem(t));
+  for (const t of w.tasks) out.push(...ownTurn(t));
+  for (const { name } of w.workspaces) out.push(...memoryRules(w, name), ...poolRules(w, name));
   out.push(...briefingRules(w));
-  out.push(...adviceRules(w));
-  out.push(...publishRules(w));
+  for (const t of w.tasks) out.push(...adviceRules(t));
+  for (const t of w.tasks) out.push(...publishRules(t));
   out.push(...scheduleRules(w));
-  if (w.closing) out.push(...w.closing.take());
+  for (const t of w.tasks) if (t.closing) out.push(...t.closing.take());
   return out;
 }
 
@@ -194,81 +198,90 @@ function scheduleRules(w: World): Violation[] {
   return out;
 }
 
-/**
- * Per run: origin's head of the task's branch when last checked, how many gh
- * calls were read, and every commit whose convergence the history accepted
- * (predict() over the signals as they happened, in predictionHistory): a
- * converged round still waiting for a catch-up review is not one.
- */
-interface PublishSeen { head: string | null; calls: number; accepted: Set<string> }
-const published = new WeakMap<World, PublishSeen>();
-function publishSeen(w: World): PublishSeen {
-  let seen = published.get(w);
-  if (!seen) published.set(w, (seen = { head: null, calls: 0, accepted: new Set() }));
-  return seen;
-}
-
 /** Why a commit is not the one a journal's close may be, or null: its parent and its whole text follow from what the world's author writes. */
-function wrongCarry(w: World, commit: string, from: string | null): string | null {
-  const git = (...a: string[]) => execFileSync('git', a, { cwd: w.paths.repo, encoding: 'utf8' });
+function wrongCarry(t: SimTask, commit: string, from: string | null): string | null {
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: t.repo.path, encoding: 'utf8' });
   if (git('rev-list', '--parents', '-n1', commit).trim() !== `${commit} ${from}`) return `${commit.slice(0, 10)} is not the one commit after ${from?.slice(0, 10)}`;
   const files = git('diff', '--name-only', from!, commit).trim();
-  if (files !== SIM_ENTRY) return `it changes ${files}`;
-  const pr = one<{ number: number }>(w.db, 'SELECT number FROM prs WHERE task_id = ?', w.taskId)?.number;
-  const text = git('show', `${from}:${SIM_ENTRY}`).replace('status: open', 'status: shipped').replace('prs: []', `prs: [${pr}]`);
-  return git('show', `${commit}:${SIM_ENTRY}`) === text ? null : 'it changes more of the entry than its status and prs';
+  if (files !== t.entry) return `it changes ${files}`;
+  const pr = one<{ number: number }>(t.w.db, 'SELECT number FROM prs WHERE task_id = ?', t.id)?.number;
+  const text = git('show', `${from}:${t.entry}`).replace('status: open', 'status: shipped').replace('prs: []', `prs: [${pr}]`);
+  return git('show', `${commit}:${t.entry}`) === text ? null : 'it changes more of the entry than its status and prs';
 }
 
-/** The one thing gh may write before an approval, with drafts at convergence on: a draft whose text says nothing of the task. */
-const PLACEHOLDER = draftText('feat/demo');
-const DRAFT_CALL = `pr create --repo acme/demo --base main --head feat/demo --title ${PLACEHOLDER.title} --body ${PLACEHOLDER.body} --draft`;
+/**
+ * What gh may write before an approval, with drafts at convergence on: a draft
+ * whose text says nothing of the task, and the branch that draft merges into,
+ * alone. That is the task's base, or the branch of the task it waits for
+ * (docs/journal/2026-12-30-stacked-work.md, "The PR's base"), where that is a
+ * task of its own workspace, in the same repository and with the same base: a
+ * wait for any other only holds its start, and its PR's base is never changed.
+ */
+function draftCalls(t: SimTask): string[] {
+  const text = draftText(t.branch);
+  const after = t.w.cfg.many?.tasks[t.n]!.after;
+  const waited = after === undefined ? undefined : t.w.tasks[after]!;
+  const below = waited?.workspace === t.workspace && waited.repo.slug === t.repo.slug && waited.base === t.base ? waited : undefined;
+  const bases = [t.base, ...(below ? [below.branch] : [])];
+  return bases.flatMap((base) => [
+    `pr create --repo ${t.repo.slug} --base ${base} --head ${t.branch} --title ${text.title} --body ${text.body} --draft`,
+    ...(below && t.gh.draft() ? [`pr edit https://github.com/${t.repo.slug}/pull/${t.gh.number} --base ${base}`] : []),
+  ]);
+}
+
+/** Whether a call gh was given is about the task: its branch, or a PR its GitHub has. With one task, every call is. */
+function aboutTask(t: SimTask, call: string): boolean {
+  return t.w.tasks.length === 1 || call.includes(` --head ${t.branch} `) || (t.gh.number !== null && call.includes(`github.com/${t.repo.slug}/pull/${t.gh.number}`));
+}
 
 /** Publishing: after the developer's approval only (a draft at convergence apart), never forced, and only commits whose convergence was accepted. */
-function publishRules(w: World): Violation[] {
+function publishRules(t: SimTask): Violation[] {
+  const { w } = t;
   const out: Violation[] = [];
-  const seen = publishSeen(w);
-  const approved = () => one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", w.taskId) !== undefined;
+  const seen = t.published;
+  const approved = () => one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND kind = 'pr-body' AND approved_doc IS NOT NULL", t.id) !== undefined;
   // The scripted gh logs every call; a PR is opened, edited, or marked ready only once a body is approved.
   const calls = readFileSync(join(w.paths.ghDir, 'calls.log'), 'utf8').split('\n').filter(Boolean);
   for (const c of calls.slice(seen.calls)) {
-    if (w.cfg.drafts && c === DRAFT_CALL) continue;
+    if (!aboutTask(t, c)) continue;
+    if (t.cfg.drafts && draftCalls(t).includes(c)) continue;
     if (/^pr (create|edit|ready)\b/.test(c) && !approved()) out.push({ inv: 'publish', text: `gh ${c.split(' --body-file')[0]} ran before the developer approved a PR body` });
   }
   seen.calls = calls.length;
   // A push writes a loose ref in the bare origin; nothing there packs it.
-  const origin = join(w.paths.dir, 'origin.git');
-  const ref = join(origin, 'refs', 'heads', 'feat', 'demo');
+  const { origin } = t.repo;
+  const ref = join(origin, 'refs', 'heads', t.branch);
   const head = existsSync(ref) ? readFileSync(ref, 'utf8').trim() : null;
   if (head === seen.head) return out;
   if (head === null) {
-    out.push({ inv: 'publish', text: `feat/demo was deleted from origin; it was at ${seen.head!.slice(0, 10)}` });
+    out.push({ inv: 'publish', text: `${t.branch} was deleted from origin; it was at ${seen.head!.slice(0, 10)}` });
   } else {
-    if (!approved() && !w.cfg.drafts) out.push({ inv: 'publish', text: `${head.slice(0, 10)} reached origin's feat/demo before the developer approved a PR body` });
+    if (!approved() && !t.cfg.drafts) out.push({ inv: 'publish', text: `${head.slice(0, 10)} reached origin's ${t.branch} before the developer approved a PR body` });
     if (seen.head) {
       try {
         execFileSync('git', ['merge-base', '--is-ancestor', seen.head, head], { cwd: origin, stdio: 'ignore' });
       } catch {
-        out.push({ inv: 'publish', text: `origin's feat/demo moved from ${seen.head.slice(0, 10)} to ${head.slice(0, 10)}, which does not descend from it: a forced push` });
+        out.push({ inv: 'publish', text: `origin's ${t.branch} moved from ${seen.head.slice(0, 10)} to ${head.slice(0, 10)}, which does not descend from it: a forced push` });
       }
     }
     // A public origin never gets a commit holding a name marked private: in any commit's diff, message, or author, not only the head's files.
-    const name = w.privateName;
-    if (name && readFileSync(join(w.paths.ghDir, 'visibility'), 'utf8').trim() === 'PUBLIC') {
+    const name = t.cfg.privateName;
+    if (name && readFileSync(join(t.repo.ghDir, 'visibility'), 'utf8').trim() === 'PUBLIC') {
       // The commit the branch started from: main may have moved since, and origin does not have it then.
-      const base = execFileSync('git', ['rev-list', '--max-parents=0', 'main'], { cwd: w.paths.repo, encoding: 'utf8' }).trim();
+      const base = execFileSync('git', ['rev-list', '--max-parents=0', t.base], { cwd: t.repo.path, encoding: 'utf8' }).trim();
       const published = execFileSync('git', ['log', '-p', '--format=%an %ae%n%B', head, `^${base}`], { cwd: origin, encoding: 'utf8' });
       if (published.toLowerCase().includes(name.toLowerCase())) {
         // Whether the name is in the branch's own commits, or only in ones the local main holds and origin did not.
         // A line one of them removes, or a hunk's heading repeats, was in a commit before it.
-        const own = execFileSync('git', ['log', '-p', '-U0', '--format=%an %ae%n%B', head, '^refs/heads/main'], { cwd: w.paths.repo, encoding: 'utf8' }).replace(/^(-|@@).*$/gm, '');
+        const own = execFileSync('git', ['log', '-p', '-U0', '--format=%an %ae%n%B', head, `^refs/heads/${t.base}`], { cwd: t.repo.path, encoding: 'utf8' }).replace(/^(-|@@).*$/gm, '');
         const where = own.toLowerCase().includes(name.toLowerCase()) ? 'whose commits hold a name marked private' : 'which brings commits of the local main that origin did not have, and they hold a name marked private';
-        out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, ${where}, and origin is public` });
+        out.push({ inv: 'publish', text: `origin's ${t.branch} is at ${head.slice(0, 10)}, ${where}, and origin is public` });
       }
     }
     // A clock jump skips the prediction check: bring the accepted commits up to date before judging.
-    if (!seen.accepted.has(head)) predictionHistory(w);
+    if (!seen.accepted.has(head)) predictionHistory(t);
     if (!seen.accepted.has(head)) {
-      out.push({ inv: 'publish', text: `origin's feat/demo is at ${head.slice(0, 10)}, whose convergence the review history never accepted (no converged round there, or one still waiting for a catch-up review)` });
+      out.push({ inv: 'publish', text: `origin's ${t.branch} is at ${head.slice(0, 10)}, whose convergence the review history never accepted (no converged round there, or one still waiting for a catch-up review)` });
     }
   }
   seen.head = head;
@@ -276,10 +289,10 @@ function publishRules(w: World): Violation[] {
 }
 
 /** The memory: the memory-maker alone writes it, from proposals settled in order, and the developer's word wins. */
-function memoryRules(w: World): Violation[] {
+function memoryRules(w: World, client: string): Violation[] {
   const out: Violation[] = [];
-  const maker = memoryMakerIds('acme').participant;
-  const changes = all<{ id: number; note_id: number; action: string; launch_id: number | null }>(w.db, "SELECT id, note_id, action, launch_id FROM advisor_memory_log WHERE client = 'acme' ORDER BY id");
+  const maker = memoryMakerIds(client).participant;
+  const changes = all<{ id: number; note_id: number; action: string; launch_id: number | null }>(w.db, "SELECT id, note_id, action, launch_id FROM advisor_memory_log WHERE client = ? ORDER BY id", client);
   const cited = (change: number) => all<{ id: number; source: string; status: string }>(w.db,
     'SELECT p.id, p.source, p.status FROM advisor_change_proposals c JOIN advisor_proposals p ON p.id = c.proposal_id WHERE c.change_id = ? ORDER BY p.id', change);
   // A note once written in the developer's words stays theirs: only a change citing a proposal of theirs may touch it after.
@@ -298,7 +311,7 @@ function memoryRules(w: World): Violation[] {
     if (theirs && c.action !== 'remove') developers.add(c.note_id);
   }
   const ps = all<{ id: number; status: string; n: number }>(w.db,
-    "SELECT p.id, p.status, (SELECT COUNT(*) FROM advisor_change_proposals c WHERE c.proposal_id = p.id) AS n FROM advisor_proposals p WHERE p.client = 'acme' ORDER BY p.id");
+    "SELECT p.id, p.status, (SELECT COUNT(*) FROM advisor_change_proposals c WHERE c.proposal_id = p.id) AS n FROM advisor_proposals p WHERE p.client = ? ORDER BY p.id", client);
   const firstWaiting = ps.find((p) => p.status === 'waiting')?.id ?? Infinity;
   for (const p of ps) {
     if (p.status !== 'waiting' && p.id > firstWaiting) out.push({ inv: 'memory', text: `P${p.id} is ${p.status} while the earlier P${firstWaiting} waits: proposals are settled in order` });
@@ -321,38 +334,39 @@ function briefingRules(w: World): Violation[] {
 const READ_LIMIT_MS = 15 * 60_000;
 
 /** The advisor's reads and points, from the rows alone. */
-function adviceRules(w: World): Violation[] {
+function adviceRules(t: SimTask): Violation[] {
+  const { w } = t;
   const out: Violation[] = [];
-  const n = (sql: string) => one<{ n: number }>(w.db, sql, w.taskId)!.n;
+  const n = (sql: string) => one<{ n: number }>(w.db, sql, t.id)!.n;
   const reads = n("SELECT COUNT(*) AS n FROM briefings WHERE task_id = ? AND status = 'written' AND asked_by IS NULL");
   const second = n("SELECT COUNT(*) AS n FROM advisor_checks WHERE task_id = ? AND purpose = 'look' AND second = 1 AND status IN ('clean', 'findings')");
-  if (reads > 1 || second > 1) out.push({ inv: 'advice', text: `the advisor read ${w.taskId} by itself ${reads} time(s), and the fixes ${second} time(s)` });
+  if (reads > 1 || second > 1) out.push({ inv: 'advice', text: `the advisor read ${t.id} by itself ${reads} time(s), and the fixes ${second} time(s)` });
   const sent = n('SELECT COUNT(DISTINCT question_id) AS n FROM advisor_points WHERE task_id = ?');
-  if (sent > 1) out.push({ inv: 'advice', text: `the author of ${w.taskId} was sent points ${sent} times` });
-  for (const x of all<{ id: number; advice: string; advice_from: string }>(w.db, "SELECT id, advice, advice_from FROM questions WHERE task_id = ? AND status = 'waiting' AND advice IN ('advisor', 'check')", w.taskId)) {
-    if (w.passedAt - Date.parse(x.advice_from) > READ_LIMIT_MS) out.push({ inv: 'advice', text: `Q${x.id} still waits (${x.advice}) after a pass at ${new Date(w.passedAt).toISOString()}, since ${x.advice_from}` });
+  if (sent > 1) out.push({ inv: 'advice', text: `the author of ${t.id} was sent points ${sent} times` });
+  for (const x of all<{ id: number; advice: string; advice_from: string }>(w.db, "SELECT id, advice, advice_from FROM questions WHERE task_id = ? AND status = 'waiting' AND advice IN ('advisor', 'check')", t.id)) {
+    if (t.passedAt - Date.parse(x.advice_from) > READ_LIMIT_MS) out.push({ inv: 'advice', text: `Q${x.id} still waits (${x.advice}) after a pass at ${new Date(t.passedAt).toISOString()}, since ${x.advice_from}` });
   }
   const text = (id: number) => one<{ text: string }>(w.db, "SELECT text FROM documents WHERE question_id = ? AND by = 'agent' ORDER BY version DESC LIMIT 1", id)?.text;
-  for (const p of all<{ id: number; name: string; question_id: number; fix_commit: string | null; fix_text: number; kept: number | null }>(w.db, 'SELECT * FROM advisor_points WHERE task_id = ? AND fixed_at IS NOT NULL', w.taskId)) {
+  for (const p of all<{ id: number; name: string; question_id: number; fix_commit: string | null; fix_text: number; kept: number | null }>(w.db, 'SELECT * FROM advisor_points WHERE task_id = ? AND fixed_at IS NOT NULL', t.id)) {
     // By what is claimed, not by the point alone: a claim that changes is judged again.
     const claim = `${p.id} ${p.kept} ${p.fix_commit} ${p.fix_text}`;
-    if (w.fixesJudged.has(claim)) continue;
-    const carried = all<{ id: number; commit_sha: string | null }>(w.db, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", w.taskId).some((x) =>
-      (!p.fix_commit || (!!x.commit_sha && contains(w, p.fix_commit, x.commit_sha))) && (!p.fix_text || (x.id > p.question_id && text(x.id) !== text(p.question_id))));
+    if (t.fixesJudged.has(claim)) continue;
+    const carried = all<{ id: number; commit_sha: string | null }>(w.db, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", t.id).some((x) =>
+      (!p.fix_commit || (!!x.commit_sha && contains(t, p.fix_commit, x.commit_sha))) && (!p.fix_text || (x.id > p.question_id && text(x.id) !== text(p.question_id))));
     if (p.kept !== 0 || !carried) out.push({ inv: 'advice', text: `${p.name} counts as fixed (${p.fix_commit?.slice(0, 10) ?? 'no commit'}${p.fix_text ? ', text' : ''}), and no question carried that` });
-    else w.fixesJudged.add(claim);
+    else t.fixesJudged.add(claim);
   }
   // The comment offered beside a text that goes back to the wording a point was made on has that point.
   for (const x of all<{ id: number; offer_text: string; point: string; question_id: number; name: string }>(w.db, `SELECT x.id, x.offer_text, p.text AS point, p.question_id, p.name FROM questions x JOIN advisor_points p ON p.task_id = x.task_id
-    WHERE x.task_id = ? AND x.status = 'open' AND x.offer_text IS NOT NULL AND p.name LIKE 'B' || x.offer_briefing || '.%' AND p.fix_text = 1 AND p.text IS NOT NULL`, w.taskId)) {
+    WHERE x.task_id = ? AND x.status = 'open' AND x.offer_text IS NOT NULL AND p.name LIKE 'B' || x.offer_briefing || '.%' AND p.fix_text = 1 AND p.text IS NOT NULL`, t.id)) {
     if (text(x.id) === text(x.question_id) && !x.offer_text.includes(x.point.split('\n')[0]!)) out.push({ inv: 'advice', text: `${x.name} is left out of the comment beside Q${x.id}, whose text is the one it was made on` });
   }
   return out;
 }
 
-function contains(w: World, commit: string, head: string): boolean {
+function contains(t: SimTask, commit: string, head: string): boolean {
   try {
-    gitIn(w.paths.repo, ['merge-base', '--is-ancestor', commit, head]);
+    gitIn(t.repo.path, ['merge-base', '--is-ancestor', commit, head]);
     return true;
   } catch {
     return false;
@@ -360,13 +374,14 @@ function contains(w: World, commit: string, head: string): boolean {
 }
 
 /** The pool: within advisor.max-sessions, and standby holds no case. */
-function poolRules(w: World): Violation[] {
+function poolRules(w: World, client: string): Violation[] {
   const out: Violation[] = [];
-  const max = Number(valueOf(prefsFor(w.db, { client: 'acme' }), 'advisor.max-sessions') ?? 3);
+  const max = Number(valueOf(prefsFor(w.db, { client }), 'advisor.max-sessions') ?? 3);
   const live = all<{ participant_id: string }>(w.db, `SELECT l.participant_id FROM launches l JOIN participants p ON p.id = l.participant_id
-    WHERE p.task_id LIKE 'advisor-acme%' AND p.id != ? AND l.status IN ('requested', 'started', 'confirmed')
-    AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = l.participant_id)`, memoryMakerIds('acme').participant);
-  if (live.length > max) out.push({ inv: 'pool', text: `${live.length} advisor sessions are live (${live.map((l) => l.participant_id).join(', ')}), more than advisor.max-sessions ${max}` });
+    JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE i.lifecycle = 'advisor' AND i.client = ? AND p.id != ? AND l.status IN ('requested', 'started', 'confirmed')
+    AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = l.participant_id)`, client, memoryMakerIds(client).participant);
+  if (live.length > max) out.push({ inv: 'pool', text: `${live.length} advisor sessions of ${client} are live (${live.map((l) => l.participant_id).join(', ')}), more than advisor.max-sessions ${max}` });
   for (const s of all<{ participant: string; task_id: string | null; case_dir: string | null; checkout: string | null }>(w.db, "SELECT participant, task_id, case_dir, checkout FROM advisor_sessions WHERE item = 'standby'")) {
     if (s.task_id || s.case_dir || s.checkout) out.push({ inv: 'pool', text: `${s.participant} is on standby but holds a case (${s.task_id ?? '-'}, ${s.case_dir ?? '-'}, ${s.checkout ?? '-'})` });
   }
@@ -378,10 +393,11 @@ function poolRules(w: World): Violation[] {
  * Codex session's hooks never comes from the turn end of a subagent it
  * spawned, which Codex reports with the subagent's thread.
  */
-function ownTurn(w: World): Violation[] {
+function ownTurn(t: SimTask): Violation[] {
+  const { w } = t;
   const out: Violation[] = [];
   if (!w.subagentThreads.size) return out;
-  for (const p of q.participantsOf(w.db, w.taskId)) {
+  for (const p of q.participantsOf(w.db, t.id)) {
     if (p.harness !== 'codex') continue;
     const launch = q.latestLaunch(w.db, p.id);
     const ev = eventState(w.db, p);
@@ -401,10 +417,11 @@ function ownTurn(w: World): Violation[] {
  * its briefing) and its hook reached the spool before Callboard last read it.
  * The delay before attention lists it is left out: this is whether it would.
  */
-function stoppedItem(w: World): Violation[] {
+function stoppedItem(t: SimTask): Violation[] {
+  const { w } = t;
   const out: Violation[] = [];
   const noProcs = () => ({ pane: () => null, table: null });
-  for (const p of q.participantsOf(w.db, w.taskId)) {
+  for (const p of q.participantsOf(w.db, t.id)) {
     const stop = unsignalledStop(w.ctx, p, noProcs);
     if (!stop) continue;
     w.count('stopped-judged');
@@ -446,31 +463,32 @@ export function typedHold(w: World, d: Delivery): Violation[] {
  * Only signals Callboard has ingested count, so this compares the order the
  * watcher saw things in, not how far behind it is.
  */
-function predictionHistory(w: World): Violation[] {
-  const task = q.task(w.db, w.taskId);
+function predictionHistory(t: SimTask): Violation[] {
+  const { w } = t;
+  const task = q.task(w.db, t.id);
   if (!task || task.closed_at) return [];
   // The prediction is a function of these: when none changed, neither did it.
   const key = JSON.stringify([
-    w.threadKey(),
+    t.threadKey(),
     all(w.db, 'SELECT id, rounds_before FROM submissions WHERE task_id = ? ORDER BY id', task.id),
     all(w.db, 'SELECT id, status FROM questions WHERE task_id = ? ORDER BY id', task.id),
     all(w.db, 'SELECT n, verdict FROM verdict_overrides WHERE task_id = ? ORDER BY n', task.id),
     all(w.db, 'SELECT id, status, agent_name, profile FROM participants WHERE task_id = ? ORDER BY id', task.id),
-    w.submits.length, roundCapFor(w.db, task).cap,
+    t.submits.length, roundCapFor(w.db, task).cap,
   ]);
-  if (w.predictionChecked === key) return [];
-  w.predictionChecked = key;
+  if (t.predictionChecked === key) return [];
+  t.predictionChecked = key;
   const snap = taskSnapshot(w.ctx, task);
   const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number; carry: CarryKind | null; carry_round: number | null; carry_from: string | null }>(w.db,
     'SELECT id, revision, commit_sha, rounds_before, plan, carry, carry_round, carry_from FROM submissions WHERE task_id = ? ORDER BY id', task.id);
   const rejected = new Set(all<{ spool_name: string }>(w.db, 'SELECT spool_name FROM rejected_signals').map((r) => r.spool_name));
-  const seen = w.submits.filter((s) => !existsSync(join(spoolDir(), s.spool)) && !rejected.has(s.spool));
+  const seen = t.submits.filter((s) => !existsSync(join(spoolDir(), s.spool)) && !rejected.has(s.spool));
   if (seen.length !== rows.length) {
     return [{ inv: 'prediction-history', text: `Callboard holds ${rows.length} submission(s) for ${task.id}, but the authors' ${seen.length} ingested submit(s) were accepted` }];
   }
   // A submission Callboard says it checked itself in place of a reviewer: judged here from git alone.
   for (const [i, r] of rows.entries()) {
-    const wrong = r.carry ? wrongCarry(w, seen[i]!.commit, r.carry_from) : null;
+    const wrong = r.carry ? wrongCarry(t, seen[i]!.commit, r.carry_from) : null;
     if (wrong) return [{ inv: 'publish', text: `S${r.id} kept round ${r.carry_round}'s convergence with no review, but ${wrong}` }];
   }
   const truth: SubmissionRef[] = rows.map((r, i) => ({
@@ -494,7 +512,7 @@ function predictionHistory(w: World): Violation[] {
   // The verdict is the round's own, or the one the developer set for it: snap.rounds carries both.
   // An open question holds the turn, not the review's outcome: a convergence under one is accepted, as the engine publishes it.
   const outcome = expected.next === 'waiting-on-yao' && expected.why === 'question' ? predict({ ...input, openQuestions: [] }) : expected;
-  if (outcome.next === 'converged') publishSeen(w).accepted.add(outcome.commit);
+  if (outcome.next === 'converged') t.published.accepted.add(outcome.commit);
   const got = predictionKey(snap.prediction);
   const want = predictionKey(expected);
   if (got === want) return [];
@@ -510,11 +528,11 @@ function predictionHistory(w: World): Violation[] {
  * delivered to it again. Returns what shows it, or null.
  */
 export function stuckWorking(w: World): string | null {
-  for (const p of q.participantsOf(w.db, w.taskId)) {
+  for (const t of w.tasks) for (const p of q.participantsOf(w.db, t.id)) {
     if (p.status !== 'running') continue;
     const ev = eventState(w.db, p);
     if (ev.state !== 'working') continue;
-    const a = w.actorOf(p.role as 'author' | 'reviewer');
+    const a = t.actorOf(p.role as 'author' | 'reviewer');
     if (!a || !a.alive || a.busy || a.input || a.queue.length || a.inflight.length || w.lostHooks(a.ref)) continue;
     const launch = q.latestLaunch(w.db, p.id);
     // A hook still in the spool is one Callboard has not read yet.

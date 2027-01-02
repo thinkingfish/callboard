@@ -92,6 +92,11 @@ export interface ActorHost {
   journal: { text: number } | null;
   /** How often the author fixes a point of the advisor's, and leaves the points unanswered. Null: it keeps every one. */
   advice: { fix: number; ignore: number } | null;
+  /** The file the author drafts, and the journal entry it keeps. */
+  draft: string;
+  entry: string;
+  /** What its texts end with, so a text tells whose it is: its workspace's name where a run has several, or nothing. */
+  word: string;
   /** The session changed what its worktree holds. */
   wrote(cwd: string): void;
 }
@@ -166,6 +171,8 @@ export class Actor {
   private exitConfirmed = false;
   /** It never exits on /exit, until the developer ends what holds it. */
   ignoreExit = false;
+  /** It shows nothing and reports nothing, as a harness that never started. */
+  mute = false;
   /** With cfg.closing: what it may leave behind at a turn's end. */
   closing: { rng: Rng; litter: number; stray: number } | null = null;
   private inTurn = false;
@@ -213,6 +220,11 @@ export class Actor {
     this.queue.push({ a: 'begin', text: briefing, typed: null });
   }
 
+  silence(): void {
+    this.mute = true;
+    this.queue.length = 0;
+  }
+
   get busy(): boolean {
     return this.inTurn || this.queue.some((s) => s.a === 'begin');
   }
@@ -224,7 +236,7 @@ export class Actor {
 
   /** Whether the session could start a turn of its own: Claude-like, idle, and its input box empty. */
   get canOwnTurn(): boolean {
-    return this.alive && this.kind === 'claude' && !this.busy && !this.dialog && !this.input && !this.queue.length && !this.inflight.length;
+    return this.alive && !this.mute && this.kind === 'claude' && !this.busy && !this.dialog && !this.input && !this.queue.length && !this.inflight.length;
   }
 
   ownTurn(): void {
@@ -240,6 +252,7 @@ export class Actor {
   // ------------------------------------------------------------ terminal
 
   render(): string {
+    if (this.mute && this.alive) return '';
     const lines = [this.kind === 'claude' ? ` Claude Code (sim) · session ${this.sessionId}` : ` Codex (sim) · thread ${this.sessionId}`, '', ...this.log.slice(-20), ''];
     if (!this.alive) {
       lines.push(`Pane is dead (status ${this.exitStatus ?? 0})`);
@@ -257,12 +270,12 @@ export class Actor {
   }
 
   paste(text: string): void {
-    if (this.alive && !this.dialog) this.input += text;
+    if (this.alive && !this.dialog && !this.mute) this.input += text;
   }
 
   /** A keystroke: Enter, or literal text. */
   key(k: string): void {
-    if (!this.alive) return;
+    if (!this.alive || this.mute) return;
     if (this.dialog) {
       if (k === '1' || k === 'Enter') {
         this.dialog = false;
@@ -402,7 +415,7 @@ export class Actor {
         this.host.wrote(this.cwd);
         return;
       case 'park-note': {
-        const r = this.host.cli(['handoff-note', '--task', this.task, '--file', '-'], { cwd: this.cwd, caller: this.caller, stdin: `NOTE-${this.role}\n` });
+        const r = this.host.cli(['handoff-note', '--task', this.task, '--file', '-'], { cwd: this.cwd, caller: this.caller, stdin: `NOTE-${this.role}${this.host.word}\n` });
         this.log.push(`● callboard handoff-note: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
@@ -448,12 +461,12 @@ export class Actor {
         this.propose(s.task, s.developer);
         return;
       case 'reply':
-        writeFileSync(s.file, 'Yes: per operation, not per request. [checked]');
+        writeFileSync(s.file, `Yes: per operation, not per request.${this.host.word} [checked]`);
         this.run(['advisor', 'reply', s.c, '--file', s.file]);
         return;
       case 'check': {
         const finds = this.rng.chance(0.3);
-        if (finds) writeFileSync(s.file, '- [left out] A failed cold start now reports success. Round 2.');
+        if (finds) writeFileSync(s.file, `- [left out] A failed cold start now reports success. Round 2.${this.host.word}`);
         this.run(['advisor', 'checked', s.k, ...(finds ? ['--file', s.file] : ['--none'])]);
         return;
       }
@@ -475,7 +488,7 @@ export class Actor {
     const how = names.map(() => (rng.chance(this.host.advice?.fix ?? 0) ? rng.pick(['code', 'text', 'both'] as const) : 'kept'));
     const [code, text] = [how.some((h) => h === 'code' || h === 'both'), how.some((h) => h === 'text' || h === 'both')];
     if (code) {
-      writeFileSync(join(this.cwd, 'draft.md'), `draft, with the advisor's points, L${this.launchId}\n`);
+      writeFileSync(join(this.cwd, this.host.draft), `draft, with the advisor's points, L${this.launchId}\n`);
       this.host.git(this.cwd, ['commit', '-qam', "Address the advisor's points"]);
       this.host.wrote(this.cwd);
     }
@@ -502,7 +515,7 @@ export class Actor {
     const target = notes.length ? this.rng.pick(notes) : null;
     if (target && this.rng.chance(0.35)) {
       this.host.count('propose-change');
-      this.run(['advisor', 'propose', '--replaces', `N${target.id}`, '--kind', 'asks', '--topic', target.topic, ...because, ...said, `Asks about ${target.topic}, as of L${this.launchId}.`]);
+      this.run(['advisor', 'propose', '--replaces', `N${target.id}`, '--kind', 'asks', '--topic', target.topic, ...because, ...said, `Asks about ${target.topic}, as of L${this.launchId}${this.host.word}.`]);
       return;
     }
     if (target && this.rng.chance(0.2)) {
@@ -510,7 +523,7 @@ export class Actor {
       this.run(['advisor', 'propose', '--forget', `N${target.id}`, ...because, ...said]);
       return;
     }
-    const add = ['advisor', 'propose', '--kind', 'asks', '--topic', `t${this.launchId}`, ...because, ...said, `Asks about ${task ?? 'ideas'}.`];
+    const add = ['advisor', 'propose', '--kind', 'asks', '--topic', `t${this.launchId}`, ...because, ...said, `Asks about ${task ?? 'ideas'}${this.host.word}.`];
     this.run(add);
     // A second advisor learning the same thing: the memory-maker merges them.
     if (this.rng.chance(0.3)) {
@@ -668,8 +681,8 @@ export class Actor {
       // A relaunched author finds its draft already committed.
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];
       return this.maybeAsk([
-        { a: 'commit', file: 'draft.md', text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
-        ...(this.host.journal ? [{ a: 'commit', file: SIM_ENTRY, text: simEntry('open', '[]', 'Done.'), msg: 'Open the journal entry' } as const] : []),
+        { a: 'commit', file: this.host.draft, text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
+        ...(this.host.journal ? [{ a: 'commit', file: this.host.entry, text: simEntry('open', '[]', 'Done.'), msg: 'Open the journal entry' } as const] : []),
         { a: 'submit' },
       ]);
     }
@@ -691,28 +704,28 @@ export class Actor {
       if (!rev) return [{ a: 'say', text: 'ok' }];
       const findings = this.host.thread().filter((r) => r.role === 'reviewer' && r.verdict === 'findings').length;
       const verdict = findings < this.host.findingsRounds ? 'findings' : 'converged';
-      const body = verdict === 'findings' ? `Findings\n1. draft.md:1 needs work (${findings + 1})` : 'Nothing actionable.';
+      const body = verdict === 'findings' ? `Findings\n1. ${this.host.draft}:1 needs work (${findings + 1})${this.host.word}` : `Nothing actionable.${this.host.word}`;
       return this.maybeAsk([
         { a: 'checkout', rev },
         { a: 'note', role: 'reviewer', verdict: this.rng.chance(this.mis.noVerdict) ? null : verdict, body },
       ]);
     }
     // The developer's author-asks act (test/sim/developer.ts): an ordinary question.
-    if (/^Ask me whether the retry budget should change\./.test(text)) return [{ a: 'ask', text: 'Should the retry budget change?' }];
+    if (/^Ask me whether the retry budget should change\./.test(text)) return [{ a: 'ask', text: `Should the retry budget change?${this.host.word}` }];
     // The developer's revise act (test/sim/developer.ts): another commit, submitted.
     if (/^Revise the draft and submit it again\./.test(text)) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
-      return [{ a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Revise the draft (v${n})` }, { a: 'submit' }];
+      return [{ a: 'commit', file: this.host.draft, text: `draft v${n}\n`, msg: `Revise the draft (v${n})` }, { a: 'submit' }];
     }
     // Callboard holds the push of a branch holding a private name: the author rewrites it out of every commit and submits again.
     if (/Do not push it, and do not open a PR: the branch holds a name the developer marked private/.test(text)) {
-      return [{ a: 'rewrite', from: /git reset --soft ([0-9a-f]{40})/.exec(text)![1]!, file: 'draft.md', text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
+      return [{ a: 'rewrite', from: /git reset --soft ([0-9a-f]{40})/.exec(text)![1]!, file: this.host.draft, text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
     }
     const findings = /signed review round (\d+) on \S+ \(commit [0-9a-f]+\) with verdict findings/.exec(text);
     if (findings) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
       return [
-        { a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Address round ${findings[1]}` },
+        { a: 'commit', file: this.host.draft, text: `draft v${n}\n`, msg: `Address round ${findings[1]}` },
         { a: 'note', role: 'author', verdict: null, body: '1. fixed', repliesTo: Number(findings[1]) },
         ...(this.rng.chance(0.3) ? [{ a: 'submit' } as const] : []),
       ];
@@ -735,7 +748,7 @@ export class Actor {
     if (this.asked || !this.rng.chance(this.mis.ask)) return work;
     this.asked = true;
     this.pending = work;
-    return [{ a: 'ask', text: `Should ${this.role === 'author' ? 'the draft' : 'the review'} cover retries per request or per operation?` }];
+    return [{ a: 'ask', text: `Should ${this.role === 'author' ? 'the draft' : 'the review'} cover retries per request or per operation?${this.host.word}` }];
   }
 }
 

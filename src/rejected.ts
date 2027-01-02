@@ -161,9 +161,9 @@ export function recordRejection(db: DB, spool: string, error: Error, d: Record<s
     const ini = q.initiative(db, task.initiative_id);
     const standing = STANDING_ROLES.has(p.role);
     if (standing ? !fromCurrent(db, p, d['launch']) : task.closed_at || ini?.lifecycle !== 'active' || !ini.delivery) return;
-    // The same refusal, not typed yet, is told once.
+    // The same refusal, not typed yet, is told once. The same as its sender reads it: that two reasons differ says somebody has the name it guessed.
     const queued = one<{ handoff_id: number }>(db, `SELECT r.handoff_id FROM rejected_signals r JOIN handoffs h ON h.id = r.handoff_id
-      WHERE r.participant_id = ? AND r.reason = ? AND h.status = 'pending' LIMIT 1`, p.id, reason)?.handoff_id;
+      WHERE r.participant_id = ? AND COALESCE(r.told, r.reason) = ? AND h.status = 'pending' LIMIT 1`, p.id, told ?? reason)?.handoff_id;
     const h = queued ?? addHandoff(db, task, `${SIGNAL_REJECTED}:${id}`, SIGNAL_REJECTED, p.id, (hid) => signalRejectedPrompt({
       id: hid, task: p.role === 'advisor' ? null : task.id, what: words.what, to: d['kind'] === 'message' && typeof d['to'] === 'string' ? d['to'] : null, command: words.command, reason: told ?? reason,
     }));
@@ -206,7 +206,7 @@ export function dismissRejection(db: DB, id: number): void {
 /**
  * The refused signals the developer has to see, oldest first: not one its
  * sender has been told of, or is about to be, unless it had been told the
- * same before and sent it again. For one workspace, its own only, with
+ * same before, in the words it reads, and sent it again. For one workspace, its own only, with
  * nothing in them of another's. A session's views show its refused commands
  * without its tries at another workspace's work.
  */
@@ -223,7 +223,7 @@ export function rejectionsToSee(db: DB, client?: string, session = false): Rejec
        h.id IS NOT NULL
        AND (h.status IN ('sending', 'uncertain', 'sent') OR (h.status = 'pending' AND i.delivery = 1 AND s.status IN (${REACHABLE.map((x) => `'${x}'`).join(', ')})))
        AND NOT EXISTS (SELECT 1 FROM rejected_signals e JOIN handoffs eh ON eh.id = e.handoff_id
-         WHERE e.participant_id = r.participant_id AND e.reason = r.reason AND e.id < r.id AND eh.sent_at < r.at))
+         WHERE e.participant_id = r.participant_id AND COALESCE(e.told, e.reason) = COALESCE(r.told, r.reason) AND e.id < r.id AND eh.sent_at < r.at))
      ORDER BY r.id`)
     .filter((r) => !client || r.client === client)
     .map((r) => ({ id: r.id, at: r.at, ini_name: r.ini_name, task_id: r.task_id, text: client ? r.told ?? r.reason : r.reason }));

@@ -308,6 +308,12 @@ moment and judges what each close did (`test/sim/closing.ts`). `--advice` has
 the author fix, keep, or ignore the advisor's points, `--drafts` turns draft
 PRs on, and `--journal` an engineering journal the author closes
 (`withAdvice`, `withDrafts`, `withJournal` in `test/sim/scheduler.ts`).
+`--many` runs three or four tasks in two or three workspaces
+(`test/sim/many.ts`), with what `--closing` does on each of them. It judges
+that no workspace sees or touches another's work (`test/sim/lanes.ts`) and that
+the session limits give each its turn (`test/sim/limits.ts`). A seed takes one
+to two minutes on a busy machine, and one in three runs twice. A read added to
+`LANES` (`src/cli/access.ts`) needs its arguments in `READS`.
 
 To reproduce a failure, use `--seed` with the options that found it. For
 example, `npm run sim -- --closing --seed 42 --no-shrink` prints seed 42’s
@@ -320,6 +326,6 @@ A new option goes in a function like these, never in `configFor`, so the seeds
 in use keep their runs. `test/sim-seeds-*.test.ts` (the seeds in
 `test/sim/seeds.ts`), `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`,
 `test/sim-publish.test.ts`, `test/sim-draft-seeds.test.ts` (a seed with draft
-PRs on), `test/sim-advice-seeds.test.ts`, and `test/sim-close*.test.ts`
-(closing, whose scenarios drive a run by hand through `test/sim/drive.ts`) run
-it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
+PRs on), `test/sim-advice-seeds.test.ts`, `test/sim-close*.test.ts`, and
+`test/sim-many*.test.ts` (closing, and several tasks, whose scenarios drive a
+run by hand through `test/sim/drive.ts`) run it in `npm test`. `npm run sim:core` checks the pure core exhaustively.

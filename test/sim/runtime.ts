@@ -16,6 +16,8 @@ export interface RuntimeHost {
   pause(point: string): void;
   /** Called with the screen as it is before a paste lands, and after the Enter. */
   delivering(ref: string, actor: Actor, text: string): { done: (accepted: boolean) => void };
+  /** Callboard ends the session, by the means named. */
+  ending(actor: Actor, how: string): void;
 }
 
 interface Session {
@@ -100,6 +102,7 @@ export class SimRuntime extends TmuxAdapter {
   override press(ref: string, keys: string): DeliveryResult {
     const s = this.live.get(ref);
     if (!s) return { accepted: false, detail: `tmux send-keys: can't find session: ${ref}` };
+    if (s.actor.dialog) this.host.ending(s.actor, 'the exit dialog was answered in');
     s.actor.key(keys);
     return { accepted: true, detail: 'typed' };
   }
@@ -107,6 +110,7 @@ export class SimRuntime extends TmuxAdapter {
   override kill(ref: string): void {
     const s = this.live.get(ref);
     if (!s) return;
+    this.host.ending(s.actor, 'killed');
     s.actor.kill();
     this.live.delete(ref);
   }

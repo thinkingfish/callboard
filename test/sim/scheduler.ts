@@ -1,4 +1,4 @@
-// The seeded scheduler. It runs one pair task in a simulated world, picking
+// The seeded scheduler. It runs a pair task, or several, in a simulated world, picking
 // each next event from a seeded pseudo-random stream: a watcher pass (the
 // real tick), a session's step, a hook held in flight reaching the spool, a
 // developer action, or a clock jump. Passes are whole: the scheduler
@@ -11,22 +11,24 @@
 // the same order (an event that no longer applies is skipped), then goes on
 // fairly until the task closes or nothing more happens. Invariants are
 // checked after every event.
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { onPausePoint } from '../../src/faults.ts';
 import { holderOf, TICK_LOCK } from '../../src/ticklock.ts';
 import { spoolDir } from '../../src/paths.ts';
 import { join } from 'node:path';
 import { type DB } from '../../src/db.ts';
-import { taskSnapshot, tick, type Ctx } from '../../src/engine.ts';
-import { readThread, type Round } from '../../src/core/thread.ts';
+import { tick, type Ctx } from '../../src/engine.ts';
 import { all, one, q } from '../../src/store.ts';
 import type { LaunchCommand } from '../../src/adapters/types.ts';
-import { Actor, type ActorHost, type Fact, type HarnessKind, type Misbehavior, type Role, WELL_BEHAVED } from './harness.ts';
+import { Actor, type Fact, type HarnessKind, type Misbehavior, type Role, WELL_BEHAVED } from './harness.ts';
 import { checkAtDelivery, checkInvariants, type Delivery, INVARIANTS, type InvariantName, stuckWorking, type Typed, type Violation } from './invariants.ts';
 import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './developer.ts';
 import { Closing, type ClosingConfig } from './closing.ts';
+import { describeMany, isMany, Many, type ManyConfig, type ManyEv, againstNobody, manyLayout, manySetUp } from './many.ts';
 import { Rng } from './rng.ts';
+import { setUp } from './setup.ts';
 import { SimRuntime, type RuntimeHost } from './runtime.ts';
+import { type Layout, oneTask, SimTask, type SimWorkspace, TaskHost } from './tasks.ts';
 import { type CliResult, type Paths, SimClock, enterWorld, gitEnvAt, gitIn, makePaths, openWorldDb, removePaths, runCli, type Caller } from './world.ts';
 import { advisorIds, memoryMakerIds } from '../../src/advisor.ts';
 
@@ -79,6 +81,8 @@ export interface RunConfig {
    * (test/sim/closing.ts). Never drawn by configFor: closingFor(seed) adds it.
    */
   closing?: ClosingConfig;
+  /** Several tasks in several workspaces (test/sim/many.ts). Never drawn by configFor: withMany(cfg) adds it. */
+  many?: ManyConfig;
 }
 
 /** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
@@ -150,14 +154,20 @@ export function withAdvice(cfg: RunConfig): RunConfig {
   return { ...cfg, prFlow: true, advice: { fix: 0.6, ignore: 0.2 } };
 }
 
+/**
+ * One event. `on` is the task it is about, by its place in the run's list, or
+ * the workspace for its advisors and memory-maker; left out for the first, so
+ * a run of one task logs what it always did.
+ */
 export type Ev =
   | { k: 'tick' }
   | { k: 'jump'; ms: number }
-  | { k: 'actor'; who: Who }
-  | { k: 'hook'; who: Who; ev: string }
+  | { k: 'actor'; who: Who; on?: number }
+  | { k: 'hook'; who: Who; ev: string; on?: number }
   /** An idle session starts a turn of its own, as Claude Code does when a background command of its ends (cfg.closing). */
-  | { k: 'own-turn'; who: Role }
-  | { k: 'dev'; a: DevAct };
+  | { k: 'own-turn'; who: Role; on?: number }
+  | { k: 'dev'; a: DevAct; on?: number }
+  | ManyEv;
 
 /** One logged event, with the events that happened while Callboard waited inside it: [pause index, events]. */
 export interface Entry {
@@ -166,6 +176,12 @@ export interface Entry {
 }
 
 export function describeEv(e: Ev): string {
+  const on = 'on' in e && e.on ? ` (${'who' in e && !isRole(e.who) ? 'workspace' : 'task'} ${e.on + 1})` : '';
+  return whatHappens(e) + on;
+}
+
+function whatHappens(e: Ev): string {
+  if (isMany(e)) return describeMany(e);
   switch (e.k) {
     case 'tick': return 'watcher pass';
     case 'jump': return `clock +${e.ms / 1000}s`;
@@ -203,7 +219,7 @@ export interface RunResult {
   cfg: RunConfig;
   log: Entry[];
   failure: SimFailure | null;
-  /** closed: the developer closed the task; converged: it converged and stayed open; stalled: neither, and nothing more happened. */
+  /** closed: the developer closed the task, or every one; converged: one converged and stayed open; stalled: neither, and nothing more happened. */
   outcome: 'closed' | 'converged' | 'stalled';
   why: string;
   ms: number;
@@ -213,84 +229,10 @@ export interface RunResult {
   kinds: Record<string, number>;
   /** Set when a session idle at its prompt was still held to be working when the run ended (see stuckWorking). */
   stuck: string | null;
-}
-
-/**
- * The scripted GitHub: one PR at a time, opened by Callboard (gh pr create,
- * which the scripted gh records in created), its head wherever Callboard
- * pushed origin/feat/demo, and merged by the simulator.
- */
-class SimGh {
-  private readonly w: World;
-  private n = 0;
-  private pr: { n: number; branch: string; state: 'OPEN' | 'MERGED'; merge: string | null } | null = null;
-  constructor(w: World) {
-    this.w = w;
-  }
-
-  /** Takes in a PR the scripted gh opened since, and tells gh the number of the next. */
-  private adopt(): void {
-    const created = join(this.w.paths.ghDir, 'created');
-    const n = existsSync(created) ? Number(readFileSync(created, 'utf8').trim()) : 0;
-    if (n && n !== this.pr?.n) {
-      this.pr = { n, branch: 'feat/demo', state: 'OPEN', merge: null };
-      this.n = n;
-      this.write();
-    }
-    writeFileSync(join(this.w.paths.ghDir, 'next'), String(this.n + 1));
-  }
-
-  /** The file gh pr create copies: an open PR whose head gh reads from origin when asked. */
-  template(): void {
-    writeFileSync(join(this.w.paths.ghDir, 'pr-template.json'), JSON.stringify(this.json('OPEN', null)));
-    this.adopt();
-  }
-
-  open(): { n: number } | null {
-    this.adopt();
-    return this.pr?.state === 'OPEN' ? this.pr : null;
-  }
-
-  /** Whether the PR merged and no poll saw it yet: the next may be due minutes later. */
-  mergeUnseen(): boolean {
-    return this.pr?.state === 'MERGED' && !one(this.w.db, "SELECT 1 FROM prs WHERE task_id = ? AND state = 'MERGED'", this.w.taskId);
-  }
-
-  /** Whether the open PR is a draft, which GitHub does not merge. */
-  draft(): boolean {
-    const f = join(this.w.paths.ghDir, `text-${this.pr?.n}.json`);
-    return existsSync(f) && readFileSync(f, 'utf8').includes('"isDraft":true');
-  }
-
-  /** Merges the PR's head (origin/feat/demo, as Callboard pushed it) into main, as GitHub's merge button does. */
-  merge(): void {
-    this.adopt();
-    if (!this.pr || this.pr.state !== 'OPEN') return;
-    const env = gitEnvAt(this.w.clock);
-    const head = gitIn(this.w.paths.repo, ['rev-parse', `refs/remotes/origin/${this.pr.branch}`]);
-    // GitHub's main never had what only the local one holds, as an old draft merged by hand: where the two conflict, the PR's side stands.
-    gitIn(this.w.paths.repo, ['merge', '--no-ff', '-q', '-X', 'theirs', '-m', `Merge pull request #${this.pr.n}`, head], env);
-    this.pr.merge = gitIn(this.w.paths.repo, ['rev-parse', 'HEAD']);
-    this.pr.state = 'MERGED';
-    this.write();
-  }
-
-  private json(state: 'OPEN' | 'MERGED', merge: string | null): Record<string, unknown> {
-    return {
-      state, mergedAt: state === 'MERGED' ? this.w.clock.iso() : null, mergeCommit: merge ? { oid: merge } : null,
-      headRefOid: '@ORIGIN@', headRefName: 'feat/demo', headRepository: { name: 'demo' }, headRepositoryOwner: { login: 'acme' }, mergeable: 'MERGEABLE', reviewDecision: '',
-      statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/acme/demo/actions/runs/1/job/1' }],
-      latestReviews: [], comments: [],
-    };
-  }
-
-  private write(): void {
-    const p = this.pr!;
-    // The file gh reads; written whole, so a poll never sees half of it.
-    const path = join(this.w.paths.ghDir, `pr-${p.n}.json`);
-    writeFileSync(`${path}.tmp`, JSON.stringify(this.json(p.state, p.merge)));
-    renameSync(`${path}.tmp`, path);
-  }
+  /** With cfg.many: when each event of the log began. */
+  times?: number[];
+  /** With cfg.many.guess: what the guessing workspace's sessions observed, in order. */
+  seen?: string[];
 }
 
 /**
@@ -299,26 +241,24 @@ class SimGh {
  * briefing started, or one on standby); and the workspace's memory-maker,
  * which writes the advisors' proposals into the memory.
  */
-type Who = Role | 'advisor' | 'advisor-2' | 'advisor-3' | 'memory';
-const ROLES: Who[] = ['author', 'reviewer', 'advisor', 'advisor-2', 'advisor-3', 'memory'];
+type Seat = 'advisor' | 'advisor-2' | 'advisor-3' | 'memory';
+type Who = Role | Seat;
+const ROLES: Role[] = ['author', 'reviewer'];
+const SEATS: Seat[] = ['advisor', 'advisor-2', 'advisor-3', 'memory'];
+const isRole = (who: Who): who is Role => who === 'author' || who === 'reviewer';
 
-export class World implements RuntimeHost, ActorHost {
+export class World implements RuntimeHost {
   readonly cfg: RunConfig;
   readonly paths: Paths;
   readonly clock: SimClock;
   readonly runtime: SimRuntime;
   readonly db: DB;
   readonly ctx: Ctx;
-  readonly gh: SimGh;
-  /** With cfg.closing: the record invariant 5 is judged by. */
-  readonly closing: Closing | null;
+  readonly workspaces: SimWorkspace[];
+  readonly tasks: SimTask[] = [];
+  readonly many: Many | null;
   /** What happens at each point Callboard waits, when a test drives the run itself (test/sim/drive.ts). */
   script: ((point: string) => Ev[]) | null = null;
-  readonly taskId = 'demo.1';
-  readonly findingsRounds: number;
-  readonly privateName: string | null;
-  readonly journal: { text: number } | null;
-  readonly advice: { fix: number; ignore: number } | null;
   private readonly root: Rng;
   private readonly sched: Rng;
   readonly actors: Actor[] = [];
@@ -329,19 +269,10 @@ export class World implements RuntimeHost, ActorHost {
   readonly subagentThreads = new Set<string>();
   readonly releases: { participant: string; seq: number }[] = [];
   readonly resends: { h: number; seq: number }[] = [];
-  /** Each submit an author made, with the rounds in the thread when it ran, and when Callboard ingested it, the rounds then. */
-  readonly submits: { spool: string; commit: string; roundsBefore: number; seq: number; roundsAtIngest?: number }[] = [];
   readonly drafts = new Set<string>();
-  typedCount = 0;
   judged = 0;
   /** Watcher passes so far. */
   passes = 0;
-  /** When the last pass over the open task started: none settles the questions of a closed one; and the advisor's points already seen to be fixed, for the advice invariant. */
-  passedAt = 0;
-  readonly fixesJudged = new Set<string>();
-  /** The pass counts at which the developer's close was refused while every session looked idle. */
-  closeRefused: number[] = [];
-  predictionChecked = '';
   private n = 0;
   /** Where Callboard last read the spool: the start of the current pass or developer command. */
   private knownSeq = 0;
@@ -359,27 +290,47 @@ export class World implements RuntimeHost, ActorHost {
   /** The advisor's notes seeded in the developer's own words, before any change: the memory invariant starts from these. */
   readonly developerNotes = new Set<number>();
   private at = 0;
-  private snap: { at: number; value: ReturnType<typeof taskSnapshot> | null } | null = null;
-  private thr: { key: string; value: Round[] } | null = null;
 
-  constructor(cfg: RunConfig, paths: Paths, clock: SimClock) {
+  constructor(cfg: RunConfig, paths: Paths, clock: SimClock, layout: Layout = oneTask(cfg, paths)) {
     this.cfg = cfg;
     this.paths = paths;
     this.clock = clock;
-    this.findingsRounds = cfg.findingsRounds;
-    this.privateName = cfg.privateName ?? null;
-    this.journal = cfg.journal ?? null;
-    this.advice = cfg.advice ?? null;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
     this.runtime = new SimRuntime(this);
     this.db = openWorldDb();
     this.ctx = { db: this.db, adapter: this.runtime, out: (l) => this.note(`  callboard: ${l}`) };
-    this.gh = new SimGh(this);
-    this.gh.template();
-    this.closing = cfg.closing ? new Closing(this, cfg.closing) : null;
+    this.workspaces = layout.workspaces;
+    for (const spec of layout.tasks) {
+      const t = new SimTask(this, this.tasks.length, spec);
+      this.tasks.push(t);
+      t.gh.template();
+      if (t.cfg.closing) t.closing = new Closing(t, t.cfg.closing);
+    }
+    this.many = cfg.many ? new Many(this, cfg.many) : null;
     this.clock.onSleep = () => this.pause('sleep');
-    if (this.closing) onPausePoint((p) => this.pause(p));
+    if (this.closings.length) onPausePoint((p) => this.pause(p));
+  }
+
+  // ------------------------------------------------------------ the first task, which a run of one is about
+
+  get first(): SimTask { return this.tasks[0]!; }
+  get taskId(): string { return this.first.id; }
+  get closing(): Closing | null { return this.first.closing; }
+  snapshot(): ReturnType<SimTask['snapshot']> { return this.first.snapshot(); }
+
+  get closings(): Closing[] {
+    return this.tasks.flatMap((t) => t.closing ?? []);
+  }
+
+  /** The task a participant is the author or the reviewer of. */
+  taskOf(participant: string): SimTask | undefined {
+    return this.tasks.find((t) => ROLES.some((who) => participant === `${t.id}.${who}`));
+  }
+
+  /** How many things happened so far: what a reading of the state is kept for. */
+  now(): number {
+    return this.n;
   }
 
   seq(): number {
@@ -399,27 +350,44 @@ export class World implements RuntimeHost, ActorHost {
   }
 
   spawn(ref: string, launchId: number, cmd: LaunchCommand): Actor {
-    const role = (cmd.env['CALLBOARD_PARTICIPANT'] ?? '').split('.').pop() as Who;
-    const a = new Actor(this, ref, launchId, cmd, role === 'reviewer' ? this.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : this.cfg.author.mis);
-    if (this.closing && (role === 'author' || role === 'reviewer')) {
-      a.closing = { rng: this.rng(`closing-L${launchId}`), litter: this.cfg.closing!.litter, stray: this.cfg.closing!.stray };
-      a.ignoreExit = a.closing.rng.chance(this.cfg.closing!.ignoreExit);
-      this.closing.wrote(a.cwd);
+    const participant = cmd.env['CALLBOARD_PARTICIPANT'] ?? '';
+    const role = participant.split('.').pop();
+    // An advisor or a memory-maker acts on any task of its workspace, and a schedule's worker on its own: they read nothing of the host's that is a task's.
+    const own = this.taskOf(participant);
+    const t = own ?? this.tasks.find((x) => participant.startsWith(`advisor-${x.workspace.name}`)) ?? this.first;
+    this.many?.starting(participant, cmd.argv.at(-1)!, cmd.cwd);
+    const a = new Actor(new TaskHost(t), ref, launchId, cmd, role === 'reviewer' ? t.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : t.cfg.author.mis);
+    if (own?.closing) {
+      const c = own.closing.cfg;
+      a.closing = { rng: this.rng(`closing-L${launchId}`), litter: c.litter, stray: c.stray };
+      a.ignoreExit = a.closing.rng.chance(c.ignoreExit);
+      own.closing.wrote(a.cwd);
     }
     this.actors.push(a);
     return a;
   }
 
   cli(argv: string[], o: { cwd: string; caller: Caller; stdin?: string }): CliResult {
-    return runCli(argv, { ...o, adapter: this.runtime });
+    if (!this.many) return runCli(argv, { ...o, adapter: this.runtime });
+    const version = () => one<{ data_version: number }>(this.db, 'PRAGMA data_version')!.data_version;
+    const before = version();
+    const r = runCli(argv, { ...o, adapter: this.runtime });
+    this.many.lanes.ran(o, argv, r, version() !== before);
+    return r;
+  }
+
+  /** Where a session runs its commands: its worktree, or the folder that held it once it is gone. */
+  cwdOf(a: Actor): string {
+    return existsSync(a.cwd) ? a.cwd : this.first.repo.path;
+  }
+
+  /** Callboard ends a session, by the means named. */
+  ending(actor: Actor, how: string): void {
+    this.many?.ending(actor, how);
   }
 
   git(cwd: string, args: string[]): string {
     return gitIn(cwd, args, gitEnvAt(this.clock));
-  }
-
-  wrote(cwd: string): void {
-    this.closing?.wrote(cwd);
   }
 
   /** Reads Callboard's state as it is now: no reading of the clock moves the run on, and no wait lets the world act. */
@@ -432,24 +400,6 @@ export class World implements RuntimeHost, ActorHost {
       this.clock.t = t;
       this.clock.onSleep = onSleep;
     }
-  }
-
-  /** What the bridge holds: its round files. A round is never rewritten in place in these runs. */
-  threadKey(): string {
-    try {
-      return readdirSync(join(this.paths.repo, '.git', 'review-feedback', 'threads'), { recursive: true }).sort().join('\n');
-    } catch {
-      return '';
-    }
-  }
-
-  /** The thread as the bridge prints it, read again only when the bridge's files changed. */
-  thread(): Round[] {
-    const key = this.threadKey();
-    if (this.thr?.key === key) return this.thr.value.map((r) => ({ ...r }));
-    const value = readThread(this.paths.repo, 'feat/demo');
-    this.thr = { key, value };
-    return value.map((r) => ({ ...r }));
   }
 
   /** Things the world did, counted: hooks lost or held, prompts left in an input box, dialogs, crashes. */
@@ -466,7 +416,8 @@ export class World implements RuntimeHost, ActorHost {
     return this.lost.get(ref) ?? 0;
   }
 
-  fact(f: Fact): void {
+  /** What a session did; t is the task its world is of. */
+  fact(f: Fact, t: SimTask): void {
     const seq = this.seq();
     if (f.k === 'hook' && f.lost) {
       this.count('hook-lost');
@@ -481,7 +432,7 @@ export class World implements RuntimeHost, ActorHost {
         if (t && t.spooledSeq === null) t.spooledSeq = seq;
       }
     }
-    if (f.k === 'submit') this.submits.push({ ...f, seq });
+    if (f.k === 'submit') t.submits.push({ ...f, seq });
     if (f.k === 'hook' && f.thread && !f.lost) this.subagentThreads.add(f.thread);
   }
 
@@ -499,7 +450,9 @@ export class World implements RuntimeHost, ActorHost {
     };
     this.deliveries.push(d);
     checkAtDelivery(this, d, actor);
-    this.closing?.delivering(d);
+    for (const c of this.closings) c.delivering(d);
+    if (text === '/exit') this.many?.ending(actor, '/exit was typed into');
+    else this.many?.delivering(actor, text, d.handoff);
     return { done: (ok) => (d.accepted = ok) };
   }
 
@@ -530,7 +483,7 @@ export class World implements RuntimeHost, ActorHost {
           this.apply(e);
           applied.push(e);
         }
-      } else if (this.sched.chance(point === 'close-checked' ? Math.max(this.cfg.concurrency, this.cfg.closing!.gap) : this.cfg.concurrency)) {
+      } else if (this.sched.chance(point === 'close-checked' ? Math.max(this.cfg.concurrency, ...this.closings.map((c) => c.cfg.gap)) : this.cfg.concurrency)) {
         for (let i = this.sched.range(1, 3); i > 0; i--) {
           const choices = this.concurrentChoices();
           if (this.mayPass()) choices.push({ w: 3, x: { k: 'tick' } });
@@ -551,7 +504,7 @@ export class World implements RuntimeHost, ActorHost {
 
   /** Whether a watcher pass can run where Callboard waits: inside a close of the developer's, which waits without the tick lock. */
   private mayPass(): boolean {
-    return !this.passInside && !!this.closing?.mayPass() && holderOf(TICK_LOCK) === null;
+    return !this.passInside && this.closings.some((c) => c.mayPass()) && holderOf(TICK_LOCK) === null;
   }
 
   // ------------------------------------------------------------ the developer's commands
@@ -559,11 +512,14 @@ export class World implements RuntimeHost, ActorHost {
   /** What the developer's last command printed. */
   printed = '';
 
-  dev(argv: string[]): CliResult {
+  /** Runs a command of the developer's, in the repository of the task it is about. */
+  dev(argv: string[], t: SimTask = this.first): CliResult {
     this.knownSeq = this.seq();
-    const done = this.closing?.command(argv);
-    const r = runCli(argv, { cwd: this.paths.repo, adapter: this.runtime, db: this.db });
-    done?.();
+    const done = t.closing?.command(argv);
+    if (this.many) this.many.limits.forced = argv.includes('--force');
+    const r = runCli(argv, { cwd: t.repo.path, adapter: this.runtime, db: this.db });
+    done?.(r.code);
+    if (this.many) this.many.limits.forced = false;
     this.printed = r.out;
     this.note(`  $ callboard ${argv.join(' ')} → ${r.code}${r.code ? `:\n${r.out.trim().split('\n').map((l) => `      ${l}`).join('\n')}` : ''}`);
     return r;
@@ -583,45 +539,42 @@ export class World implements RuntimeHost, ActorHost {
     return this.actors.some((a) => a.received.has(h));
   }
 
-  /** The participant a session that acts is. */
-  participantOf(who: Who): string {
-    if (who === 'memory') return memoryMakerIds('acme').participant;
-    if (who.startsWith('advisor')) return advisorIds('acme', Number(who.split('-')[1] ?? 1)).participant;
-    return `${this.taskId}.${who}`;
+  /** The participant a session that acts is: of the task, or for an advisor or a memory-maker the workspace, at this place. */
+  participantOf(who: Who, on = 0): string {
+    if (isRole(who)) return `${this.tasks[on]!.id}.${who}`;
+    const { name } = this.workspaces[on]!;
+    return who === 'memory' ? memoryMakerIds(name).participant : advisorIds(name, Number(who.split('-')[1] ?? 1)).participant;
   }
 
-  actorOf(role: Who): Actor | undefined {
-    const launch = q.latestLaunch(this.db, this.participantOf(role));
+  actorOf(who: Who, on = 0): Actor | undefined {
+    const launch = q.latestLaunch(this.db, this.participantOf(who, on));
     return launch ? this.actors.find((a) => a.launchId === launch.id) : undefined;
   }
 
-  snapshot(): ReturnType<typeof taskSnapshot> | null {
-    if (this.snap?.at === this.n) return this.snap.value;
-    const task = q.task(this.db, this.taskId);
-    let value: ReturnType<typeof taskSnapshot> | null = null;
-    try {
-      value = task ? taskSnapshot(this.ctx, task) : null;
-    } catch {
-      value = null;
-    }
-    this.snap = { at: this.n, value };
-    return value;
+  /** Every session that may act, in order: each task's pair, then each workspace's advisors and memory-maker. */
+  private seats(): { who: Who; on?: number }[] {
+    const at = (who: Who, n: number) => ({ who, ...(n ? { on: n } : {}) });
+    return [...this.tasks.flatMap((t) => ROLES.map((who) => at(who, t.n))), ...this.workspaces.flatMap((x) => SEATS.map((who) => at(who, x.n)))];
   }
 
   // ------------------------------------------------------------ events
 
   private concurrentChoices(): { w: number; x: Ev }[] {
     const out: { w: number; x: Ev }[] = [];
-    for (const who of ROLES) {
-      if (this.actorOf(who)?.ready) out.push({ w: 4, x: { k: 'actor', who } });
-      for (const ev of this.inflightEvents(who)) out.push({ w: 2, x: { k: 'hook', who, ev } });
+    for (const at of this.seats()) {
+      if (this.actorOf(at.who, at.on)?.ready) out.push({ w: 4, x: { k: 'actor', ...at } });
+      for (const ev of this.inflightEvents(at.who, at.on)) out.push({ w: 2, x: { k: 'hook', who: at.who, ev, ...(at.on ? { on: at.on } : {}) } });
     }
-    if (this.cfg.closing?.ownTurn && !this.fair) for (const who of ['author', 'reviewer'] as const) if (this.actorOf(who)?.canOwnTurn) out.push({ w: this.cfg.closing.ownTurn, x: { k: 'own-turn', who } });
+    for (const t of this.tasks) {
+      const w = t.cfg.closing?.ownTurn;
+      if (w && !this.fair) for (const who of ROLES) if (t.actorOf(who)?.canOwnTurn) out.push({ w, x: { k: 'own-turn', who, ...t.on } });
+    }
     return out;
   }
 
-  private inflightEvents(who: Who): string[] {
-    const evs = this.actors.filter((a) => a.caller.participant === this.participantOf(who)).flatMap((a) => a.inflight.map((h) => h.event));
+  private inflightEvents(who: Who, on?: number): string[] {
+    const id = this.participantOf(who, on);
+    const evs = this.actors.filter((a) => a.caller.participant === id).flatMap((a) => a.inflight.map((h) => h.event));
     return [...new Set(evs)];
   }
 
@@ -633,75 +586,84 @@ export class World implements RuntimeHost, ActorHost {
     out.push({ w: 0.4, x: { k: 'jump', ms: this.sched.pick([1000, 5000, 30_000, 61_000, 300_000]) } });
     if (this.cfg.schedule) out.push({ w: 1, x: { k: 'jump', ms: HALF_DAY } });
     // Past the 15 minutes that a question waits for the advisor, while it still reads.
-    if (this.advice && one(this.db, "SELECT 1 FROM questions WHERE status = 'waiting' AND advice IN ('advisor', 'check')")) out.push({ w: 0.3, x: { k: 'jump', ms: 16 * 60_000 } });
+    if (this.tasks.some((t) => t.cfg.advice) && one(this.db, "SELECT 1 FROM questions WHERE status = 'waiting' AND advice IN ('advisor', 'check')")) out.push({ w: 0.3, x: { k: 'jump', ms: 16 * 60_000 } });
     out.push(...this.concurrentChoices());
-    for (const c of devChoices(this, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x } });
+    if (this.many) out.push(...this.many.choices(this.sched));
+    for (const t of this.tasks) for (const c of devChoices(t, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x, ...t.on } });
     return out;
   }
 
   enabled(e: Ev): boolean {
+    const on = ('on' in e && e.on) || 0;
+    if (on >= Math.max(this.tasks.length, this.workspaces.length)) return false;
+    if (isMany(e)) return !!this.many?.enabled(e);
     switch (e.k) {
       case 'tick':
       case 'jump':
         return true;
       case 'actor':
-        return !!this.actorOf(e.who)?.ready;
+        return !!this.actorOf(e.who, on)?.ready;
       case 'hook':
-        return this.inflightEvents(e.who).includes(e.ev);
+        return this.inflightEvents(e.who, on).includes(e.ev);
       case 'own-turn':
-        return !!this.closing && !!this.actorOf(e.who)?.canOwnTurn;
+        return !!this.tasks[on]!.closing && !!this.actorOf(e.who, on)?.canOwnTurn;
       case 'dev':
-        return devEnabled(this, e.a);
+        return devEnabled(this.tasks[on]!, e.a);
     }
   }
 
   apply(e: Ev): void {
-    const c = this.closing;
-    if (!c) return this.act(e);
-    const by = c.by;
+    const cs = this.closings;
+    if (!cs.length) return this.act(e);
+    const by = cs.map((c) => c.by);
     const nested = e.k === 'tick' && this.depth > 0;
     if (nested) this.passInside = true;
-    if (e.k === 'tick') c.beforePass();
-    c.by = e.k === 'tick' ? 'watcher' : e.k === 'dev' ? 'developer' : by;
+    for (const c of cs) {
+      if (e.k === 'tick') c.beforePass();
+      if (e.k === 'tick' || e.k === 'dev') c.by = e.k === 'tick' ? 'watcher' : 'developer';
+    }
     try {
       this.act(e);
-      c.after(e.k === 'tick');
+      for (const c of cs) c.after(e.k === 'tick');
     } finally {
-      c.by = by;
+      cs.forEach((c, i) => (c.by = by[i]!));
       if (nested) this.passInside = false;
     }
   }
 
   private act(e: Ev): void {
+    if (isMany(e)) return this.many!.act(e);
     switch (e.k) {
       case 'tick': {
         this.knownSeq = this.seq();
         // A pass ingests the spool first, before anything in it can change the thread.
-        const waiting = this.submits.filter((x) => x.roundsAtIngest === undefined && existsSync(join(spoolDir(), x.spool)));
-        const rounds = waiting.length ? this.thread().length : 0;
+        const waiting = this.tasks.map((t) => {
+          const submits = t.submits.filter((x) => x.roundsAtIngest === undefined && existsSync(join(spoolDir(), x.spool)));
+          return { t, submits, rounds: submits.length ? t.thread().length : 0, open: !t.closedAt };
+        });
         const from = this.clock.t;
-        const open = () => !q.task(this.db, this.taskId)?.closed_at;
-        const wasOpen = open();
         tick(this.ctx);
-        if (wasOpen && open()) this.passedAt = from;
         this.passes++;
-        for (const x of waiting) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
+        for (const { t, submits, rounds, open } of waiting) {
+          if (open && !t.closedAt) t.passedAt = from;
+          for (const x of submits) if (!existsSync(join(spoolDir(), x.spool))) x.roundsAtIngest = rounds;
+        }
         return;
       }
       case 'jump':
         this.clock.advance(e.ms);
         return;
       case 'actor':
-        this.actorOf(e.who)!.step();
+        this.actorOf(e.who, e.on)!.step();
         return;
       case 'hook':
-        for (const a of this.actors) if (a.caller.participant === this.participantOf(e.who) && a.deliverHook(e.ev)) return;
+        for (const a of this.actors) if (a.caller.participant === this.participantOf(e.who, e.on) && a.deliverHook(e.ev)) return;
         return;
       case 'own-turn':
-        this.actorOf(e.who)!.ownTurn();
+        this.actorOf(e.who, e.on)!.ownTurn();
         return;
       case 'dev':
-        devAct(this, e.a);
+        devAct(this.tasks[e.on ?? 0]!, e.a);
     }
   }
 
@@ -712,7 +674,11 @@ export class World implements RuntimeHost, ActorHost {
     this.replayDuring = replay ? new Map(entry.during ?? []) : null;
     if (replay) delete entry.during;
     try {
+      this.many?.before(entry.e);
       this.apply(entry.e);
+      this.many?.after(entry.e, describeEv(entry.e));
+      // Each event begins on a whole second, so a few more readings of the clock inside it do not reach the next second (againstNobody).
+      if (this.many) this.clock.t = Math.ceil(this.clock.t / 1000) * 1000;
     } finally {
       this.current = null;
       this.replayDuring = null;
@@ -722,19 +688,20 @@ export class World implements RuntimeHost, ActorHost {
 
   /** The fair next event: sessions first, then held hooks, then the developer's needed actions, then a pass. */
   fairNext(round: number): Ev {
-    for (const who of ROLES) if (this.actorOf(who)?.ready) return { k: 'actor', who };
-    for (const who of ROLES) for (const ev of this.inflightEvents(who)) return { k: 'hook', who, ev };
-    const dev = devChoices(this, true);
-    if (round % 2 === 1 && dev.length) return { k: 'dev', a: dev[0]!.x };
+    const first = this.many?.fairFirst();
+    if (first) return first;
+    for (const at of this.seats()) if (this.actorOf(at.who, at.on)?.ready) return { k: 'actor', ...at };
+    for (const at of this.seats()) for (const ev of this.inflightEvents(at.who, at.on)) return { k: 'hook', who: at.who, ev, ...(at.on ? { on: at.on } : {}) };
+    // The tasks the developer has something to do on take turns, so one whose action changes nothing holds up no other.
+    const dev = this.tasks.flatMap((t) => devChoices(t, true).slice(0, 1).map((c): Ev => ({ k: 'dev', a: c.x, ...t.on })));
+    if (round % 2 === 1 && dev.length) return dev[((round - 1) / 2) % dev.length]!;
     if (round % 7 === 6) return { k: 'jump', ms: 61_000 };
     return { k: 'tick' };
   }
 
-  /** Whether the run is over: the task closed; with cfg.closing, also no session of it left, and no reopen still to come. */
+  /** Whether the run is over: nothing more is to happen on any task (SimTask.over). */
   over(): boolean {
-    if (!q.task(this.db, this.taskId)?.closed_at) return false;
-    if (!this.closing) return true;
-    return !this.closing.sessions().length && (this.fair || this.closing.isMerged || this.closing.reopens >= this.closing.cfg.reopens);
+    return this.tasks.every((t) => t.over(this.fair));
   }
 
   setFair(on: boolean): void {
@@ -751,7 +718,7 @@ export class World implements RuntimeHost, ActorHost {
     const p = one(this.db, 'SELECT COUNT(*) AS n, MAX(id) AS id FROM predictions');
     const l = all(this.db, 'SELECT id, status FROM launches ORDER BY id');
     const qs = all(this.db, 'SELECT id, status FROM questions ORDER BY id');
-    const t = one(this.db, 'SELECT closed_at FROM tasks WHERE id = ?', this.taskId);
+    const t = this.tasks.map((x) => x.closedAt);
     const ps = all(this.db, 'SELECT id, status, state FROM participants ORDER BY id');
     const mem = all(this.db, 'SELECT id, status FROM advisor_proposals ORDER BY id');
     const pool = all(this.db, 'SELECT participant, item, launch_id FROM advisor_sessions ORDER BY participant');
@@ -768,7 +735,7 @@ export class World implements RuntimeHost, ActorHost {
 }
 
 /** Runs one simulation: from its seed, or by replaying a log. Never throws for an invariant: the result carries the failure. */
-export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean; fairEvents?: number } = {}): RunResult {
+export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; times?: number[]; keep?: boolean; fairEvents?: number } = {}): RunResult {
   const t0 = Date.now();
   const paths = makePaths();
   const clock = new SimClock();
@@ -780,10 +747,11 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
   let why = '';
   const kinds: Record<string, number> = {};
   let stuck: string | null = null;
+  const times: number[] = [];
   try {
-    w = new World(cfg, paths, clock);
+    w = new World(cfg, paths, clock, cfg.many && manyLayout(cfg, paths));
     {
-      setUp(w);
+      (cfg.many ? manySetUp : setUp)(w);
       const check = (i: number, e: Ev) => {
         const v = checkInvariants(w!, e.k !== 'jump');
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w!.notes);
@@ -796,6 +764,8 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
       };
       const step = (entry: Entry, replay: boolean): boolean => {
         w!.setAt(log.length);
+        clock.t = opts.times?.[log.length] ?? clock.t;
+        times.push(clock.t);
         log.push(entry);
         try {
           w!.top(entry, replay);
@@ -818,6 +788,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const e = w['sched'].weighted(w.choices());
           ok = step({ e }, false);
         }
+        if (ok && w.many) ok = step({ e: { k: 'sweep' } }, false);
       }
       if (ok) w.setFair(true);
       if (ok && !w.over()) {
@@ -828,17 +799,14 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const fp = w.fingerprint();
           quiet = fp === last ? quiet + 1 : 0;
           last = fp;
-          if (quiet >= 12 && !w.gh.mergeUnseen()) break;
+          if (quiet >= 12 && !w.tasks.some((t) => t.gh.mergeUnseen())) break;
         }
       }
-      if (ok && w.closing) {
+      if (ok && w.closings.length) {
         const v = finish(w);
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w.notes);
       }
-      const snap = w.snapshot();
-      outcome = closed(w) ? 'closed' : snap?.prediction.next === 'converged' ? 'converged' : 'stalled';
-      why = snap ? `${snap.prediction.next}: ${snap.prediction.reason}` : 'no snapshot';
-      if (outcome === 'stalled') why += stallWhy(w);
+      ({ outcome, why } = outcomeOf(w));
       if (stuck) kinds['sim:stuck-working'] = 1;
       for (const r of all<{ kind: string; n: number }>(w.db, 'SELECT kind, COUNT(*) AS n FROM events GROUP BY kind')) kinds[r.kind] = r.n;
       for (const [k, n] of Object.entries(w.counts)) kinds[`sim:${k}`] = n;
@@ -849,67 +817,32 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
     leave();
     if (!opts.keep) removePaths(paths);
   }
-  return { seed: cfg.seed, cfg, log, failure, outcome, why, ms: Date.now() - t0, notes: w?.notes ?? new Map(), kinds, stuck };
+  const r: RunResult = { seed: cfg.seed, cfg, log, failure, outcome, why, ms: Date.now() - t0, notes: w?.notes ?? new Map(), kinds, stuck, ...(w?.many ? { seen: w.many.lanes.seen, times } : {}) };
+  return cfg.many ? againstNobody(cfg, r) : r;
 }
 
 /** Past park-timeout, two more passes, and invariant 5 at the end of the run: outside the event log, since every run ends so. */
 export function finish(w: World): Violation[] {
   w.clock.advance(601_000);
   for (let i = 0; i < 2; i++) w.top({ e: { k: 'tick' } }, false);
-  w.closing!.atEnd();
+  for (const c of w.closings) c.atEnd();
   return checkInvariants(w, true);
 }
 
-function closed(w: World): boolean {
-  return !!q.task(w.db, w.taskId)?.closed_at;
+/** How the run ended: one open task that has not converged stalls it, whatever became of the others. */
+export function outcomeOf(w: World): { outcome: RunResult['outcome']; why: string } {
+  const open = w.tasks.filter((t) => !t.closedAt);
+  const standing = open.find((t) => t.snapshot()?.prediction.next !== 'converged');
+  const left = standing ?? open[0];
+  const snap = (left ?? w.first).snapshot();
+  const why = `${w.many && left ? `${left.id}: ` : ''}${snap ? `${snap.prediction.next}: ${snap.prediction.reason}` : 'no snapshot'}${standing ? stallWhy(standing) : ''}`;
+  return { outcome: !left ? 'closed' : standing ? 'stalled' : 'converged', why };
 }
 
 /** What a stalled run's handoffs wait on. */
-function stallWhy(w: World): string {
-  const held = all<{ id: number; kind: string; status: string; hold_reason: string | null }>(w.db,
-    "SELECT id, kind, status, hold_reason FROM handoffs WHERE task_id = ? AND status IN ('pending', 'uncertain', 'sending')", w.taskId);
-  const crashed = w.counts['crash'] ? '; a session crashed mid-turn' : '';
+function stallWhy(t: SimTask): string {
+  const held = all<{ id: number; kind: string; status: string; hold_reason: string | null }>(t.w.db,
+    "SELECT id, kind, status, hold_reason FROM handoffs WHERE task_id = ? AND status IN ('pending', 'uncertain', 'sending')", t.id);
+  const crashed = t.w.counts['crash'] ? '; a session crashed mid-turn' : '';
   return (held.length ? `; ${held.map((h) => `H${h.id} ${h.kind} ${h.status}${h.hold_reason ? ` (${h.hold_reason})` : ''}`).join('; ')}` : '') + crashed;
 }
-
-/** The developer's setup, through the CLI: workspace, initiative, task, template, plan, delivery, start. */
-export function setUp(w: World): void {
-  const p = w.paths;
-  const cmds = [
-    ['workspace', 'set', 'acme', '--claude', p.profiles.claude, '--codex', p.profiles.codex],
-    ['initiative', 'add', 'demo', '--workspace', 'acme', '--name', 'Demo', '--goal', 'Ship the demo', '--repo', p.repo],
-    ['task', 'add', 'demo', '--repo', p.repo, '--branch', 'feat/demo', '--title', 'Demo task', '--brief', 'Write the draft.'],
-    ['template', 'set', 'simpair', '--author', w.cfg.author.harness, '--reviewer', w.cfg.reviewer.harness],
-    ['plan', w.taskId, '--template', 'simpair'],
-    ['delivery', 'on', 'demo'],
-    ['start', w.taskId],
-  ];
-  if (w.journal) {
-    mkdirSync(join(p.repo, 'docs', 'journal'), { recursive: true });
-    writeFileSync(join(p.repo, 'docs', 'journal', 'README.md'), '# Journal\n');
-    gitIn(p.repo, ['add', 'docs']);
-    gitIn(p.repo, ['commit', '-qm', 'Keep a journal'], gitEnvAt(w.clock));
-  }
-  // A public origin and a name marked private: the first draft holds it, and Callboard must keep it off origin.
-  if (w.privateName) {
-    writeFileSync(join(p.ghDir, 'visibility'), 'PUBLIC');
-    cmds.unshift(['pref', 'set', 'privacy.names', w.privateName]);
-  }
-  if (w.cfg.drafts) cmds.splice(cmds.findIndex((c) => c[0] === 'plan'), 0, ['pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'on']);
-  if (w.cfg.schedule) {
-    const brief = join(p.dir, 'nightly.md');
-    writeFileSync(brief, 'Tidy the notes changed from {{since}} to {{until}}.\n');
-    cmds.push(['template', 'set', 'simsolo', '--worker', 'claude'],
-      ['schedule', 'add', SIM_SCHEDULE, '--initiative', 'demo', '--every', 'day', '--after', '17:10', '--tz', 'UTC', '--brief-file', brief, '--template', 'simsolo']);
-  }
-  for (const c of cmds) {
-    const r = w.dev(c);
-    if (r.code !== 0) throw new Error(`setup: callboard ${c.join(' ')} exited ${r.code}: ${r.out}`);
-  }  // What the workspace's advisor remembers from earlier work: one note in the developer's own words, one an advisor inferred.
-  const at = new Date(w.clock.t).toISOString();
-  for (const [topic, text, source] of [['retries', 'Wants retries counted per operation.', 'developer'], ['tests', 'Asks which tests ran.', 'advisor']] as const) {
-    const r = w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES ('acme', 'asks', ?, ?, ?, ?, ?)").run(topic, text, at, at, source);
-    if (source === 'developer') w.developerNotes.add(Number(r.lastInsertRowid));
-  }
-}
-

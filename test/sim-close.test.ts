@@ -243,7 +243,7 @@ test('a close keeps a worktree with uncommitted files, and one whose commit is n
   // The author leaves a file; the reviewer's checkout moves to a commit of its own.
   writeFileSync(join(author, 'scratch.txt'), 'not committed\n');
   d.w.git(reviewer, ['commit', '-q', '--allow-empty', '-m', 'Nowhere else']);
-  for (const x of [author, reviewer]) d.w.wrote(x);
+  for (const x of [author, reviewer]) d.w.closing!.wrote(x);
   d.dev({ act: 'close' });
   assert.deepEqual(d.sessions(), []);
   assert.ok(existsSync(join(author, 'scratch.txt')));
@@ -339,4 +339,17 @@ test('a question that waits for the advisor as its task closes waits for nobody,
   d.dev({ act: 'reopen' });
   d.tick();
   assert.notEqual(question()!.advice, 'advisor', 'its 15 minutes passed: the first pass after the reopening lets it go');
+});
+
+test('a review request that waited when the task was closed goes out once it is reopened', (t) => {
+  const d = new Drive(t);
+  d.finishTurn('author');
+  d.tick(); // The reviewer has not reported yet, so its first request waits.
+  const review = () => one<{ status: string }>(d.w.db, "SELECT status FROM handoffs WHERE kind = 'first-review'")!.status;
+  assert.equal(review(), 'pending');
+  d.finishTurn('reviewer'); // And is ready for /exit before a pass sees it.
+  d.dev({ act: 'abandon' });
+  assert.equal(review(), 'cancelled');
+  d.dev({ act: 'reopen' });
+  d.until('the review request to be sent', () => review() === 'sent');
 });

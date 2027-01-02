@@ -13,7 +13,7 @@ import { draftsLeft } from './publishing/publish.ts';
 import { measuredFrom, mergedAway } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { closesWithNoPr } from './core/document.ts';
-import { deliverable, holdReopened, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
+import { CLOSED_UNSENT, deliverable, holdReopened, isSolo, noPrStale, taskSnapshot, typedHold, type Ctx, type TaskSnapshot } from './engine.ts';
 import type { Prediction } from './core/predict.ts';
 import { repoRoot } from './launch.ts';
 import { ackedAt, answerCommand, blockedByQuestion, endingAck, endingBehindQuestion, endingOf, endingText, questionRef } from './view.ts';
@@ -471,7 +471,9 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts & { exitOver?: boolean }, 
     return ended(how);
   };
 
-  if (state === 'gone' && launch.status === 'ended') {
+  // A launch that failed or was given up keeps its own status, so the log says whether a close before this one recorded its end.
+  const recorded = () => one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'session-ended' AND detail LIKE ?", p.id, `L${launch.id} %`) !== undefined;
+  if (state === 'gone' && (launch.status === 'ended' || recorded())) {
     // A reopen planned the participant again and nothing started it since: how and when its session ended stays as recorded.
     run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
     return { participant: p.id, ended: true, line: `${who}: its session had ended before` };
@@ -788,7 +790,7 @@ function recordClose(c: Ctx, task: TaskRow, o: CloseOpts, lines: string[]): void
         run(c.db, "UPDATE reports SET acked_at = ?, acked_via = 'close' WHERE id = ?", now(), end.report.id);
         logEvent(c.db, 'ack', `report R${end.report.id} acknowledged by callboard close`, { task: task.id });
       }
-      const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = 'task closed' WHERE task_id = ? AND status IN ('pending', 'uncertain')", task.id).changes;
+      const cancelled = run(c.db, "UPDATE handoffs SET status = 'cancelled', hold_reason = CASE status WHEN 'pending' THEN ? ELSE 'task closed' END WHERE task_id = ? AND status IN ('pending', 'uncertain')", CLOSED_UNSENT, task.id).changes;
       logEvent(c.db, 'close', `closed as ${outcome}${o.reason?.trim() ? `: ${o.reason.trim()}` : ''}${cancelled ? `; ${cancelled} pending handoff(s) cancelled` : ''}`, { task: task.id });
     });
     const acked = end?.kind === 'converged' ? ` (round ${end.round.n} acknowledged)` : end?.kind === 'finished' ? ` (report R${end.report.id} acknowledged)` : '';
