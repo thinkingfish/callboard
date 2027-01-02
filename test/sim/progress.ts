@@ -89,8 +89,7 @@ export class Progress {
         case 'retry': return says(new RegExp(`callboard retry ${taskId}\\.${x.who}\\b`));
         case 'resume': return says(new RegExp(`callboard resume ${taskId}\\b`));
         case 'release': return says(new RegExp(`callboard release ${taskId}\\.${x.who}\\b`));
-        // Nothing asks for it: a question that waits for its author for good is a stall.
-        case 'skip-advice': return false;
+        case 'skip-advice': return says(/callboard briefing skip /);
         default: return true;
       }
     });
@@ -168,7 +167,7 @@ export class Progress {
     old.forEach((c, i) => this.replaced.set(c, made[i] ?? null));
     this.w.count(drop ? 'rebase-dropped' : 'rebase');
     if (drop) {
-      writeFileSync(join(cwd, 'draft.md'), text);
+      writeFileSync(join(cwd, 'draft.md'), `${text}after ${this.replaced.size} commits were replaced\n`);
       git('commit', '-qam', 'Write something else');
     }
     return was;
