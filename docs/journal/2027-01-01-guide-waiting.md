@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-02
-prs: []
+prs: [263]
 ---
 
 # Tell a queued task from a waiting launch
