@@ -79,6 +79,8 @@ than your harness lets a command run.
 - Name a file by its tier: `test/e2e-*.test.ts` runs sessions in tmux with a
   fake harness, `test/cli-*.test.ts` runs commands and starts no session, and
   any other is a unit file. A test that needs no session is not end-to-end.
+- A test may be in any directory under `test/` but one named `fixtures`
+  (`test/suite.ts`). Its name gives its tier there too.
 - No test starts Claude or Codex.
 - By default Git reaches only local repositories, and programs that honor the
   proxy variables are refused. That is no isolation: a program that ignores
