@@ -83,13 +83,22 @@ test('the PR opens only on the converged commit as GitHub has it: a branch GitHu
 
 test('a push to a path on this machine that GitHub cannot be asked about waits for GitHub, as any outage does, and asks nobody', async (t) => {
   const e = setup(t);
-  const { gh } = pairTask(e);
+  const { task, gh } = pairTask(e);
   await e.tickUntil('the PR-body question', () => openQuestion(e));
   gh.failRef('Post "https://api.github.com/graphql": unexpected EOF');
   e.cb('answer', `Q${openQuestion(e)!.id}`, 'open it');
-  await e.tickUntil('the push recorded', () => rows(e, "SELECT 1 FROM publishes WHERE step = 'push' AND status = 'failed'").length === 1);
+  const failed = () => rows<{ error: string }>(e, "SELECT error FROM publishes WHERE step = 'push' AND status = 'failed'");
+  let passes = '';
+  for (let i = 0; i < 20 && !failed().length; i++) passes += e.cb('tick');
+  assert.equal(failed().length, 1, passes);
   assert.equal(publishItem(e), '', 'nothing for the developer to do');
   assert.match(e.cb('attention'), /\[github\][^]*unexpected EOF/);
+  // Whether GitHub has the commit is not known, and nothing says that it lacks it.
+  const error = failed()[0]!.error;
+  for (const text of [error, e.cb('attention'), e.cb('log', task), passes]) assert.doesNotMatch(text, /does not have the converged commit|did not push|branch is not it|not pushed: GitHub's/);
+  assert.match(error, /whether feat\/demo on acme\/demo has it could not be checked: .*unexpected EOF/);
+  assert.match(e.cb('log', task), /could not check whether feat\/demo on acme\/demo has [0-9a-f]{10}/);
+  assert.match(passes, /push not checked: gh could not read feat\/demo on acme\/demo/);
   gh.failRef(null);
   advance(e, 65_000);
   await e.tickUntil('the PR opened', () => rows(e, 'SELECT 1 FROM prs').length === 1);

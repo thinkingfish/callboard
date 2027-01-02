@@ -375,13 +375,20 @@ function settlePush(c: Out, task: TaskRow, r: CallRow, end: Ended, finish: (fn: 
     const error = lost ? withoutCredentials(lost) : pushError(`${end.err}\n${end.out}`);
     return failed(error, pushCommand(task, commit, lease ?? undefined), `git push of ${commit.slice(0, 10)} to ${task.branch} failed: ${error}`, `git push failed: ${error}`, lost);
   }
+  if (ok && local && unread !== null) {
+    // Nobody knows whether GitHub has it: the next try asks again.
+    const to = `${task.branch} on ${slug}`;
+    return failed(
+      `git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, and whether ${to} has it could not be checked: gh could not read it (${unread})`,
+      null, `could not check whether ${to} has ${commit.slice(0, 10)}, which git pushed to a path on this machine: ${unread}`, `push not checked: gh could not read ${to}: ${unread}`, unreachable(unread));
+  }
   if (ok && local && there !== commit) {
     // Not done. origin/<branch> is left as git set it (a fetch elsewhere may move it at any time): pushed() does not trust it here.
     return failed(
       `git pushed ${commit.slice(0, 10)} to a path on this machine that origin pushes to, but ${task.branch} on ${slug} ` +
-        `${unread !== null ? `could not be checked: gh could not read it (${unread})` : there ? `is at ${there.slice(0, 10)}` : 'does not exist'}, so GitHub does not have the converged commit. ` +
+        `${there ? `is at ${there.slice(0, 10)}` : 'does not exist'}, so GitHub does not have the converged commit. ` +
         `Check where origin pushes (git remote get-url --push --all origin)`,
-      null, `did not push ${commit.slice(0, 10)} to ${task.branch} on ${slug}: GitHub's branch is not it`, `not pushed: GitHub's ${task.branch} is not ${commit.slice(0, 10)}`, unreachable(unread ?? ''));
+      null, `did not push ${commit.slice(0, 10)} to ${task.branch} on ${slug}: GitHub's branch is not it`, `not pushed: GitHub's ${task.branch} is not ${commit.slice(0, 10)}`, null);
   }
   finish(() => {
     // origin/<branch> is git's to move (a fetch elsewhere may move it at any time); the watcher polls the PR at once instead.

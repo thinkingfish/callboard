@@ -297,6 +297,11 @@ also found that rule 4 covered an unanswered paste and not an unanswered Enter.
 | A push to a path on this machine is checked against GitHub. When that read failed, Callboard wrapped the error in its own words before it asked whether this was an outage, so some were not known for one. | `[publish]` asks them to retry, for an outage that ends by itself | Fixed in `4a774fd4` |
 | A session seen dead is no longer looked for where it was started. A watcher whose tmux is another server then takes it for gone and finishes the close. | A dead pane stays in tmux, and nothing lists it. No work and no running session is lost | Known issue `dead-pane-elsewhere`, with its run (`close-seed78.json`) and an idea |
 
+The second had a fault beside it, which the developer's advisor saw: after a
+read that failed, the error, the task's log, and the pass's output all said that
+GitHub lacks the commit, which nobody knew. They now say that it could not be
+checked.
+
 The third is not fixed here because the plain fix costs a look at tmux on
 every pass, and would stop a workspace whose tmux server was changed on
 purpose.
