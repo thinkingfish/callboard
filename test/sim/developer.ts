@@ -36,6 +36,10 @@ export type DevAct =
   | { act: 'consult' }
   /** Takes a PR text's question whose author does not answer the advisor's points: callboard briefing skip. */
   | { act: 'skip-advice' }
+  /** With cfg.progress: main moves on; the author is to rebase onto it. At rest too: a look at a session attention names. */
+  | { act: 'main-moves' }
+  | { act: 'rebase' }
+  | { act: 'look'; who: Role }
   | { act: 'close' }
   /** With closing and reopening (cfg.closing). */
   | { act: 'abandon' }
@@ -64,6 +68,8 @@ export function describeDev(a: DevAct): string {
     case 'resume': return 'resume the task';
     case 'consult': return 'ask the advisor about idea I1';
     case 'skip-advice': return "take the question without the author's answers to the advisor";
+    case 'main-moves': return 'land other work on main';
+    case 'rebase': return 'have the author rebase';
     case 'close': return 'close the task';
     case 'abandon': return 'abandon the task';
     case 'ack': return 'acknowledge the convergence';
@@ -101,11 +107,12 @@ function journalClosed(w: World): boolean {
 }
 
 /** What needs a look at a session, or typing into it: nothing a tmux that does not answer them allows. */
-const AT_SESSION = new Set<DevAct['act']>(['type', 'draft', 'clear', 'exit', 'resolve', 'revise', 'author-asks']);
+const AT_SESSION = new Set<DevAct['act']>(['type', 'draft', 'clear', 'exit', 'resolve', 'revise', 'author-asks', 'rebase', 'look']);
 
 /** The developer's possible actions now, each with how likely it is to be taken. */
 export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
-  const out = choicesNow(w, essentialOnly);
+  const now = choicesNow(w, essentialOnly);
+  const out = w.progress.told(essentialOnly) ? w.progress.asked(now) : now;
   const s = w.silence;
   if (!s) return out;
   if (!q.task(w.db, w.taskId)?.closed_at && s.asks()) out.push({ w: 1, x: { act: 'pr-retry' } });
@@ -165,6 +172,7 @@ function choicesNow(w: World, essentialOnly: boolean): { w: number; x: DevAct }[
   if ((essentialOnly || w.advice) && one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author'", w.taskId) && !author?.busy) {
     out.push({ w: essentialOnly ? 1 : 0.1, x: { act: 'skip-advice' } });
   }
+  if (!essentialOnly) out.push(...w.progress.choices());
   const pr = w.gh.open();
   if (pr && !w.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId) && journalClosed(w)) out.push({ w: 1, x: { act: 'merge' } });
   // Closed once its PR merged, or, without the PR flow, once the review converged.
@@ -287,6 +295,15 @@ export function devAct(w: World, a: DevAct): void {
     }
     case 'skip-advice':
       w.dev(['briefing', 'skip', w.taskId]);
+      return;
+    case 'main-moves':
+      w.progress.moveMain();
+      return;
+    case 'rebase':
+      w.progress.haveRebased();
+      return;
+    case 'look':
+      w.progress.look(a.who);
       return;
     case 'consult':
       if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', 'acme']);

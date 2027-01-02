@@ -20,6 +20,7 @@ import type { Round } from '../../src/core/thread.ts';
 import type { Rng } from './rng.ts';
 import type { Caller, CliResult, SimClock } from './world.ts';
 import { SECTIONS } from '../../src/core/advisor.ts';
+import { type Progress, REBASE } from './progress.ts';
 
 export type HarnessKind = 'claude' | 'codex';
 export type Role = 'author' | 'reviewer';
@@ -92,6 +93,9 @@ export interface ActorHost {
   journal: { text: number } | null;
   /** How often the author fixes a point of the advisor's, and leaves the points unanswered. Null: it keeps every one. */
   advice: { fix: number; ignore: number } | null;
+  readonly progress: Progress;
+  /** Codex's rollout says when a turn began and ended, and what was asked. */
+  readonly rollout: boolean;
   /** The session changed what its worktree holds. */
   wrote(cwd: string): void;
 }
@@ -103,7 +107,9 @@ type Step =
   | { a: 'commit'; file: string; text: string; msg: string }
   /** Rewrites the branch since the base as one commit with this text, as Callboard's private-name prompt says to. */
   | { a: 'rewrite'; from: string; file: string; text: string; msg: string }
-  | { a: 'submit' }
+  | { a: 'submit'; rebaseOf?: string }
+  /** Rebases the branch onto main, and submits it (test/sim/progress.ts). */
+  | { a: 'rebase' }
   | { a: 'note'; role: Role; verdict: 'converged' | 'findings' | null; body: string; repliesTo?: number }
   | { a: 'checkout'; rev: string }
   | { a: 'ask'; text: string; file?: string; reworded?: boolean }
@@ -157,7 +163,8 @@ export class Actor {
   readonly cwd: string;
   readonly profile: string;
   readonly sessionId: string;
-  readonly mis: Misbehavior;
+  /** None once the run is brought to rest. */
+  mis: Misbehavior;
   alive = true;
   exitStatus: number | null = null;
   input = '';
@@ -359,6 +366,10 @@ export class Actor {
         if (this.kind === 'claude') this.fire('UserPromptSubmit', { prompt: s.text }, s.typed === null ? [] : [s.typed]);
         else {
           this.threadPrompts.push(s.text);
+          if (this.host.rollout) {
+            this.rollout({ type: 'task_started', turn_id: `t${this.host.clock.t}` });
+            this.rollout({ type: 'item_completed', thread_id: this.sessionId, item: { type: 'UserMessage', content: [{ type: 'text', text: s.text }] } });
+          }
           if (s.typed !== null) this.turnTyped.push(s.typed);
         }
         // A first prompt that names the briefing's file: the agent reads the file and works from it.
@@ -371,6 +382,7 @@ export class Actor {
         this.inTurn = false;
         if (this.kind === 'claude') this.fire('Stop', {});
         else {
+          if (this.host.rollout) this.rollout({ type: 'task_complete', turn_id: `t${this.host.clock.t}` });
           this.fire('agent-turn-complete', { 'input-messages': [...this.threadPrompts], 'last-assistant-message': 'done' }, this.turnTyped);
           this.turnTyped = [];
         }
@@ -414,12 +426,17 @@ export class Actor {
       case 'submit': {
         const commit = this.host.git(this.cwd, ['rev-parse', 'HEAD']);
         const roundsBefore = this.host.thread().length;
-        const r = this.cli(['submit', '--task', this.task, '--revision', 'HEAD', '--input', 'spec.md']);
+        const r = this.cli(['submit', '--task', this.task, '--revision', 'HEAD', '--input', 'spec.md', ...(s.rebaseOf ? ['--rebase-of', s.rebaseOf] : [])]);
         const spool = /\(([^()]+\.json)\)/.exec(r.out)?.[1];
         if (r.code === 0 && spool) this.host.fact({ k: 'submit', spool, commit, roundsBefore });
         this.log.push(`● callboard submit: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
+      case 'rebase':
+        this.queue.unshift({ a: 'submit', rebaseOf: this.host.progress.rebase(this.cwd, this.rng, `draft, written anew, L${this.launchId}\n`) });
+        this.log.push('● rebased onto main');
+        this.host.wrote(this.cwd);
+        return;
       case 'note': {
         const args = ['review-note', '--as', this.name, '--role', s.role, '--branch', this.branch, '-m', s.body];
         if (s.verdict) args.push('--verdict', s.verdict);
@@ -591,6 +608,11 @@ export class Actor {
     this.queue.push({ a: 'begin', text, typed });
   }
 
+  /** A line of Codex's rollout (Codex 0.179): a turn's start, its end, and what the user said. */
+  private rollout(payload: Record<string, unknown>): void {
+    appendFileSync(this.transcript, `${JSON.stringify({ timestamp: new Date(this.host.clock.t).toISOString(), type: 'event_msg', payload })}\n`);
+  }
+
   private die(status: number, why: string): void {
     this.log.push(`(${why})`);
     this.alive = false;
@@ -704,6 +726,7 @@ export class Actor {
     }
     // The developer's author-asks act (test/sim/developer.ts): an ordinary question.
     if (/^Ask me whether the retry budget should change\./.test(text)) return [{ a: 'ask', text: 'Should the retry budget change?' }];
+    if (text.startsWith(REBASE)) return [{ a: 'rebase' }];
     // The developer's revise act (test/sim/developer.ts): another commit, submitted.
     if (/^Revise the draft and submit it again\./.test(text)) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
