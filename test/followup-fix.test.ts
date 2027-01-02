@@ -40,6 +40,22 @@ test('a change is found by what it changes, and a git read that fails says neith
   assert.equal(makesChange(repo, other, 'main', head), false);
   assert.equal(makesChange(repo, merge, 'main', head), false, "a merge's parent is not the merge");
 
+  // Near matches: the same lines but for whitespace, which is the change where it is in a string or an indent; and other bytes.
+  git('checkout', '-q', 'main');
+  const near = (name: string, text: string) => {
+    git('checkout', '-qb', name, 'main');
+    return commit('label', text);
+  };
+  const spaced = near('spaced', 'const label = "a b"\n');
+  assert.equal(makesChange(repo, spaced, 'main', near('joined', 'const label = "ab"\n')), false, 'whitespace in a string');
+  assert.equal(makesChange(repo, near('indented', '  go()\n'), 'main', near('flat', 'go()\n')), false, 'an indent');
+  assert.equal(makesChange(repo, near('bytes', 'a\0b'), 'main', near('others', 'a\0c')), false, 'a binary file');
+  git('checkout', '-qb', 'moved', 'main');
+  commit('a', '0\n1\n');
+  git('cherry-pick', spaced);
+  assert.equal(makesChange(repo, spaced, 'main', 'moved'), true, 'and the change itself, rebased');
+  git('checkout', '-q', 'feat');
+
   const gone = '1'.repeat(40);
   assert.equal(isIn(repo, gone, head), false, 'a commit git no longer has is in no other');
   assert.equal(makesChange(repo, gone, 'main', head), false);

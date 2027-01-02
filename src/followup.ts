@@ -170,13 +170,13 @@ export function isIn(repo: string, a: string, b: string): boolean | null {
   return gitStatus(repo, ['cat-file', '-e', a]).status === 1 && gitStatus(repo, ['cat-file', '-e', b]).status === 0 ? false : null;
 }
 
-/** Whether one of the commits of `head` that `from` does not have makes the change `commit` made, as a clean rebase leaves it (git patch-id); null when git does not say. */
+/** Whether one of the commits of `head` that `from` does not have makes the change `commit` made, as a clean rebase leaves it (git patch-id, whitespace included: a string or an indent may be the whole change); null when git does not say. */
 export function makesChange(repo: string, commit: string, from: string, head: string): boolean | null {
   // A commit git no longer has shows no change to look for.
   if (gitStatus(repo, ['cat-file', '-e', commit]).status === 1) return false;
   const ids = (...log: string[]): string[] | null => {
     const patch = git(repo, ['log', '-p', '--no-merges', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...log]);
-    const r = patch === null ? null : gitStatus(repo, ['patch-id', '--stable'], patch);
+    const r = patch === null ? null : gitStatus(repo, ['patch-id', '--verbatim'], patch);
     return r?.status === 0 ? r.out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]!) : null;
   };
   // Of the commit itself: a merge makes no change of its own here, and its parent's is not its.
