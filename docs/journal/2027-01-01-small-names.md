@@ -73,13 +73,13 @@ Each test failed before its change:
 | the same, "a commit too large…" | `private-check` exited 2 for two files of 33 MB, where 1 was wanted |
 | `cli-past-prs`, all three | no line about PRs, and no question to GitHub |
 
-- The `-diff` file in the third test was found before the change too: the test first
-  put `.gitattributes` in the author's worktree, and git reads the attributes where the
-  check runs. It now uses the repository's `info/attributes`. That part was not seen to
-  fail.
+- The third test first put `.gitattributes` in the author's worktree, and git reads the
+  attributes where the check runs, so the `-diff` file was found before the change too.
+  It now uses the repository's `info/attributes`. In this form it was run again on the
+  earlier check, which pushed the commit with all three files.
 - The fourth test was seen to fail with files of 33 MB. It took about 30 seconds, so it
-  now sets a limit of 1 MB (`CALLBOARD_GIT_ANSWER_MB`, read in test homes only). It
-  also passed at 64 MB, before the part about a path that is not UTF-8 was added.
+  now sets a limit of 1 MB (`CALLBOARD_GIT_ANSWER_MB`, read in test homes only). In this
+  form, on the earlier check, it fails because nothing says the large file is not read.
 - The form of the GraphQL question was tried once against GitHub, for one PR that is
   there and one that is not. The answer was as `test/fake-gh.ts` gives it.
 
