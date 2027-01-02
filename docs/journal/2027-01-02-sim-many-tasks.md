@@ -415,8 +415,8 @@ workspace's, is caught by its scenario.
 
 **Time.** A seed costs more than the plan expected: 8 to 50 s of CPU, where it said 12 to 20.
 Most of it is Callboard's own git commands, 4,000 to 7,000 in a run. So `npm test` gets one
-seed, and the tests are short: 41 s of CPU for the scenarios, 16 s for the rules, and 9 s for
-the seed, 66 s in all, a little over the 60 planned. Seed 52 replaced seed 4, which takes 13 s.
+seed, and the tests are short: 43 s of CPU for the scenarios, 21 s for the rules, and 8 s for
+the seed, 72 s in all, over the 60 planned. Seed 52 replaced seed 4, which takes 13 s.
 
 ## Review of the implementation
 
@@ -469,8 +469,9 @@ failed on two rules written for one task or one repository. Callboard was right 
 Then seeds 1 to 60 ran with each of `--many --drafts`, `--many --journal`, and `--many`, in
 36 minutes with 9 jobs: none of the 180 failed. Seed 18 with `--drafts` has a review made for a
 submission that followed a reply, round 8's case. 40 runs converged with a task left open, 25 of them with
-`--journal`. In 27 of the 40 a task waits for another, and the simulated author does not rebase. The other 13
-were run again. In some a session is never seen to finish, so the close is refused. In the rest
+`--journal`. In 27 of the 40 a task waits for another. Six of those were run again: most were waiting on
+that link, for a rebase the simulated author does not do or for the lower branch to reach
+GitHub. The other 13 were all run again. In five a session is never seen to finish, so the close is refused. In the rest
 the developer had merged an early revision into the local main by hand. The branch then no longer changes
 its entry, Callboard does not ask its author to close it, and the simulated developer waits for
 that before merging. That is proposed as an idea.
