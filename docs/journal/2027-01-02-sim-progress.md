@@ -10,7 +10,8 @@ prs: []
 Callboard task `callboard.299`, branch `sim-progress`, for idea I394.
 Single-PR lifecycle. Part 1 and the split into parts are in
 `2026-12-29-sim-close.md`; part 2, on which this branch stands, is in
-`2027-01-02-sim-silence.md`. This is the plan. No code is written yet.
+`2027-01-02-sim-silence.md`. The sections up to “Review of the plan” are the
+plan as its review accepted it. “As built” says what changed and what came of it.
 
 ## Goal
 
@@ -278,6 +279,105 @@ Round 1 found two faults.
   evidence of the change.
 - `[session-ended]` excused every wait of the task. It now excuses only waits for
   the sessions that ended.
+
+## As built
+
+### Bugs found in Callboard
+
+Each is fixed here, in a commit of its own with its failing test.
+
+| Bug | What the developer saw | Found by |
+| --- | --- | --- |
+| I574: a question waits for a fix whose commit a rebase replaced | The approval of the PR's text never comes | Known before; seeds 1, 7, and 8 |
+| A session whose last hook was lost counts as working for good, and its prompts wait | Nothing | The plan's probe |
+| A park's request for a note counts as answered by a round signed long before it | Nothing: the request was never submitted | The plan's probe |
+| The author ends its turn without answering the advisor's points, and the developer has typed into its session since. `[stopped]` goes, and nobody has the turn. | The question waits for good, and only the news of `[converged]` mentions it | 14 of 200 seeds of `--progress` |
+| A catch-up request counts as received at once: signing the round it follows had moved the reviewer's read position past it. A request that is pasted and not submitted is then never reported. | Nothing, and nobody reviews the newest commits | Seed 321 with `--closing` |
+
+The last two were not in the plan. For the fourth, an author idle for
+`idle-after` while the question waits for it is now listed as an idle turn, and
+the item offers `callboard briefing skip`.
+
+### Each bug put back
+
+Each in a scratch copy, with a scenario that runs clean without it.
+
+| Bug put back | Result |
+| --- | --- |
+| I574 | Part 2, in seeds 1, 7, and 8 |
+| A point counts as fixed once its commit is gone | The `advice` invariant, in seed 8 |
+| A session held as working is not listed | Part 4 on the author's turn, part 2 in a converged task |
+| The park's request counts as received | Part 4 |
+| An uncertain prompt is not listed | Part 1 |
+| A prompt whose receipt is overdue is not listed | Part 1 |
+| A waiting question is never raised | Part 2 |
+| The PR's text is never asked for | Part 3 |
+| A prompt counts as taken and was never typed | Part 4 |
+| A failed publish is not listed | Part 3 |
+| A draft is never marked ready | Part 3 |
+| `resumeFor` sends nothing again | **Does not fail.** `[idle]` names the reviewer, and the run ends `told` |
+| `[session-ended]` is not listed | **Does not fail.** `[idle]` says the session is offline |
+| I577, as the code stands | **Does not fail.** `[idle]` names the reviewer |
+
+The last three are not as planned. After 30 minutes, `[idle]` lists any session
+that has the turn and does nothing, and it is true and asks for a look. So the
+rule holds: the developer is told, if late and without the cause. These bugs
+cost the developer time, not the task, and a rule about silence does not see
+them. I577 therefore needs no entry in `known.ts`. Seeds 28, 47, 65, and 158 of
+`--closing --silence`, which stalled on it in part 2, now end `told`. It keeps
+its own idea.
+
+### Differences from the plan
+
+- **`[converged]` excuses less.** It can say that Callboard itself will mark the
+  draft ready. With the code for that broken, the item went on saying so, and
+  the rule took it for telling the developer. It now counts only for what they
+  are to do to the PR.
+- **The developer may skip the advice in the fair part** when an item says so.
+- **One seed in `npm test`, not three,** for the time. Seed 8 finds both I574 and
+  the dropped fix. Its replay was compared by hand.
+- **The model was wrong too**, as the plan feared: a rebase that dropped a commit
+  could leave an empty one; the developer's own look could stay in the input box;
+  and main could move on, and be published, with a draft that the developer had
+  merged by hand.
+
+## Outcome
+
+Done, on branch `sim-progress`, which merges as this task's one PR.
+
+1. Met but for three rows: see the table above.
+2. Met: seeds 1, 7, and 8 fail without the fix for I574, and close with it.
+3. Met: 500 seeds on the code as fixed, with 5 workers in each of two lanes at a
+   load of 20 to 33. None fails, and none hits a known issue. The rule for
+   `[converged]` was tightened after they ran. Only a run that stays open can
+   change by that, and the four that did end the same under the final rule.
+
+   | Seeds | Runs | Time | Failed | Closed | PR ready, left open | Told |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | `--progress`, 100 to 189 and 1000 to 1109 | 200 | 918 s | 0 | 199 | 0 | 1 |
+   | `--progress --closing`, 300 to 349 | 50 | 182 s | 0 | 49 | 0 | 1 |
+   | `--progress --silence`, 1400 to 1449 | 50 | 239 s | 0 | 50 | 0 | 0 |
+   | `--closing`, 700 to 749 | 50 | 141 s | 0 | 49 | 1 | 0 |
+   | `--silence`, 800 to 849 | 50 | 144 s | 0 | 49 | 1 | 0 |
+   | `--advice`, 500 to 534 | 35 | 99 s | 0 | 35 | 0 | 0 |
+   | `--drafts`, 550 to 584 | 35 | 112 s | 0 | 35 | 0 | 0 |
+   | `--journal`, 600 to 629 | 30 | 119 s | 0 | 30 | 0 | 0 |
+
+   Both `told` runs have an author that ended its turn and never submitted.
+4. Met: eight old seeds (three plain, two with advice, and one each with drafts,
+   closing, and silence) give the same logs as on `5c5e2fc1`. Progress seed 8
+   gave the same log twice and on replay, and seed 7 on replay.
+5. Met: at a load of 12 to 20 on 16 cores, the simulator's two files use 40 s
+   (30 s of scenarios, 10 s for the seed). With `test/cli-advice-rebase.test.ts`
+   (10 s) and `test/followup-fix.test.ts` (1 s), all new files use 51 s. The
+   cases for I574 have a file of their own because they took
+   `test/cli-advice.test.ts` past its 75 s.
+
+No end-to-end test was removed.
+
+## Deferred or Reopen Items
+
+- I577 has its own idea.
 
 ## Appendix: Skills Invoked
 

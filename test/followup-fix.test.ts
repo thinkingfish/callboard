@@ -1,6 +1,6 @@
 // Whether a branch has the change a commit made, once a rebase replaced that
 // commit (src/followup.ts). What a question does with the answer is in
-// test/cli-advice.test.ts.
+// test/cli-advice-rebase.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';

@@ -113,3 +113,12 @@ export async function adviceWorld(t: Parameters<typeof setup>[0], o: { seed?: Re
   if (o.ask !== false) w.qn = s.askPrBody(BODY).id;
   return w;
 }
+
+/** The advisor's account is at a usage limit until 2100: its work goes back to the queue. */
+export function atLimit(w: AdviceWorld): void {
+  w.sql("INSERT INTO settings (key, value) VALUES ('advisor_down:acme', ?)", JSON.stringify({ kind: 'limit', why: 'Quota limit reached', n: 1, at: new Date(0).toISOString(), until: '2100-01-01T00:00:00.000Z', harness: 'fake' }));
+  w.sql("UPDATE briefings SET status = 'queued', advisor = NULL, launch_id = NULL WHERE status = 'briefing'");
+  w.sql("UPDATE advisor_checks SET advisor = NULL, launch_id = NULL WHERE status = 'waiting'");
+  w.sql('DELETE FROM launch_waits');
+  w.e.cb('tick');
+}
