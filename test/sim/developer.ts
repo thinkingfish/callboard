@@ -295,6 +295,7 @@ export function devAct(w: World, a: DevAct): void {
       return;
     }
     case 'skip-advice':
+      w.progress.skips();
       w.dev(['briefing', 'skip', w.taskId]);
       return;
     case 'main-moves':

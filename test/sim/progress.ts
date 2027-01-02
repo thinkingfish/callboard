@@ -21,7 +21,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DevAct } from './developer.ts';
 import { type Role, WELL_BEHAVED } from './harness.ts';
-import { checkInvariants, type Violation } from './invariants.ts';
+import { checkInvariants, contains, type Violation } from './invariants.ts';
 import { Rng } from './rng.ts';
 import type { RunConfig, World } from './scheduler.ts';
 import { gitEnvAt, gitIn } from './world.ts';
@@ -63,6 +63,7 @@ export class Progress {
   /** Each question a session asked with callboard ask, which said that it was queued. */
   readonly asks: { spool: string; participant: string; text: string }[] = [];
   private looked: string[] = [];
+  private found: Violation[] = [];
   private readonly w: World;
 
   constructor(w: World) {
@@ -194,8 +195,38 @@ export class Progress {
 
   // ------------------------------------------------------------ what the sessions and GitHub say
 
-  /** Questions that Callboard took in and neither kept nor refused: nothing would ever say that they wait. Checked after every event. */
-  lostAsks(): Violation[] {
+  /** After every event. */
+  check(): Violation[] {
+    return [...this.found.splice(0), ...this.lostAsks()];
+  }
+
+  /**
+   * The developer takes a question without the author's answers, as they are
+   * told that it waits for them: it must. The command ends the wait, so a
+   * false one would leave no trace.
+   */
+  skips(): void {
+    for (const x of this.falseWaits()) this.found.push({ inv: 'progress', text: `Progress ${x.part}, ${PARTS[x.part]}: ${x.what}` });
+  }
+
+  /** Questions said to wait for the author's answers, when a pass has read everything the author did and nothing is left for them to bring, by git and the texts. */
+  falseWaits(): { part: 4; what: string }[] {
+    const { w } = this;
+    const qn = one<QuestionRow>(w.db, "SELECT * FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author' ORDER BY id DESC LIMIT 1", w.taskId);
+    const points = all<{ question_id: number; kept: number | null; fix_commit: string | null; fix_text: number; answered_at: string | null }>(w.db, 'SELECT * FROM advisor_points WHERE task_id = ? AND late = 0', w.taskId);
+    if (!qn?.commit_sha || !points.length) return [];
+    const last = [qn.created_at, ...points.map((p) => p.answered_at ?? ''), one<{ at: string }>(w.db, 'SELECT MAX(created_at) AS at FROM submissions WHERE task_id = ?', w.taskId)?.at ?? ''].sort().at(-1)!;
+    if (Date.parse(last) >= w.passedAt) return [];
+    const text = (id: number) => one<{ text: string }>(w.db, "SELECT text FROM documents WHERE question_id = ? AND by = 'agent' ORDER BY version DESC LIMIT 1", id)?.text;
+    const has = (fix: string, head: string) => this.holds(fix, head, (a, b) => contains(w, a, b));
+    // Still to bring: an answer; a fix that is on the branch and not in the question; or a new text. One that a rebase dropped is neither.
+    const owed = points.some((p) => p.kept === null || (p.kept === 0
+      && ((!!p.fix_commit && !has(p.fix_commit, qn.commit_sha!) && has(p.fix_commit, 'refs/heads/feat/demo')) || (!!p.fix_text && text(qn.id) === text(p.question_id)))));
+    return owed ? [] : [{ part: 4, what: `Q${qn.id} waits for the author to answer the advisor's points, and the author has nothing left to bring` }];
+  }
+
+  /** Questions that Callboard took in and neither kept nor refused: nothing would ever say that they wait. */
+  private lostAsks(): Violation[] {
     const { db } = this.w;
     const out: Violation[] = [];
     const taken = this.asks.filter((a) => !existsSync(join(spoolDir(), a.spool)) && !one(db, 'SELECT 1 FROM rejected_signals WHERE spool_name = ?', a.spool));
@@ -253,7 +284,8 @@ export class Progress {
     const waits = waitsOf(w);
     const unsaid = waits.filter((x) => !items.some((i) => excuses(w, i, x)));
     const listed = `attention lists ${items.map((i) => `[${i.kind}]${i.participant ? ` ${i.participant}` : ''}`).join(', ') || 'nothing'}`;
-    return { found: unsaid.map((x) => ({ inv: 'progress', text: `Progress ${x.part}, ${PARTS[x.part]}: ${x.what}, and nothing tells the developer: ${listed}` })), told: `${waits.map((x) => x.what).join('; ') || 'nothing waits'}; ${listed}` };
+    this.skips();
+    return { found: [...this.found.splice(0), ...unsaid.map((x) => ({ inv: 'progress' as const, text: `Progress ${x.part}, ${PARTS[x.part]}: ${x.what}, and nothing tells the developer: ${listed}` }))], told: `${waits.map((x) => x.what).join('; ') || 'nothing waits'}; ${listed}` };
   }
 }
 

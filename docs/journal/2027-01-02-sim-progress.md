@@ -304,7 +304,7 @@ Each in a scratch copy, with a scenario that runs clean without it.
 
 | Bug put back | Result |
 | --- | --- |
-| I574 | Part 2, in seeds 1, 7, and 8 |
+| I574 | Part 4, in seeds 1, 7, and 8 |
 | A point counts as fixed once its commit is gone | The `advice` invariant, in seed 8 |
 | A session held as working is not listed | Part 4 on the author's turn, part 2 in a converged task |
 | The park's request counts as received | Part 4 |
@@ -359,6 +359,13 @@ The fourth also showed that `[converged]` excused too much still: it asks for
 “your merge of PR #1”, which is no help for a PR that must not be merged. With the
 edit of the text really taken out of Callboard, and its check before `gh pr
 ready`, the rule as reviewed let the task close, and the rule as it stands fails.
+
+One more fault turned up when the seeds were run again. Since the waiting question
+is listed with `callboard briefing skip`, the simulated developer took that
+offer, so a run with I574 put back closed, and the revision reviewed in round 4
+no longer found it by a seed, though this entry said so. A wait on the author is
+now judged when the developer is about to skip it: by git and the texts, the
+author must have something left to bring. Seeds 1, 7, and 8 fail on I574 again.
 
 The scenario of the lost hook goes through both new items and fails without
 either, so it took the place of the one for the second item alone.

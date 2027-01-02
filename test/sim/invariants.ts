@@ -169,7 +169,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   w.judged = w.deliveries.length;
   if (checkPrediction) out.push(...predictionHistory(w));
   out.push(...stoppedItem(w));
-  out.push(...w.progress.lostAsks());
+  out.push(...w.progress.check());
   out.push(...ownTurn(w));
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
@@ -364,7 +364,7 @@ function adviceRules(w: World): Violation[] {
   return out;
 }
 
-function contains(w: World, commit: string, head: string): boolean {
+export function contains(w: World, commit: string, head: string): boolean {
   try {
     gitIn(w.paths.repo, ['merge-base', '--is-ancestor', commit, head]);
     return true;
