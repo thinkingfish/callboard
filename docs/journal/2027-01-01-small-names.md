@@ -1,0 +1,99 @@
+---
+status: open
+opened: 2027-01-01
+updated: 2027-01-01
+prs: []
+---
+
+# Gaps in finding private names and old workspace names
+
+Callboard task `callboard.288`, from ideas I558, I559, I560, and I561, which the work
+of `2027-01-01-private-names.md` and `2027-01-01-small-commands.md` left. Single-PR
+lifecycle for the branch `small-names`, which merges this entry.
+
+## Goal
+
+Four small gaps close, each in a commit of its own, with a failing test first.
+
+## Changes
+
+- **I558.** `workspace rename` and `workspace forget` list the schedules of the
+  workspace whose saved brief has the old name as a word, each with its
+  `schedule edit` command, and do what was asked. Callboard does not change a brief:
+  the word may mean something else there. `acme-tools` and `my_acme` do not count as
+  `acme`. A paused schedule is listed, and a removed one is not.
+- **I560.** `[pr-body-edited]` shows `<private>` for a listed name, in every view. The
+  developer's unscoped view names what was found on its own line, as the other items do.
+- **I561.** The check before a push reads every file as text (`git show --text`),
+  whatever git or the attributes say. NUL bytes are left out of each line, which finds
+  an ASCII name in UTF-16 text, which git takes for binary.
+- **I559.** `pref add` and `pref set` read, once, the PRs that no poll reads any more:
+  merged, or of a closed task. They print each that shows an added name and each that
+  was not checked, and why.
+
+## Decisions
+
+**A large commit is read in parts (I561).** Git may answer with at most 64 MB. With
+binary files in the answer, more commits pass that. Such a commit is read by file, in
+halves, until each part fits. A file renamed there is read whole, which may report a
+name that was published already, and misses none.
+
+**A file too large alone holds the push (I561).** The `[private-name]` item names it
+and says to take it out of the commits that add it. So does a file whose path is not
+UTF-8, in a commit that has to be read in parts: git could not be asked for it, and
+would say nothing. That a file is too large is kept in memory for the watcher's life,
+so no pass reads up to 64 MB again to find it out. Before, such a binary file was
+pushed unread.
+
+**Checks are made again once (I561).** A commit found clean before may hold a name in
+a binary file. The key a check is kept by now ends in `+text`. Older checks are made
+again, and a dismissal stands unless more is found.
+
+**Old PRs are read by the command, not by the watcher (I559).** A queue the watcher
+works through would need its own state, its own retries, and attention items for closed
+tasks, which attention does not list. The command needs none of that. The developer
+who adds the name is there to read what it says, and adding the name again asks again.
+It is small enough to build: one file, `src/pastprs.ts`.
+
+**Its limits (I559).** One GraphQL question asks for 20 PRs. The newest 1,000 are read,
+in at most 100 questions, where GitHub allows 5,000 points an hour. Older PRs are
+counted in the output. Repositories known to be private are skipped. When a question
+fails for one PR, its batch is asked again in halves. When it fails for any other
+reason, the rest of that repository is listed as not checked, without more questions.
+
+## Results
+
+Each test failed before its change:
+
+| Test | Failure before |
+| --- | --- |
+| `cli-workspace-rename`, "rename and forget list…" | the output had no line about schedules |
+| `cli-publish-briefing`, "the item for an edited body…" | no `<private>` in the scoped item, which quoted the name |
+| `cli-private-range`, "the added lines of a file git shows no diff of…" | `logo.bin` and `strings.txt` were not found |
+| the same, "a commit too large…" | `private-check` exited 2 for two files of 33 MB, where 1 was wanted |
+| `cli-past-prs`, all three | no line about PRs, and no question to GitHub |
+
+- The `-diff` file in the third test was found before the change too: the test first
+  put `.gitattributes` in the author's worktree, and git reads the attributes where the
+  check runs. It now uses the repository's `info/attributes`. That part was not seen to
+  fail.
+- The fourth test was seen to fail with files of 33 MB. It took about 30 seconds, so it
+  now sets a limit of 1 MB (`CALLBOARD_GIT_ANSWER_MB`, read in test homes only). It
+  also passed at 64 MB, before the part about a path that is not UTF-8 was added.
+- The form of the GraphQL question was tried once against GitHub, for one PR that is
+  there and one that is not. The answer was as `test/fake-gh.ts` gives it.
+
+## Known limits
+
+- A name inside compressed content, as in an image or an archive, is not found, nor is
+  an accented one in UTF-16 text.
+- What Git LFS keeps outside the commit is not read.
+- There is no way to let through one file that is too large to read, other than to take
+  it out or to have no names marked private.
+- A PR a task had before its present one is not read, since only the present one is on
+  record with its state.
+
+## Appendix: Skills Invoked
+
+- `superpowers:test-driven-development`: a failing test before each fix.
+- `engineering-journal`: this entry.

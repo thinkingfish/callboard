@@ -499,7 +499,8 @@ Preferences (the developer's settings; agents never set them)
   pref unset [--workspace W | --initiative I | --repo PATH] <key>
   pref add|remove [--workspace W] privacy.names <name>[,<name>...]
                                         add names to the private ones of one layer, or take some off, and
-                                        keep the rest. pref show with no scope shows each layer's
+                                        keep the rest. pref show with no scope shows each layer's.
+                                        add looks for them, once, in PRs that are merged or of closed tasks
   pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit WHEN]
                                         you looked at a [policy] item and keep the value: it comes back in
                                         three months, or WHEN: a date, 30d, 2w, 6m, or none for never

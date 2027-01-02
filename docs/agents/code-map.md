@@ -172,7 +172,8 @@ and the rules a change there keeps. There is no need to read it whole.
   what a push would publish for private names: every commit origin's base does
   not hold (`checkCommit`), and again by GitHub's base just before the push
   (`checkedThere`); and, on each poll, what a task's PR shows on GitHub
-  (`checkShown`). `forkPoint` there measures a task's own change;
+  (`checkShown`). `src/pastprs.ts` reads once, when names are added, the PRs
+  no poll reads any more, and says which it could not. `forkPoint` there measures a task's own change;
   `src/followup.ts` reads the git state the engine's post-convergence prompts
   depend on, and whether a repository keeps an engineering journal, which
   decides whether any prompt names one. `test/fake-gh.ts` stands in for `gh`

@@ -438,11 +438,10 @@ export function watchPrs(c: { db: DB; out: (s: string) => void }, only: string |
   }
 }
 
-/** The text a polled PR shows that Callboard may have published: its title, its body, and each comment that carries a briefing. */
-function shownTexts(json: string, polled: Polled): [label: string, text: string][] {
-  const comments = (JSON.parse(json) as { comments?: { body?: string }[] }).comments ?? [];
+/** The text a PR shows that Callboard may have published: its title, its body, and each comment that carries a briefing. */
+export function shownTexts({ title, body, comments }: { title: string | null; body: string | null; comments: readonly { body?: string }[] }): [label: string, text: string][] {
   return [
-    ['the PR title', polled.title ?? ''], ['the PR body', polled.body ?? ''],
+    ['the PR title', title ?? ''], ['the PR body', body ?? ''],
     ...comments.flatMap(({ body = '' }): [string, string][] => {
       const briefing = briefingMarkedIn(body);
       return briefing ? [[`the comment with briefing ${briefing}`, body]] : [];
@@ -484,7 +483,7 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
     return;
   }
   // On every poll, one that brings nothing new too: the list of names may have changed since.
-  checkShown(c.db, row.task_id, row, shownTexts(json, polled));
+  checkShown(c.db, row.task_id, row, shownTexts({ title: polled.title, body: polled.body, comments: (JSON.parse(json) as { comments?: { body?: string }[] }).comments ?? [] }));
   settleSeenReady(c.db, row.task_id, polled, row.poll_started_at!);
   const fingerprint = createHash('sha256').update(JSON.stringify(polled)).digest('hex').slice(0, 16);
   const due = polled.state === 'MERGED' ? null

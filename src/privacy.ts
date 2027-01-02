@@ -438,14 +438,15 @@ const shownOf = (db: DB, taskId: string) => JSON.parse(getSetting(db, shownKey(t
  * Checks the text a task's PR shows on GitHub, each by a label, against the
  * names marked private now: a name may be marked after the text went up. Made
  * on each read of the PR (src/prwatch.ts), before it writes anything, since it
- * may ask GitHub whether the repository is public. It records what attention
+ * may ask GitHub whether the repository is public, and on the one read of a PR
+ * no longer polled (src/pastprs.ts), which knows that. It records what attention
  * shows the developer, and changes nothing on GitHub. What they dismissed
  * stays so, on whichever line of that text it now is, unless there is more.
  */
-export function checkShown(db: DB, taskId: string, pr: { url: string; number: number; repo: string }, texts: readonly (readonly [label: string, text: string])[]): void {
+export function checkShown(db: DB, taskId: string, pr: { url: string; number: number; repo: string }, texts: readonly (readonly [label: string, text: string])[], known?: Visibility): void {
   const names = privateNamesFor(db, q.task(db, taskId)!);
   const found = texts.flatMap(([label, text]) => scanText(label, text, names));
-  const vis = found.length ? visibilityOf(`github.com/${pr.repo}`.toLowerCase(), db).visibility : 'none';
+  const vis = found.length ? known ?? visibilityOf(`github.com/${pr.repo}`.toLowerCase(), db).visibility : 'none';
   const hits = mayBePublic(vis) ? found : [];
   const last = shownOf(db, taskId);
   const had = last?.url === pr.url ? last : null;
