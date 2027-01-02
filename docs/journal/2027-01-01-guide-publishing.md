@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-02
-prs: []
+prs: [266]
 ---
 
 # Find a stalled publication and verify a merge
