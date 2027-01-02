@@ -4924,6 +4924,12 @@ worked out afresh rather than read from `launch_waits`, whose text is from
 the last try: "session limit: 2nd in line, 12 of 12 sessions
 (resources.max-sessions)".
 
+A start without `--force` takes no place that an older launch of its
+workspace waits for (`placesTaken` in `src/gate.ts`): while the older ones
+would fill what is free, it joins the line behind them, and its outcome names
+them. An older launch that could not start now, as one of a parked task or
+one its own initiative's limit holds, keeps no place from it.
+
 `src/launchwaits.ts` decides what a wait asks, and of whom. There is one
 item for a task, labeled with its causes:
 

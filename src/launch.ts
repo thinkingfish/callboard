@@ -26,7 +26,7 @@ import { processMark, processRuns } from './ticklock.ts';
 import { pendingRename, RENAME_ACTION, renameHolds, renameLeftText } from './renamemoves.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask, pausing } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, placesTaken, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask, pausing } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -787,6 +787,14 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         participant: p.id, launch: null, waitsOnPolicy: onlyPolicy(g.reasons),
         outcome: `waiting: ${held && !held.gate.ok ? waitText([held]) : w.reason}. Callboard starts it by itself once ${startsOnce({ gate: g, until: null })} (the watcher must be running); to start it now: ${forceCommand(p)}`,
       };
+    }
+    // The watcher goes by the line itself (startWaiting); any other start joins it behind the launches that waited longer.
+    const taken = o.via === 'watcher' ? null : placesTaken(db, p, task, g);
+    if (taken) {
+      const before = waitOf(db, p.id);
+      holdLaunch(db, p, before?.via ?? o.via ?? 'start', [taken], by);
+      if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${taken}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `waiting: ${taken}. Callboard starts it by itself once a place is free (the watcher must be running); to start it now: ${forceCommand(p)}` };
     }
   }
   // A new branch starts from origin's base, fetched first. Under the tick lock a slow origin holds only this launch: it waits, and a later pass starts it.

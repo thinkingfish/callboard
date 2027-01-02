@@ -295,6 +295,27 @@ export function heldLaunches(db: DB, mem: Memory = readMemory()): HeldLaunch[] {
   });
 }
 
+/**
+ * Why a launch there is room for stands in line all the same: older launches
+ * of its workspace wait to take every place that is free under the session
+ * limit. Null when it may start. An older one that its own limits still hold
+ * could not take a place now, so it keeps none.
+ */
+export function placesTaken(db: DB, p: ParticipantRow, task: TaskRow, g: Gate): string | null {
+  const max = g.t.maxSessions;
+  if (max === null || isStanding(db, task)) return null;
+  const client = workspaceOfTask(db, task);
+  const line = heldLaunches(db, g.mem).filter((h) => h.client === client && h.place !== null);
+  const mine = line.findIndex((h) => h.p.id === p.id);
+  const older = mine < 0 ? line : line.slice(0, mine);
+  const ahead = older.filter((h) => h.gate.ok);
+  const free = max - g.sessions;
+  if (ahead.length < free) return null;
+  const first = ahead.slice(0, free).map((h) => h.p.id);
+  const goes = free === 1 ? `the free place goes to ${first[0]}, which has` : `the ${free} free places go to ${first.slice(0, -1).join(', ')} and ${first.at(-1)}, which have`;
+  return `${limitText(g.sessions, max, [older.length + 1])}, and ${goes} waited longer`;
+}
+
 /** Whether what holds a launch is only a policy: nothing is short. */
 export function onlyPolicy(reasons: readonly WaitReason[]): boolean {
   return reasons.length > 0 && reasons.every((r) => r.kind === 'policy');
