@@ -4832,8 +4832,8 @@ reads `/proc/locks` instead, which lists held flocks by device
 and inode and takes no lock. The kernel writes the file a page at a time
 by position in its list of locks, so a lock freed elsewhere during a
 reading can shift a lock held all along out of it. So the watcher reads
-it until two readings in a row agree, or ten times, and counts a lock
-held in any reading. A session in a lane runs its
+it again, up to ten times in all, before it believes that nobody holds a
+ticket or run file that is there, and counts a lock held in any reading. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts
@@ -5627,6 +5627,14 @@ files per run or quick check, with elapsed time and budget. Use `--json`
 for all reported files. An older runner can leave that list empty. A
 whole-run estimate is separate from each file’s limit. For the lane
 alternative see [Waiting, step 11](guide/waiting.md#only-for-tasks-on-callboard-itself).
+
+A run whose queue directory is another one (`XDG_RUNTIME_DIR` set to it)
+waits for no run of this queue, but uses the same machine. On Linux
+`callboard tests` finds such runs in `/proc`, by their command and
+environment (`src/testrunsapart.ts`), and names each with its directory and
+task, after the queue. They are not counted and cannot be moved. Runs that
+the runner's own tests start are left out: those under another run, and
+those whose queue is in a test run's own directory.
 
 For scripts, replace boolean assumptions about `held` with `limit` for
 slow end-to-end capacity, `place` for the single quick place and null for

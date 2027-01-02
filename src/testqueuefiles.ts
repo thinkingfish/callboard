@@ -54,7 +54,7 @@ export function flockHeld(file: string): boolean {
   return existsSync(file) && spawnSync('flock', ['-s', '-n', '-E', '75', file, 'true']).status === 75;
 }
 
-/** The most times procLocks reads /proc/locks, looking for two readings in a row that agree. */
+/** How many times procLocks reads /proc/locks before it believes that nobody holds a file. */
 export const LOCK_READINGS = 10;
 
 /**
@@ -68,31 +68,31 @@ export const LOCK_READINGS = 10;
  * file a page (about 4 KiB) at a time and starts each page at the index of
  * the next lock; a lock released between two pages, earlier in the list,
  * moves the rest up one place, so the next page starts one lock late and
- * that lock is in no page. So the file is read until two readings in a
- * row are the same, which no lock came or went during, or LOCK_READINGS
- * times, and a holder in any reading counts. A lock released during the
- * readings may count as held, as it would had it been released just after
- * one reading. `locks` is the file, or what reads it, for a test.
+ * that lock is in no page. Two readings that agree can both have missed it:
+ * a process that takes and drops one lock in a loop leaves the same text
+ * each time. So a file that is there and that no reading named is looked for
+ * again, until one does or LOCK_READINGS have not, and a holder in any
+ * reading counts. A lock released during the readings may count as held, as
+ * it would had it been released just after one reading. `locks` is the file,
+ * or what reads it, for a test.
  */
 export function procLocks(locks: string | (() => string | null) = '/proc/locks'): ((file: string) => number[]) | null {
   const holders = new Map<string, Set<number>>();
-  let readable = false;
-  let last: string | null = null;
-  for (let i = 0; i < LOCK_READINGS; i++) {
+  let readings = 0;
+  /** Reads the locks once more; false when they cannot be read. */
+  const again = (): boolean => {
+    readings++;
     const text = typeof locks === 'string' ? read(locks) : locks();
-    if (text === null) continue;
-    readable = true;
-    if (text === last) break;
-    last = text;
-    for (const line of text.split('\n')) {
+    for (const line of (text ?? '').split('\n')) {
       const f = line.trim().split(/\s+/);
       // "1: FLOCK  ADVISORY  WRITE 2648640 103:03:16934039 0 EOF"; a waiter's line starts "1: -> FLOCK".
       if (f[1] !== 'FLOCK' || f[3] === 'READ' || !f[5]) continue;
       const key = f[5].toLowerCase();
       holders.set(key, (holders.get(key) ?? new Set()).add(Number(f[4])));
     }
-  }
-  if (!readable) return null;
+    return text !== null;
+  };
+  if (!again()) return null;
   return (file) => {
     let st;
     try {
@@ -100,7 +100,9 @@ export function procLocks(locks: string | (() => string | null) = '/proc/locks')
     } catch {
       return [];
     }
-    return [...(holders.get(lockKey(st.dev, st.ino)) ?? [])];
+    const key = lockKey(st.dev, st.ino);
+    while (!holders.has(key) && readings < LOCK_READINGS) again();
+    return [...(holders.get(key) ?? [])];
   };
 }
 

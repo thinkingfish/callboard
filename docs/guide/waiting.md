@@ -119,7 +119,7 @@ If a message still says **delivering**, [check what holds it up and whether you 
 
    **Closed.** Ordinary status hides closed tasks. Use `callboard status harvest.1` for one task or `callboard status --all` to find it. Omit `--all` when naming a task. If close said “the watcher ends it once idle”, wait. See [Publication, steps 10–12](publication.md#steps) for when to release or attach.
 
-   **Test run.** Outside an [agent lane](lanes.md), `callboard tests` lists Callboard’s own runs, quick checks included. Other repositories’ runners don’t appear there.
+   **Test run.** Outside an [agent lane](lanes.md), `callboard tests` lists Callboard’s own runs, quick checks included. Other repositories’ runners don’t appear there. On Linux, a run whose `XDG_RUNTIME_DIR` is another directory is listed last, with that directory and its task. It waits for no run here and none waits for it, so `callboard tests first` can’t move it.
 
    **Inside a lane**, Callboard refuses `callboard tests`. For a run you started there, use `pgrep -af 'test/run.ts'` in the same session. Look for the `node` process that runs `test/run.ts`. Ignore the shell that started it. Verify the candidate below. For any other run, ask the developer.
 
