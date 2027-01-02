@@ -44,7 +44,7 @@ import { approvedBody, bodyDrift, checksWord, forCommit, openedBeside, overCommi
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { deniedIn, deniedText } from './denials.ts';
-import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
+import { describePrompt, leftUndone, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorStopped, advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
@@ -1523,6 +1523,10 @@ function heldWorking(c: Ctx, part: ParticipantRow, began: string | null, procs: 
   return { since, action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; if it is idle, type a word into it, and once it has answered: callboard release ${part.id}` };
 }
 
+/** The question to the developer that waits for the author's answers to the advisor's points, if one does. */
+const unansweredQuestion = (db: DB, task: string): QuestionRow | undefined =>
+  one<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author' ORDER BY id DESC LIMIT 1", task);
+
 /**
  * A question to the developer that waits for its author's answers to the
  * advisor's points, while the author idles. Nobody has the turn by then, and
@@ -1530,7 +1534,7 @@ function heldWorking(c: Ctx, part: ParticipantRow, began: string | null, procs: 
  * else would say that the question waits for good.
  */
 function unansweredPoints(c: Ctx, t: TaskRow & { ini_name: string }, procs: () => Procs): AttentionItem[] {
-  const qn = one<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author' ORDER BY id DESC LIMIT 1", t.id);
+  const qn = unansweredQuestion(c.db, t.id);
   const part = qn && one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE task_id = ? AND role = 'author'", t.id);
   if (!part?.adapter_ref || part.status !== 'running' || part.state !== 'idle' || !part.state_at || unsignalledStop(c, part, procs)) return [];
   const waitedMs = nowMs() - Date.parse(part.state_at);
@@ -1576,8 +1580,12 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     };
     const turnOf = isTurn(p) ? p.target?.participantId : undefined;
     for (const part of t.delivery ? all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE task_id = ? AND state = 'working' ORDER BY id", t.id) : []) {
-      const h = part.id !== turnOf && one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
+      if (part.id === turnOf) continue; // Below.
+      const h = one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
+      const qn = part.role === 'author' ? unansweredQuestion(c.db, t.id) : undefined;
       if (h) held(part, null, `H${h.id} waits for it`);
+      else if (qn) held(part, null, `the question to you about the PR's text, Q${qn.id}, waits for its answers to the advisor's points`);
+      else if (leftUndone(c, part)) held(part, null, 'it has sent nothing since the prompt that asked it to');
     }
     if (!isTurn(p)) items.push(...unansweredPoints(c, t, procs));
     if (!isTurn(p) || !p.target) continue;

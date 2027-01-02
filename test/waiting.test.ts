@@ -707,3 +707,16 @@ test('one held as working that has no turn is listed while a prompt waits for it
   run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES (7, 'demo.1', 'k', 'answer', 'demo.1.reviewer', 'feat/demo', 0, 'x', 'pending', ?)", new Date(nowMs()).toISOString());
   assert.match(reviewer()[0]!.text, /types nothing into it \(H7 waits for it\)\.$/);
 });
+
+test('one held as working that has no turn is listed when it has sent nothing since the prompt that asked it to', (t) => {
+  const w = world(t);
+  // Nobody has the turn: a question of the reviewer's holds the review.
+  run(w.db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('demo.1', 'demo.1.reviewer', 'Which one?', 'open', ?)", new Date(nowMs()).toISOString());
+  unended(w);
+  minutes(w, 31);
+  const author = () => idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.author');
+  assert.match(author()[0]?.text ?? '', /types nothing into it \(it has sent nothing since the prompt that asked it to\)\.$/);
+  // What it owed came: nothing waits for it.
+  run(w.db, "INSERT INTO submissions (task_id, by_participant, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'demo.1.author', 'HEAD', 'c1', '[]', 0, ?)", new Date(nowMs()).toISOString());
+  assert.deepEqual(author(), []);
+});
