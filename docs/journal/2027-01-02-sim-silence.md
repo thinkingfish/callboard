@@ -8,8 +8,9 @@ prs: []
 # Grow the simulator, part 2: tmux and GitHub that do not answer
 
 Callboard task `callboard.297`, branch `sim-silence`, for idea I393. Single-PR
-lifecycle. This is the plan, for review before any code. Part 1 and the split
-into parts are in `2026-12-29-sim-close.md`.
+lifecycle. Part 1 and the split into parts are in `2026-12-29-sim-close.md`.
+The sections up to “Review of the plan” are the plan as its review accepted it.
+“As built” says what changed and what came of it.
 
 ## Goal
 
@@ -286,9 +287,111 @@ healthy run has merged it, and that a quiet run could end before a retry was
 due and hide that none was. It is now judged by what GitHub held, after a drain. It
 also found that rule 4 covered an unanswered paste and not an unanswered Enter.
 
+## As built
+
+### Bugs found in Callboard
+
+| Bug | What the developer saw | Done |
+| --- | --- | --- |
+| tmux takes a prompt's paste, and its socket is gone or another server has its path when the Enter follows. `deliver` said that nothing was typed. | The prompt is sent again, on top of its own text in the input box | Fixed in `c6665a26` |
+| A push to a path on this machine is checked against GitHub. When that read failed, Callboard wrapped the error in its own words before it asked whether this was an outage, so some were not known for one. | `[publish]` asks them to retry, for an outage that ends by itself | Fixed in `4a774fd4` |
+| A session seen dead is no longer looked for where it was started. A watcher whose tmux is another server then takes it for gone and finishes the close. | A dead pane stays in tmux, and nothing lists it. No work and no running session is lost | Known issue `dead-pane-elsewhere`, with its run (`close-seed78.json`) and an idea |
+
+The third is not fixed here because the plain fix costs a look at tmux on
+every pass, and would stop a workspace whose tmux server was changed on
+purpose.
+
+### Each bug put back
+
+Each in a scratch copy, judged by `test/sim-silence.test.ts`. Without one, all
+9 scenarios pass.
+
+| Rule | Bug put back | Fails by |
+| --- | --- | --- |
+| 1 | #183, whole | Rule 1, and rule 5 in other scenarios |
+| 1 | #264: no look where a session was started | Rule 1 |
+| 1 | No check for a replaced server (`anotherServer`) | Rule 1, and rule 4 in another |
+| 1 | A launch tmux did not answer is recorded as failed (`askForSession`) | Rule 1 |
+| 2 | `callboard retry` starts a role whose launch is not settled | Rule 2 |
+| 3 | A prompt that timed out goes back to waiting, with rule 4 off | Rule 3 |
+| 3 | The earlier `/exit` is forgotten (`exitTyped`) | Rule 3 |
+| 4 | `deliver` drops `unsure` after an unanswered paste | Rule 4 |
+| 4 | The same, only after an unanswered Enter | Rule 4, and rule 3 for `/exit` |
+| 4 | The first bug found above | Rule 4 |
+| 5 | A pass types again once the 10 s pause is over (`Ctx.stuck`) | Rule 5 |
+| 5 | `[tmux]` is never cleared | Rule 5 |
+| 6 | #181: a create whose answer was lost is made again without a look | Rule 6 |
+| 7 | A write whose process is gone counts as done | Rule 7 |
+| 7 | A failed poll drops the PR | Rule 7, and rule 6 in another |
+| 8 | #181: a pass waits 20 s for GitHub, not 3 | Rule 8 |
+| 9 | I495: a broken connection is not known for an outage | Rule 9 |
+| 9 | A failed publish gets no next try | Rule 9 |
+| 9 | The second bug found above | Rule 9 |
+
+Two are not as planned:
+
+- The plan gave the failed launch to rule 2. Rule 1 sees it first, and no
+  second session could follow: `callboard retry` looks for the first one and
+  refuses. So rule 2 has a bug of its own, with both of `retry`'s refusals
+  taken out.
+- A prompt sent back to waiting breaks rule 4 in the same pass, before it can
+  arrive twice. Rule 4 was turned off in that copy, to see rule 3 alone.
+
+### Differences from the plan
+
+- **One more trouble of tmux:** its socket file is removed, and its server
+  runs on. The first bug came from it.
+- **The watcher looks elsewhere only between passes.** A process does not
+  change its environment halfway.
+- **Rule 6 is judged when Callboard asks.** The real GitHub refuses a second
+  open PR for a branch, so the rule counts the requests for one.
+- **A call that died before GitHub heard of it** is a fifth way GitHub fails,
+  beside one that died after.
+- **One seed in `npm test`, not four,** for the time. It runs twice, for
+  criterion 4.
+- **The scenarios do not check the prediction of whose turn it is.** That
+  reads git after each event, and every other simulator test checks it.
+
+The first failures were mostly the model's, as the plan feared. One example: a
+launch that tmux dropped halfway leaves a live placeholder, and the check
+for a finished close took it for an exited session.
+
 ## Outcome
 
-Open: the plan is under review.
+Done, on branch `sim-silence`, which merges as this task's one PR.
+
+1. Met: 19 bugs put back, each caught (table above).
+2. Met: 595 runs, each with 7 workers on a machine that was busy with other
+   work. Every failure was traced in the code, and none is left but the known
+   issue. The 300 plain seeds and the outages ran just before the last two
+   corrections to the checks, which each only narrowed a check that was wrong.
+
+   | Seeds | Runs | Time | Failed | Known issue | Closed | Converged, left open | Stalled |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
+   | `--silence`, 1 to 300 | 300 | 670 s | 0 | 0 | 290 | 7 | 3 |
+   | `--silence --closing`, 1 to 200 | 200 | 624 s | 0 | 2 | 185 | 3 | 10 |
+   | `--silence --drafts`, 301 to 360 | 60 | 335 s | 0 | 0 | 58 | 0 | 2 |
+   | `--outages`, every call | 10 | 30 s | 0 | 0 | 10 | 0 | 0 |
+   | `--outages --drafts`, every call | 25 | 107 s | 0 | 0 | 25 | 0 | 0 |
+
+   I read 7 of the 15 stalled runs, and silence caused none of them: a resumed
+   session that is given no work again, or hooks that arrived out of order.
+   The old `--closing` runs stall in the same way (1 of 40).
+3. Met: the 14 runs of seeds that `npm test` makes today (seven plain, three
+   with closing, two with drafts, one each with the journal and advice) give
+   the same logs as before.
+4. Met: silence seeds 160, 217, and 231, and closing seeds 15 and 66, gave the
+   same log twice and on replay. A replay of a run that stalled goes on for 12
+   events past the log, as it did before.
+5. Met: 40.6 s for the scenarios and 11.7 s for the seed, as the test runner
+   measured on a busy machine, and about 4 s for the new regression.
+
+No end-to-end test was removed.
+
+## Deferred or Reopen Items
+
+- The known issue `dead-pane-elsewhere` has its own idea.
+- A run that stalls still fails nothing. That is I394.
 
 ## Appendix: Skills Invoked
 
