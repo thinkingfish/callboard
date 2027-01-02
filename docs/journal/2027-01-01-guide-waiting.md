@@ -51,6 +51,11 @@ The first had to guess where to look for a planned role missing from
 Waiting and correctly found Attention’s launch checks. I linked them
 from Waiting step 4. The second reported no guesses.
 
+The editor’s trials exposed a risk in that shortcut. A planned role
+can belong to a held task. Waiting and Attention now point to **Start**
+before a developer can override the hold. I also redirected links to the
+moved schedule advice and added checks before exiting a lead’s session.
+
 ## Skill feedback
 
 Technical prose helped put the displayed labels before the exceptions.
@@ -60,3 +65,4 @@ The journal’s single-PR format kept the audit out of the guide.
 
 - technical-prose
 - engineering-journal
+- review-exchange

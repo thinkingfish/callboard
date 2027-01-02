@@ -52,7 +52,7 @@ for: ["operator"]
 
 ## Why a scheduled merge waits
 
-Read the **Schedule** line in `callboard status TASK`, even if Attention has no item. Under an automatic policy it gives the reason after `not merged yet:` for a wait or `not merged by itself:` for a hold. Check for an open question, a missing solo report or a `no-go` outcome. For a pair run, check that review converged and the journal entry is closed. A commit that only closes the entry needs no second review, but the merge still waits for checks on it. Look for `checks running` or `gh failing` on the **PR** line. Use `callboard log TASK` to find failed reads and merge attempts.
+Read the **Schedule** line in `callboard status TASK`, even if Attention has no item. With `PR review`, you handle merge and close yourself (step 3). Under an automatic policy the line gives the reason after `not merged yet:` for a wait or `not merged by itself:` for a hold. Check for an open question, a missing solo report or a `no-go` outcome. For a pair run, check that review converged and the journal entry is closed. A commit that only closes the entry needs no second review, but the merge still waits for checks on it. Look for `checks running` or `gh failing` on the **PR** line. Use `callboard log TASK` to find failed reads and merge attempts.
 
 **Is the PR up to date?** After a push or merge, Callboard needs a fresh read before it can merge. It waits for an outstanding read and, after a failed read, for a successful one. This can take several passes. Look on **Check** or **PR** for “read begun” (first) or “newer read begun”. Even a solo draft with **Check** can carry this notice on **PR**. Never merge on the older pass.
 
