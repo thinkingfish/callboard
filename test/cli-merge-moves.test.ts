@@ -72,6 +72,9 @@ onReady('two workspaces share the line: a place counts every PR, a scoped view n
   const own = e.cbRaw(env, 'merge');
   assert.equal(own.status, 0, own.out);
   assert.doesNotMatch(own.out, /demo\.1|#1\b/);
+  const theirs = e.cbRaw(env, 'merge', '--workspace', 'other');
+  assert.notEqual(theirs.status, 0);
+  assert.doesNotMatch(theirs.out, /demo\.1|#1\b/);
   assert.match(e.cbRaw(env, 'merge', 'first', 'demo.2').out, /this is the developer's action/);
   inDb(e, "INSERT INTO task_after (task_id, after, at) VALUES ('demo.3', 'demo.1', '2026-11-29T12:00:00Z')");
   assert.equal(line(e, '--workspace', 'acme').at(-1), 'demo.3: behind a PR of another workspace · stacked on it');

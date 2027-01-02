@@ -113,7 +113,9 @@ function readyFacts(c: Ctx, e: Entry): Pick<LineFacts, 'held' | 'needs'> {
   if (pr.review_decision === 'CHANGES_REQUESTED') return held('changes requested on GitHub');
   if (pr.draft && pr.body_question !== null && !readyWanted(db, task.id)) return held('a draft nobody asked to mark ready');
   const pushed = pr.head_oid === on.commit;
-  if (!pushed && !delivers(db, task)) return held('delivery is off, so its latest commit is not pushed');
+  // Pushed since the last read of the PR, whose head is still the one before.
+  const sent = !pushed && one<{ commit_sha: string | null }>(db, "SELECT commit_sha FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' ORDER BY id DESC LIMIT 1", task.id)?.commit_sha === on.commit;
+  if (!pushed && !sent && !delivers(db, task)) return held('delivery is off, so its latest commit is not pushed');
   const ci = ciDecides(db, task);
   let lacksCi = false;
   if (pushed) {
@@ -131,7 +133,7 @@ function readyFacts(c: Ctx, e: Entry): Pick<LineFacts, 'held' | 'needs'> {
   return {
     held: null,
     needs: () => {
-      if (!pr.polled_at || stack?.kind === 'unseen') return 'GitHub is to be read again';
+      if (!pr.polled_at || sent || stack?.kind === 'unseen') return 'GitHub is to be read again';
       if (!pushed) return 'its latest commit is to be pushed';
       if (approvedBody(db, task.id)?.qn.id !== pr.body_question) return 'its approved text is to be set on GitHub';
       if (pr.draft) return 'Callboard is to mark it ready for review';

@@ -278,6 +278,8 @@ What differs from the plan:
   PR. Otherwise a delegate could move it again and then pass it.
 - Asking for a PR that is first already still records that the developer wants
   it there, so a delegate cannot pass it afterwards.
+- A commit that Callboard pushed since it last read the PR shows `GitHub is to be
+  read again`. `test/e2e-followup.test.ts` found it still said to be pushed.
 - The refusal test shows B merging next, not an actual merge of B. The
   auto-merge test shows that such a run merges once it is next.
 
