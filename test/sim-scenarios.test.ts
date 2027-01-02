@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { one } from '../src/store.ts';
+import { Drive } from './sim/drive.ts';
 import { configFor, runSim } from './sim/scheduler.ts';
 import { HANDOFF_RACE } from './sim/scenarios.ts';
 import { REGRESSIONS, type Regression } from './sim/shrink.ts';
@@ -53,3 +55,20 @@ for (const f of regressions) {
     assert.equal(r.failure, null, r.failure?.message);
   });
 }
+
+test('a catch-up review that was typed and never submitted is not taken as received: the round it is about is the reviewer\'s own', (t) => {
+  const d = new Drive(t);
+  const reviewing = () => !!one(d.w.db, "SELECT 1 FROM handoffs WHERE kind = 'first-review' AND status = 'sent'") && d.w.actorOf('reviewer')!.busy;
+  d.until('the reviewer to be asked', reviewing);
+  d.do({ k: 'actor', who: 'reviewer' });
+  d.do({ k: 'actor', who: 'reviewer' }); // It has checked out the submitted commit.
+  d.w.git(d.w.actorOf('author')!.cwd, ['commit', '-q', '--allow-empty', '-m', 'One more']);
+  d.finishTurn('reviewer');
+  d.w.actorOf('reviewer')!.mis.unsubmitted = 1; // The next Enter only breaks the line.
+  const asked = () => one<{ status: string; received_at: string | null; receipt: string | null }>(d.w.db, "SELECT status, received_at, receipt FROM handoffs WHERE kind = 'catch-up'");
+  for (let i = 0; i < 4 && asked()?.status !== 'sent'; i++) d.tick();
+  assert.equal(asked()?.status, 'sent');
+  d.tick();
+  assert.equal(asked()!.receipt, null);
+  assert.equal(one(d.w.db, "SELECT 1 FROM events WHERE kind = 'handoff-read' AND detail LIKE '%passed round 1'"), undefined);
+});

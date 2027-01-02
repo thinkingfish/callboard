@@ -2565,12 +2565,18 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
   return null;
 }
 
+/** Whether the recipient's read position passed the handoff's round. Not when it signed that round itself, as with a catch-up: it was past it before the prompt was typed. */
+function readPast(task: TaskRow, h: HandoffRow, target: ParticipantRow, rounds: Round[]): boolean {
+  return h.round !== null && !rounds.some((r) => r.n === h.round && r.agent === target.agent_name)
+    && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round;
+}
+
 /** Evidence that a handoff's recipient answered it: a round signed after it, a read position past its round, or a signal since it was typed. */
 function answeredEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
   const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
   if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
   const task = q.task(c.db, h.task_id)!;
-  if (h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+  if (readPast(task, h, target, rounds)) {
     return `read: ${target.agent_name}'s read position passed round ${h.round}`;
   }
   const signal = signalSince(c.db, target, h.sending_at);
@@ -2693,7 +2699,7 @@ function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
       logEvent(c.db, 'handoff-acted', `H${h.id} acted on: ${target.agent_name} signed round ${acted.n}`, { task: task.id, participant: target.id });
       continue;
     }
-    if (!h.read_at && h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+    if (!h.read_at && readPast(task, h, target, rounds)) {
       run(c.db, 'UPDATE handoffs SET read_at = ? WHERE id = ?', now(), h.id);
       logEvent(c.db, 'handoff-read', `H${h.id} read: ${target.agent_name} passed round ${h.round}`, { task: task.id, participant: target.id });
     }
