@@ -30,7 +30,11 @@ both orders at `callboard@871fd4d` with the original server still running.
 
 [Attention](../guide/attention.md#check-the-tmux-session-list) puts the
 server check before the first upgraded pass and repeats it before resume
-or retry. The remaining decisions use the pinned examples linked in each
+or retry. The editor reproduced a live role returning to a task still
+parked as lost. Only a deliberate park triggers shutdown
+(`src/park.ts:416`). The guide warns against waiting for that shutdown
+and explains when to save the conversation before a fresh start.
+The remaining decisions use the pinned examples linked in each
 page. [Writer](../guide/writer.md) and [Waiting](../guide/waiting.md)
 show how to verify a Codex rejection, including a delayed result.
 Waiting explains whose limit protects a place. [Delegation](../guide/delegation.md)
@@ -41,6 +45,7 @@ These edits change no commands or recovery behavior.
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the actions and the limits of each alert.
+- `review-exchange` for the editor’s findings and the author’s reply.
 - `engineering-journal` for the two upgrade orders and their consequences.
 
 Both skills fit the repository conventions without changes.

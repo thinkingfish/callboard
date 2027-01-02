@@ -59,7 +59,7 @@ Only a workspace or repository can set this preference. Repository `off` overrid
 
 ### Check a repository before publishing
 
-**Upgrading?** An older watcher reads the old rows and can miss a new `off`. Press Ctrl-C in the watcher’s terminal. Agent sessions keep running in tmux. Automatic delivery pauses until you restart the watcher, though a manual `callboard tick` can still deliver work. Before restarting, check the destinations below and finish any repairs. Run `callboard watch` in the same terminal with the upgraded version and your usual options. Inspect every affected workspace before enabling drafts. Verify the destination even after a rename with no warning. Callboard can miss a different repository reusing the same URL.
+**Upgrading?** An older watcher reads the old rows and can miss a new `off`. Press Ctrl-C in the watcher’s terminal. Agent sessions keep running in tmux. Automatic delivery pauses until you restart the watcher, though a manual `callboard tick` can still deliver work. Before restarting, [check the original tmux server](attention.md#check-the-tmux-session-list), so that the new watcher doesn’t take live sessions for ended. Also check the destinations below and finish any repairs. Run `callboard watch` in the same terminal with the upgraded version and your usual options. Inspect every affected workspace before enabling drafts. Verify the destination even after a rename with no warning. Callboard can miss a different repository reusing the same URL.
 
 **Setting any repository preference confirms a changed origin**, even setting drafts to `off`. Run `git -C PATH remote -v` and check both fetch and push destinations first.
 

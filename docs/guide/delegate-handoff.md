@@ -118,9 +118,9 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
    | First recording after the changes | Shown | Shown | Shown |
    | Second recording after the changes | Gone | Gone | Shown until marked done |
 
-   Both previews leave the notices for the next recording. Any session recording as `orchard-lead` in `orchard` can consume them. After that recording, no delegate command can retrieve Q1’s answer. Save it with `worknote add` before recording if you’ll need it again. Callboard compares the IDs of answered questions and stopped instructions it reads with those in the last recording for that name and workspace. Changes made after that read appear next time.
+   Both previews leave the notices for the next recording. Any session recording as `orchard-lead` in `orchard` can consume them. After that recording, the handoff no longer shows Q1’s answer. Read it again with `--answers`, as above. Callboard compares the IDs of answered questions and stopped instructions it reads with those in the last recording for that name and workspace. Changes made after that read appear next time.
 
-   If an earlier session recorded Q1’s answer, Q1 appears in neither the open nor the answered list. If that session didn’t save the reply, or if you see only “(answered in the terminal)”, ask again with `callboard ask --as orchard-lead --workspace orchard "Should we queue the Node setup check?"`. Check the new question’s answer with `--peek` before acting.
+   If an earlier session recorded Q1’s answer, Q1 appears in neither the open nor the answered list. Read it with `--answers`. If you see only “(answered in the terminal)”, Callboard has no text for the reply. Ask again with `callboard ask --as orchard-lead --workspace orchard "Should we queue the Node setup check?"`. Check the new question’s answer with `--peek` before acting.
 
    Check that the brief is still a draft, then close F1 and verify it leaves the open list.
 

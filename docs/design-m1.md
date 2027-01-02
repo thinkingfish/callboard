@@ -1031,10 +1031,9 @@ draw what those give, so both show the same order and the same next task.
 - **The session limit.** Starting a task takes it out of the queue. If no
   session may run yet, its launches join another line, `launch_waits`,
   which the watcher serves oldest first; moving tasks does not reach it.
-  `callboard start` asks only whether a session may run now, not whether
-  others wait. So a task started just after a place frees can take it
-  before the watcher gives it to the oldest waiting launch. Callboard
-  starts no task by itself.
+  `callboard start` without `--force` also joins that line if it would
+  take a place an older eligible launch of its workspace could use.
+  Callboard starts no task by itself.
 - **Waits that meant "later".** The upgrade keeps every wait and guesses
   nothing. `callboard task later` lists the open ones, each with its
   command. `callboard task later <task>... [--for <other>]` removes those
