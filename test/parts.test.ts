@@ -90,6 +90,36 @@ test('the search for tests opens no fixture directory', (t) => {
   }
 });
 
+test('a glob opens no fixture directory either, however it is written', (t) => {
+  const dir = tempDir(t);
+  for (const d of ['test/fixtures/p/test', 'test/shop/fixtures/q', 'test/shop/deep']) {
+    mkdirSync(join(dir, d), { recursive: true });
+    writeFileSync(join(dir, d, 'a.test.ts'), '');
+  }
+  // In a process of its own, whose node:fs is traced before globSync takes its functions from it.
+  const code = `import fs from 'node:fs';
+    import { relative } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const [dir, glob, suite] = process.argv.slice(1);
+    const opened = [];
+    for (const n of ['readdirSync', 'opendirSync']) {
+      const real = fs[n];
+      fs[n] = (p, ...a) => { opened.push(relative(dir, String(p))); return real(p, ...a); };
+    }
+    syncBuiltinESMExports();
+    const { globbed } = await import(suite);
+    const files = globbed(dir, glob);
+    console.log(JSON.stringify({ files, opened }));`;
+  for (const glob of ['test/**/*.test.ts', './test/**/*.test.ts', `${dir}/test/**/*.test.ts`, 'test/*/*/*.test.ts', '**/*.test.ts']) {
+    const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', code, dir, glob, join(ROOT, 'test', 'suite.ts')], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const { files, opened } = JSON.parse(r.stdout) as { files: string[]; opened: string[] };
+    assert.deepEqual(files, ['test/shop/deep/a.test.ts'], glob);
+    assert.ok(opened.includes('test/shop/deep'), `${glob}: the trace sees what the glob opens: ${opened.join(', ')}`);
+    assert.deepEqual(opened.filter((d) => /(?:^|\/)fixtures(?:\/|$)/.test(d)), [], glob);
+  }
+});
+
 test('the times a run prints are read back from a CI log, and each file\'s median taken over the runs', () => {
   const log = (ms: number) => [
     'end-to-end (part 5 of 6)\tTests\t2026-12-30T05:52:18.4664198Z Suite took 701s:',

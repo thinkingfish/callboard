@@ -6,8 +6,8 @@
 // read, which may be a project with tests of its own. check-scope.json says
 // the same in globs, and test/scope.test.ts holds the two together.
 // Its name does not end in .test.ts, so the suite does not run it.
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { globSync, readdirSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 
 /** Whether a path of the project, from its top, is in a fixture directory of the tests. */
 export const isFixture = (path: string): boolean => /^test\/(?:.*\/)?fixtures\//.test(path);
@@ -23,4 +23,12 @@ export function testFiles(project: string): string[] {
     return !d.isDirectory() ? [path] : isFixture(`${path}/`) ? [] : under(path);
   });
   return under('test').filter(isTestFile).sort();
+}
+
+/** The files a glob takes in, by their paths from the project's top, in order: none of a fixture. */
+export function globbed(project: string, glob: string): string[] {
+  const inProject = (f: string) => relative(project, resolve(project, f));
+  // Asked of each path before it is opened.
+  const exclude = (p: string) => isFixture(`${inProject(p)}/`);
+  return [...new Set(globSync(glob, { cwd: project, exclude }).map(inProject))].sort();
 }

@@ -78,7 +78,8 @@ Times were kept by path already. The other tests that search `src/` or `test/`
   `test/**/`. That covers a directory's listing, and no file in it.
 - **Fixtures are never opened.** The search skips a directory named `fixtures` without
   reading it, so one that cannot be read stops no run. A glob given to `npm test`
-  takes in no fixture either, as some fail on purpose. A path may still name one.
+  skips them the same way (`globbed` in `test/suite.ts`), and takes in no fixture, as
+  some fail on purpose. A path may still name one.
 - **`test/parts.ts` reads `CALLBOARD_TEST_PROJECT`**, as the runner does, so its
   test can use a project of its own.
 
@@ -106,6 +107,7 @@ Compared at `e978dff0`, by running the old and the new code on the same tree.
 | `parts`: a nested test is in one part | `part 3 holds no test file`, once the script could be given a project |
 | `runner-changed`: a glob over every directory takes in no fixture (review round 1) | The glob took in the fixture's test |
 | `parts`: the search opens no fixture directory (review round 1) | `EACCES: permission denied, scandir` on a closed one |
+| `parts`: a glob opens no fixture directory, however it is written (the developer's answer to Q447) | The glob listed `test/fixtures`, `test/shop/fixtures`, and the directories in them |
 | `scope`: a set may cover every listing (review round 1) | `test/sim/` was not covered |
 | `scope`, `areas`, `sizes`: nested tests and fixtures | The class was "code"; `add "test/wood/saw.test.ts" to "source"`; the nested fixture had a limit |
 

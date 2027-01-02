@@ -104,7 +104,7 @@ import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
 import { copiesArgs, fillStore } from '../src/copies.ts';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -130,7 +130,7 @@ import { errorAnnotations, type FileTime } from './tier-times.ts';
 import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { asTimes, fileTimeLine } from './parts.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
-import { isFixture, testFiles } from './suite.ts';
+import { globbed, testFiles } from './suite.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -599,7 +599,7 @@ function passThrough(list: string[]): Arg[] {
     // once, and its recorded time is found (review round 1).
     const inProject = (f: string) => relative(PROJECT, resolve(PROJECT, f));
     // A glob takes in no fixture, which may be a test that fails on purpose; a path may still name one.
-    if (/[*?[\]{}]/.test(text)) return { text, files: [...new Set(globSync(text, { cwd: PROJECT }).map(inProject))].filter((f) => !isFixture(f)).sort() };
+    if (/[*?[\]{}]/.test(text)) return { text, files: globbed(PROJECT, text) };
     return { text, files: existsSync(resolve(PROJECT, text)) ? [inProject(text)] : [] };
   });
 }
