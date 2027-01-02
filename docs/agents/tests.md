@@ -243,10 +243,13 @@ scripted sleep.
   subject. If it needs the time, give it a limit of its own there, with why,
   for the reviewer to weigh.
 
-- `test/size-limits.json` sets the most lines a file of `src/` or `test/` may
-  have (1,000), and a limit of its own for each that is longer. A longer file
-  fails `test/sizes.test.ts`. Split it by subject, or set or raise its own
-  limit there, with why, for the reviewer to weigh. To split one of the files
+- `test/size-limits.json` sets a default of 1,000 lines for JavaScript and
+  TypeScript (including `.cjs`, `.mjs`, `.cts` and `.mts`), HTML and CSS under
+  `src/` and `test/`. Under `test/`, any directory named `fixtures` and everything
+  beneath it are exempt, including `test/sim/fixtures/`. If a file exceeds its
+  limit, `test/sizes.test.ts` fails. Split the file by subject or justify a
+  higher limit for it in the JSON file. Remove its override when the file
+  disappears or shrinks to 1,000 lines or fewer. To split one of the files
   the stack of `docs/journal/2027-01-01-split-files.md` names, use
   `node test/split.ts` with the map in `test/split.json`; `--check <commit>`
   lists what a split changed.
