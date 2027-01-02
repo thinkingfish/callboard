@@ -12,10 +12,12 @@
 // the developer does only what an item asks of them.
 import { holdingQuestions } from '../../src/engine.ts';
 import { parkState } from '../../src/park.ts';
+import { approvedBody } from '../../src/publishing/publish.ts';
+import { spoolDir } from '../../src/paths.ts';
 import { all, one, q, type HandoffRow, type QuestionRow } from '../../src/store.ts';
 import { attention, idleTurns, type AttentionItem } from '../../src/view.ts';
 import { isTurn } from '../../src/core/predict.ts';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DevAct } from './developer.ts';
 import { type Role, WELL_BEHAVED } from './harness.ts';
@@ -58,6 +60,8 @@ export class Progress {
   /** Each commit a rebase replaced, with the one that took its place; null for one it dropped. */
   readonly replaced = new Map<string, string | null>();
   moved = 0;
+  /** Each question a session asked with callboard ask, which said that it was queued. */
+  readonly asks: { spool: string; participant: string; text: string }[] = [];
   private looked: string[] = [];
   private readonly w: World;
 
@@ -188,6 +192,30 @@ export class Progress {
     return false;
   }
 
+  // ------------------------------------------------------------ what the sessions and GitHub say
+
+  /** Questions that Callboard took in and neither kept nor refused: nothing would ever say that they wait. Checked after every event. */
+  lostAsks(): Violation[] {
+    const { db } = this.w;
+    const out: Violation[] = [];
+    const taken = this.asks.filter((a) => !existsSync(join(spoolDir(), a.spool)) && !one(db, 'SELECT 1 FROM rejected_signals WHERE spool_name = ?', a.spool));
+    for (const a of new Map(taken.map((x) => [`${x.participant} ${x.text}`, x])).values()) {
+      const asked = taken.filter((x) => x.participant === a.participant && x.text === a.text).length;
+      const kept = one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM questions WHERE raised_by = ? AND text = ?', a.participant, a.text)!.n;
+      if (kept < asked) out.push({ inv: 'progress', text: `Progress 2, ${PARTS[2]}: ${a.participant} asked "${a.text}"${asked > 1 ? ` ${asked} times` : ''}, and Callboard took it in and kept ${kept ? `only ${kept}` : 'no question'}` });
+    }
+    return out;
+  }
+
+  /** Whether the PR on GitHub has the title and body of the approval that stands, or of any there ever was. */
+  hasText(which: 'now' | 'ever'): boolean {
+    const { db, taskId } = this.w;
+    const on = this.w.gh.text();
+    const now = approvedBody(db, taskId)?.qn.id;
+    const approved = all<{ id: number; title: string | null; text: string }>(db, 'SELECT x.id, x.title, d.text FROM questions x JOIN documents d ON d.id = COALESCE(x.approved_doc, x.lapsed_doc) WHERE x.task_id = ?', taskId);
+    return !!on && approved.some((x) => (which === 'ever' || x.id === now) && x.title === on.title && x.text.trimEnd() === on.body.trimEnd());
+  }
+
   // ------------------------------------------------------------ rest
 
   /**
@@ -246,7 +274,7 @@ export interface Wait { part: keyof typeof PARTS; what: string; on: { session: s
 const SESSION = new Set(['idle', 'stopped', 'permission', 'typed', 'relay', 'profile', 'handoff-blocked', 'handoff-uncertain', 'handoff-unconfirmed', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous']);
 /** Of those, the ones a word typed into the session may settle. */
 const LOOKS = new Set(['idle', 'stopped', 'handoff-blocked']);
-/** Items about the PR that wait for the developer. [converged] is one only when what it waits for is theirs to do to the PR: a draft to be marked ready by Callboard is not. */
+/** Items about the PR that wait for the developer. [converged] is one only when it waits for them to approve the text or to mark the draft ready: not when Callboard is to do that, nor when it asks them to merge, which a PR that is not ready must not be. */
 const PR = new Set(['publish', 'pr-closed', 'ci', 'private-name', 'pr-body-edited', 'close-waits']);
 
 /** Whether an item tells the developer of a wait: whether it is about that, and asks something of them. */
@@ -256,7 +284,7 @@ export function excuses(w: Pick<World, 'taskId' | 'db' | 'actorOf'>, i: Attentio
   if (x.on === 'hold') return i.kind.startsWith('hold-') || i.kind === 'decision';
   if (x.on === 'pr') {
     if (i.kind === 'decision') return ['pr-body', 'no-pr'].includes(one<{ kind: string | null }>(w.db, 'SELECT kind FROM questions WHERE id = ?', Number(i.key.replace('decision:Q', '')))?.kind ?? '');
-    return PR.has(i.kind) || (i.kind === 'converged' && /\bPR\b/.test(i.waitsOn ?? '') && !/by Callboard/.test(i.waitsOn!));
+    return PR.has(i.kind) || (i.kind === 'converged' && /^your approval of the PR body|to be marked ready \((?!by Callboard)/.test(i.waitsOn ?? ''));
   }
   if ('question' in x.on) return i.key === `decision:Q${x.on.question}`;
   if (i.kind === 'session-ended') return !w.actorOf(x.on.session.split('.').pop() as Role)?.alive;
@@ -295,7 +323,7 @@ function waitsOf(w: World): Wait[] {
   // 3. By what GitHub shows.
   if (p.next === 'converged' && !ready(w, p.commit)) {
     const waits = out.length || undelivered(w).some((h) => h.to_participant === author);
-    if (!waits) out.push({ part: 3, what: `round ${p.round.n} converged on ${p.commit.slice(0, 10)}, and ${w.gh.open() ? 'its PR is not ready for review on that commit' : 'it has no PR'}`, on: stoppedOn(w, author) ? { session: author } : 'pr' });
+    if (!waits) out.push({ part: 3, what: `round ${p.round.n} converged on ${p.commit.slice(0, 10)}, and ${w.gh.open() ? 'its PR is not ready for review on that commit with the text you approved' : 'it has no PR'}`, on: stoppedOn(w, author) ? { session: author } : 'pr' });
   }
 
   // 4.
@@ -313,10 +341,11 @@ function undelivered(w: World): HandoffRow[] {
     .filter((h) => h.status === 'pending' || h.status === 'uncertain' || (!w.received(h.id) && h.launch_id === w.actorOf(h.to_participant.split('.').pop() as Role)?.launchId));
 }
 
-/** Whether the PR is merged, or open, ready, and at the commit. */
+/** Whether the PR is merged, or open, ready, and at the commit with the text the developer approved: all by what GitHub holds. */
 function ready(w: World, commit: string): boolean {
   if (w.gh.mergeUnseen() || one(w.db, "SELECT 1 FROM prs WHERE task_id = ? AND state = 'MERGED'", w.taskId)) return true;
-  return !!w.gh.open() && !w.gh.draft() && existsSync(w.paths.repo) && gitIn(w.paths.repo, ['rev-parse', 'refs/remotes/origin/feat/demo']) === commit;
+  const head = join(w.paths.dir, 'origin.git', 'refs', 'heads', 'feat', 'demo');
+  return !!w.gh.open() && !w.gh.draft() && w.progress.hasText('now') && existsSync(head) && readFileSync(head, 'utf8').trim() === commit;
 }
 
 /** Whether the last prompt to a session reached it: what comes next is then its to bring. */

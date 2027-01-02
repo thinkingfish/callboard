@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import type { AttentionItem } from '../src/view.ts';
 import { one } from '../src/store.ts';
+import { draftText } from '../src/core/ghwrites.ts';
 import { Drive } from './sim/drive.ts';
 import { WELL_BEHAVED } from './sim/harness.ts';
 import { excuses, type Wait } from './sim/progress.ts';
@@ -41,16 +42,14 @@ test('a session crashes in the middle of its turn: the resume attention asks for
   closed(d);
 });
 
-test("the author leaves the advisor's points unanswered, and the developer typed into its session before it was listed as stopped: the question's wait is listed", (t) => {
+test("the author leaves the advisor's points unanswered, and the hook of that turn's end is lost: the session is listed, and then the question's wait", (t) => {
   const d = new Drive(t, { prFlow: true, advice: { fix: 0, ignore: 1 }, progress: { moves: 0, rebase: 0, drop: 0 } });
-  const waits = () => one<{ advice: string | null }>(d.w.db, "SELECT advice FROM questions WHERE status = 'waiting'")?.advice === 'author';
-  d.until("the author to have the advisor's points", () => waits() && d.w.deliveries.some((x) => /The developer's advisor read your change/.test(x.text)));
+  d.until("the author to have the advisor's points", () => d.w.deliveries.some((x) => /The developer's advisor read your change/.test(x.text)));
+  const author = d.w.actorOf('author')!;
+  author.mis = { ...WELL_BEHAVED, hookLoss: 1 };
   d.finishTurn('author');
-  d.tick();
-  d.dev({ act: 'type', who: 'author' });
-  d.finishTurn('author');
-  d.tick();
-  d.dev({ act: 'release', who: 'author' });
+  assert.equal(one<{ advice: string }>(d.w.db, "SELECT advice FROM questions WHERE status = 'waiting'")?.advice, 'author');
+  assert.equal(d.status('author').state, 'working');
   assert.equal(d.rest(), '');
   closed(d);
   assert.match(d.said().join('\n'), /callboard briefing skip demo\.1 → 0/);
@@ -71,6 +70,24 @@ for (const [what, bug, said] of [
     assert.throws(() => d.rest(), said);
   });
 }
+
+test('a draft is marked ready and keeps the placeholder text: nobody merges it, and the run fails', (t) => {
+  const d = new Drive(t, { prFlow: true, drafts: true });
+  // GitHub answers Callboard that the edit is done, and keeps the text the draft was opened with.
+  d.w.gh.text = () => (d.w.gh.open() ? { ...draftText('feat/demo'), isDraft: !one(d.w.db, "SELECT 1 FROM publishes WHERE step = 'ready' AND status = 'done'") } : null);
+  assert.throws(() => d.rest(), /Progress 3, .*its PR is not ready for review on that commit with the text you approved, and nothing tells the developer/);
+});
+
+test('a question a session asked is taken in and not kept: the run fails at once', (t) => {
+  const d = new Drive(t);
+  d.w.db.exec('CREATE TRIGGER bug BEFORE INSERT ON questions WHEN NEW.kind IS NULL BEGIN SELECT RAISE(IGNORE); END');
+  d.until('the author to submit', () => d.w.submits.length === 1);
+  d.finishTurn('author');
+  for (const k of ['Ask me whether the retry budget should change.', 'Enter']) d.w.actorOf('author')!.key(k);
+  d.finishTurn('author');
+  assert.equal(d.w.progress.asks.length, 1);
+  assert.throws(() => d.tick(), /Progress 2, .*demo\.1\.author asked "Should the retry budget change\?", and Callboard took it in and kept no question/);
+});
 
 test('an item tells only of what it is about', () => {
   const db = new DatabaseSync(':memory:');
@@ -95,8 +112,8 @@ test('an item tells only of what it is about', () => {
     { on: { question: 1 }, yes: [item('decision', { key: 'decision:Q1' })], no: [item('decision', { key: 'decision:Q2' }), item('converged', { waitsOn: 'your merge' })] },
     {
       on: 'pr',
-      yes: [item('decision', { key: 'decision:Q1' }), item('publish'), item('pr-closed'), item('ci'), item('converged', { waitsOn: 'your merge of PR #7' })],
-      no: [item('decision', { key: 'decision:Q2' }), item('converged'), item('converged', { waitsOn: 'your answer to Q2' }), item('converged', { waitsOn: 'PR #7, a draft, to be marked ready (by Callboard, as you asked), then your merge of it' }), item('merged'), item('idle', { participant: 'demo.1.author' })],
+      yes: [item('decision', { key: 'decision:Q1' }), item('publish'), item('pr-closed'), item('ci'), item('converged', { waitsOn: 'your approval of the PR body (Q1)' }), item('converged', { waitsOn: 'PR #7, a draft, to be marked ready (gh pr ready 7), then your merge of it' })],
+      no: [item('decision', { key: 'decision:Q2' }), item('converged'), item('converged', { waitsOn: 'your answer to Q2' }), item('converged', { waitsOn: 'your merge of PR #7' }), item('converged', { waitsOn: 'PR #7, a draft, to be marked ready (by Callboard, as you asked), then your merge of it' }), item('merged'), item('idle', { participant: 'demo.1.author' })],
     },
     { on: 'hold', yes: [item('hold-round-cap'), item('decision', { key: 'decision:Q2' })], no: [item('converged'), item('session-ended')] },
     { on: 'park', yes: [item('parked', { action: 'nothing: it goes on by itself' }), item('parking')], no: [item('converged'), item('session-ended')] },

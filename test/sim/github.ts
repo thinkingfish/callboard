@@ -126,6 +126,10 @@ export class SimGithub {
     return this.pr?.draft === true;
   }
 
+  text(): { title: string; body: string } | null {
+    return this.pr ?? null;
+  }
+
   mergeUnseen(): boolean {
     return this.pr?.state === 'MERGED' && !one(this.w.db, "SELECT 1 FROM prs WHERE task_id = ? AND state = 'MERGED'", this.w.taskId);
   }

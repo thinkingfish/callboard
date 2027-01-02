@@ -268,8 +268,13 @@ class SimGh {
 
   /** Whether the open PR is a draft, which GitHub does not merge. */
   draft(): boolean {
+    return !!this.text()?.isDraft;
+  }
+
+  /** What the commands that wrote the PR left of it on GitHub. */
+  text(): { title: string; body: string; isDraft: boolean } | null {
     const f = join(this.w.paths.ghDir, `text-${this.pr?.n}.json`);
-    return existsSync(f) && readFileSync(f, 'utf8').includes('"isDraft":true');
+    return existsSync(f) ? JSON.parse(`{${readFileSync(f, 'utf8')}}`) : null;
   }
 
   /** Merges the PR's head (origin/feat/demo, as Callboard pushed it) into main, as GitHub's merge button does. */
@@ -500,6 +505,7 @@ export class World implements RuntimeHost, ActorHost {
       }
     }
     if (f.k === 'submit') this.submits.push({ ...f, seq });
+    if (f.k === 'ask') this.progress.asks.push(f);
     if (f.k === 'hook' && f.thread && !f.lost) this.subagentThreads.add(f.thread);
   }
 

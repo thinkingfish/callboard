@@ -11,9 +11,10 @@
 // later, out of order) or lost, a prompt left unsubmitted in the input box,
 // a prompt the TUI submits late, Claude Code's exit dialog, a crash, a
 // question to the developer, and a reviewer round without a verdict.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { extractNonces, pathSlug } from '../../src/adapters/harness.ts';
+import { spoolDir } from '../../src/paths.ts';
 import { briefingFileOf } from '../../src/core/prompts.ts';
 import type { LaunchCommand } from '../../src/adapters/types.ts';
 import type { Round } from '../../src/core/thread.ts';
@@ -73,7 +74,8 @@ export const simEntry = (status: string, prs: string, text: string): string => `
 export type Fact =
   | { k: 'received'; ref: string; launchId: number; handoff: number | null; typed: number | null }
   | { k: 'hook'; ref: string; launchId: number; event: string; typed: number[]; lost: boolean; thread?: string }
-  | { k: 'submit'; spool: string; commit: string; roundsBefore: number };
+  | { k: 'submit'; spool: string; commit: string; roundsBefore: number }
+  | { k: 'ask'; spool: string; participant: string; text: string };
 
 /** What an actor needs from the world. */
 export interface ActorHost {
@@ -454,7 +456,11 @@ export class Actor {
           // With points to fix, a text says which commit it is for and how often it was reworded, so a new one differs.
           writeFileSync(s.file, `## TL;DR\n\nThe change on ${this.branch}${this.host.advice ? `, at ${this.host.git(this.cwd, ['rev-parse', '--short', 'HEAD'])}${s.reworded ? ', reworded' : ''}` : ''}.\n`);
         }
+        const asks = () => (existsSync(spoolDir()) ? readdirSync(spoolDir()).filter((n) => /-ask-[0-9a-f]+\.json$/.test(n)) : []);
+        const before = new Set(asks());
         const r = this.cli(['ask', '--task', this.task, ...(s.file ? ['--kind', 'pr-body', '--title', `Change ${this.branch}`, '--file', s.file] : []), s.text]);
+        // ask does not name its entry, as submit does. One it said it queued and did not is lost already.
+        if (r.code === 0) this.host.fact({ k: 'ask', spool: asks().find((n) => !before.has(n)) ?? 'never written', participant: this.caller.participant, text: s.text });
         this.log.push(`● callboard ask: ${r.code === 0 ? 'queued' : r.out.trim().split('\n')[0]}`);
         return;
       }
