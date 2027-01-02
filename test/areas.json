@@ -2,12 +2,33 @@
   "lightSeconds": 2,
   "testsPerBlock": 1,
   "core": [
-    "test/areas.test.ts", "test/predict.test.ts", "test/thread.test.ts", "test/prefs.test.ts", "test/migration.test.ts",
+    "test/areas.test.ts", "test/sizes.test.ts", "test/predict.test.ts", "test/thread.test.ts", "test/prefs.test.ts", "test/migration.test.ts",
     "test/schema-fixtures.test.ts", "test/check-rules.test.ts", "test/prompt-rules.test.ts", "test/sandbox-io.test.ts", "test/board.test.ts", "test/sim-seeds-1.test.ts",
     "test/cli-submit.test.ts", "test/cli-launch.test.ts", "test/cli-queued.test.ts"
   ],
   "shared": [
-    "src/cli.ts", "src/view.ts", "src/engine.ts", "src/db.ts", "src/console.html", "src/board.ts", "test/helpers.ts", "test/base.ts"
+    "src/cli.ts",
+    "src/cli/access.ts",
+    "src/cli/advisor.ts",
+    "src/cli/checks.ts",
+    "src/cli/closing.ts",
+    "src/cli/common.ts",
+    "src/cli/help.ts",
+    "src/cli/ideas.ts",
+    "src/cli/launching.ts",
+    "src/cli/machine.ts",
+    "src/cli/preferences.ts",
+    "src/cli/publishing.ts",
+    "src/cli/questions.ts",
+    "src/cli/reviews.ts",
+    "src/cli/schedules.ts",
+    "src/cli/standing.ts",
+    "src/cli/talking.ts",
+    "src/cli/tasks.ts",
+    "src/cli/using.ts",
+    "src/cli/views.ts",
+    "src/cli/writer.ts",
+    "src/view.ts", "src/engine.ts", "src/db.ts", "src/console.html", "src/board.ts", "test/helpers.ts", "test/base.ts"
   ],
   "unseen": {"src/console.html": ["test/console-page.test.ts"]},
   "unrecorded": ["test/console-page.test.ts"],
@@ -212,7 +233,7 @@
       "name": "tools",
       "about": "the test runner and what it is made of",
       "source": [
-        "test/admission.ts", "test/blocks.ts", "test/blocks-preload.ts", "test/changed.ts", "test/areas.ts", "test/pick.ts", "test/coverage.ts",
+        "test/admission.ts", "test/blocks.ts", "test/blocks-preload.ts", "test/changed.ts", "test/areas.ts", "test/sizes.ts", "test/split.ts", "test/pick.ts", "test/coverage.ts",
         "test/coverage-preload.ts", "test/cpu-limit.ts", "test/cpugate.ts", "test/cpugate-preload.ts", "test/file-budget.ts", "test/file-times.ts",
         "test/inprocess.ts", "test/left-output.ts", "test/leftovers.check.ts", "test/leftovers.ts", "test/offline.ts", "test/ordered.ts",
         "test/output-preload.ts", "test/parts.ts", "test/place.ts", "test/reads.ts", "test/reads-preload.ts", "test/run.ts", "test/runner-helpers.ts",
@@ -220,7 +241,7 @@
         "test/fixtures/guard/**", "test/fixtures/quick/**", "test/fixtures/runner/**", "test/fixtures/sockets/**", "test/fixtures/refuse-listen.cjs"
       ],
       "tests": [
-        "test/admission.test.ts", "test/areas.test.ts", "test/runner-changed.test.ts", "test/coverage.test.ts",
+        "test/admission.test.ts", "test/areas.test.ts", "test/sizes.test.ts", "test/split.test.ts", "test/runner-changed.test.ts", "test/coverage.test.ts",
         "test/cpu-limit.test.ts", "test/cpugate.test.ts", "test/e2e-cleanup.test.ts", "test/e2e-tier-guard.test.ts", "test/fake-agent.test.ts",
         "test/file-budget.test.ts", "test/file-times.test.ts", "test/inprocess.test.ts", "test/leftovers.test.ts", "test/midnight.test.ts",
         "test/offline.test.ts", "test/parts.test.ts", "test/pick.test.ts", "test/place.test.ts", "test/runner-admission.test.ts",

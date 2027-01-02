@@ -179,6 +179,9 @@ I427 has no test of its own, since its bound takes minutes. Measured with
 - `workspace-rename` lists the two new text columns, `questions.approval_note`
   and `advisor_checks.commit_sha`, as ones that hold no workspace's name. CI
   found them missing. The quick checks had not picked that file.
+- `size-limits.json` allows `src/engine.ts` 3,200 lines, from 3,000. Main set the
+  limit while this branch was open, and the merge came to 3,012. The split of
+  that file is planned in `2027-01-01-split-files.md`.
 - Schema fixture `100-056bca6.sql` takes the place of `99-11372ff.sql`.
 
 ## Appendix: Skills Invoked

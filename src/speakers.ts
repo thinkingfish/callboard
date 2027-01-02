@@ -234,7 +234,7 @@ function signalled(db: DB, p: ParticipantRow, since: string): string | null {
   return r ? `round ${r.n}` : null;
 }
 
-/** The latest draft the session wrote in its harness's plan folder since a time, from its hook, or null (planDraft in src/cli.ts). */
+/** The latest draft the session wrote in its harness's plan folder since a time, from its hook, or null (planDraft in src/cli/talking.ts). */
 export function draftSince(db: DB, p: ParticipantRow, since: string): string | null {
   const launch = q.latestLaunch(db, p.id);
   if (!launch) return null;
