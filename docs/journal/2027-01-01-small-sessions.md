@@ -70,8 +70,10 @@ Two findings changed the design. Most rejections now arrive in the output of a `
 since the review outlasts the script's first answer, so the reader follows the script's
 cell, and only that one: another script may run the same command meanwhile (round 1 of
 the review). And 37 of the 46 are reviews that did not finish in time, which give no reason, so
-the item says that rather than "rejected". In 41 of the 46 the script names its command as
-`cmd: "…"`. For the other five the item quotes the script. The format is in
+the item says that rather than "rejected". In 41 of the 46 the script gives its command
+after `cmd:`. For the other five, and for a command put together from parts
+(`"git " + verb`), the item quotes the script: the first part alone could name another
+command (the advisor's point B504.2). The format is in
 `docs/agent-harnesses.md`, part 4.
 
 ## Results
@@ -90,6 +92,7 @@ Each test failed before its change, with the command shown:
 | `node --test --test-name-pattern=I301 test/cli-standing.test.ts`, with `src/` as before the change | attention had no `--note`; with that fixed, the handoff named no `--answers` |
 | `npm test -- test/launch-waits.test.ts test/denials.test.ts`, on the revision of review round 1, "a start leaves each older launch the place…" | the start with a limit of 3 did not wait |
 | the same run, "a script that ended takes no other script…" and "two commands that differ only past what is shown…" | no rejection was found |
+| `npm test -- test/denials.test.ts`, on `ff15f7fe`, "a command a script puts together is the script…" | the item said `did not run: git.` |
 
 The `[stopped]` test also failed in the first run of `denials`, but on its own setup: no
 pass had run, so there was no item at all (`Cannot read properties of undefined`). That

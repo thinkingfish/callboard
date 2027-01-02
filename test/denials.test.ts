@@ -62,6 +62,18 @@ test('two commands that differ only past what is shown are two: one that ran doe
   assert.match(said(s) ?? '', /did not run: echo x+…$/);
 });
 
+test('a command a script puts together is the script: its first part alone names nothing', () => {
+  for (const [no, yes] of [['"git " + "push"', '"git " + "status"'], ['`git ${what}`', '`git ${other}`'], ['verb', 'verb2']] as const) {
+    const denied = [starts(), exec('c1', run1(no)), output('c1', 'Script failed', rejected(LATE))];
+    const shown = `did not run: text(await tools.exec_command({cmd:${no},`;
+    assert.ok(said(read(...denied))!.includes(shown), said(read(...denied))!);
+    assert.ok(said(read(...denied, exec('c2', run1(yes)), output('c2', 'Script completed', '')))?.includes(shown), `${yes} ran, and ${no} did not`);
+  }
+  // Beside a command that is named whole, one that is not leaves it open which was rejected.
+  const two = 'await tools.exec_command({cmd:"ls"}); await tools.exec_command({cmd: "git " + verb})';
+  assert.match(said(read(starts(), exec('c1', two), output('c1', 'Script failed', rejected(LATE))))!, /did not run: await tools/);
+});
+
 test('a script that names its command another way is quoted itself, shortened', () => {
   const s = read(starts(), exec('c1', `await eval(load('esc'))('git push',{why:"${'x'.repeat(400)}"})`), output('c1', 'Script failed', rejected(LATE)));
   const t = said(s)!;

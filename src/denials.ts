@@ -42,10 +42,15 @@ const brief = (s: string): string => {
 /** The start of a script's output when a command it ran was rejected. Its start alone: a file a session reads may quote one. */
 const REJECTED = /^Script error:\nexec_command failed: CreateProcess \{ message: "Rejected\(/;
 
-/** The command a script runs, when it names exactly one as cmd: "…"; else the script itself. */
+/**
+ * The command a script runs, when the script names one and as one whole
+ * string; else the script itself. A string put together from parts, by + or
+ * ${...}, is told only by its script: two such may begin alike.
+ */
 function commandOf(script: string): Ran {
-  const named = [...script.matchAll(/["']?\bcmd["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/gs)];
-  const quoted = named.length === 1 ? (named[0]![1] ?? named[0]![2] ?? named[0]![3]!) : null;
+  const named = [...script.matchAll(/\bcmd["']?\s*:/g)];
+  const whole = /\bcmd["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\$]|\\.|\$(?!\{))*)`)\s*[,}]/s.exec(script);
+  const quoted = named.length === 1 && whole ? (whole[1] ?? whole[2] ?? whole[3]!) : null;
   const text = quoted === null ? script : quoted.replace(/\\n/g, '\n').replace(/\\(.)/gs, '$1');
   return { command: brief(text), id: createHash('sha256').update(text).digest('hex').slice(0, 16) };
 }
