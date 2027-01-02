@@ -1,0 +1,246 @@
+---
+status: open
+opened: 2027-01-02
+updated: 2027-01-02
+prs: []
+---
+
+# Grow the simulator, part 3: a task that stops must say so
+
+Callboard task `callboard.299`, branch `sim-progress`, for idea I394.
+Single-PR lifecycle. Part 1 and the split into parts are in
+`2026-12-29-sim-close.md`; part 2, on which this branch stands, is in
+`2027-01-02-sim-silence.md`. This is the plan. No code is written yet.
+
+## Goal
+
+A simulator run fails when its task comes to rest and nothing tells the
+developer. Today such a run ends `stalled`, which fails nothing.
+
+## Evidence
+
+Measured on 2027-01-02 at a load average of 5 to 18, with a throwaway probe in
+a scratch copy of `5c5e2fc1`. Nothing of it is on this branch. When a run went
+quiet, the probe moved the clock 31 minutes three times, with passes after each,
+and then read attention.
+
+| Runs | Number | At rest with the task open |
+| --- | --- | --- |
+| Ordinary seeds (plain, `--advice`, `--drafts`, `--closing`) | 172 | 1 |
+| Harsh: 5% of hooks lost or 3% of steps a crash in most of them, and a developer who, once the run is fair, acts only on what attention lists | 79 | 8 |
+
+What those nine runs waited for:
+
+| What | Runs | Does attention say it? |
+| --- | --- | --- |
+| A session that is idle at its prompt and that Callboard holds to be working. Its turn's last hook was lost, or its prompt hook landed after the turn's end. Each prompt for it waits. | 7 | No |
+| A Codex session whose first notify was lost. Its state is unknown. | 1 | Yes, `[handoff-blocked]` |
+| A park's request for a note, pasted but not submitted. Callboard counts it as received, because the reviewer “signed round 1”, which was long before the request. | 1 | No |
+
+- **The crash in the middle of a turn is settled.** `[session-ended]` lists it,
+  and `callboard resume` sends again what the session had not finished. No
+  harsh run with crashes stopped for that reason.
+- **The lost `Stop` hook is not settled**, and is most of what is left. Codex's
+  rollout gives a lost turn end since I541, but the simulated rollout does not
+  record turn ends, so that code never runs in the simulator.
+- **The third row is a new bug.** `askForNote` (`src/park.ts`) records the
+  request with `base_round` 0, so any earlier round of the recipient's counts as
+  an answer to it.
+- **I574 shows on this commit** without a session: answer a point with a commit,
+  submit, move main, rebase, submit, converge, ask again. The question stays
+  `waiting` for the author, who has answered everything.
+- **The simulated developer hides stalls.** In the fair part they retry, resume,
+  and run `callboard briefing skip` whether or not anything asks them to. The
+  last would hide I574.
+
+## The rule
+
+A run is judged once it is at rest. The fair part is over, every fault has
+cleared, and the clock has passed every limit Callboard sets itself (the longest
+is 30 minutes), with passes and the sessions' steps after each jump. By then no
+session works, GitHub has answered, and no time is still to run out. So whatever
+an open task waits for, somebody has to be told.
+
+The rule has four parts, each with its own failure message:
+
+1. **Submissions** (invariant 8). The author's latest submission has a review
+   round after it, or an item says what keeps it from the reviewer.
+2. **Questions** (invariant 9). Every question a session asked that is not
+   answered or withdrawn is before the developer as `[decision]`, or waits for
+   something that part 4 accepts.
+3. **Converged tasks** (invariant 10). The task's PR is ready for review on the
+   converged commit, or merged, or an item waits on the developer. A draft
+   with placeholder text is not enough, and neither is the news that the review
+   converged.
+4. **A wait that names somebody is real.** When Callboard waits for a session
+   (its turn, the answers to the advisor's points, a new PR text, a rewrite, a
+   prompt it has yet to send), an item names that session and asks the developer
+   to look. At rest nobody else can move it. The message says whether the session
+   was asked: whether the prompt reached it, by the world's own record.
+
+**An item excuses only what it is about.** One unrelated item must not hide a
+stall, as `[merged]` did in one harsh run.
+
+| Waiting for | Items that excuse it |
+| --- | --- |
+| A session | Those that name that participant, or a prompt to it, and ask for an action |
+| A question | `[decision]` for that question |
+| The PR | `[decision]` for its text or its close, `[publish]`, `[pr-closed]`, `[ci]`, `[converged]` when it says what it waits for from the developer |
+| Anything | `[parked]`, `[session-ended]`, a hold of the whole task (`hold-*`) |
+
+`[converged]` and `[advisor]` as news excuse nothing. Nor does a sentence in
+`[converged]` that the author still has something to bring: that is the wait
+part 4 judges.
+
+**What it reads.** Submissions, rounds, questions, arrivals, and GitHub's state
+come from the world's record. The items come from `attention` and `idleTurns`,
+since what the developer sees is what is judged. Whose turn it is comes from the
+prediction, which invariant 6 already checks against history.
+
+**Which runs.** Every run that ends with its task open, old seeds and replays
+included. The clock jumps and the verdict come after the event log, as
+`finish()` does for closing, so the logs of old seeds do not change. `stalled`
+then no longer exists as a silent result: a run is `closed`, `converged` with its
+PR ready, `told` (with the item), or failed.
+
+## The model
+
+`withProgress(cfg)` and `npm run sim -- --progress`, drawn from a stream of its
+own. It can be combined with `--closing`, `--drafts`, and `--silence`.
+
+| Added | What happens |
+| --- | --- |
+| Main moves on | A commit in another file lands on main, and origin's main has it |
+| The author rebases | The developer asks for it in the author's session. The author rebases onto main and submits with `--rebase-of`. Only while no commit of the branch is on origin, since Callboard never forces a push there |
+| More points fixed by a commit | So that a rebase often comes between the answer and the count |
+| More lost hooks and crashes | In some of the runs |
+| Codex's rollout records turn ends | As the real one does, so the code of I541 runs |
+| A developer who needs to be told | In the fair part they do only what an item asks for. They never skip the advisor there |
+| Looking at a session | When an idle turn is listed, they type into the session, and release it once it has answered |
+
+The last row is what shows that the item's advice works: after it, the prompt
+that waited must go out.
+
+## Changes in `src/`
+
+Each is a commit of its own, and starts with its failing test.
+
+1. **A session held as working that is idle at its prompt is listed.**
+   `quietTurns` skips every session that is not `idle` by its hooks. It will
+   also list, as an idle turn, a session that
+   - is `working` by its hooks, with none for `idle-after` (30 minutes),
+   - shows an empty input prompt and no sign of work on its screen, and
+   - has the task's turn, or a prompt waiting for it.
+
+   The text says what waits, and the action is to look, type into the session if
+   it is idle, and then `callboard release`. Callboard does not change the
+   session's state by itself: the hooks stay the evidence, and a screen only
+   decides what to ask the developer. The screen is read only after the 30
+   minutes.
+2. **I574.** A point answered with a commit counts once the question is for a
+   submission made after that answer, and the task's branch no longer has the
+   commit. The author rewrote the branch and submitted the result, so the commit
+   they named can never come. While the branch still has it, the wait stands, as
+   today. If the rewrite dropped the fix, the advisor's check of the fixes, which
+   follows, reads the new commit. I prefer this to the options in the idea:
+   - *An ancestor of a submission that converged* misses the case seen, where
+     the rebase came before that review ended.
+   - *Patch IDs* fail when the rebase resolves a conflict or squashes.
+3. **A park's request for a note** records the last round signed, as every
+   other prompt does.
+
+The `advice` invariant gains the world's record of each rebase (old commit, new
+commit), and accepts a fix only where the question's commit has the one that
+replaced it. So it still catches a fix that no question carried.
+
+I577 (a prompt that a close cancelled is not sent again after a reopen whose
+sessions still run) breaks part 1 of the rule as the code stands. It has an idea
+of its own. It goes into `test/sim/known.ts` with its shrunk run, unless the fix
+proves as small as those above.
+
+## Tests
+
+- **`test/sim-progress.test.ts`**: driven scenarios, one for each bug below
+  that `npm test` can afford.
+- **`test/sim-progress-seeds.test.ts`**: two or three seeds of `--progress`,
+  which between them take every new event, one of them with a rebase between an
+  answer and its count.
+- Unit or CLI tests of the three changes in `src/`.
+
+Bugs put back, each in a scratch copy, and the part that must fail:
+
+| Bug | Part |
+| --- | --- |
+| I574, as the code stands | 2 and 4: the question waits for an author who was asked and has answered |
+| A session held as working is not listed, as the code stands | 1, and 4 in a converged task |
+| The park's request counts as received, as the code stands | 4 |
+| I577, as the code stands | 1 |
+| A resumed session does not get what its predecessor had not finished (`resumeFor`) | 1 |
+| `[session-ended]` is not listed | 1 |
+| An uncertain prompt is not listed | 1 |
+| A question taken back by a newer revision is not raised again after its review | 2 |
+| The question for the PR's text is never asked for | 3 |
+| A failed publish gets neither a next try nor `[publish]` | 3 |
+| A draft is never marked ready after the approval | 3 |
+| A prompt the session never took is not listed once its receipt is overdue | 4 |
+
+No end-to-end test goes.
+
+### Time
+
+| What | CPU, estimated |
+| --- | --- |
+| About 9 scenarios, at 2 to 3 s | 25 s |
+| Three seeds, at about 5 s | 15 s |
+| The verdict on runs already in `npm test` | under 5 s: nearly all of them close |
+| Total | 45 s, of the 60 s allowed |
+
+Seeds go first if it comes to more. Neither file may pass 75 s.
+
+### Files
+
+New: `test/sim/progress.ts` (the option, the rest, the rule, and main moving)
+and the two test files. `test/sim/scheduler.ts` has 970 lines of 1,000, so it
+gets only the event, the field, and the call. Small edits go to `developer.ts`,
+`harness.ts`, `invariants.ts`, `drive.ts`, `known.ts`, `main.ts`, and
+`workers.ts`, and `docs/agents/tests.md` gets the option.
+
+## Decision Criteria
+
+Written before the implementation.
+
+1. Each bug in the table, put back or as it stands, fails by the part named. A
+   part that no bug breaks is not done.
+2. I574 is found by a seed of `--progress` with its fix taken out, not only by
+   its scenario.
+3. At least 500 seeds end with no failure but known issues: 200 of `--progress`,
+   100 each with `--closing` and `--silence`, and 100 of the options from before.
+   A new bug is fixed here if the fix is small, or goes in `known.ts` with its
+   run and an idea.
+4. The seeds and regressions `npm test` runs today give the same event logs as
+   before, and a seed of `--progress` gives the same log twice and on replay.
+5. The files added to `npm test` use at most 60 s of CPU.
+
+## Risks
+
+- **The table of excuses is where the rule can go soft.** An item that excuses
+  too much hides stalls. So the table is short, each row ties an item to what it
+  is about, and a unit test holds news items to excusing nothing.
+- **The model may be wrong instead of Callboard**, as in parts 1 and 2. Each
+  failure is traced in the code before it is called a bug.
+- **A false idle turn.** A session whose screen looks idle while it works would be
+  listed after 30 minutes. The screen check is the one Callboard already trusts
+  before it types, and the item only asks the developer to look.
+
+## Not covered
+
+- Failing checks, conflicts, and PRs closed without a merge: I395.
+- A rebase of a stacked task, which Callboard asks for and carries over: I482.
+  The fix for I574 is in the code both share, and a CLI test covers a carried
+  rebase.
+- Delegates: an item of a delegate's counts as told.
+
+## Appendix: Skills Invoked
+
+- `superpowers:using-superpowers`: loaded at the start of the session.
+- `engineering-journal`: this entry.
