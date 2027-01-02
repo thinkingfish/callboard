@@ -89,6 +89,8 @@ export const LANES: Record<string, LaneEntry> = {
   resources: { lane: 'read', scope: ownViewScope },
   // The test queue is every workspace's runs: a session sees its own workspace's, and the rest as counts. Moving a run first is the developer's, or a tests delegate's.
   tests: { subs: { first: DEV }, other: READ },
+  // The merge line is a view, scoped to the session's workspace; moving a PR in it is the developer's, or a converged delegate's.
+  merge: { subs: { first: DEV }, other: READ },
   cleanup: DEV,
   // Listing the logs due is a view, scoped to the session's workspace; deleting them is the developer's.
   gc: { subs: { '--dry-run': { lane: 'read', scope: gcScope } }, other: DEV },

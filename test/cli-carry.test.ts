@@ -64,7 +64,8 @@ test('a commit that only closes the journal entry is pushed with no reviewer tur
 
   const how = `the journal close ${ten(close)} was checked by Callboard, not by a reviewer`;
   const status = e.cb('status');
-  assert.match(status, new RegExp(`Stage   review converged at round 1 \\(commit ${ten(reviewed)}\\); ${how}`));
+  // Its text is approved, so its place in the merge line comes first.
+  assert.match(status, new RegExp(`Stage   merging next; review converged at round 1 \\(commit ${ten(reviewed)}\\); ${how}`));
   assert.match(status, new RegExp(`Next    nobody, the review has converged: reviewer round 1 has verdict converged; ${how}`));
   assert.match(e.cb('attention'), new RegExp(`\\[converged\\][\\s\\S]*converged at round 1 \\(commit ${ten(reviewed)}\\) after 1 reviewer round; ${how}; `));
   assert.match(e.cb('log', task), new RegExp(`convergence-carried.*S2: round 1's convergence carries over from ${ten(reviewed)} to ${ten(close)}.*${ENTRY}`));

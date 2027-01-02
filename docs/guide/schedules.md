@@ -58,6 +58,8 @@ Read the **Schedule** line in `callboard status TASK`, even if Attention has no 
 
 **Can the PR merge?** Look for a [stack hold](ideas.md#build-on-a-task-that-has-not-merged) before considering draft status. Merge bottom up. A pair can wait without **[schedule-merge]** even after failure or cancellation. Read **Check**. Look for the author’s response to a failure or **[ci]** for an unusable run.
 
+**Is it the PR’s turn?** A pair run whose title and body you approved waits its turn in the [merge line](publication.md#see-which-pr-merges-next). To let it go first, run `callboard merge first orchard-ops.4` with its task ID.
+
 **Did the target move?** If CI passed on an older target, [follow the retest](checks.md#ask-ci-to-test-the-current-target). Callboard won’t ask for one while delivery is off or the task is parked. If GitHub refuses the request, automatic requests stop. One **[ci]** item per workspace can group ready PRs after refusal. Repair the cause and start an on-demand run to restore automatic requests.
 
 Automatic merge policies never merge a draft PR, or a PR opened by [`pr.draft-at-convergence`](workspace.md) before you approve its title and body. Once you approve and Callboard marks the PR ready, the policy goes on. If you keep it a draft, the run waits for you.

@@ -27,7 +27,7 @@ const wt = (name: string) => join(repo, '.callboard-worktrees', name);
 const task = (branch: string): TaskRow => ({
   id: 't.1', initiative_id: 't', repo, branch, base: 'main', title: '', name: '', origin: '', brief: '', cap: null, derived_from: null,
   created_at: '', closed_at: null, outcome: null, close_reason: null,
-  close_started_at: null, close_progress_at: null, close_finished_at: null, template: null, idea: null, held_at: null, queue_place: null,
+  close_started_at: null, close_progress_at: null, close_finished_at: null, template: null, idea: null, held_at: null, queue_place: null, merge_place: null, merge_place_by: null,
   park_requested_at: null, parked_at: null, parked_how: null, park_reason: null, park_by: null, resumed_at: null, skills_off: '[]', plugins_off: '[]',
 });
 /** Nothing Callboard recorded: no push of its own, no merged PR. */

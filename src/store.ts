@@ -50,6 +50,9 @@ export interface TaskRow {
   held_at: string | null;
   /** Its place in its initiative's queue; null when nothing there has moved since it was added. */
   queue_place: number | null;
+  /** Its PR's place in the merge line, null when nothing there has moved since it joined; and who last moved it: 'developer' or a delegate. */
+  merge_place: number | null;
+  merge_place_by: string | null;
   /** callboard park: notes asked for at; the sessions ended at (parked_at), by park or because they were lost; resumed at. */
   park_requested_at: string | null;
   parked_at: string | null;
@@ -341,6 +344,8 @@ export interface PrRow {
   failing_json: string | null;
   /** [{name, result}] of the checks on head_oid that were cancelled, need action, or ended otherwise without a success. */
   unsettled_json: string | null;
+  /** 1 while a check on head_oid that is no job of the CI check runs; null until a poll says. */
+  others_pending: number | null;
   /** [CiJob] of head_oid: its Actions jobs, and what each CI check job said it checked (src/core/ci.ts). */
   ci_json: string | null;
   /** CiPass: the last run of the CI check that passed in full on any head of the PR. */

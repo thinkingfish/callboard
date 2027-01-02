@@ -12,6 +12,7 @@ import { type DB, logEvent } from './db.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { journalState } from './followup.ts';
 import { GithubPending } from './github.ts';
+import { heldUp, mergeOrder } from './mergeline.ts';
 import { deferring } from './park.ts';
 import { ciDecides, chainForTask } from './prefs.ts';
 import { ciJobs, pollAgain, unapproved } from './prwatch.ts';
@@ -87,9 +88,10 @@ function notReady(c: Ctx, task: TaskRow, pr: Row, tip: string): string | null {
 function standing(c: Ctx, repo: string, prs: Row[]): Retests & { prs: RetestPr[] } {
   const { db } = c;
   const tips = new Map<string, Tip>([...tipsOf(prs.map((p) => ({ baseRef: p.base_ref, base: p.base_oid, polledAt: p.polled_at })))].map(([ref, commit]) => [ref, { commit, is: tipIs(db, repo, commit) }]));
+  const order = mergeOrder(db, repo);
   const facts = prs.map((p): RetestPr => ({
     task: p.task_id, number: p.number, head: p.head_oid, baseRef: p.base_ref, base: p.base_oid, result: resultOn(db, p),
-    approvedAt: one<{ at: string | null }>(db, "SELECT MIN(answered_at) AS at FROM questions WHERE task_id = ? AND kind = 'pr-body' AND status = 'answered' AND approved_doc IS NOT NULL", p.task_id)?.at ?? '',
+    place: order.get(p.task_id) ?? Infinity, held: () => heldUp(c, q.task(db, p.task_id)!, p),
     wait: notReady(c, q.task(db, p.task_id)!, p, tips.get(p.base_ref)!.commit),
   }));
   const runs = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE', repo);

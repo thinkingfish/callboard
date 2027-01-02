@@ -85,6 +85,10 @@ way.
 
 ## Before merging
 
+- `callboard merge` lists the PRs in the order they are to merge, and what each
+  still needs. Merge the one that says `merging next`. To take another first,
+  move it with `callboard merge first <task>`.
+
 - Before merging, the lead runs what the `Check` line says the PR's change
   needs, measured from the PR's base as last polled, on the PR merged with
   current main, unless the line says the PR's head, as last polled, has a

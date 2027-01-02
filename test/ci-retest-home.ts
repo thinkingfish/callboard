@@ -1,5 +1,5 @@
 // What the tests of the runs Callboard asks CI for by itself share
-// (the test/cli-ci-retest*.test.ts files): a home
+// (the test/cli-ci-retest*.test.ts files) and of the merge line (test/cli-merge-*.test.ts): a home
 // with three PRs approved and ready in a repository whose full check CI runs,
 // and what moves main, ends a run, and reads what was asked. No session:
 // tasks converge seeded, with fake gh answering in this process.
@@ -16,6 +16,20 @@ export interface Home { e: Env; gh: FakeGh; main: string; heads: string[]; s: Se
 export const BRANCH = ['', 'feat/demo', 'feat/two', 'feat/three'];
 export const ticks = (e: Env, n = 3) => { for (let i = 0; i < n; i++) e.cb('tick'); };
 export const checkLine = (e: Env, n: number) => new RegExp(`▸ demo\\.${n} [^▸]*?\\n {4}Check {3}(.*)$`, 'm').exec(e.cb('status'))?.[1] ?? '';
+/** callboard merge's rows, as "demo.1: merging next"; one of another workspace by its number alone. */
+export const line = (e: Env, ...a: string[]) => [...e.cb('merge', ...a).matchAll(/^ {2}(\d+)\. (?:PR #\d+ \((\S+)\) \S.*? {2})?(.*)$/gm)].map((m) => `${m[2] ?? m[1]}: ${m[3]}`);
+export const stageOf = (e: Env, n: number) => new RegExp(`▸ demo\\.${n} [^▸]*?\\n {4}Stage {3}(.*)$`, 'm').exec(e.cb('status'))![1]!;
+/** The lint check of PR #n, which is no job of the CI check, as GitHub has it. */
+export const lint = (h: Home, n: number, status: 'IN_PROGRESS' | 'COMPLETED', conclusion: string) => h.gh.set(n, {
+  statusCheckRollup: [...(h.gh.view(n)['statusCheckRollup'] as Record<string, unknown>[]).filter((c) => c['name'] !== 'lint'),
+    { __typename: 'CheckRun', name: 'lint', detailsUrl: 'https://github.com/acme/demo/actions/runs/4241/job/1', status, conclusion }],
+});
+/** What a command that must fail says. */
+export const refused = (e: Env, ...a: string[]) => {
+  const r = e.cbRaw({}, ...a);
+  if (r.status === 0) throw new Error(`callboard ${a.join(' ')} went through: ${r.out}`);
+  return r.out;
+};
 export const ciItems = (e: Env) => e.cb('attention').match(/^.*\[ci\][\s\S]*?(?=\n\s*\n|(?![\s\S]))/gm) ?? [];
 export const prompts = (e: Env, task = 'demo.1') => rows<{ prompt: string; status: string }>(e, "SELECT prompt, status FROM handoffs WHERE kind = 'checks' AND task_id = ? ORDER BY id", task);
 /** What Callboard asked CI for, oldest first: "demo on <base>" or "two on <base> after <commit>", with short commits. */

@@ -19,6 +19,7 @@ import { checkCmd, ciCmd } from './cli/checks.ts';
 import { prCmd, prSignal, privateCheckCmd, privateNameCmd } from './cli/publishing.ts';
 import { configCmd, finishRenameFirst, prefCmd, workspaceCmd } from './cli/preferences.ts';
 import { deliveryCmd, initiativeCmd, journalCmd, taskCmd } from './cli/tasks.ts';
+import { mergeCmd } from './cli/merging.ts';
 import { ideaCmd, ideaCommand } from './cli/ideas.ts';
 import { delegateCmd, instructionCmd, noteCmd, worknoteCmd } from './cli/standing.ts';
 import { advisorCmd, advisorSignal, briefingCmd, stackCmd, stackSignal } from './cli/advisor.ts';
@@ -161,6 +162,8 @@ function dispatch(argv: string[], given: CliIo): void {
       return handoffCmd(c, rest);
     case 'pr':
       return prCmd(c, rest);
+    case 'merge':
+      return mergeCmd(c, rest);
     case 'ci':
       return ciCmd(c, rest);
     case 'private-name':

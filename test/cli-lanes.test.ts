@@ -135,7 +135,7 @@ test('a session of one workspace sees none of another workspace\'s identifiers i
     ['idea', 'list'], ['idea', 'list', '--all'], ['idea', 'list', '--workspace', 'iop'], ['idea', 'show', 'I1'],
     ['advisor', 'status'], ['advisor', 'memory'], ['advisor', 'memory', '--log', '--workspace', 'iop'], ['advisor', 'item', 'idea:I1'],
     ['writer', 'status'], ['writer', 'memory'], ['writer', 'memory', '--log', '--workspace', 'iop'],
-    ['park', 'show', 'iopwork.1'], ['tests'], ['tests', '--workspace', 'iop'], ['tests', '--json'],
+    ['park', 'show', 'iopwork.1'], ['tests'], ['tests', '--workspace', 'iop'], ['tests', '--json'], ['merge'], ['merge', '--workspace', 'iop'],
     ['schedule', 'list'], ['schedule', 'list', '--workspace', 'iop'], ['schedule', 'show', 'iop-weekly'],
     ['message', 'list'], ['message', 'list', '--all'], ['message', 'list', '--workspace', 'iop'],
   ];
@@ -304,7 +304,7 @@ const DEVELOPER: string[][] = [
   ['idea', 'done', 'I999'], ['park', 'nosuch'], ['resume', 'nosuch'], ['lanes', 'show', 'iop'],
   ['advisor', 'restart', '--workspace', 'nosuch'], ['briefing', 'show', 'iopwork.1'], ['briefing', 'skip', 'iopwork.1'],
   ['advisor', 'consult', 'idea:I999', 'x'], ['advisor', 'consults', 'idea:I999'], ['advisor', 'check', 'Q999'], ['briefing', 'read', 'iopwork.1'], ['digest', 'show', 'D999'],
-  ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
+  ['writer', 'restart', '--workspace', 'nosuch'], ['tests', 'first', 'nosuch'], ['merge', 'first', 'nosuch'], ['schedule', 'pause', 'nosuch'],
   ['stack', 'show', 'iopwork.1'], ['stack', 'ask', 'iopwork.1'], ['stack', 'skip', 'iopwork.1'],
   ['message', 'deliver', 'X999'], ['message', 'decline', 'X999'],
   // The parts of those commands that change something.
@@ -478,7 +478,7 @@ test('every read says what its argument names, or is listed here as naming no wo
   assert.deepEqual(unnamed.sort(), [
     // No argument but flags, which are read for every command.
     'advisor briefings', 'advisor memory', 'advisor status', 'agents', 'attention', 'config show', 'delegate list', 'delegated', 'derive list', 'digest list',
-    'gc --dry-run', 'help', 'idea list', 'initiative list', 'instruction list', 'journal', 'message list', 'pref show', 'private-check', 'resources', 'schedule list',
+    'gc --dry-run', 'help', 'idea list', 'initiative list', 'instruction list', 'journal', 'merge', 'message list', 'pref show', 'private-check', 'resources', 'schedule list',
     'template list', 'tests', 'usage', 'workspace list', 'worknote list', 'writer memory', 'writer status',
     // A record's number, or a schedule's name.
     'digest show', 'handoff show', 'idea show', 'schedule show',

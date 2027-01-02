@@ -59,6 +59,7 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
   'sessions.keep-days': { layers: ['global', 'client'], why: "a task's session logs are in its workspace's profiles, so how long they stay is yours or a workspace's: callboard pref set [--workspace <workspace>] sessions.keep-days 30" },
   'pr.draft-at-convergence': { layers: ['client', 'repo'], why: "it makes work public before you approve its text, so it is turned on for one workspace or one repository at a time: callboard pref set --workspace <workspace> | --repo <path> pr.draft-at-convergence on" },
   'check.full': { layers: ['repo'], why: 'what CI costs and how fast it is differ between repositories: callboard pref set --repo <path> check.full ci --because "<why>"' },
+  'merge.order': { layers: ['repo'], why: 'whether the merges follow Callboard\'s order differs between repositories: callboard pref set --repo <path> merge.order none' },
   'digest.at': { layers: ['global', 'client'], why: 'the daily digest is written per workspace, so its time is yours or a workspace\'s: callboard pref set [--workspace <workspace>] digest.at 18:00' },
 };
 
@@ -69,6 +70,8 @@ export const ONLY_ON: Record<string, { layers: Layer[]; why: string }> = {
  * at the choice again (src/policy.ts). A test adds others.
  */
 export const NEEDS_REASON: Set<string> = new Set(['check.full']);
+
+export const MERGE_ORDERS = ['line', 'none'] as const;
 
 export const FULL_CHECKS = ['local', 'ci'] as const;
 
@@ -169,6 +172,16 @@ export const PREF_KEYS: readonly PrefKey[] = [
     check: (v) => {
       const s = v.trim();
       if (!(FULL_CHECKS as readonly string[]).includes(s)) throw new Error(`check.full is local or ci, not "${v}"`);
+      return s;
+    },
+  },
+  {
+    key: 'merge.order',
+    help: 'whether whoever merges this repository\'s PRs follows Callboard\'s order: line, those whose text you approved merge in a line (callboard merge); none, somebody else decides, so Callboard shows no order. Set only with --repo',
+    default: 'line',
+    check: (v) => {
+      const s = v.trim();
+      if (!(MERGE_ORDERS as readonly string[]).includes(s)) throw new Error(`merge.order is line or none, not "${v}"`);
       return s;
     },
   },

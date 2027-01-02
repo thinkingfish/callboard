@@ -366,6 +366,21 @@ function mergeLine(repo: string, branch: string, taskBase: string, pr: PolledPr 
   return mergeCheckLine({ kind: 'no-pr', tip }, standing, nv, byCi);
 }
 
+/**
+ * Whether the Check line lets a lead merge the PR on a recorded check: one of
+ * its head that covers its change, where the head contains the base as polled;
+ * or, where its own run of CI has not ended (waiting), a pass of CI on the same
+ * base before only the journal changed. For a repository whose full check CI runs.
+ */
+export function leadMayReuse(repo: string, head: string, at: string, base: string, passed: CiPass | null, waiting: boolean): boolean {
+  if (git(repo, ['cat-file', '-e', `${at}^{commit}`]) === null) return false;
+  const same = passed?.base === at ? passed : null;
+  if (git(repo, ['merge-base', '--is-ancestor', at, head]) !== null && standingWith(repo, head, polledNeed(needView(repo, head, at, base, false, same), at)).kind === 'passed') return true;
+  if (!same || !waiting || same.head === head) return false;
+  const spared = sparedBy(repo, same, head, at, base, true);
+  return spared.journalOnly && spared.check.ok;
+}
+
 /** A need measured from a PR's polled base, which it names as its branch at that commit. */
 function polledNeed(nv: NeedView | null, at: string): NeedView | null {
   return nv && { ...nv, at };

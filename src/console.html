@@ -946,6 +946,10 @@ function taskPane(t) {
       sep(),
       row('stage', t.stage),
       row('next', t.next, whoTone(t.who)),
+      t.merge ? row('merge', [t.merge.text, t.merge.place > 1 ? [' ', h('button', {
+        type: 'button', class: 'link', title: `Move its PR to the front of the merge line, with those it is stacked on (callboard merge first ${t.id})`,
+        onclick: (e) => { e.stopPropagation(); runAction('merge', ['first', t.id]); },
+      }, 'first')] : ''], t.merge.kind === 'next' ? 'go' : t.merge.kind === 'held' ? 'hold' : 'dim') : '',
       t.start ? row('start', t.start, 'dim') : '',
       t.queue && t.queue.place ? row('queue', t.queue.place, 'dim') : '',
       t.queue && t.queue.stack ? row('stack', t.queue.stack, 'dim') : '',
@@ -1045,7 +1049,7 @@ function threadPane(t) {
 }
 
 /** What each word on an initiative's title line counts (countWord in src/board.ts). */
-const COUNTS_HELP = 'Open tasks, by what each does. running: started, whoever has the turn, you included; queued and planned: waits for another task; ready: can start; held: you hold it back; parked, converged, finished, no-go: as its stage says.';
+const COUNTS_HELP = 'Open tasks, by what each does. running: started, whoever has the turn, you included; queued and planned: waits for another task; ready: can start; held: you hold it back; parked, converged, finished, no-go: as its stage says; to merge: converged, and you approved its PR\'s title and body.';
 
 /** A task's state as a word, for its row: the word its workstream counts it under, or what sets it apart from the other running ones. */
 const stateWord = (t) => (t.state === 'you' ? 'needs you' : t.state === 'idle' || t.state === 'waiting' ? t.state : t.word);
@@ -1075,7 +1079,7 @@ function streamTaskRow(id) {
   const at = t.queue || {};
   return clickOpens(row(`${GLYPH[t.state] || '·'} ${id.split('.').pop()}`, [
     h('div', null, word, prOf(id) || t.name ? ' ·' : '', prOf(id) ? [' ', prLink(prOf(id))] : '', t.name ? h('span', { class: 'tname' }, ` ${t.name}`) : ''),
-    waiting(t) ? t.stage : h('span', { class: whoTone(t.who) }, t.next),
+    waiting(t) ? t.stage : t.merge && t.state === 'converged' ? h('span', { class: t.merge.kind === 'next' ? 'go' : t.merge.kind === 'held' ? 'hold' : 'dim' }, t.merge.text) : h('span', { class: whoTone(t.who) }, t.next),
     at.needs ? h('div', { class: 'dim' }, `needs ${at.needs}`) : ''], waiting(t) ? 'dim' : '', STATE_TONE[t.state]), id, 'streams');
 }
 
@@ -5987,7 +5991,7 @@ function equalize() {
 // ---------------------------------------------------------------- commands
 
 const COMMANDS = ['attention', 'att', 'streams', 'ws', 'repos', 'r', 'agents', 'ag', 'sort', 'filter', 'usage', 'delegated', 'del', 'e', 'edit', 'only', 'layout', 'theme', 'fold', 'unfold', 'help', 'q', 'quit',
-  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'move', 'initiative', 'rescan', 'ideas', 'queue',
+  'answer', 'answered', 'verdict', 'cap', 'ack', 'take', 'release', 'delivery', 'park', 'resume', 'close', 'tests', 'merge', 'new', 'brief', 'title', 'name', 'start', 'hold', 'unhold', 'move', 'initiative', 'rescan', 'ideas', 'queue',
   'accept', 'done', 'drop', 'reopen', 'label', 'split', 'briefing', 'stack', 'advisor', 'memory', 'health', 'instruction', 'digest', 'notice'];
 
 function focusedPane() {
@@ -6059,6 +6063,7 @@ function names(head, parts = [head, '']) {
   if (['ack', 'cap', 'verdict', 'park', 'resume', 'close'].includes(head)) return B.tasks.map((t) => t.id);
   if (head === 'take') return heldItems().map((i) => i.takeRef);
   if (head === 'tests') return parts.length === 2 ? ['first'] : parts.length === 3 ? [...(B.tests ? B.tests.runs.filter((r) => r.state === 'waiting').map((r) => String(r.pid)) : []), ...B.tasks.map((t) => t.id)] : parts.length === 4 ? ['--undo'] : [];
+  if (head === 'merge') return parts.length === 2 ? ['first'] : parts.length === 3 ? B.tasks.filter((t) => t.merge).map((t) => t.id) : [];
   if (head === 'release') return B.tasks.flatMap((t) => t.sessions.map((s) => s.id));
   if (head === 'answer' || head === 'answered') return B.attention.filter((i) => i.kind === 'decision').map((i) => i.key.split(':')[1]);
   if (head === 'layout') return LAYOUT_RULES;
@@ -6348,6 +6353,12 @@ function runCommand(line) {
       const t = args[0] || focusedTask();
       if (!t) return need('task');
       return runAction('resume', [t]);
+    }
+    case 'merge': {
+      if (args[0] !== 'first' || args.length > 2) return say('E471: :merge first [TASK]', 'bad');
+      const t = args[1] || focusedTask();
+      if (!t) return need('task');
+      return runAction('merge', ['first', t]);
     }
     case 'tests': {
       if (args[0] !== 'first') return say('E471: :tests first TASK|PID [--undo]', 'bad');
@@ -7465,6 +7476,7 @@ button.small[aria-pressed="true"] { background: var(--focus); color: var(--bg); 
       <tr><td>:park [TASK] [--now] [--reason=TEXT]</td><td>Park a task while its work waits (callboard park): each session writes a handoff note, then ends; the task and its worktrees stay. --now ends them without notes. Asks first.</td></tr>
       <tr><td>:resume [TASK]</td><td>Start a parked task's sessions again, or those that ended unexpectedly (callboard resume): each starts from its handoff note.</td></tr>
       <tr><td>:close [TASK] [--force] [--abandon --reason=TEXT]</td><td>Close a task (callboard close). Asks first.</td></tr>
+      <tr><td>:merge first [TASK]</td><td>Move a task's PR to the front of its merge line, with those it is stacked on before it (callboard merge first), and show the new order. It merges nothing. The task's pane says how its PR stands, and has a first button while another is ahead. In a terminal, callboard merge lists the line.</td></tr>
       <tr><td>:tests first TASK|PID [--undo]</td><td>Move a waiting test run (by its pid), or a task's next run, to the head of its lane of the test queue (callboard tests first): it starts before that lane's earlier waiters once the machine has room. --undo puts it back. The test queue pane in :agents lists the runs, and has a first button on each waiting one.</td></tr>
       <tr><td colspan="2" class="dim">Each runs the Callboard command of the same name for the focused task, session, or workstream when you leave out the target. Agents' signals (submit, ask, derive, and done for a task) are not available here; :done marks an idea done.</td></tr>
     </table>

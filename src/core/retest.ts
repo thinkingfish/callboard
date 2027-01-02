@@ -3,10 +3,10 @@
 // last polls said of a repository's PRs, the runs asked for so far, and each
 // base branch's tip, and say what to ask for now and what each PR waits for.
 //
-// For each base branch, with the PRs that are ready to merge in the order the
-// developer approved their texts: the first one on the base; the second one
-// after the first (a stacked run); then every other on the base, the second
-// included. A run is asked for once for each PR's head, base, and commit
+// For each base branch, with the PRs that are ready to merge in the order of
+// the merge line (src/core/mergeline.ts): the first one on the base; the second one
+// after the first (a stacked run), of those the line does not hold up; then
+// every other on the base, the second included. A run is asked for once for each PR's head, base, and commit
 // merged first, whatever became of it. Two PRs on one head each have their
 // own: a run is its task's, which is told of it and whose close cancels it.
 import type { AskedOutcome } from './cirun.ts';
@@ -24,8 +24,10 @@ export interface RetestPr {
   /** The branch it merges into, and that branch's tip as this PR's own poll saw it. */
   baseRef: string;
   base: string;
-  /** When the developer first approved its title and body. */
-  approvedAt: string;
+  /** Its place in the order the repository's PRs are to merge; Infinity while it has none. */
+  place: number;
+  /** Whether the merge line holds it up until somebody acts on it, so that others merge before it; asked only of those that may be one of the first two. */
+  held: () => boolean;
   /** What has to happen before it is ready, following "once"; null when it is. */
   wait: string | null;
   /** Null when nothing says how CI stands on that head and base. */
@@ -98,8 +100,8 @@ export interface Retests {
 
 const ENDED_BADLY: Result[] = ['failed', 'cancelled', 'lost', 'unreadable', 'refused'];
 
-/** The PRs in the order they are to merge: by when the developer approved their texts, then by number. */
-const inOrder = (prs: RetestPr[]) => [...prs].sort((a, b) => (a.approvedAt === b.approvedAt ? a.number - b.number : a.approvedAt < b.approvedAt ? -1 : 1));
+/** The PRs in the order they are to merge. */
+const inOrder = (prs: RetestPr[]) => [...prs].sort((a, b) => (a.place === b.place ? a.number - b.number : a.place - b.place));
 
 /**
  * What to ask for in one repository. inProgress: the requests of Callboard's
@@ -114,10 +116,11 @@ export function nextRetests(o: { repo: string; prs: RetestPr[]; runs: RetestRun[
   for (const p of order) if (p.wait !== null && p.result === null) waits.set(p.task, p.wait);
   for (const [ref, tip] of o.tips) {
     const ready = order.filter((p) => p.wait === null && p.baseRef === ref);
-    const sound = ready.filter((p) => !ENDED_BADLY.includes(p.result!));
-    const first = sound[0];
+    // One that is held up is tested by itself below, which may be what it needs, and the first two are those that merge before it.
+    const sound = (p: RetestPr) => !ENDED_BADLY.includes(p.result!) && !p.held();
+    const first = ready.find(sound);
     // One on the first's own head has nothing to add to it.
-    const second = sound.find((p) => p.head !== first!.head);
+    const second = first && ready.slice(ready.indexOf(first) + 1).find((p) => p.head !== first.head && sound(p));
     if (first && second && !asked(second, tip.commit, first.head)) wanted[1]!.push({ task: second.task, base: tip.commit, after: first.task });
     for (const p of ready) {
       if (p.result !== null || asked(p, tip.commit, null)) continue;

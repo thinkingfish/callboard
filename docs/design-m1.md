@@ -294,7 +294,10 @@ by itself (`src/retest.ts`). Elsewhere nothing changes. The journal entry
   approval: the first on the base; the second after the first; then the
   others on the base, the second included. At most two are in progress in a
   repository. One is asked for once for each PR's head, base, and commit
-  merged first, whatever its outcome.
+  merged first, whatever its outcome. Since callboard.294 the order is the
+  [merge line](#the-merge-line-callboard294-agreed-with-yao-on-2027-01-01)'s:
+  by approval until somebody moves a PR, and never ahead of one it is stacked
+  on.
 - **A stacked result** counts on a new tip only when the tip has the tested
   base as its one parent and exactly the tree every job named. GitHub is
   asked what a tip is once, or three times while it does not say
@@ -2284,7 +2287,7 @@ Each kind names the items it covers and the actions it allows:
 
 | Kind | Covers | The delegate may run |
 | --- | --- | --- |
-| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task. The author drafts the PR body. The developer approves it and chooses readiness, Callboard publishes (see [A draft at convergence](#a-draft-at-convergence)), and the delegate follows the developer’s merge policy. |
+| `converged` | `[converged]`, and `[merged]` once the task's PR merges | `ack <task>` and `close <task>` for a converged pair task, and `merge first <task>` past PRs it covers too that the developer did not move (see [The merge line](#the-merge-line-callboard294-agreed-with-yao-on-2027-01-01)). The author drafts the PR body. The developer approves it and chooses readiness, Callboard publishes (see [A draft at convergence](#a-draft-at-convergence)), and the delegate follows the developer’s merge policy. |
 | `ready` | `[ready]`, and `[launch-failed]`, `[launch-unconfirmed]`, and `[launch-ambiguous]` for a launch the delegate started | `plan <task>` and `start <task>` for a task that is `[ready]` (not held, and waiting for no task or only for tasks that have closed or merged), subject to the memory gate: never `--force`. `retry <participant>` when the role's latest launch is one the delegate started and the role has failed, and `launch abandon L<id>` for a launch it started (callboard.39) |
 | `own-holds` | `[typed]` for a hold the delegate caused, and `[stopped]` | `say <participant> "<text>"` to type a tagged message, or `typing <participant>` before it types by hand, and `release <participant>` after |
 | `cleanup` | `[cleanup]` for an ended task's idle sessions, and for a Callboard session's temp files whose workspace is known | `close <task>` for a converged or finished task while its `[cleanup]` item lists its sessions as idle, and `cleanup temp <path>` with a `--workspace` delegation |
@@ -2896,6 +2899,37 @@ It becomes an idle turn, under "Something looks wrong", once:
 A test run in the queue polls the machine every few seconds, so it always
 uses some CPU time: `waiting-after` is what bounds its wait. How Callboard
 sees the command and the queue is under Agents below.
+
+## The merge line (callboard.294, agreed with Yao on 2027-01-01)
+
+Once the developer approves its text, a PR is in the merge line of its
+repository and its task's base branch (`src/mergeline.ts`). The journal entry
+`2027-01-02-merge-line.md` has the decisions. Callboard merges nothing because
+of it; whoever merges follows it.
+
+- **Order.** By `tasks.merge_place`, which only a move sets, then by the first
+  approval, then by number. Each PR then pulls those it is stacked on to just
+  before itself. Joining writes nothing. A PR whose approval lapsed, or that
+  closed and was reopened, comes back in its old place among the rest, and
+  decides nothing of their order while it is out. The line spans
+  workspaces, and a view of one counts the others' PRs without naming them.
+- **How a PR stands** replaces plain `converged` in `status`, the console, and
+  the `[converged]` item: `merging next · CI on current main`, `behind #260 ·
+  stacked on it`, `3rd to merge`, or `1st in line, not ready · conflicts with
+  main`. The last is held up: a person or an agent has to act, or nobody is
+  fetching the CI result it lacks. It keeps its place, and the first that is not
+  held up merges next. What only takes time holds nothing up.
+- **Moving one.** `callboard merge first <task>` moves a PR and those it is
+  stacked on to the front, logs who did it (`merge-first`), and prints the new
+  line. It is the developer's, or a delegate's with `converged` for every PR it
+  moves or passes, never past one the developer moved.
+- **Who follows it.** CI's retests take its order; one that is held up is tested
+  by itself, never as the first of a pair. An auto-merge run whose text
+  was approved waits until it is the one merging next; once its merge failed,
+  it is held up, as Callboard tries a head once. A solo run has no text
+  to approve, so it is in no line. Nor is a fork's PR.
+- **Off.** `merge.order` set to `none` on a repository, the developer's choice:
+  nothing of the line is shown, and no run waits for it.
 
 ## Converged and finished tasks, and pushes
 

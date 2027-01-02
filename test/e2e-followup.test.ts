@@ -105,7 +105,8 @@ test('a converged task goes to an open PR that Callboard pushes and opens on the
 
   assert.equal(rows(e, "SELECT 1 FROM handoffs WHERE kind IN ('first-review', 're-review', 'catch-up')").length, 1, 'the close is not reviewed');
   assert.equal(rows(e, 'SELECT 1 FROM rounds').length, 1);
-  assert.match(e.cb('status'), /Stage   review converged at round 1 \(commit \w{10}\); the journal close \w{10} was checked by Callboard, not by a reviewer/);
+  // Approved, it leads with its place in the merge line; the close is on GitHub, so it is not said to be still to push.
+  assert.match(e.cb('status'), /Stage   merging next(?! · its latest commit is to be pushed)[^;\n]*; review converged at round 1 \(commit \w{10}\); the journal close \w{10} was checked by Callboard, not by a reviewer/);
 
   // Every follow-up went once, through the handoff path: no typed hold, nothing to release, no push prompt.
   for (let i = 0; i < 3; i++) e.cb('tick');

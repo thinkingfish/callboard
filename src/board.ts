@@ -15,13 +15,15 @@ import { type HandoffRow, type InitiativeRow, type ParticipantRow, type Question
 import { docsStatusLines, labelOf } from './docs.ts';
 import { type AttentionSection, attentionSection, itemRef, type ActionStep, actionSteps } from './core/attention.ts';
 import { unlessStuck } from './adapters/tmux.ts';
-import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor } from './view.ts';
+import { type AttentionItem, type WaitingTurn, ago, attention, clock, draftComing, reportState, delegateLines, idleAfterMinutes, quietTurns, waitingAfterMinutes, openHandoffs, sessionLine, stage, takeRef, waitingFor, lineStage } from './view.ts';
 import { parkLine, parkNotes } from './park.ts';
 import { remoteOf, scopeOf } from './derive.ts';
 import { publishedOf, worktreeVerdict } from './close.ts';
 import { holderText, resourceSummary, stuckAction, stuckHolder, viewOf, waitingStage, watchCommand, watcherHealth, watcherLine } from './gate.ts';
 import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
+import { lineReader } from './mergeline.ts';
+import type { LineStand } from './core/mergeline.ts';
 import { nextInQueue, notStartedLines, queueLine, queueOf, standOf, type QueueStand } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
 import { questionPr } from './publishing/publish.ts';
@@ -206,6 +208,8 @@ export interface TaskView {
   pr: { summary: string; url: string; ref: string | null } | null;
   /** The advisor's briefing on the task's latest convergence, once one is due; null before. */
   briefing: BriefingView | null;
+  /** How its PR stands in the merge line, once the developer approved its text; null before, and for a PR in no line. */
+  merge: { text: string; kind: LineStand['kind']; place: number } | null;
   /** Its place in its stack, in one line, and the overview's version; null for a task in none. */
   stack: { id: string; place: string; version: number | null; changed: boolean } | null;
   /** Which advisor has taken in the task, what it read, and the item to ask it about; null when none has (the dialogs then say nothing of it). */
@@ -714,7 +718,7 @@ function prOf(c: Ctx, t: TaskRow): TaskView['pr'] {
 }
 
 /** What an initiative's title line counts its open tasks as, in the order it lists them. */
-const COUNT_WORDS = ['running', 'queued', 'planned', 'ready', 'held', 'parked', 'converged', 'finished', 'no-go', 'unreadable'];
+const COUNT_WORDS = ['running', 'queued', 'planned', 'ready', 'held', 'parked', 'converged', 'to merge', 'finished', 'no-go', 'unreadable'];
 
 /**
  * The word an open task counts under. notStarted is notStartedLines' word:
@@ -736,7 +740,7 @@ function countsOf(tasks: TaskView[]): StreamView['counts'] {
 }
 
 /** A task's view, without its place in the queue, which the whole queue decides. */
-function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[] = []): Omit<TaskView, 'queue'> {
+function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], client: string | undefined, procs: () => Procs, waiting: WaitingTurn[], lineOf: (task: string) => LineStand | null): Omit<TaskView, 'queue'> {
   const parts = q.participantsOf(c.db, t.id);
   const questions = q.openQuestions(c.db, t.id);
   const pending = openHandoffs(c.db, t.id);
@@ -750,6 +754,7 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
     stack: stackNote(c.db, t.id),
     advisor: advisorHold(c.db, t.id),
     parked: parkedView(c, t),
+    merge: null as TaskView['merge'],
   };
   let snap: ReturnType<typeof taskSnapshot>;
   try {
@@ -764,14 +769,16 @@ function taskView(c: Ctx, t: TaskRow, repoKey: string, items: AttentionView[], c
   const mine = items.filter((i) => i.task === t.id);
   const waits = notStartedLines(c.db, t.id, snap.prediction, client);
   const held = waitingStage(c.db, t);
+  const line = lineOf(t.id);
   const shown = {
-    stage: waits?.stage ?? held ?? stage(snap.rounds, snap.prediction, snap.solo),
+    stage: waits?.stage ?? held ?? lineStage(line, stage(snap.rounds, snap.prediction, snap.solo)),
+    merge: line && { text: line.text, kind: line.kind, place: line.place },
     start: waits?.start ?? null,
     state: base.parked && !ended(snap.prediction) ? 'parked' as const : taskState(snap.prediction, false, mine, !!held || waiting.some((w) => w.task === t.id)),
   };
   return {
     ...base, ...shown,
-    word: countWord(shown.state, waits?.word),
+    word: line && shown.state === 'converged' ? 'to merge' : countWord(shown.state, waits?.word),
     briefing: briefingView(c, t.id, snap.converged?.round.n ?? null),
     bridge: snap.bridge,
     next: describePrediction(snap.prediction),
@@ -1307,7 +1314,8 @@ function build(c: Ctx, o: BoardOpts): Board {
   const waiting = waitingViews(c, quiet.waiting);
   const openTasks = inis.flatMap((i) => q.tasksOf(c.db, i.id).filter((t) => !t.closed_at));
   // Repo keys need every repo's name first; tasks carry the key they open by.
-  const bare = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting));
+  const lineOf = lineReader(c, o.client);
+  const bare = openTasks.map((t) => taskView(c, t, '', items, o.client, procs, quiet.waiting, lineOf));
   const byId = new Map(bare.map((t) => [t.id, t]));
   const queues = new Map(inis.map((i) => {
     const iq = queueOf(c, i.id);

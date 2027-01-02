@@ -240,7 +240,7 @@ and the rules a change there keeps. There is no need to read it whole.
   rules and the `Check` line's words.
 - `src/retest.ts` asks for such runs by itself, where CI runs the full check
   (`check.full`): when a base branch moves, for each PR that is ready to
-  merge, and for the second in the order of approval after the first (a
+  merge, and for the second in the merge line after the first (a
   stacked run). `nextRetests` in `src/core/retest.ts` decides which, once for
   each head, base, and commit merged first; `stackedOn` there says when a
   stacked result counts on the base's new tip. `base_commits` keeps what each
@@ -346,6 +346,15 @@ and the rules a change there keeps. There is no need to read it whole.
   a move or a wait turned into a place puts a task. `src/merged.ts` reads
   whether a task's branch is in its base; whether a task is done for those
   that wait for it, by its PR too, is `doneText` in `src/stackwork.ts`.
+- `src/mergeline.ts` is the merge line (`callboard merge`): the order the
+  approved PRs of a repository's base branch are to merge in, how each stands,
+  and `callboard merge first`. `src/core/mergeline.ts` holds the pure rules.
+  Every view, CI's retests, an auto-merge run, and the delegate's gate take the
+  order from it: never sort PRs to merge elsewhere. It spans workspaces, so
+  what it says for one names no other's PR. `ordered` there alone decides who is
+  in a line: a PR out of it for now keeps a place and orders nothing. What somebody must act on holds a
+  PR up, and what only takes time does not (`readyFacts`). `src/cli/merging.ts`
+  is the command, and `test/cli-merge-*.test.ts` its tests.
 - `src/stackwork.ts` holds what a stacked task builds on: the branch below,
   the commit of it to stand on, each move from one to another (`stack_moves`),
   the commit its own changes start from (its cut), the rebase it owes, and why

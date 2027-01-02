@@ -74,6 +74,8 @@ export interface Polled {
   failing: FailingCheck[];
   /** Checks that finished neither failing nor succeeding (cancelled, action required, stale, or a result Callboard does not know): never a pass for a merge Callboard makes itself. */
   unsettled: UnsettledCheck[];
+  /** Whether a check that is no job of the CI check is still running. */
+  othersPending: boolean;
   reviewDecision: string | null;
   /** The latest review or comment by a human other than the developer's own gh account. */
   humanAt: string | null;
@@ -175,6 +177,7 @@ export function readPoll(json: string, viewer: string | null): Polled {
   const unsettled: UnsettledCheck[] = [];
   const jobs: ActionsJob[] = [];
   let pending = false;
+  let othersPending = false;
   for (const x of rollup) {
     const conclusion = String(x['conclusion'] ?? '').toUpperCase();
     const state = String(x['state'] ?? '').toUpperCase();
@@ -198,7 +201,9 @@ export function readPoll(json: string, viewer: string | null): Polled {
     // A job of the CI check: its check run links to the Actions job, whose id is the check run's, which its annotations are read by.
     const job = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(link);
     const workflow = (x['workflowName'] as string | null) || null;
-    if (job && isCiJob({ workflow })) {
+    const ofCi = job && isCiJob({ workflow });
+    if (result === 'running' && !ofCi) othersPending = true;
+    if (ofCi) {
       // gh gives a job not yet finished a completedAt of 0001-01-01T00:00:00Z, not null.
       jobs.push({ id: job[2]!, run: job[1]!, name, workflow, result, startedAt: (x['startedAt'] as string | null) || null, completedAt: result === 'running' ? null : (x['completedAt'] as string | null) || null });
     }
@@ -224,6 +229,7 @@ export function readPoll(json: string, viewer: string | null): Polled {
     checks: failing.length ? 'failing' : pending ? 'pending' : rollup.length ? 'passing' : 'none',
     failing,
     unsettled,
+    othersPending,
     reviewDecision: (r['reviewDecision'] as string | null) || null,
     humanAt,
     title: typeof r['title'] === 'string' ? r['title'] : null,
@@ -519,10 +525,10 @@ function pollOne(c: { db: DB; out: (s: string) => void }, row: Watched): void {
   const requestedAt = polled.reviewDecision === 'CHANGES_REQUESTED' && row.review_decision !== 'CHANGES_REQUESTED' ? at : null;
   const reviewAt = [row.review_at, polled.humanAt, requestedAt].filter((x): x is string => !!x).sort().pop() ?? null;
   run(c.db,
-    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?,
+    `UPDATE prs SET state = ?, state_at = ?, merged_at = ?, merge_commit = ?, head_oid = ?, base_oid = ?, head_repo = ?, head_ref = ?, base_ref = ?, mergeable = ?, checks = ?, failing_json = ?, unsettled_json = ?, others_pending = ?,
        review_decision = ?, review_at = ?, fingerprint = ?, polled_at = poll_started_at, poll_started_at = NULL, due_at = ?, failures = 0, error = NULL, error_at = NULL, title = ?, body = ?, draft = ?, ci_json = ?, ci_passed_json = COALESCE(?, ci_passed_json), linear_history = ?
      WHERE task_id = ?`,
-    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled),
+    polled.state, stateAt, polled.mergedAt, polled.mergeCommit, polled.head, polled.base, polled.headRepo, polled.headRef, polled.baseRef, polled.mergeable, polled.checks, JSON.stringify(polled.failing), JSON.stringify(polled.unsettled), polled.othersPending ? 1 : 0,
     polled.reviewDecision, reviewAt, fingerprint, due, polled.title, polled.body, polled.draft ? 1 : 0, JSON.stringify(ci), passed && JSON.stringify(passed), linear, row.task_id);
   if (polled.state !== row.state) {
     const what = polled.state === 'MERGED' ? `merged as ${polled.mergeCommit?.slice(0, 10) ?? 'an unknown commit'}` : polled.state === 'CLOSED' ? 'closed without merging' : polled.state.toLowerCase();
@@ -663,6 +669,14 @@ export function prRef(p: PrRow | undefined): PrRef | null {
 export function failingChecks(p: PrRow): FailingCheck[] {
   return p.failing_json ? (JSON.parse(p.failing_json) as FailingCheck[]) : [];
 }
+
+/**
+ * Whether a check besides the CI check's jobs is still running, as last
+ * polled. A version that did not keep it may have polled last: then any check
+ * that runs counts, and null where a failure hides whether one does.
+ */
+export const othersRun = (p: PrRow): boolean | null =>
+  p.others_pending !== null ? p.others_pending === 1 : p.checks === 'failing' ? null : p.checks === 'pending';
 
 export function unsettledChecks(p: PrRow): UnsettledCheck[] {
   return p.unsettled_json ? (JSON.parse(p.unsettled_json) as UnsettledCheck[]) : [];

@@ -414,6 +414,10 @@ Decisions
   pr ready <task>                       mark the task's approved draft PR ready for review, once its review has converged
   pr restore <task>                     put the body you approved back on the PR, over the edit made on GitHub ([pr-body-edited])
   pr keep <task>                        keep the PR's body as edited on GitHub: it becomes the approved one ([pr-body-edited])
+  merge [--workspace W]                 the merge line of each repository's base branch: the PRs whose title and body you
+                                        approved, in the order they are to merge, and what each still needs. First
+                                        approved first. Callboard merges none of them from it but a schedule's auto-merge runs
+  merge first <task>                    move a task's PR to the front of its line, with those it is stacked on before it
   ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
                                         is now, without a push; --after merges that task's PR first, and only reports.
                                         The Check line in callboard status shows how it stands

@@ -131,6 +131,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- anything in the queue moves (task move, task later). NULL: added since,
   -- so after those with one, by when it was added (src/core/stacks.ts).
   queue_place   INTEGER,
+  -- Its PR's place in the merge line of its base branch, set when anything in
+  -- that line moves (merge first), and who last moved it: 'developer' or a
+  -- delegate's name. NULL: joined since, so after those with a place, by when
+  -- the developer first approved its text (src/core/mergeline.ts).
+  merge_place   INTEGER,
+  merge_place_by TEXT,
   UNIQUE (repo, branch)
 );
 
@@ -1660,6 +1666,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'tasks', 'queue_place', 'INTEGER');
+  addColumn(db, 'tasks', 'merge_place', 'INTEGER');
+  addColumn(db, 'tasks', 'merge_place_by', 'TEXT');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'dev_released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'typing_claims', 'released_at', 'TEXT');
@@ -1679,6 +1687,8 @@ export function setUp(db: DB): void {
   // The branch the PR merges into, and the checks on its head that ended neither failing nor succeeding: a merge Callboard makes itself checks both.
   addColumn(db, 'prs', 'base_ref', 'TEXT');
   addColumn(db, 'prs', 'unsettled_json', 'TEXT');
+  // Whether a check that is no job of the CI check still runs on head_oid: what CI says stands apart (src/mergeline.ts).
+  addColumn(db, 'prs', 'others_pending', 'INTEGER');
   // The head's GitHub Actions jobs, with what each CI check job's notice says it checked: the Check line's CI part.
   addColumn(db, 'prs', 'ci_json', 'TEXT');
   // The last run of the CI check that passed in full on any head of the PR ({head, base, run}): a push replaces ci_json, and a later commit that changes only the journal can rest on it.
