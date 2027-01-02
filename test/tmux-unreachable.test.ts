@@ -219,6 +219,26 @@ test("the event for a tmux that does not answer keeps tmux's own words", (t) => 
   assert.match(e!.detail, /; nothing is typed, started, or ended until it does: tmux could not be reached, .*error connecting to \S+\/cb-lost \(No such file or directory\)/);
 });
 
+test('a prompt whose Enter could not reach tmux is unsure: its text is in the input box. In a session that has gone, it was not typed', (t) => {
+  const s = server(t);
+  let meanwhile = () => {};
+  const a = new (class extends TmuxAdapter {
+    protected override wait(ms: number): void {
+      super.wait(ms);
+      meanwhile();
+    }
+  })(SERVER);
+  meanwhile = s.lose;
+  const lost = a.deliver(REF, 'hello');
+  assert.deepEqual([lost.accepted, lost.unsure], [false, true], lost.detail);
+  assert.equal(a.timeouts, 1, 'the pass that typed it is told');
+  s.find();
+  assert.match(a.inspect(REF)!.screen, /hello/);
+  meanwhile = () => s.tm('kill-session', '-t', `=${REF}`);
+  const gone = a.deliver(REF, 'again');
+  assert.deepEqual([gone.accepted, gone.unsure], [false, undefined], gone.detail);
+});
+
 test('nothing starts while tmux cannot be reached, and what was asked for does not start beside a session that ran on', (t) => {
   if (noSockets(t)) return;
   const s = server(t);

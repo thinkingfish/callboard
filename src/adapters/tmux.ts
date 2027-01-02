@@ -767,21 +767,27 @@ export class TmuxAdapter implements RuntimeAdapter {
   /**
    * Types a prompt and submits it. When tmux stops answering once the paste
    * was asked for, the text may be in the input box, submitted, or still on
-   * its way: the result is unsure, and nothing more is sent.
+   * its way: the result is unsure, and nothing more is sent. So it is when
+   * the paste went well and the Enter did not reach the session: its socket
+   * was removed, or another server took the path, between the two.
    */
   deliver(ref: string, text: string): DeliveryResult {
     let pasted = false;
+    let landed = false;
     const buf = `callboard-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
       this.tmux(['load-buffer', '-b', buf, '-'], text);
       pasted = true;
       // -p: bracketed paste, so newlines do not submit early.
       this.tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', `=${ref}:`]);
+      landed = true;
       this.wait(this.pasteMs(ref));
       this.tmux(['send-keys', '-t', `=${ref}:`, 'Enter']);
       return { accepted: true, detail: 'pasted and submitted' };
     } catch (e) {
       if (e instanceof TmuxTimeout) return { accepted: false, detail: e.message, ...(pasted ? { unsure: true } : {}) };
+      // Only a session that has gone takes the text with it.
+      if (landed && !this.absent(ref)) return { accepted: false, detail: (e as Error).message.split('\n')[0]!, unsure: true };
       try {
         this.spawn(clientArgs(this.server, ['delete-buffer', '-b', buf]));
       } catch { /* the buffer stays; what the paste's failure said still holds */ }
