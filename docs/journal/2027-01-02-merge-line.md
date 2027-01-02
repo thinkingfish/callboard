@@ -265,12 +265,12 @@ the console. CI's retests and auto-merge runs take the same order.
 
 | Criterion | Result |
 | --- | --- |
-| 1. One order | Held. Status, the `[converged]` item, the board, and `callboard merge` read one function; a test compares all four from one database. Retests and auto-merge follow a move. |
+| 1. One order | Held, after the fix of the implementation's first review (below). Status, the `[converged]` item, the board, and `callboard merge` read one function; a test compares all four from one database. Retests and auto-merge follow a move. |
 | 2. Never ahead of one it is stacked on | Held over all 543 acyclic sets of links among four PRs, in each of 24 stored orders. |
 | 3. Nothing changes before approval, or with the line off | Held for status, by test; the existing tests of those texts pass unchanged. |
-| 4. No other workspace's names | Held for `callboard merge` as `--workspace` and as a launched session. The task's log counts another workspace's PR without its ID. |
+| 4. No other workspace's names | Held for `callboard merge` as `--workspace` and as a launched session, and, after a fix, for a move from a console of one workspace. The task's log counts another workspace's PR without its ID. |
 | 5. First approved goes first | Held. `test/cli-ci-retest*.test.ts` pass unchanged. |
-| 6. Agrees with the `Check` line | By construction: both read `mergeLacks`. No test compares the two texts for every case. |
+| 6. Agrees with the `Check` line | Held in the cases tested: CI passed, CI on an older base, a read of GitHub under way, and another check running or cancelled. They are two readings of the same polls: the line uses `mergeLacks` and `leadMayReuse`, and `mergeCheck` in `src/scope.ts` builds the `Check` line. So a change to one needs a look at the other. |
 
 What differs from the plan:
 
@@ -282,6 +282,26 @@ What differs from the plan:
   read again`. `test/e2e-followup.test.ts` found it still said to be pushed.
 - The refusal test shows B merging next, not an actual merge of B. The
   auto-merge test shows that such a run merges once it is next.
+
+The first review of the implementation found five faults, each fixed with a test
+that failed before:
+
+- A console with `--workspace` ran the move unscoped, and its reply named other
+  workspaces' PRs. It now passes its workspace to `merge first --workspace`.
+- A move was worked out with PRs whose approval had lapsed in the order. One of
+  them could pull a PR ahead, so a delegate passed another's PR unseen, and CI
+  tested in an order nobody saw. One function (`ordered` in
+  `src/mergeline.ts`) now decides who is in a line and where, for every reader.
+- PRs out of the line, closed ones too, get a new place with each move, after
+  the last one they were behind. Before, a closed PR kept an old number and
+  came back ahead of one moved to the front meanwhile. A delegate may not pass
+  one of these either, if it does not cover it or the developer moved it.
+- `ready to merge` ignored a pending read of GitHub and checks besides CI. The
+  poll now keeps whether such a check runs (`prs.others_pending`).
+- CI tested the second PR after a first that somebody had to act on. Such a PR
+  is now tested only by itself, and the pair is the first two that are not held
+  up. A first PR that only waits, as for its journal's close, is still passed
+  over for the pair until it is ready, as before this change.
 
 ## Appendix: Skills Invoked
 

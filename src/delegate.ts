@@ -805,9 +805,11 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
         const seen = ids.filter(inLane);
         return [seen.join(', '), ids.length > seen.length && `${seen.length ? 'and ' : ''}${ids.length - seen.length} of another workspace`].filter(Boolean).join(' ');
       };
-      const others = [...plan.moved, ...plan.passed].filter((t) => !mine('converged', t));
+      // One out of the line for now has a place in it still, which a delegate takes no more than another's.
+      const past = [...plan.passed, ...plan.out];
+      const others = [...plan.moved, ...past].filter((t) => !mine('converged', t));
       if (others.length) return none(`it would move or pass the PR of ${named(others)}, for which ${agent} holds no converged delegation`);
-      const yours = plan.passed.filter((t) => q.task(db, t)!.merge_place_by === 'developer');
+      const yours = past.filter((t) => q.task(db, t)!.merge_place_by === 'developer');
       if (yours.length) return none(`it would pass the PR of ${named(yours)}, which the developer moved to the front`);
       return { agent, kind: 'converged', tasks: plan.moved };
     }

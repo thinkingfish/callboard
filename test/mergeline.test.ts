@@ -48,6 +48,25 @@ test('whatever the links and the stored order, no PR is ahead of one it is stack
   }
 });
 
+test('one out of the line for now changes nothing of the order of the others, whatever builds on it, and a move goes ahead of it', () => {
+  for (const links of linkSets()) for (const stored of permutations(IDS)) for (const away of IDS) {
+    const prs = IDS.map((t) => pr(t, { place: stored.indexOf(t) + 1 }));
+    const here = prs.filter((p) => p.task !== away);
+    const out = prs.filter((p) => p.task === away);
+    for (const { task } of here) {
+      const at = () => JSON.stringify([[...links], stored, away, task]);
+      const m = moveToFront(here, links, task, out);
+      const alone = moveToFront(here, links, task);
+      assert.deepEqual([m.order.filter((t) => t !== away), m.moved, m.passed], [alone.order, alone.moved, alone.passed], at());
+      assert.deepEqual([...m.order].sort(), IDS, at());
+      assert.ok(m.order.indexOf(away) >= m.moved.length, at());
+      // The places written give the others the same order.
+      assert.deepEqual(lineOrder(here.map((p) => ({ ...p, place: m.order.indexOf(p.task) + 1 })), links), alone.order, at());
+    }
+  }
+  assert.deepEqual(moveToFront([pr('b'), pr('c')], none, 'c', [pr('a')]), { order: ['c', 'a', 'b'], moved: ['c'], passed: ['b'], out: ['a'] });
+});
+
 test('with nothing moved, the first approved goes first; a tie goes by number, and one that was moved goes before those that were not', () => {
   assert.deepEqual(lineOrder([pr('a', { approvedAt: '2027-01-01T12:00:00Z' }), pr('b'), pr('c')], none), ['b', 'c', 'a']);
   assert.deepEqual(lineOrder([pr('b', { approvedAt: 'x' }), pr('a', { approvedAt: 'x' })], none), ['a', 'b']);

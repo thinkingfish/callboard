@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rows } from './helpers.ts';
-import { asked, type Case, type Home, inDb, line, on, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
+import { asked, type Case, end, type Home, inDb, line, lint, mainMoves, on, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
 
 const cases: Case[] = [];
 const onReady = (name: string, fn: (h: Home) => void | Promise<void>) => cases.push({ name, fn });
@@ -55,6 +55,50 @@ onReady('a delegate moves a PR only past those it covers, and never past one the
   assert.match(e.cb('merge', 'first', 'demo.3'), /^Moved PR #3/);
 });
 
+onReady('a PR whose approval lapsed is in no order but its own: a delegate cannot pass another by moving the one it pulled ahead, and CI tests in the order shown', (h) => {
+  const { e, gh, main, heads } = h;
+  ticks(e);
+  const before = asked(gh).length;
+  // demo.1, approved first, builds on demo.3, and its approval lapsed before its text was on the PR.
+  inDb(e, `INSERT INTO task_after (task_id, after, at) VALUES ('demo.1', 'demo.3', '2026-11-29T12:00:00Z');
+    UPDATE questions SET status = 'withdrawn', lapsed_doc = approved_doc, approved_doc = NULL WHERE task_id = 'demo.1' AND kind = 'pr-body'`);
+  assert.deepEqual(line(e), ['demo.2: merging next · ready to merge', 'demo.3: 2nd to merge']);
+  e.cb('initiative', 'add', 'mine', '--workspace', 'acme', '--name', 'Mine', '--repo', e.repo);
+  inDb(e, "UPDATE tasks SET initiative_id = 'mine' WHERE id = 'demo.3'");
+  e.cb('delegate', 'add', 'lead', '--what', 'converged', '--initiative', 'mine');
+  assert.match(refused(e, 'merge', 'first', 'demo.3', '--as', 'lead'), /would move or pass the PR of demo\.2/);
+  assert.deepEqual(line(e).map((l) => l.split(':')[0]), ['demo.2', 'demo.3']);
+  ticks(e);
+  assert.deepEqual(asked(gh).slice(before), [on('three', main, heads[2])]);
+  // Nor may it pass one that is out of the line for now and keeps its place.
+  inDb(e, "DELETE FROM task_after; UPDATE tasks SET initiative_id = 'mine' WHERE id = 'demo.2'");
+  assert.match(refused(e, 'merge', 'first', 'demo.3', '--as', 'lead'), /would move or pass the PR of demo\.1/);
+});
+
+onReady('a PR moved to the front while another is closed stays ahead of it once that one is open again', (h) => {
+  const { e, gh } = h;
+  e.cb('merge', 'first', 'demo.1');
+  gh.set(1, { state: 'CLOSED' });
+  ticks(e);
+  e.cb('merge', 'first', 'demo.3');
+  gh.set(1, { state: 'OPEN' });
+  e.cb('pr', 'seen', 'demo.1');
+  ticks(e);
+  assert.deepEqual(line(e).map((l) => l.split(':')[0]), ['demo.3', 'demo.1', 'demo.2']);
+});
+
+onReady('CI tests the next PR after the first that nobody has to act on, and still tests the one held up by itself', (h) => {
+  const { e, gh, heads } = h;
+  gh.set(1, { reviewDecision: 'CHANGES_REQUESTED' });
+  ticks(e);
+  assert.match(line(e)[0]!, /^demo\.1: 1st in line, not ready · changes requested on GitHub$/);
+  assert.deepEqual(asked(gh), [on('three', h.main, heads[2])]);
+  const now = mainMoves(h);
+  for (let i = 0; i < asked(gh).length && i < 6; i++) { end(h, i); ticks(e); }
+  assert.ok(asked(gh).includes(on('demo', now)), asked(gh).join(', '));
+  assert.ok(!asked(gh).some((a) => a.includes(`after ${heads[1]!.slice(0, 7)}`)), asked(gh).join(', '));
+});
+
 onReady('two workspaces share the line: a place counts every PR, a scoped view names none of the other\'s, and a delegate does not pass one', (h) => {
   const { e } = h;
   ticks(e);
@@ -92,6 +136,14 @@ onReady('Callboard merges an auto-merge run\'s PR only once it is the one that m
   assert.deepEqual(merges(), []);
   assert.match(e.cb('status'), /PR #2 is not the one that merges next: 2nd to merge .*callboard merge first demo\.2/);
   e.cb('merge', 'first', 'demo.2');
+  // Next in line, it merges only once the line says it is ready.
+  for (const [status, conclusion, said] of [['IN_PROGRESS', '', /^demo\.2: merging next · checks running$/], ['COMPLETED', 'CANCELLED', /^demo\.2: 1st in line, not ready · a check ended without a result$/]] as const) {
+    lint(h, 2, status, conclusion);
+    ticks(e);
+    assert.match(line(e)[0]!, said);
+    assert.deepEqual(merges(), []);
+  }
+  lint(h, 2, 'COMPLETED', 'SUCCESS');
   ticks(e);
   assert.equal(merges().length, 1);
   assert.match(merges()[0]!, /pull\/2 /);

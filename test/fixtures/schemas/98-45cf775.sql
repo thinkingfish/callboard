@@ -792,7 +792,7 @@ CREATE TABLE prs (
   error           TEXT,              -- the last gh failure, until a poll succeeds
   error_at        TEXT,
   linear_history  TEXT               -- why the repository keeps the base's history linear, read when the PR began to conflict: its author rebases; NULL: merges the base in
-, body TEXT, body_question INTEGER, head_repo TEXT, head_ref TEXT, base_ref TEXT, unsettled_json TEXT, ci_json TEXT, ci_passed_json TEXT, poll_started_at TEXT, draft INTEGER NOT NULL DEFAULT 0, title TEXT);
+, body TEXT, body_question INTEGER, head_repo TEXT, head_ref TEXT, base_ref TEXT, unsettled_json TEXT, others_pending INTEGER, ci_json TEXT, ci_passed_json TEXT, poll_started_at TEXT, draft INTEGER NOT NULL DEFAULT 0, title TEXT);
 
 CREATE TABLE publishes (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

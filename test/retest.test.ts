@@ -8,7 +8,7 @@ import { nextRetests, type Result, type RetestPr, type RetestRun, RUNS_AT_ONCE, 
 const M = 'main-2';
 const OLD = 'main-1';
 const REPO = 'acme/demo';
-const pr = (n: number, o: Partial<RetestPr> = {}): RetestPr => ({ task: `demo.${n}`, number: n, head: `head-${n}`, baseRef: 'main', base: M, place: n, wait: null, result: null, ...o });
+const pr = (n: number, o: Partial<RetestPr> = {}): RetestPr => ({ task: `demo.${n}`, number: n, head: `head-${n}`, baseRef: 'main', base: M, place: n, held: () => false, wait: null, result: null, ...o });
 const run = (n: number, o: Partial<RetestRun> = {}): RetestRun => ({ task: `demo.${n}`, head: `head-${n}`, base: M, baseRef: 'main', after: null, tree: null, outcome: null, ...o });
 const tip = (is: Tip['is'] = null, commit = M): Map<string, Tip> => new Map([['main', { commit, is }]]);
 const next = (prs: RetestPr[], o: { runs?: RetestRun[]; tips?: Map<string, Tip>; inProgress?: number; stopped?: boolean } = {}) =>
@@ -57,6 +57,12 @@ test('the first in the merge line goes first, then the second after it, then the
   const left = prs.map((p) => (p.number === 2 ? { ...p, result: 'going' as const } : p));
   assert.deepEqual(says(next(left, { runs: had })), ['demo.3', 'demo.1']);
   assert.deepEqual(says(next([pr(5, { place: 1 }), pr(4, { place: 1 })])), ['demo.4', 'demo.5 after demo.4']);
+});
+
+test('a PR somebody has to act on holds no place in the stack, and is still tested by itself', () => {
+  assert.deepEqual(says(next([pr(1, { held: () => true }), pr(2), pr(3)])), ['demo.2', 'demo.3 after demo.2']);
+  const green = [pr(1, { held: () => true }), pr(2, { result: 'passed' }), pr(3, { result: 'passed' })];
+  assert.deepEqual(says(next(green)), ['demo.3 after demo.2', 'demo.1']);
 });
 
 test('a PR whose test on this base ended badly holds no place in the stack', () => {

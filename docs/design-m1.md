@@ -2910,7 +2910,8 @@ of it; whoever merges follows it.
 - **Order.** By `tasks.merge_place`, which only a move sets, then by the first
   approval, then by number. Each PR then pulls those it is stacked on to just
   before itself. Joining writes nothing. A PR whose approval lapsed, or that
-  closed and was reopened, comes back in its old place. The line spans
+  closed and was reopened, comes back in its old place among the rest, and
+  decides nothing of their order while it is out. The line spans
   workspaces, and a view of one counts the others' PRs without naming them.
 - **How a PR stands** replaces plain `converged` in `status`, the console, and
   the `[converged]` item: `merging next · CI on current main`, `behind #260 ·
@@ -2922,7 +2923,8 @@ of it; whoever merges follows it.
   stacked on to the front, logs who did it (`merge-first`), and prints the new
   line. It is the developer's, or a delegate's with `converged` for every PR it
   moves or passes, never past one the developer moved.
-- **Who follows it.** CI's retests take its order. An auto-merge run whose text
+- **Who follows it.** CI's retests take its order; one that is held up is tested
+  by itself, never as the first of a pair. An auto-merge run whose text
   was approved waits until it is the one merging next. A solo run has no text
   to approve, so it is in no line. Nor is a fork's PR.
 - **Off.** `merge.order` set to `none` on a repository, the developer's choice:

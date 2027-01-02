@@ -1687,6 +1687,8 @@ export function setUp(db: DB): void {
   // The branch the PR merges into, and the checks on its head that ended neither failing nor succeeding: a merge Callboard makes itself checks both.
   addColumn(db, 'prs', 'base_ref', 'TEXT');
   addColumn(db, 'prs', 'unsettled_json', 'TEXT');
+  // Whether a check that is no job of the CI check still runs on head_oid: what CI says stands apart (src/mergeline.ts).
+  addColumn(db, 'prs', 'others_pending', 'INTEGER');
   // The head's GitHub Actions jobs, with what each CI check job's notice says it checked: the Check line's CI part.
   addColumn(db, 'prs', 'ci_json', 'TEXT');
   // The last run of the CI check that passed in full on any head of the PR ({head, base, run}): a push replaces ci_json, and a later commit that changes only the journal can rest on it.

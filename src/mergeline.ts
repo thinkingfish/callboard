@@ -11,25 +11,27 @@
 import { ciTrouble, ciPassFor, delivers, failedChecks, mergeLacks } from './cigate.ts';
 import { ciVerdict } from './core/ci.ts';
 import { taskName } from './core/names.ts';
-import { type LineFacts, type LinePr, type LineStand, lineOrder, moveToFront, standings } from './core/mergeline.ts';
+import { type LineFacts, type LinePr, type LineStand, lineOrder, type Move, moveToFront, standings } from './core/mergeline.ts';
 import { refusal } from './cirun.ts';
 import { type DB, logEvent, tx } from './db.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { journalState } from './followup.ts';
 import { deferring } from './park.ts';
 import { ciDecides, prefsForTask } from './prefs.ts';
-import { ciJobs, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
+import { ciJobs, othersRun, readingDue, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
 import { approvedBody, publishProblem } from './publishing/publish.ts';
 import { leadMayReuse } from './scope.ts';
 import { linksOf, measuredFrom, moveOf, stackState } from './stackwork.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
 
-/** An open PR whose text the developer approved at some time, with its task. */
+/** A PR that has not merged whose text the developer approved at some time, with its task. */
 interface Entry {
   task: TaskRow;
   pr: PrRow;
   place: number | null;
   approvedAt: string;
+  /** Whether the PR and its task are open, and its initiative active. */
+  open: boolean;
 }
 
 /** One line: a repository's base branch. */
@@ -41,21 +43,22 @@ const clientOf = (db: DB, task: TaskRow) => q.initiative(db, task.initiative_id)
 /** Whether whoever merges the repository's PRs follows Callboard's order (merge.order). */
 const followed = (db: DB, task: TaskRow) => prefsForTask(db, task).find((e) => e.key === 'merge.order')!.value !== 'none';
 
-/** The open PRs of open tasks, of one repository or all, whose text the developer approved at some time, by number. */
+/** The PRs that have not merged, of one repository or all, whose text the developer approved at some time, by number. */
 function approvedOnce(db: DB, repo?: string): Entry[] {
-  return all<PrRow & { approved: string }>(db, `SELECT p.*, MIN(x.answered_at) AS approved FROM prs p
+  return all<PrRow & { approved: string; is_open: number }>(db, `SELECT p.*, MIN(x.answered_at) AS approved,
+       t.closed_at IS NULL AND i.lifecycle = 'active' AND COALESCE(p.state, 'OPEN') = 'OPEN' AS is_open FROM prs p
      JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
      JOIN questions x ON x.task_id = t.id AND x.kind = 'pr-body' AND COALESCE(x.approved_doc, x.lapsed_doc) IS NOT NULL
-     WHERE t.closed_at IS NULL AND i.lifecycle = 'active' AND COALESCE(p.state, 'OPEN') = 'OPEN' AND p.repo = COALESCE(?, p.repo) COLLATE NOCASE
+     WHERE COALESCE(p.state, 'OPEN') != 'MERGED' AND p.repo = COALESCE(?, p.repo) COLLATE NOCASE
      GROUP BY p.task_id ORDER BY p.number`, repo ?? null)
-    .map(({ approved, ...pr }) => {
+    .map(({ approved, is_open, ...pr }) => {
       const task = q.task(db, pr.task_id)!;
-      return { task, pr, place: task.merge_place, approvedAt: approved };
+      return { task, pr, place: task.merge_place, approvedAt: approved, open: !!is_open };
     });
 }
 
 /** Why the PR has no place in a line, whatever its text; null when it can have one. */
-function outside(db: DB, e: Entry): string | null {
+function outside(db: DB, e: Pick<Entry, 'task' | 'pr'>): string | null {
   const { pr, task } = e;
   if (pr.head_repo && pr.head_repo.toLowerCase() !== pr.repo.toLowerCase()) return `PR #${pr.number} is from a fork, so who merges it does not follow Callboard's order`;
   // One in a stack goes into the branch below it for now, and into its task's base in the end.
@@ -81,15 +84,39 @@ function belowOf(db: DB, tasks: readonly string[]): Map<string, string[]> {
 
 const linePr = (e: Entry): LinePr => ({ task: e.task.id, number: e.pr.number, place: e.place, approvedAt: e.approvedAt });
 
-/** The place of each PR of the repository in the order they are to merge, by task: also where no line is shown, for what CI tests next. */
-export function mergeOrder(db: DB, repo: string): Map<string, number> {
-  const es = approvedOnce(db, repo);
-  const prs = es.map((e) => (outside(db, e) ? { ...linePr(e), place: null } : linePr(e)));
-  return new Map(lineOrder(prs, belowOf(db, prs.map((p) => p.task))).map((id, i) => [id, i]));
+/** A line's PRs in order, and what each is stacked on that has not merged. */
+interface Ordered extends Key { entries: Entry[]; below: Map<string, string[]> }
+
+/** Every line of one repository or all, in order: the one place that decides who is in a line, and where. */
+function ordered(db: DB, repo?: string): Ordered[] {
+  const lines = new Map<string, Ordered>();
+  for (const e of approvedOnce(db, repo)) {
+    if (!e.open || outside(db, e) || !approved(db, e)) continue;
+    const key = { repo: e.pr.repo, base: e.task.base };
+    const line = lines.get(keyText(key)) ?? { ...key, entries: [], below: new Map<string, string[]>() };
+    line.entries.push(e);
+    lines.set(keyText(key), line);
+  }
+  for (const line of lines.values()) {
+    line.below = belowOf(db, line.entries.map((e) => e.task.id));
+    const order = lineOrder(line.entries.map(linePr), line.below);
+    line.entries.sort((a, b) => order.indexOf(a.task.id) - order.indexOf(b.task.id));
+  }
+  return [...lines.values()];
 }
 
+/** The place of each PR of the repository in the order they are to merge, by task, for what CI tests next: each line's own order, and by approval where no line is shown. */
+export function mergeOrder(db: DB, repo: string): Map<string, number> {
+  const inLine = ordered(db, repo).flatMap((l) => l.entries.map((e) => e.task.id));
+  const rest = approvedOnce(db, repo).filter((e) => e.open && approved(db, e) && !inLine.includes(e.task.id)).map((e) => ({ ...linePr(e), place: null }));
+  return new Map([...inLine, ...lineOrder(rest, belowOf(db, rest.map((p) => p.task)))].map((id, i) => [id, i]));
+}
+
+/** Whether the line holds the PR up, so that others merge before it. Never where no line is shown. */
+export const heldUp = (c: Ctx, task: TaskRow, pr: PrRow): boolean => !outside(c.db, { task, pr }) && readyFacts(c, { task, pr }).held !== null;
+
 /** What a person or an agent has to do on the PR before it merges, in a few words; else what it still waits for, once asked. */
-function readyFacts(c: Ctx, e: Entry): Pick<LineFacts, 'held' | 'needs'> {
+function readyFacts(c: Ctx, e: Pick<Entry, 'task' | 'pr'>): Pick<LineFacts, 'held' | 'needs'> {
   const { db } = c;
   const { task, pr } = e;
   const held = (why: string) => ({ held: why, needs: () => null });
@@ -120,7 +147,7 @@ function readyFacts(c: Ctx, e: Entry): Pick<LineFacts, 'held' | 'needs'> {
   let lacksCi = false;
   if (pushed) {
     if (failedChecks(db, task, pr)) return held('a check fails');
-    if (!ci && unsettledChecks(pr).length) return held('a check ended without a result');
+    if (unsettledBesides(pr, ci).length) return held('a check ended without a result');
     const lacks = mergeLacks(db, task, pr);
     const own = ciVerdict(ciJobs(pr), on.commit).kind;
     if (lacks && !(pr.base_oid && leadMayReuse(task.repo, on.commit, pr.base_oid, pr.base_ref ?? base, ciPassFor(db, task), own === 'none' || own === 'running'))) {
@@ -133,20 +160,32 @@ function readyFacts(c: Ctx, e: Entry): Pick<LineFacts, 'held' | 'needs'> {
   return {
     held: null,
     needs: () => {
-      if (!pr.polled_at || sent || stack?.kind === 'unseen') return 'GitHub is to be read again';
-      if (!pushed) return 'its latest commit is to be pushed';
+      if (!pushed && !sent && pr.polled_at) return 'its latest commit is to be pushed';
+      // What the last read said may no longer hold: a merge or a push since asked for a newer one, as the Check line and an auto-merge say too.
+      if (!pr.polled_at || sent || stack?.kind === 'unseen' || readingDue(pr)) return 'GitHub is to be read again';
       if (approvedBody(db, task.id)?.qn.id !== pr.body_question) return 'its approved text is to be set on GitHub';
       if (pr.draft) return 'Callboard is to mark it ready for review';
       if (journalState(task.repo, measuredFrom(db, task, on.commit), on.commit, pr.number).kind === 'open') return 'its journal entry is to be closed';
       if (lacksCi) return `CI on current ${base}`;
       if (pr.mergeable !== 'MERGEABLE') return 'GitHub has not said whether it can merge';
-      if (ci) return 'ready to merge';
-      return pr.checks === 'pending' ? 'checks running' : null;
+      // What CI runs is told above, and its run on a commit that only closes the journal holds no merge up.
+      if (ci ? othersRun(pr) : pr.checks === 'pending') return 'checks running';
+      return ci ? 'ready to merge' : null;
     },
   };
 }
 
-interface Line extends Key { entries: Entry[]; stands: Map<string, LineStand> }
+/** The checks that ended without a result, where CI runs the full check but for its own jobs: what those say is CI's to tell, by whichever run decides. */
+function unsettledBesides(pr: PrRow, ci: boolean) {
+  const own = ci ? ciJobs(pr).filter((j) => j.result !== 'passed').map((j) => `${j.name}\n${j.result}`) : [];
+  return unsettledChecks(pr).filter((u) => {
+    const i = own.indexOf(`${u.name}\n${u.result.toLowerCase()}`);
+    if (i >= 0) own.splice(i, 1);
+    return i < 0;
+  });
+}
+
+interface Line extends Ordered { stands: Map<string, LineStand> }
 
 /** How another task is named for a reader of one workspace, or of all: by its PR, else its ID. */
 function prName(db: DB, id: string, client: string | undefined): string {
@@ -159,24 +198,13 @@ function prName(db: DB, id: string, client: string | undefined): string {
 /** Every merge line, or one repository's, read now. client: the workspace whose view this is for, which names no other's. */
 function readLines(c: Ctx, client: string | undefined, repo?: string): Line[] {
   const { db } = c;
-  const lines = new Map<string, Line>();
-  for (const e of approvedOnce(db, repo)) {
-    if (outside(db, e) || !approved(db, e)) continue;
-    const key = { repo: e.pr.repo, base: e.task.base };
-    const line = lines.get(keyText(key)) ?? { ...key, entries: [], stands: new Map<string, LineStand>() };
-    line.entries.push(e);
-    lines.set(keyText(key), line);
-  }
-  for (const line of lines.values()) {
-    const below = belowOf(db, line.entries.map((e) => e.task.id));
-    const order = lineOrder(line.entries.map(linePr), below);
-    line.entries.sort((a, b) => order.indexOf(a.task.id) - order.indexOf(b.task.id));
-    line.stands = standings(line.entries.map((e) => {
-      const behind = [...new Set(below.get(e.task.id)!.map((id) => prName(db, id, client)))];
+  return ordered(db, repo).map((line) => ({
+    ...line,
+    stands: standings(line.entries.map((e) => {
+      const behind = [...new Set(line.below.get(e.task.id)!.map((id) => prName(db, id, client)))];
       return { task: e.task.id, behind, ...(behind.length ? { held: null, needs: () => null } : readyFacts(c, e)) };
-    }));
-  }
-  return [...lines.values()];
+    })),
+  }));
 }
 
 /** How tasks' PRs stand in their merge lines; each repository is read once, for one view. */
@@ -193,7 +221,7 @@ export function lineReader(c: Ctx, client?: string): (taskId: string) => LineSta
 }
 
 /** What a move of the task's PR to the front would do, or why it has no place to move. client: as in readLines. */
-export function planFirst(c: Ctx, taskId: string, client?: string): { order: string[]; moved: string[]; passed: string[]; key: Key } | { refuse: string } {
+export function planFirst(c: Ctx, taskId: string, client?: string): (Move & { key: Key }) | { refuse: string } {
   const { db } = c;
   const task = q.task(db, taskId);
   if (!task || (client !== undefined && clientOf(db, task) !== client)) return { refuse: `no task ${taskId}` };
@@ -202,15 +230,13 @@ export function planFirst(c: Ctx, taskId: string, client?: string): { order: str
   if (!pr) return { refuse: `${taskId} has no PR yet; it joins the merge line once its PR is open and you approved its title and body` };
   if (pr.state === 'MERGED' || pr.state === 'CLOSED') return { refuse: `PR #${pr.number} of ${taskId} is ${pr.state.toLowerCase()}` };
   const here = approvedOnce(db, pr.repo);
-  const me = here.find((e) => e.task.id === taskId);
+  const me = here.find((e) => e.task.id === taskId && e.open);
   if (!me || !approved(db, me)) return { refuse: `the title and body of PR #${pr.number} are not approved; ${taskId} joins the merge line once they are` };
   const out = outside(db, me);
   if (out) return { refuse: out };
-  // Those out of the line for now keep a place in it, for when they are back.
-  const line = here.filter((e) => e.task.base === task.base && !outside(db, e));
-  const m = moveToFront(line.map(linePr), belowOf(db, line.map((e) => e.task.id)), taskId);
-  const now = new Set(line.filter((e) => approved(db, e)).map((e) => e.task.id));
-  return { order: m.order, moved: m.moved.filter((id) => now.has(id)), passed: m.passed.filter((id) => now.has(id)), key: { repo: pr.repo, base: task.base } };
+  const line = ordered(db, pr.repo).find((l) => l.entries.some((e) => e.task.id === taskId))!;
+  const away = here.filter((e) => e.task.base === task.base && !line.entries.some((x) => x.task.id === e.task.id));
+  return { ...moveToFront(line.entries.map(linePr), line.below, taskId, away.map(linePr)), key: { repo: pr.repo, base: task.base } };
 }
 
 /** callboard merge first: moves the task's PR, with those it is stacked on, to the front. by: 'developer' or the delegate. Returns what it says; throws on a refusal. */
@@ -219,15 +245,10 @@ export function mergeFirst(c: Ctx, taskId: string, by: { name: string; whom: str
   const done = tx(db, () => {
     const m = planFirst(c, taskId, client);
     if ('refuse' in m) throw new Error(m.refuse);
-    if (!m.passed.length) {
-      // It is first already; that the developer wants it there still counts against a delegate's move.
-      for (const id of m.moved) noteMover(db, id, by.name);
-      if (m.order.some((id) => q.task(db, id)!.merge_place === null)) writeOrder(db, m.order);
-      return { ...m, already: true };
-    }
+    // Also where it is first already: one out of the line may have a place before it, and that the developer wants it first counts against a delegate's move.
     writeOrder(db, m.order);
     for (const id of m.moved) noteMover(db, id, by.name);
-    return { ...m, already: false };
+    return { ...m, already: !m.passed.length };
   });
   const full = (id: string) => `PR #${q.pr(db, id)!.number} (${id})`;
   const mine = (id: string) => client === undefined || clientOf(db, q.task(db, id)!) === client;

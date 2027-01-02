@@ -19,6 +19,11 @@ export const checkLine = (e: Env, n: number) => new RegExp(`▸ demo\\.${n} [^�
 /** callboard merge's rows, as "demo.1: merging next"; one of another workspace by its number alone. */
 export const line = (e: Env, ...a: string[]) => [...e.cb('merge', ...a).matchAll(/^ {2}(\d+)\. (?:PR #\d+ \((\S+)\) \S.*? {2})?(.*)$/gm)].map((m) => `${m[2] ?? m[1]}: ${m[3]}`);
 export const stageOf = (e: Env, n: number) => new RegExp(`▸ demo\\.${n} [^▸]*?\\n {4}Stage {3}(.*)$`, 'm').exec(e.cb('status'))![1]!;
+/** The lint check of PR #n, which is no job of the CI check, as GitHub has it. */
+export const lint = (h: Home, n: number, status: 'IN_PROGRESS' | 'COMPLETED', conclusion: string) => h.gh.set(n, {
+  statusCheckRollup: [...(h.gh.view(n)['statusCheckRollup'] as Record<string, unknown>[]).filter((c) => c['name'] !== 'lint'),
+    { __typename: 'CheckRun', name: 'lint', detailsUrl: 'https://github.com/acme/demo/actions/runs/4241/job/1', status, conclusion }],
+});
 /** What a command that must fail says. */
 export const refused = (e: Env, ...a: string[]) => {
   const r = e.cbRaw({}, ...a);

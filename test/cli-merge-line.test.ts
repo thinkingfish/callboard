@@ -9,7 +9,7 @@ import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { buildBoard } from '../src/board.ts';
 import { openDb } from '../src/db.ts';
 import { type Env } from './helpers.ts';
-import { type Case, checkLine, draft, end, type Home, inDb, line, mainMoves, own, parked, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
+import { type Case, checkLine, draft, end, type Home, inDb, line, lint, mainMoves, own, parked, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
 
 const cases: Case[] = [];
 const onReady = (name: string, fn: (h: Home) => void | Promise<void>) => cases.push({ name, fn });
@@ -56,6 +56,37 @@ onReady('when main moves, the next one waits for CI there; one whose check fails
   end(h, 0, 'failed');
   ticks(e);
   assert.deepEqual(line(e).slice(0, 2), ['demo.1: 1st in line, not ready · a check fails', 'demo.2: merging next · CI on current main']);
+});
+
+onReady('a green PR is not ready to merge while a newer read of it, or a check besides CI, has not ended, and is held up by one that ended without a result', (h) => {
+  const { e } = h;
+  ticks(e);
+  assert.equal(line(e)[0], 'demo.1: merging next · ready to merge');
+  for (const unread of ["due_at = NULL", "poll_started_at = '2026-11-29T12:00:00Z'"]) {
+    inDb(e, `UPDATE prs SET ${unread} WHERE number = 1`);
+    assert.equal(line(e)[0], 'demo.1: merging next · GitHub is to be read again', unread);
+    if (unread.startsWith('poll')) assert.match(checkLine(e, 1), /GitHub has not answered/);
+    inDb(e, "UPDATE prs SET due_at = '2026-11-29T12:00:00Z', poll_started_at = NULL WHERE number = 1");
+  }
+  lint(h, 1, 'IN_PROGRESS', '');
+  ticks(e);
+  assert.match(checkLine(e, 1), /CI passed/);
+  assert.equal(line(e)[0], 'demo.1: merging next · checks running');
+  lint(h, 1, 'COMPLETED', 'CANCELLED');
+  ticks(e);
+  assert.deepEqual(line(e).slice(0, 2), ['demo.1: 1st in line, not ready · a check ended without a result', 'demo.2: merging next · ready to merge']);
+});
+
+onReady('a job of CI\'s own run that was cancelled holds nothing up once a run asked for passed', (h) => {
+  const { e } = h;
+  own(h, 1, { ci: { run: 1, jobs: [{ id: 10, name: 'build', result: 'cancelled' }] } });
+  draft(h, 2, 3);
+  // Callboard asks for one itself, as nothing says how CI stands.
+  ticks(e);
+  end(h, h.gh.asked().length - 1);
+  ticks(e);
+  assert.match(checkLine(e, 1), /passed/);
+  assert.equal(line(e)[0], 'demo.1: merging next · ready to merge');
 });
 
 onReady('GitHub refused a run for another task: a PR nobody has CI test is held up, one tested on this main is next, and a run on demand puts the first back', (h) => {

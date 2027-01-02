@@ -595,6 +595,35 @@ test("the console moves a task in its initiative's queue and edits the initiativ
   assert.equal((await action(c, 'initiative', ['edit', 'demo', '--delivery=on'])).status, 400);
 });
 
+test('a console of one workspace moves a PR in the merge line, and neither its reply nor the log names another workspace\'s PR', async (t) => {
+  if (noSockets(t)) return;
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  e.cb('workspace', 'set', 'globex', '--fake', e.profile('globex'));
+  e.cb('initiative', 'add', 'hush', '--workspace', 'globex', '--name', 'Hush', '--repo', e.repo);
+  e.cb('task', 'add', 'hush', '--branch', 'h1', '--title', 'Hush secret');
+  e.cb('task', 'add', 'hush', '--branch', 'h2', '--title', 'Hush below');
+  const db = new DatabaseSync(join(e.home, 'callboard.db'));
+  for (const [n, id, at] of [[41, 'hush.1', '10'], [42, 'demo.1', '11'], [43, 'hush.2', '12']] as const) {
+    db.prepare("INSERT INTO prs (task_id, repo, number, url, state, base_ref, recorded_at) VALUES (?, 'acme/demo', ?, ?, 'OPEN', 'main', '2026-11-29T09:00:00Z')").run(id, n, `https://github.com/acme/demo/pull/${n}`);
+    const qn = Number(db.prepare("INSERT INTO questions (task_id, kind, text, status, created_at, answered_at) VALUES (?, 'pr-body', 'ok?', 'answered', ?, ?)").run(id, `2026-11-29T${at}:00:00Z`, `2026-11-29T${at}:00:00Z`).lastInsertRowid);
+    const doc = Number(db.prepare("INSERT INTO documents (question_id, version, by, path, text, created_at) VALUES (?, 1, 'agent', 'body.md', 'A body', ?)").run(qn, `2026-11-29T${at}:00:00Z`).lastInsertRowid);
+    db.prepare('UPDATE questions SET approved_doc = ? WHERE id = ?').run(doc, qn);
+  }
+  // The task moved builds on one of the other workspace's.
+  db.prepare("INSERT INTO task_after (task_id, after, at) VALUES ('demo.1', 'hush.2', '2026-11-29T12:00:00Z')").run();
+  db.close();
+  const c = await startConsole(e, 'console', '--workspace', 'acme');
+  const moved = await action(c, 'merge', ['first', 'demo.1']);
+  assert.ok(moved.ok, moved.output ?? moved.error);
+  assert.match(moved.output!, /^Moved PR #42 \(demo\.1\) to the front/);
+  assert.match(moved.output!, /\n {2}1\. a PR of another workspace\n {2}2\. PR #42 .*\n {2}3\. a PR of another workspace/);
+  const log = rows<{ detail: string }>(e, "SELECT detail FROM events WHERE task_id = 'demo.1' AND kind = 'merge-first'").map((r) => r.detail).join('\n');
+  assert.match(log, /with a PR of another workspace, past 1 PR by the developer/);
+  for (const said of [moved.output!, log]) assert.doesNotMatch(said, /hush|#41|#43|Hush/);
+  assert.equal((await action(c, 'merge', ['first', 'hush.1'])).error, 'no task hush.1 for workspace acme');
+});
+
 test("a delegate's question that names no task is answered from its workspace's console, and its standing instructions show beside its items, only within --workspace", async (t) => {
   if (noSockets(t)) return;
   const e = setup(t);

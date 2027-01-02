@@ -351,7 +351,8 @@ and the rules a change there keeps. There is no need to read it whole.
   and `callboard merge first`. `src/core/mergeline.ts` holds the pure rules.
   Every view, CI's retests, an auto-merge run, and the delegate's gate take the
   order from it: never sort PRs to merge elsewhere. It spans workspaces, so
-  what it says for one names no other's PR. What somebody must act on holds a
+  what it says for one names no other's PR. `ordered` there alone decides who is
+  in a line: a PR out of it for now keeps a place and orders nothing. What somebody must act on holds a
   PR up, and what only takes time does not (`readyFacts`). `src/cli/merging.ts`
   is the command, and `test/cli-merge-*.test.ts` its tests.
 - `src/stackwork.ts` holds what a stacked task builds on: the branch below,

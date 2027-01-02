@@ -224,6 +224,8 @@ type Planned = {
   defaultRepoOf?: string;
   /** What else it names, which must be in the console's --workspace scope too: task add --idea's idea. */
   also?: Target[];
+  /** Its answer names other tasks than its target: it runs with the console's own --workspace, which keeps another workspace's out of it. */
+  scoped?: boolean;
 };
 
 /**
@@ -551,7 +553,7 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
   merge: (a) => {
     const [sub, task] = a;
     if (sub !== 'first' || !task || !ID.test(task) || a.length !== 2) throw new HttpError(400, 'usage: :merge first <task>');
-    return { argv: ['merge', 'first', task], target: { kind: 'task', id: task } };
+    return { argv: ['merge', 'first', task], target: { kind: 'task', id: task }, scoped: true };
   },
   // Moving a waiting test run, by pid, or a task's next run, to the head of its lane of the test queue; --undo puts it back.
   tests: (a) => {
@@ -1393,6 +1395,7 @@ export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
         checkScope(plan.target);
         for (const t of plan.also ?? []) checkScope(t);
         for (const r of plan.repos ?? []) checkRepo(r);
+        if (plan.scoped && o.client) plan.argv.push(`--workspace=${o.client}`);
         // Left out, --repo is the initiative's one repository (task add): the same check. With none or several, the CLI refuses.
         if (plan.defaultRepoOf) {
           const repos = initiativeRepos(db, plan.defaultRepoOf);

@@ -12,7 +12,7 @@ import { type DB, logEvent } from './db.ts';
 import { type Ctx, hasAuthor, taskSnapshot } from './engine.ts';
 import { journalState } from './followup.ts';
 import { GithubPending } from './github.ts';
-import { mergeOrder } from './mergeline.ts';
+import { heldUp, mergeOrder } from './mergeline.ts';
 import { deferring } from './park.ts';
 import { ciDecides, chainForTask } from './prefs.ts';
 import { ciJobs, pollAgain, unapproved } from './prwatch.ts';
@@ -91,7 +91,7 @@ function standing(c: Ctx, repo: string, prs: Row[]): Retests & { prs: RetestPr[]
   const order = mergeOrder(db, repo);
   const facts = prs.map((p): RetestPr => ({
     task: p.task_id, number: p.number, head: p.head_oid, baseRef: p.base_ref, base: p.base_oid, result: resultOn(db, p),
-    place: order.get(p.task_id) ?? Infinity,
+    place: order.get(p.task_id) ?? Infinity, held: () => heldUp(c, q.task(db, p.task_id)!, p),
     wait: notReady(c, q.task(db, p.task_id)!, p, tips.get(p.base_ref)!.commit),
   }));
   const runs = all<CiRunRow>(db, 'SELECT * FROM ci_runs WHERE repo = ? COLLATE NOCASE', repo);

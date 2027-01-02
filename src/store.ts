@@ -344,6 +344,8 @@ export interface PrRow {
   failing_json: string | null;
   /** [{name, result}] of the checks on head_oid that were cancelled, need action, or ended otherwise without a success. */
   unsettled_json: string | null;
+  /** 1 while a check on head_oid that is no job of the CI check runs; null until a poll says. */
+  others_pending: number | null;
   /** [CiJob] of head_oid: its Actions jobs, and what each CI check job said it checked (src/core/ci.ts). */
   ci_json: string | null;
   /** CiPass: the last run of the CI check that passed in full on any head of the PR. */

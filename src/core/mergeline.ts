@@ -17,14 +17,18 @@ export interface LinePr {
 /** What each task is stacked on, by task; tasks with no PR in the line count too. */
 export type Stacked = ReadonlyMap<string, readonly string[]>;
 
+/** By stored place, those with none after the rest; then by first approval; then by number. */
+const byPlace = (prs: readonly LinePr[]): string[] =>
+  [...prs].sort((a, b) => ((a.place ?? Infinity) === (b.place ?? Infinity) ? 0 : (a.place ?? Infinity) - (b.place ?? Infinity))
+    || (a.approvedAt < b.approvedAt ? -1 : a.approvedAt > b.approvedAt ? 1 : a.number - b.number)).map((p) => p.task);
+
 /**
  * The order: by stored place, those with none after the rest; then by first
  * approval; then by number. Each PR pulls those it is stacked on to just
  * before itself, so none is ever ahead of one below it. The links have no cycle.
  */
 export function lineOrder(prs: readonly LinePr[], below: Stacked): string[] {
-  const sorted = [...prs].sort((a, b) => ((a.place ?? Infinity) === (b.place ?? Infinity) ? 0 : (a.place ?? Infinity) - (b.place ?? Infinity))
-    || (a.approvedAt < b.approvedAt ? -1 : a.approvedAt > b.approvedAt ? 1 : a.number - b.number)).map((p) => p.task);
+  const sorted = byPlace(prs);
   const out: string[] = [];
   const seen = new Set<string>();
   const put = (task: string) => {
@@ -45,12 +49,28 @@ function allBelow(below: Stacked, task: string, seen = new Set<string>()): Set<s
   return seen;
 }
 
-/** Moves a PR to the front, with those it is stacked on before it. passed: the PRs that were ahead of any of them. */
-export function moveToFront(prs: readonly LinePr[], below: Stacked, task: string): { order: string[]; moved: string[]; passed: string[] } {
+/** What a move does. order: every PR's new place, those out of the line included. passed: the PRs of the line that were ahead; out: those out of it that were. */
+export interface Move { order: string[]; moved: string[]; passed: string[]; out: string[] }
+
+/**
+ * Moves a PR to the front, with those it is stacked on before it. away: PRs
+ * out of the line for now (closed, or their approval lapsed). They decide
+ * nothing of the line's own order, whatever builds on what, and keep their
+ * place among the rest for when they are back.
+ */
+export function moveToFront(prs: readonly LinePr[], below: Stacked, task: string, away: readonly LinePr[] = []): Move {
   const was = lineOrder(prs, below);
   const with_ = allBelow(below, task).add(task);
   const moved = was.filter((t) => with_.has(t));
-  return { order: [...moved, ...was.filter((t) => !with_.has(t))], moved, passed: was.slice(0, was.indexOf(task)).filter((t) => !with_.has(t)) };
+  // Each one that is away goes just after the last that its own place is behind.
+  const sorted = byPlace([...prs, ...away]);
+  const all = [...was];
+  for (const t of sorted.filter((x) => away.some((p) => p.task === x))) {
+    const ahead = sorted.slice(0, sorted.indexOf(t));
+    all.splice(all.findLastIndex((x) => ahead.includes(x)) + 1, 0, t);
+  }
+  const before = all.slice(0, all.indexOf(task)).filter((t) => !with_.has(t));
+  return { order: [...moved, ...all.filter((t) => !moved.includes(t))], moved, passed: before.filter((t) => was.includes(t)), out: before.filter((t) => !was.includes(t)) };
 }
 
 /** What decides how a PR in the line stands, in the line's order. */
