@@ -49,6 +49,8 @@ test('a private name is hidden wherever it is found, whatever its letters do in 
     ['\u039f\u0394\u039f\u03a3 \u03bf\u03b4\u03bf\u03c3 \u03bf\u03b4\u03bf\u03c2', ['\u03bf\u03b4\u03bf\u03c2'], '<private> <private> <private>'],
     ['Acme Corp, acmeACME', ['acme', 'Acme Corp'], '<private>, <private><private>'],
     ['x abcd y', ['abc', 'bcd'], 'x <private> y'],
+    ['For Anna K and AnnaAnnaAnna.', ['AnnaAnna'], 'For Anna K and <private>.'],
+    ['Partner AsterAsterA.', ['AsterA'], 'Partner <private>.'],
     ['my private acme', ['private', 'acme'], 'my <private> <private>'],
     ['none here', ['acme', ''], 'none here'],
   ] as const) {

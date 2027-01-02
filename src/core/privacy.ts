@@ -19,13 +19,13 @@ const fold = (s: string): string => s.toLowerCase().replaceAll('ς', 'σ');
  * The text with every listed name, as namesIn finds it, replaced by
  * <private>: for paths and labels that are shown. Lower case may be longer
  * than the text, so what is found there is taken back to the characters it
- * came from. Names that overlap are replaced together.
+ * came from. Names that overlap, one with itself too, are replaced together.
  */
 export function redact(text: string, names: readonly string[]): string {
   const low = fold(text);
   const spans: [from: number, to: number][] = [];
   for (const n of names.map(fold)) {
-    for (let i = n ? low.indexOf(n) : -1; i >= 0; i = low.indexOf(n, i + n.length)) spans.push([i, i + n.length]);
+    for (let i = n ? low.indexOf(n) : -1; i >= 0; i = low.indexOf(n, i + 1)) spans.push([i, i + n.length]);
   }
   if (!spans.length) return text;
   // Where the character behind each place of the folded text starts and ends in the text.
