@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: []
+prs: [262]
 ---
 
 # Where the demo waits and what Codex recorded
