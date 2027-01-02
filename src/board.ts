@@ -24,7 +24,7 @@ import { bridgeVersion, OBSERVER, threadPass } from './core/thread.ts';
 import { isNotStarted, settleCarries, type Prediction } from './core/predict.ts';
 import { nextInQueue, notStartedLines, queueLine, queueOf, standOf, type QueueStand } from './queue.ts';
 import { prRef, prSummary } from './prwatch.ts';
-import { questionPr } from './publish.ts';
+import { questionPr } from './publishing/publish.ts';
 import { delegatedSummary, holdCausedBy, isHeld, isYours, notesOf, yoursLabel } from './delegate.ts';
 import { type StandingPane, questionFiles, standingPanes } from './standing.ts';
 import { handoffCommand } from './core/standing.ts';
@@ -40,7 +40,7 @@ import { inputForIdea, writerView } from './writer.ts';
 import { scheduleView, schedulesOf, type ScheduleView } from './schedule.ts';
 import { parseIdeaId } from './core/ideas.ts';
 import { type AdvisorHold, type CheckRow, type ConsultRow, advisorHold, advisorLine, approvalPassed, briefingLine, briefingsOf, forDocsLine, heldApproval, taskLook, unreadBeside, latestBriefing, questionsOf } from './advisor.ts';
-import { offeredBriefing, offeredText, publicText, saysNothing } from './briefingpost.ts';
+import { offeredBriefing, offeredText, publicText, saysNothing } from './publishing/briefingpost.ts';
 import { stackNote } from './overview.ts';
 import { findingsText, pointsStand, pointViews, textLeft, textOpen } from './points.ts';
 import { bySectionOf, parseFindings, shownText } from './core/advisor.ts';
@@ -907,7 +907,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
       id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: null, agent: qn.raised_by, outside: false, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
-      attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
+      attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and record your reply, so that a fresh session of it sees it (callboard answered Q${qn.id} --note "<what you replied>")` },
     };
   }
   const held = doc ? heldApproval(c.db, qn.id) : null;

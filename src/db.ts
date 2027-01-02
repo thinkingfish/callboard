@@ -314,7 +314,8 @@ CREATE TABLE IF NOT EXISTS launches (
   started_at      TEXT,
   resolved_at     TEXT,
   launcher        TEXT,            -- the process asking for its session, while requested (src/ticklock.ts, processMark)
-  start_failures  INTEGER NOT NULL DEFAULT 0 -- how many starts in a row failed before it, which Callboard followed by itself (src/startagain.ts); 0 for one asked for
+  start_failures  INTEGER NOT NULL DEFAULT 0, -- how many starts in a row failed before it, which Callboard followed by itself (src/startagain.ts); 0 for one asked for
+  place           TEXT             -- where the adapter found its session, opaque to all but the adapter (SessionInfo.place); NULL until it has
 );
 
 CREATE TABLE IF NOT EXISTS submissions (
@@ -1708,6 +1709,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'launch_waits', 'not_before', 'TEXT');
   addColumn(db, 'launch_waits', 'failures', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'launches', 'start_failures', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'launches', 'place', 'TEXT');
   addColumn(db, 'handoffs', 'prefs', 'TEXT');
   // Workspaces from before they had colors get one each, the oldest first.
   addColumn(db, 'clients', 'color', 'TEXT');
@@ -1795,7 +1797,7 @@ export function setUp(db: DB): void {
   addColumn(db, 'briefings', 'sampled', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'advisor_checks', 'second', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'advisor_points', 'late', 'INTEGER NOT NULL DEFAULT 0');
-  // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/briefingpost.ts).
+  // Approvals from before they named a briefing keep the rule they were made under (keptHere in src/publishing/briefingpost.ts).
   db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('approvals_name_briefings_since', ?)").run(now());
   // A briefing has one length now: what was set for its depth says nothing.
   db.exec("DELETE FROM prefs WHERE key = 'briefing.depth'");

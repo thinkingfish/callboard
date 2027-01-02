@@ -17,20 +17,20 @@
 // (src/core/again.ts): for as long as GitHub cannot be reached, and after any
 // other failure three times, then held until callboard pr retry.
 import { join } from 'node:path';
-import { type DB, getSetting, logEvent, now } from './db.ts';
-import { nowIso } from './clock.ts';
-import { isAncestor } from './followup.ts';
-import { letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
-import { gh } from './privacy.ts';
+import { type DB, getSetting, logEvent, now } from '../db.ts';
+import { nowIso } from '../clock.ts';
+import { isAncestor } from '../followup.ts';
+import { letPending, settleWrites, startWrite, writeError, writeOf } from '../github.ts';
+import { gh } from '../privacy.ts';
 import { privateInBody, prRemote, remoteHead } from './publish.ts';
-import { unapproved } from './prwatch.ts';
-import { unreachable } from './core/ghwrites.ts';
-import { againAt, publishesForward } from './outage.ts';
-import { postedText, postMarker } from './core/advisor.ts';
-import { withoutStackPoints } from './core/overview.ts';
-import { all, one, q, run, type PrRow, type QuestionRow, type TaskRow } from './store.ts';
-import type { BriefingRow } from './advisor.ts';
-import { textLeft } from './points.ts';
+import { unapproved } from '../prwatch.ts';
+import { unreachable } from '../core/ghwrites.ts';
+import { againAt, publishesForward } from '../outage.ts';
+import { postedText, postMarker } from '../core/advisor.ts';
+import { withoutStackPoints } from '../core/overview.ts';
+import { all, one, q, run, type PrRow, type QuestionRow, type TaskRow } from '../store.ts';
+import type { BriefingRow } from '../advisor.ts';
+import { textLeft } from '../points.ts';
 
 type Out = { db: DB; out: (s: string) => void };
 

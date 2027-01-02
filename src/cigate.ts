@@ -16,7 +16,7 @@ import type { Convergence } from './core/predict.ts';
 import { factsOf } from './policy.ts';
 import { ciJobs, ciPassed, failingChecks, unapproved } from './prwatch.ts';
 import { deferring } from './park.ts';
-import { approvedBody, mayDraft, publishProblem } from './publish.ts';
+import { approvedBody, mayDraft, publishProblem } from './publishing/publish.ts';
 import { placeOf } from './repository.ts';
 import { needView, standingWith } from './scope.ts';
 import { baseOf, measuredFrom, scopedFrom } from './stackwork.ts';

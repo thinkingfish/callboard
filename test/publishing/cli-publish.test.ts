@@ -9,11 +9,11 @@
 // are in e2e-publish.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from '../src/spawn.ts';
+import { execFileSync } from '../../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, fakeGh, rows, seededConverged, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 /** demo.1 converged with its PR-body question open, and fake gh. */
 function pairTask(e: Env): { task: string; gh: FakeGh; s: Seeded } {

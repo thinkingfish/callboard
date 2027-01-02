@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type WaitRow, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { agyProfile, askCodexSkillServers, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
-import { TmuxTimeout, type TmuxAdapter } from './adapters/tmux.ts';
+import { TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
@@ -26,7 +26,7 @@ import { processMark, processRuns } from './ticklock.ts';
 import { pendingRename, RENAME_ACTION, renameHolds, renameLeftText } from './renamemoves.ts';
 import { tmpdir } from 'node:os';
 import { sessionTempDir } from './adapters/harness.ts';
-import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask, pausing } from './gate.ts';
+import { FETCH_WAIT, TMUX_WAIT, dropWait, forceCommand, heldLaunch, holdLaunch, isStanding, launchGate, onlyPolicy, placesTaken, startsOnce, trackShortages, waitOf, waitText, waitsUntil, workspaceOfTask, pausing } from './gate.ts';
 import { agyLaneFor, bwrapStatus, harnessLaned, inLane, keyringStatus, type LaneCommand, laneFor, laneOn, makeScratch, removeScratch, scratchDir, scratchProblem, shownCommand } from './lanes.ts';
 import { credentialsNote } from './core/lanes.ts';
 import type { Ctx } from './engine.ts';
@@ -788,6 +788,14 @@ export function launchParticipant(db: DB, adapter: TmuxAdapter, p: ParticipantRo
         outcome: `waiting: ${held && !held.gate.ok ? waitText([held]) : w.reason}. Callboard starts it by itself once ${startsOnce({ gate: g, until: null })} (the watcher must be running); to start it now: ${forceCommand(p)}`,
       };
     }
+    // The watcher goes by the line itself (startWaiting); any other start joins it behind the launches that waited longer.
+    const taken = o.via === 'watcher' ? null : placesTaken(db, p, task, g);
+    if (taken) {
+      const before = waitOf(db, p.id);
+      holdLaunch(db, p, before?.via ?? o.via ?? 'start', [taken], by);
+      if (!before) logEvent(db, 'launch-waiting', `${p.role} waits to start: ${taken}`, { task: p.task_id, participant: p.id });
+      return { participant: p.id, launch: null, outcome: `waiting: ${taken}. Callboard starts it by itself once a place is free (the watcher must be running); to start it now: ${forceCommand(p)}` };
+    }
   }
   // A new branch starts from origin's base, fetched first. Under the tick lock a slow origin holds only this launch: it waits, and a later pass starts it.
   let fetched: string | undefined;
@@ -1030,8 +1038,10 @@ function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: st
     return { participant: p.id, launch: launchId, outcome: `failed: ${cause}` };
   }
   crashPoint('after-launch', p.role);
+  // Kept from the start: a watcher that looks for sessions at another place would take this one for gone.
+  const place = unlessStuck(() => adapter.status(launch.adapter_ref)?.place, undefined) ?? null;
   tx(db, () => {
-    run(db, "UPDATE launches SET status = 'started', started_at = ? WHERE id = ?", now(), launchId);
+    run(db, "UPDATE launches SET status = 'started', started_at = ?, place = ? WHERE id = ?", now(), place, launchId);
     run(db, 'UPDATE participants SET adapter_tag = ? WHERE id = ?', tag, p.id);
   });
   return { participant: p.id, launch: launchId, outcome: `started ${launch.adapter_ref}; awaiting startup confirmation` };

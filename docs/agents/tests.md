@@ -136,17 +136,18 @@ A test that makes a temp directory or a Callboard home uses `tempDir(t)` or
 `setup(t)` from `test/helpers.ts`, which remove it when the test ends.
 
 A file whose tests all start from one long preparation makes it once and puts
-it back before each (`savedHome`, as in `test/cli-draft-pr.test.ts`). Save a
-home without running sessions and restore before each sequential subtest. In
-that file, cases registered with `onDraft(...)` are subtests of “with a draft
-open”. Select the group by its parent title with
-`npm test -- --test-name-pattern='with a draft open' test/cli-draft-pr.test.ts`.
+it back before each (`savedHome`, as in
+`test/publishing/cli-draft-pr.test.ts`). Save a home without running sessions
+and restore before each sequential subtest. In that file, cases registered with
+`onDraft(...)` are subtests of “with a draft open”. Select the group by its
+parent title with
+`npm test -- --test-name-pattern='with a draft open' test/publishing/cli-draft-pr.test.ts`.
 A pattern matching only a child title never enters the parent. The file can
 pass without running any case. Check that your case appears in the output.
 Matching both parent and child still runs the whole group. To narrow it, keep
 the parent filter and add `--test-skip-pattern='other case title'` to exclude
 matching children. For two exclusions, run
-`npm test -- --test-name-pattern='with a draft open' --test-skip-pattern='the setting turned off again|close leaves the draft open' test/cli-draft-pr.test.ts`.
+`npm test -- --test-name-pattern='with a draft open' --test-skip-pattern='the setting turned off again|close leaves the draft open' test/publishing/cli-draft-pr.test.ts`.
 Check that both are skipped and “a draft merged before you approved” runs.
 
 Quick checks accept file paths only.

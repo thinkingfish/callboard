@@ -9,7 +9,7 @@ import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs, sleepSync } from './clock.ts';
 import { readSpool } from './spool.ts';
 import { pollAgain } from './prwatch.ts';
-import { draftsLeft } from './publish.ts';
+import { draftsLeft } from './publishing/publish.ts';
 import { measuredFrom, mergedAway } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type QuestionRow, type TaskRow, all, one, q, run } from './store.ts';
 import { closesWithNoPr } from './core/document.ts';

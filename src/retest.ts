@@ -15,7 +15,7 @@ import { GithubPending } from './github.ts';
 import { deferring } from './park.ts';
 import { ciDecides, chainForTask } from './prefs.ts';
 import { ciJobs, pollAgain, unapproved } from './prwatch.ts';
-import { approvedBody } from './publish.ts';
+import { approvedBody } from './publishing/publish.ts';
 import { ciVerdict, ownRun } from './core/ci.ts';
 import { nextRetests, type Result, type RetestPr, type Retests, type Tip, tipsOf } from './core/retest.ts';
 import { measuredFrom, stackHold } from './stackwork.ts';

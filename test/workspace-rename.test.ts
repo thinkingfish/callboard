@@ -59,7 +59,7 @@ const NO_NAME: Record<string, string> = {
   ideas: 'title brief brief_path blocker_kind blocker first_discussed source status drop_reason',
   initiatives: 'goal progress lifecycle',
   launch_waits: 'via requested_by requested_agent reason short_since not_before',
-  launches: 'status adapter_ref harness_session cause prefs temp_dir requested_by requested_agent launcher',
+  launches: 'status adapter_ref harness_session cause prefs temp_dir requested_by requested_agent launcher place',
   messages: 'to_agent spool_name text sent_text status reason decided_by',
   notified: 'kind how',
   overview_readings: 'links members',

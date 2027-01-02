@@ -1298,6 +1298,12 @@ test('an input whose session ended its turn without deciding is an attention ite
   assert.match(item!.text, /^The writer of acme has worked on W1 since 60s ago: it ended its turn without deciding; read it \(attach\) and tell it to decide, or start it over: callboard writer restart --workspace acme\.$/);
   assert.match(writerStatusLines(w.c, 'acme').join('\n'), /W1 your request "first", .*: the writer is on it; it ended its turn without deciding/);
 
+  // A command its harness rejected in that turn is named, with the reason (I290).
+  run(db, "INSERT INTO session_usage (launch_id, path, ino, offset, state, read_at) VALUES (1, '/r', 1, 0, ?, ?)",
+    JSON.stringify({ denials: { calls: {}, cells: {}, denied: { command: 'callboard writer close W1', id: 'x', reason: 'The briefing forbids it.', late: false } } }), nowIso());
+  driveWriter(w.c, 'acme');
+  assert.equal(inputOf(db, 1)!.reason, "it ended its turn without deciding. Codex's approval review rejected a command in that turn, so it did not run: callboard writer close W1. The reason it gave: The briefing forbids it. Read it (attach) and tell it to decide, or start it over: callboard writer restart --workspace acme");
+
   // Told to decide, it works again: the reason goes, and with it the item.
   advance(60_000);
   run(db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, session_id, payload) VALUES ('h2', ?, 1, 'writer-acme.writer', 'codex', 'said', NULL, '{}')", nowIso());

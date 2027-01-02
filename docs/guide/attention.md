@@ -16,6 +16,8 @@ A **[tmux]** item under **Something looks wrong** means the tmux server that hol
 
 **If a command timed out but there’s no [tmux] item**, find `tmux-server` in `callboard config show`. For `(default)`, run `tmux list-sessions`. For a named server, run `tmux -L NAME list-sessions` with that name.
 
+**If the item says your sessions run on the server at another path**, the watcher was started with another `TMUX_TMPDIR`, or another tmux server name, than the sessions were. They still run. Stop the watcher and start it again with the value the item shows. Do the same with the console. A command you run from a shell with the wrong value is refused or waits, with the same words.
+
 ## Check for an unreachable tmux server
 
 **If `list-sessions` reports `no server running` or `error connecting`**, the server may have exited, or it may still run with its socket file gone. Callboard tells the two apart. It takes the sessions for ended only when no process listens at the socket path, as after a reboot. Then it shows **[session-ended]** or **[parked]**, and you can go on to the [checks before resuming](#before-you-resume). Otherwise it shows **[tmux]**. `callboard resume` is refused, and `start` or `retry` waits until tmux answers, even with `--force`. To get the server back, or to check for yourself, look at the socket.

@@ -59,13 +59,13 @@ import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
 import { waitingRunTask } from './testqueue.ts';
 import { measuredFrom } from './stackwork.ts';
-import { type ParticipantRow, type QuestionRow, all, one, q, questionTask } from './store.ts';
+import { type ParticipantRow, type QuestionRow, all, one, q, questionTask, sessionsStarted } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
 import { parseMarkdown } from './core/markdown.ts';
 import { parseItem } from './core/advisor.ts';
 import { memoryView } from './advisor.ts';
-import { codeDiff } from './codediff.ts';
+import { codeDiff } from './publishing/codediff.ts';
 import type { Round } from './core/thread.ts';
 import type { SessionInfo } from './adapters/types.ts';
 import { type ActionEntry, type ActionState, type ActionWait, ACTION_LIMIT, FINISHED, STALL_MS, activity, actionLog, secs, shownArg } from './consolelog.ts';
@@ -659,7 +659,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const db = openDb(dbPath());
   // Read for each use: the setting can change while the console runs.
-  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''));
+  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''), () => sessionsStarted(db));
   const c: Ctx = {
     db,
     get adapter() {

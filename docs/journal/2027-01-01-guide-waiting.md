@@ -1,7 +1,7 @@
 ---
 status: open
 opened: 2027-01-01
-updated: 2027-01-01
+updated: 2027-01-02
 prs: []
 ---
 
@@ -18,14 +18,15 @@ changes only Markdown.
 
 ## What still applied on main
 
-I compared the guide and code at callboard@0080f65. The changed pages
-link to that revision.
+I first compared the guide and code at callboard@0080f65 and rechecked
+Waiting after merging main at callboard@871fd4d.
 
 - I474. Ideas already covered queue moves, refusals and bottom-up merges.
   Workspace already taught and indexed `initiative edit` and showed
   `:initiative`. I added the console move, a branching example and the
-  single-task labels. A direct start checks room immediately, so the
-  watcher’s order promises no reservation (src/launch.ts:777,1056).
+  single-task labels. The direct start example changed after #264.
+  A new start now waits if it would take a place an older launch in the
+  same workspace could use under its own limit (src/gate.ts:316).
   I left out the drawing characters because the state words and **Needs**
   work without them.
 - I463. Waiting already gave the correct fetch wording and workspace

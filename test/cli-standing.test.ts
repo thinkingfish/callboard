@@ -399,6 +399,29 @@ test('a delegate of two workspaces can run every command its handoff and its que
   }
 });
 
+test('a delegate reads its answers again after a handoff recorded them, and attention has the developer note a reply given in chat (I301)', (t) => {
+  const e = world(t);
+  e.cb('ask', 'Add this brief?', ...as());
+  e.cb('ask', 'Keep the old name?', ...as());
+  e.cb('ask', 'Still open?', ...as());
+  e.cb('tick');
+  const listed = e.cb('attention');
+  assert.match(listed, /or reply in claude-lead's conversation\n +then callboard answered Q2 --note "<what you replied>"\n/);
+  e.cb('answer', 'Q1', 'Yes, as it is.');
+  e.cb('answered', 'Q2', '--note', 'No, rename it.');
+  const first = e.cb('delegate', 'handoff', ...as());
+  assert.match(first, /Answered since the last handoff:\n\n- Q1: Add this brief\?\n {2}Answer: Yes, as it is\./);
+  const fresh = e.cb('delegate', 'handoff', ...as());
+  assert.doesNotMatch(fresh, /Yes, as it is/, 'reported once');
+  const [, again] = /- Every answer you were given, again: callboard (.+)$/m.exec(fresh)!;
+  const answers = e.cb(...again!.split(' '));
+  assert.match(answers, /^Q1, answered .+: Add this brief\?\n {2}Answer: Yes, as it is\.\nQ2, answered .+: Keep the old name\?\n {2}Answer: No, rename it\.\n$/);
+  // A read records nothing: what the next handoff reports as new does not change.
+  e.cb('answer', 'Q3', 'Not now.');
+  assert.match(e.cb(...again!.split(' ')), /Q3, answered .+: Still open\?\n {2}Answer: Not now\./);
+  assert.match(e.cb('delegate', 'handoff', ...as()), /Answer: Not now\./);
+});
+
 test('an instruction that expires while a handoff is gathered is shown in force or recorded as stopped, never both, and its end is reported once', (t) => {
   const e = world(t);
   e.cb('instruction', 'add', '--agent', 'claude-lead', '--kind', 'grant', '--topic', 'Merging', 'Merge on green.', '--until', '2099-01-01T00:00');

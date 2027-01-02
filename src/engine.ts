@@ -45,9 +45,9 @@ import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDi
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { everPushed, lapsedApprovals, logOnce, mayDraft, newerRevision, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publish.ts';
+import { everPushed, lapsedApprovals, logOnce, mayDraft, newerRevision, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publishing/publish.ts';
 import { pausedRead } from './outage.ts';
-import { postBriefings, settlePosts } from './briefingpost.ts';
+import { postBriefings, settlePosts } from './publishing/briefingpost.ts';
 import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
 import { readVisibilities } from './policy.ts';
 import { recordFolders } from './repository.ts';
@@ -1698,6 +1698,8 @@ export function refreshParticipants(c: Ctx): void {
       state = 'exited';
       status = 'offline';
     } else {
+      // One started before places were kept, or whose start tmux did not answer.
+      if (info.place) run(c.db, 'UPDATE launches SET place = ? WHERE id = ? AND place IS NULL', info.place, info.launchId);
       const ev = eventState(c.db, p);
       const screen = c.adapter.screenLooksIdle(info);
       state = ev.state;

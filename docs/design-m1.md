@@ -2027,7 +2027,7 @@ carries what they would read instead:
   (`answer --approve --briefing B<n>`, `questions.briefing_id`). The
   console sends the ID of the one its form shows, so posting never rests on
   comparing times. Approvals from before `approvals_name_briefings_since`
-  keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
+  keep the rule they were made under (`keptHere` in `src/publishing/briefingpost.ts`).
   The comment leaves out the points that count as fixed. Its text is kept
   with the question when it is first offered (`questions.offer_text`), so
   what is posted is what the developer saw.
@@ -2419,7 +2419,7 @@ on the same task, such as a later convergence, is delegated as usual.
 
 **When the delegate needs the developer.** Decided on 2026-11-29: the
 author asks for approval of the PR body, with
-`callboard ask --task <its task> --kind pr-body --file <body>` (the
+`callboard ask --task <its task> --kind pr-body --title "<title>" --file <body> "<question>"` (the
 decision dialog, #17). That question is a `[decision]`, never delegated
 and never answered under a delegation, and the developer's answer goes
 back to the author's session. So the brief's `callboard request --kind approve-pr-body` is not
@@ -2556,7 +2556,9 @@ instructions not in force and the questions answered. The next handoff
 lists those it did not see, so a change in the same millisecond, or one
 made between gathering and recording, is in the next one, and no handoff
 repeats one. A first handoff lists every answer, and no instruction as
-ended: nothing was followed from Callboard before it. Waking the lead to
+ended: nothing was followed from Callboard before it. `--answers` lists
+every answer to the delegate's questions instead, whatever was recorded, and
+records nothing. Waking the lead to
 refresh its notes is a later task.
 
 **A question that names no task.** A delegate asks the developer from
@@ -3155,14 +3157,14 @@ other answer is a comment: the author revises the body and asks again.
 From convergence to an open PR with its number in the journal, the
 developer answers one question.
 
-**Callboard publishes** (callboard.70, `src/publish.ts`). The developer
-asked on 2026-12-02 that the GitHub steps not depend on the author's
+**Callboard publishes** (callboard.70, `src/publishing/publish.ts`). The
+developer asked on 2026-12-02 that the GitHub steps not depend on the author's
 session: an author in a lane has no credential, and a parked or ended one
-cannot push. Each pass, for each open pair task with an approved PR body,
-with delivery on or off and whether or not its sessions run (before an
-approval it publishes only [a draft at convergence](#a-draft-at-convergence)). What a pass does next is one pure function's
-to say (`nextPublish`, `src/core/publish.ts`), which a test checks in every
-case:
+cannot push. Each pass, for each open pair task with an approved PR body, with
+delivery on or off and whether or not its sessions run (before an approval it
+publishes only [a draft at convergence](#a-draft-at-convergence)). What a pass
+does next is one pure function's to say (`nextPublish`,
+`src/core/publish.ts`), which a test checks in every case:
 
 - **Where origin pushes.** Callboard pushes only to a GitHub repository it
   can name from origin's fetch URL: the one it checks for private names
@@ -4233,7 +4235,7 @@ notification), since it would not hold.
 
 **Questions that carry a PR body (requested by Yao on 2026-11-29).** A
 converged task's author asks for the PR body's approval with
-`callboard ask --task T --kind pr-body --file <path> "<question>"`. The
+`callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`. The
 `ask` command reads the file when it runs and sends its text through the
 spool, so the developer reviews the body as it was when asked; later
 edits to the file reach nobody. When Callboard ingests the question it
@@ -4374,12 +4376,14 @@ empty file, and one over 64 KiB.
   instruction is given twice. The answer prompt for a PR-body
   question names Callboard's copy of the body the developer answered
   about: their version when they edited it, otherwise version 1. The
-  author's own file may have changed since it asked, so an approval
-  means opening the PR with that copy's text exactly, and a comment
-  means revising from it and asking again. Before pushing, the author
-  runs `callboard private-check` on the copy, and makes sure the body,
-  the diff, and the commit messages name no workspace the work is for. The
-  check covers every name the developer marked private (`privacy.names`);
+  author's own file may have changed since it asked. On approval,
+  Callboard publishes the approved title and that copy of the body.
+  On a request for changes, the author revises from that copy and asks
+  again. Before asking, the author runs
+  `callboard private-check --task T --file <path>` on the draft and checks
+  that the body, diff and commit messages name no workspace the work is for.
+  Callboard checks the branch before it pushes. `private-check`
+  covers every name the developer marked private (`privacy.names`);
   beyond it, the author looks only for names it saw in its brief, task, or
   thread. The prompt says it cannot list workspaces and needs no list:
   `callboard workspace list` is the developer's, and an author that tried it
@@ -4924,6 +4928,13 @@ worked out afresh rather than read from `launch_waits`, whose text is from
 the last try: "session limit: 2nd in line, 12 of 12 sessions
 (resources.max-sessions)".
 
+A start without `--force` takes no place that an older launch of its
+workspace waits for (`placesTaken` in `src/gate.ts`): when an older one that
+could start now would have no place left under its own limit, the start joins
+the line, and its outcome names that launch. One that could not start now, as
+one of a parked task or one its own initiative's limit holds, keeps no place
+from it.
+
 `src/launchwaits.ts` decides what a wait asks, and of whom. There is one
 item for a task, labeled with its causes:
 
@@ -5182,7 +5193,12 @@ such session". The adapter's later calls fail at once for 10 s. A command
 that fails at once says as little, unless tmux says it has no such session
 or no process listens on its socket path any longer: it throws
 `TmuxUnreachable`, a `TmuxTimeout`. So does an answer from a new server
-while an earlier one still listens on the same path. The pass
+while an earlier one still listens on the same path. And so does a session
+not found where this process looks that runs on the server it was started on:
+a launch keeps the socket path of its server (`launches.place`, which only the
+adapter reads), and the adapter asks there before it says a session has gone.
+A watcher started with another `TMUX_TMPDIR`, or another server name, then
+lists `[tmux]` with the right directory and ends nothing. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is

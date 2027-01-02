@@ -21,7 +21,7 @@ import { addTracked, setReaders } from '../docs.ts';
 import { parseTrack } from '../core/docs.ts';
 import { byWhom } from '../delegate.ts';
 import {
-  BranchClaimed, branchFor, branchOrDirectoryTaken, branchSource, branchTask, branchUse, claimBranch, directoryTask, discardTask, editInitiative, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches,
+  BranchClaimed, branchFor, branchOrDirectoryTaken, branchSource, branchTask, branchUse, claimBranch, directoryTask, discardTask, editInitiative, freeBranch, initiativeRepos, nextTaskId, setBrief, setHeld, setName, setSwitches, sharesDirectories,
   setTitle, switchNamesProblem, switchesSaid,
 } from '../tasks.ts';
 import { NAME_MAX, nameProblem, nameText, taskName } from '../core/names.ts';
@@ -176,7 +176,7 @@ export function taskAdd(db: DB, ini: string, argv: string[], say: (s: string) =>
     const holder = branchTask(db, repo, branch);
     if (holder) die(`${holder} already has branch ${branch} in ${repo}; name another branch, or leave out --branch for a new one`);
     const shares = directoryTask(db, repo, branch);
-    if (shares) die(`branch ${branch} would share its worktree directories with ${shares.id}, whose branch is ${shares.branch}: both are named ${branch.replaceAll('/', '-')}-<role>; name another branch, or leave out --branch for a new one`);
+    if (shares) die(`${sharesDirectories(branch, shares)}, or leave out --branch for a new one`);
   }
   // Looked at again where nothing else can write: another task may have been added since.
   const addTask = (write: () => void): void => {

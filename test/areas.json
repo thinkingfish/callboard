@@ -81,12 +81,12 @@
       "name": "usage",
       "about": "what sessions use: transcripts, background work, prices, session logs",
       "source": [
-        "src/agents.ts", "src/background.ts", "src/core/sessionlogs.ts", "src/core/usage.ts", "src/inharness.ts", "src/sessionlogs.ts",
+        "src/agents.ts", "src/background.ts", "src/core/sessionlogs.ts", "src/core/usage.ts", "src/denials.ts", "src/inharness.ts", "src/sessionlogs.ts",
         "src/usage.ts", "test/fixtures/agents/**", "test/fixtures/inharness/**"
       ],
       "tests": [
         "test/agents.test.ts", "test/cli-gc.test.ts", "test/cli-price.test.ts", "test/cli-usage.test.ts", "test/e2e-agents.test.ts",
-        "test/inharness.test.ts", "test/sessionlogs.test.ts", "test/usage.test.ts"
+        "test/denials.test.ts", "test/inharness.test.ts", "test/sessionlogs.test.ts", "test/usage.test.ts"
       ]
     },
     {
@@ -120,14 +120,14 @@
       "name": "publishing",
       "about": "branches, pull requests, and what goes on them",
       "source": [
-        "src/briefingpost.ts", "src/codediff.ts", "src/conflicts.ts", "src/core/codediff.ts", "src/core/again.ts", "src/core/conflicts.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
-        "src/core/publish.ts", "src/documents.ts", "src/ghwrite.ts", "src/github.ts", "src/guardedwrite.ts", "src/outage.ts", "src/privacy.ts", "src/prwatch.ts",
-        "src/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
+        "src/publishing/briefingpost.ts", "src/publishing/codediff.ts", "src/conflicts.ts", "src/core/codediff.ts", "src/core/again.ts", "src/core/conflicts.ts", "src/core/document.ts", "src/core/ghwrites.ts", "src/core/privacy.ts",
+        "src/core/publish.ts", "src/documents.ts", "src/publishing/ghwrite.ts", "src/github.ts", "src/publishing/guardedwrite.ts", "src/outage.ts", "src/privacy.ts", "src/prwatch.ts",
+        "src/publishing/publish.ts", "test/fake-gh.ts", "test/gh-here.ts"
       ],
       "tests": [
-        "test/cli-conflicts.test.ts", "test/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/cli-outage.test.ts", "test/cli-outage-left.test.ts", "test/cli-prwatch.test.ts", "test/cli-publish-briefing.test.ts",
-        "test/cli-private-range.test.ts", "test/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/cli-stale-text.test.ts", "test/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts", "test/ghwrites.test.ts",
-        "test/e2e-publish.test.ts", "test/publish-decision.test.ts", "test/publish-pass.test.ts", "test/publish-sequences.test.ts"
+        "test/cli-conflicts.test.ts", "test/publishing/cli-draft-pr.test.ts", "test/cli-gh-here.test.ts", "test/publishing/cli-outage.test.ts", "test/publishing/cli-outage-left.test.ts", "test/cli-prwatch.test.ts", "test/publishing/cli-publish-briefing.test.ts",
+        "test/cli-private-range.test.ts", "test/publishing/cli-publish.test.ts", "test/cli-slow-github.test.ts", "test/publishing/cli-stale-text.test.ts", "test/publishing/codediff.test.ts", "test/conflicts.test.ts", "test/documents.test.ts", "test/e2e-prwatch.test.ts", "test/ghwrites.test.ts",
+        "test/publishing/e2e-publish.test.ts", "test/publishing/publish-decision.test.ts", "test/publishing/publish-pass.test.ts", "test/publishing/publish-sequences.test.ts"
       ]
     },
     {
