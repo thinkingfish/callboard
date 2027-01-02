@@ -102,8 +102,14 @@ export class Progress {
   }
 
   look(who: Role): void {
-    for (const i of this.items()) if (LOOKS.has(i.kind) && i.participant === `${this.w.taskId}.${who}`) this.looked.push(i.key);
+    const a = this.w.actorOf(who)!;
+    const keys = this.items().filter((i) => LOOKS.has(i.kind) && i.participant === `${this.w.taskId}.${who}`).map((i) => i.key);
     this.type(who, LOOK);
+    // Taken as a newline: cleared, and typed again the next time.
+    if (a.input && !a.submitting) {
+      a.clearInput();
+      this.w.drafts.delete(a.ref);
+    } else this.looked.push(...keys);
   }
 
   private type(who: Role, text: string): void {
@@ -124,8 +130,9 @@ export class Progress {
     // Most often between the author's answer to a point and the question that counts its fix.
     const soon = one(this.w.db, 'SELECT 1 FROM advisor_points WHERE task_id = ? AND fix_commit IS NOT NULL AND fixed_at IS NULL', this.w.taskId) ? 8 : 1;
     return [
-      ...(this.moved < MOVES ? [{ w: c.moves * soon, x: { act: 'main-moves' } as const }] : []),
-      ...(idle && this.behind() && !this.published() ? [{ w: c.rebase * soon, x: { act: 'rebase' } as const }] : []),
+      // Not once the developer merged the branch by hand: main then holds its draft, which they would publish with it.
+      ...(this.moved < MOVES && !this.w.closing?.byHand ? [{ w: c.moves * soon, x: { act: 'main-moves' } as const }] : []),
+      ...(idle && !this.w.closing?.byHand && this.behind() && !this.published() ? [{ w: c.rebase * soon, x: { act: 'rebase' } as const }] : []),
     ];
   }
 
@@ -160,6 +167,8 @@ export class Progress {
     const git = (...a: string[]) => this.w.git(cwd, a);
     const commits = () => git('rev-list', '--reverse', '--no-merges', 'main..HEAD').split('\n').filter(Boolean);
     const [was, old] = [git('rev-parse', 'HEAD'), commits()];
+    // Merged by hand since it was asked: the draft is in main, and there is nothing to rebase.
+    if (this.w.closing?.byHand) return was;
     const drop = old.length > 1 && rng.chance(this.w.cfg.progress?.drop ?? 0);
     if (drop) git('reset', '-q', '--hard', 'HEAD~1');
     git('rebase', '-q', 'main');
