@@ -24,6 +24,7 @@ import { Actor, type Fact, type HarnessKind, type Misbehavior, type Role, WELL_B
 import { checkAtDelivery, checkInvariants, type Delivery, INVARIANTS, type InvariantName, stuckWorking, type Typed, type Violation } from './invariants.ts';
 import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './developer.ts';
 import { Closing, type ClosingConfig } from './closing.ts';
+import { describeMany, isMany, Many, type ManyConfig, type ManyEv, againstNobody, manyLayout, manySetUp } from './many.ts';
 import { Rng } from './rng.ts';
 import { setUp } from './setup.ts';
 import { SimRuntime, type RuntimeHost } from './runtime.ts';
@@ -80,6 +81,8 @@ export interface RunConfig {
    * (test/sim/closing.ts). Never drawn by configFor: closingFor(seed) adds it.
    */
   closing?: ClosingConfig;
+  /** Several tasks in several workspaces (test/sim/many.ts). Never drawn by configFor: withMany(cfg) adds it. */
+  many?: ManyConfig;
 }
 
 /** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
@@ -163,7 +166,8 @@ export type Ev =
   | { k: 'hook'; who: Who; ev: string; on?: number }
   /** An idle session starts a turn of its own, as Claude Code does when a background command of its ends (cfg.closing). */
   | { k: 'own-turn'; who: Role; on?: number }
-  | { k: 'dev'; a: DevAct; on?: number };
+  | { k: 'dev'; a: DevAct; on?: number }
+  | ManyEv;
 
 /** One logged event, with the events that happened while Callboard waited inside it: [pause index, events]. */
 export interface Entry {
@@ -177,6 +181,7 @@ export function describeEv(e: Ev): string {
 }
 
 function whatHappens(e: Ev): string {
+  if (isMany(e)) return describeMany(e);
   switch (e.k) {
     case 'tick': return 'watcher pass';
     case 'jump': return `clock +${e.ms / 1000}s`;
@@ -224,6 +229,10 @@ export interface RunResult {
   kinds: Record<string, number>;
   /** Set when a session idle at its prompt was still held to be working when the run ended (see stuckWorking). */
   stuck: string | null;
+  /** With cfg.many: when each event of the log began. */
+  times?: number[];
+  /** With cfg.many.guess: what the guessing workspace's sessions observed, in order. */
+  seen?: string[];
 }
 
 /**
@@ -247,6 +256,7 @@ export class World implements RuntimeHost {
   readonly ctx: Ctx;
   readonly workspaces: SimWorkspace[];
   readonly tasks: SimTask[] = [];
+  readonly many: Many | null;
   /** What happens at each point Callboard waits, when a test drives the run itself (test/sim/drive.ts). */
   script: ((point: string) => Ev[]) | null = null;
   private readonly root: Rng;
@@ -297,6 +307,7 @@ export class World implements RuntimeHost {
       t.gh.template();
       if (t.cfg.closing) t.closing = new Closing(t, t.cfg.closing);
     }
+    this.many = cfg.many ? new Many(this, cfg.many) : null;
     this.clock.onSleep = () => this.pause('sleep');
     if (this.closings.length) onPausePoint((p) => this.pause(p));
   }
@@ -343,7 +354,8 @@ export class World implements RuntimeHost {
     const role = participant.split('.').pop();
     // An advisor or a memory-maker acts on any task of its workspace, and a schedule's worker on its own: they read nothing of the host's that is a task's.
     const own = this.taskOf(participant);
-    const t = own ?? this.first;
+    const t = own ?? this.tasks.find((x) => participant.startsWith(`advisor-${x.workspace.name}`)) ?? this.first;
+    this.many?.starting(participant, cmd.argv.at(-1)!);
     const a = new Actor(new TaskHost(t), ref, launchId, cmd, role === 'reviewer' ? t.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : t.cfg.author.mis);
     if (own?.closing) {
       const c = own.closing.cfg;
@@ -356,7 +368,22 @@ export class World implements RuntimeHost {
   }
 
   cli(argv: string[], o: { cwd: string; caller: Caller; stdin?: string }): CliResult {
-    return runCli(argv, { ...o, adapter: this.runtime });
+    if (!this.many) return runCli(argv, { ...o, adapter: this.runtime });
+    const version = () => one<{ data_version: number }>(this.db, 'PRAGMA data_version')!.data_version;
+    const before = version();
+    const r = runCli(argv, { ...o, adapter: this.runtime });
+    this.many.lanes.ran(o, argv, r, version() !== before);
+    return r;
+  }
+
+  /** Where a session runs its commands: its worktree, or the folder that held it once it is gone. */
+  cwdOf(a: Actor): string {
+    return existsSync(a.cwd) ? a.cwd : this.first.repo.path;
+  }
+
+  /** Callboard ends a session, by the means named. */
+  ending(actor: Actor, how: string): void {
+    this.many?.ending(actor, how);
   }
 
   git(cwd: string, args: string[]): string {
@@ -424,6 +451,8 @@ export class World implements RuntimeHost {
     this.deliveries.push(d);
     checkAtDelivery(this, d, actor);
     for (const c of this.closings) c.delivering(d);
+    if (text === '/exit') this.many?.ending(actor, '/exit was typed into');
+    else this.many?.delivering(actor, text, d.handoff);
     return { done: (ok) => (d.accepted = ok) };
   }
 
@@ -487,8 +516,10 @@ export class World implements RuntimeHost {
   dev(argv: string[], t: SimTask = this.first): CliResult {
     this.knownSeq = this.seq();
     const done = t.closing?.command(argv);
+    if (this.many) this.many.limits.forced = argv.includes('--force');
     const r = runCli(argv, { cwd: t.repo.path, adapter: this.runtime, db: this.db });
     done?.();
+    if (this.many) this.many.limits.forced = false;
     this.printed = r.out;
     this.note(`  $ callboard ${argv.join(' ')} → ${r.code}${r.code ? `:\n${r.out.trim().split('\n').map((l) => `      ${l}`).join('\n')}` : ''}`);
     return r;
@@ -557,6 +588,7 @@ export class World implements RuntimeHost {
     // Past the 15 minutes that a question waits for the advisor, while it still reads.
     if (this.tasks.some((t) => t.cfg.advice) && one(this.db, "SELECT 1 FROM questions WHERE status = 'waiting' AND advice IN ('advisor', 'check')")) out.push({ w: 0.3, x: { k: 'jump', ms: 16 * 60_000 } });
     out.push(...this.concurrentChoices());
+    if (this.many) out.push(...this.many.choices(this.sched));
     for (const t of this.tasks) for (const c of devChoices(t, false)) out.push({ w: c.w, x: { k: 'dev', a: c.x, ...t.on } });
     return out;
   }
@@ -564,6 +596,7 @@ export class World implements RuntimeHost {
   enabled(e: Ev): boolean {
     const on = ('on' in e && e.on) || 0;
     if (on >= Math.max(this.tasks.length, this.workspaces.length)) return false;
+    if (isMany(e)) return !!this.many?.enabled(e);
     switch (e.k) {
       case 'tick':
       case 'jump':
@@ -599,6 +632,7 @@ export class World implements RuntimeHost {
   }
 
   private act(e: Ev): void {
+    if (isMany(e)) return this.many!.act(e);
     switch (e.k) {
       case 'tick': {
         this.knownSeq = this.seq();
@@ -640,7 +674,11 @@ export class World implements RuntimeHost {
     this.replayDuring = replay ? new Map(entry.during ?? []) : null;
     if (replay) delete entry.during;
     try {
+      this.many?.before(entry.e);
       this.apply(entry.e);
+      this.many?.after(entry.e, describeEv(entry.e));
+      // Each event begins on a whole second, so a few more readings of the clock inside it do not reach the next second (againstNobody).
+      if (this.many) this.clock.t = Math.ceil(this.clock.t / 1000) * 1000;
     } finally {
       this.current = null;
       this.replayDuring = null;
@@ -650,6 +688,8 @@ export class World implements RuntimeHost {
 
   /** The fair next event: sessions first, then held hooks, then the developer's needed actions, then a pass. */
   fairNext(round: number): Ev {
+    const first = this.many?.fairFirst();
+    if (first) return first;
     for (const at of this.seats()) if (this.actorOf(at.who, at.on)?.ready) return { k: 'actor', ...at };
     for (const at of this.seats()) for (const ev of this.inflightEvents(at.who, at.on)) return { k: 'hook', who: at.who, ev, ...(at.on ? { on: at.on } : {}) };
     // The tasks the developer has something to do on take turns, so one whose action changes nothing holds up no other.
@@ -695,7 +735,7 @@ export class World implements RuntimeHost {
 }
 
 /** Runs one simulation: from its seed, or by replaying a log. Never throws for an invariant: the result carries the failure. */
-export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean; fairEvents?: number } = {}): RunResult {
+export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; times?: number[]; keep?: boolean; fairEvents?: number } = {}): RunResult {
   const t0 = Date.now();
   const paths = makePaths();
   const clock = new SimClock();
@@ -707,10 +747,11 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
   let why = '';
   const kinds: Record<string, number> = {};
   let stuck: string | null = null;
+  const times: number[] = [];
   try {
-    w = new World(cfg, paths, clock);
+    w = new World(cfg, paths, clock, cfg.many && manyLayout(cfg, paths));
     {
-      setUp(w);
+      (cfg.many ? manySetUp : setUp)(w);
       const check = (i: number, e: Ev) => {
         const v = checkInvariants(w!, e.k !== 'jump');
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w!.notes);
@@ -723,6 +764,8 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
       };
       const step = (entry: Entry, replay: boolean): boolean => {
         w!.setAt(log.length);
+        clock.t = opts.times?.[log.length] ?? clock.t;
+        times.push(clock.t);
         log.push(entry);
         try {
           w!.top(entry, replay);
@@ -745,6 +788,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const e = w['sched'].weighted(w.choices());
           ok = step({ e }, false);
         }
+        if (ok && w.many) ok = step({ e: { k: 'sweep' } }, false);
       }
       if (ok) w.setFair(true);
       if (ok && !w.over()) {
@@ -777,7 +821,8 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
     leave();
     if (!opts.keep) removePaths(paths);
   }
-  return { seed: cfg.seed, cfg, log, failure, outcome, why, ms: Date.now() - t0, notes: w?.notes ?? new Map(), kinds, stuck };
+  const r: RunResult = { seed: cfg.seed, cfg, log, failure, outcome, why, ms: Date.now() - t0, notes: w?.notes ?? new Map(), kinds, stuck, ...(w?.many ? { seen: w.many.lanes.seen, times } : {}) };
+  return cfg.many ? againstNobody(cfg, r) : r;
 }
 
 /** Past park-timeout, two more passes, and invariant 5 at the end of the run: outside the event log, since every run ends so. */

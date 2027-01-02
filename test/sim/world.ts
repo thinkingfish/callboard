@@ -148,6 +148,7 @@ for a in "$@"; do
   case "$a" in https://github.com/*/pull/*) r=\${a#https://github.com/} ;; repos/*) r=\${a#repos/} ;; esac
   p=$a
 done
+slug=\${r%%/pull/*}
 r=\${r#*/}; r=\${r%%/*}
 [ -n "$r" ] && [ -d "$d/../$r/gh" ] && g="$d/../$r/gh" || g=$d
 case "$1 $2" in
@@ -166,7 +167,7 @@ case "$1 $2" in
     cp "$g/pr-template-$h.json" "$g/pr-$n.json"
     text "$g/text-$n.json" create "$@"
     echo "$n" > "$g/created-$h"
-    echo "https://github.com/acme/demo/pull/$n" ;;
+    echo "https://github.com/$slug/pull/$n" ;;
   "pr edit"|"pr ready")
     text "$g/text-\${3##*/}.json" "$2" "$@"
     echo "$3" ;;

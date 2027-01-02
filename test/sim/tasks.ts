@@ -31,6 +31,7 @@ export type SimRepo = RepoPaths;
 /** What makes a task, before the run begins. */
 export interface TaskSpec {
   id: string;
+  initiative: string;
   workspace: SimWorkspace;
   repo: SimRepo;
   branch: string;
@@ -54,7 +55,7 @@ export function oneTask(cfg: RunConfig, paths: Paths): Layout {
   const workspace: SimWorkspace = { n: 0, name: 'acme', initiative: 'demo', profiles: paths.profiles };
   return {
     workspaces: [workspace],
-    tasks: [{ id: 'demo.1', workspace, repo: repoPaths(paths, 'demo'), branch: 'feat/demo', base: 'main', title: 'Demo task', brief: 'Write the draft.', cfg, firstPr: 1 }],
+    tasks: [{ id: 'demo.1', initiative: 'demo', workspace, repo: repoPaths(paths, 'demo'), branch: 'feat/demo', base: 'main', title: 'Demo task', brief: 'Write the draft.', cfg, firstPr: 1 }],
   };
 }
 
@@ -66,6 +67,7 @@ export class SimTask {
   /** Its place in the run's list, which an event on it names. */
   readonly n: number;
   readonly id: string;
+  readonly initiative: string;
   readonly workspace: SimWorkspace;
   readonly repo: SimRepo;
   readonly branch: string;
@@ -97,6 +99,7 @@ export class SimTask {
     this.w = w;
     this.n = n;
     this.id = spec.id;
+    this.initiative = spec.initiative;
     this.workspace = spec.workspace;
     this.repo = spec.repo;
     this.branch = spec.branch;
@@ -178,6 +181,7 @@ export class TaskHost implements ActorHost {
   readonly advice: { fix: number; ignore: number } | null;
   readonly draft: string;
   readonly entry: string;
+  readonly word: string;
 
   constructor(t: SimTask) {
     this.t = t;
@@ -188,6 +192,7 @@ export class TaskHost implements ActorHost {
     this.advice = t.cfg.advice ?? null;
     this.draft = t.draft;
     this.entry = t.entry;
+    this.word = t.w.many ? ` (${t.workspace.name})` : '';
   }
 
   rng(label: string): Rng { return this.t.w.rng(label); }

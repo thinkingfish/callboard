@@ -1,5 +1,5 @@
 // The developer's setup of a run, through the CLI.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SIM_SCHEDULE, type World } from './scheduler.ts';
 import type { SimTask } from './tasks.ts';
@@ -12,18 +12,18 @@ export function setUp(w: World, later: (t: SimTask) => boolean = () => false): v
   for (const x of w.workspaces) {
     const t = w.tasks.find((y) => y.workspace === x)!;
     add(t, ['workspace', 'set', x.name, '--claude', x.profiles.claude, '--codex', x.profiles.codex],
-      ['initiative', 'add', x.initiative, '--workspace', x.name, '--name', x.initiative === 'demo' ? 'Demo' : x.initiative, '--goal', 'Ship the demo', '--repo', t.repo.path]);
+      ...[...new Set(w.tasks.filter((y) => y.workspace === x).map((y) => y.initiative))].map((i) => ['initiative', 'add', i, '--workspace', x.name, '--name', i === 'demo' ? 'Demo' : i, '--goal', 'Ship the demo', '--repo', t.repo.path]));
   }
   for (const t of w.tasks) {
     const template = t.n ? `simpair-${t.n}` : 'simpair';
-    add(t, ['task', 'add', t.workspace.initiative, '--repo', t.repo.path, '--branch', t.branch, '--title', t.title, '--brief', t.brief],
+    add(t, ['task', 'add', t.initiative, '--repo', t.repo.path, '--branch', t.branch, '--title', t.title, '--brief', t.brief],
       ['template', 'set', template, '--author', t.cfg.author.harness, '--reviewer', t.cfg.reviewer.harness],
       ['plan', t.id, '--template', template]);
   }
-  for (const x of w.workspaces) add(w.first, ['delivery', 'on', x.initiative]);
+  for (const i of new Set(w.tasks.map((t) => t.initiative))) add(w.first, ['delivery', 'on', i]);
   for (const t of w.tasks) if (!later(t)) add(t, ['start', t.id]);
   for (const t of w.tasks) {
-    if (t.cfg.journal) {
+    if (t.cfg.journal && !existsSync(join(t.repo.path, 'docs', 'journal'))) {
       mkdirSync(join(t.repo.path, 'docs', 'journal'), { recursive: true });
       writeFileSync(join(t.repo.path, 'docs', 'journal', 'README.md'), '# Journal\n');
       gitIn(t.repo.path, ['add', 'docs']);
@@ -50,7 +50,8 @@ export function setUp(w: World, later: (t: SimTask) => boolean = () => false): v
   const at = new Date(w.clock.t).toISOString();
   for (const { name } of w.workspaces) {
     for (const [topic, text, source] of [['retries', 'Wants retries counted per operation.', 'developer'], ['tests', 'Asks which tests ran.', 'advisor']] as const) {
-      const r = w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES (?, 'asks', ?, ?, ?, ?, ?)").run(name, topic, text, at, at, source);
+      const r = w.db.prepare("INSERT INTO advisor_notes (client, kind, topic, text, created_at, updated_at, source) VALUES (?, 'asks', ?, ?, ?, ?, ?)")
+        .run(name, topic, w.many ? `${text} (${name})` : text, at, at, source);
       if (source === 'developer') w.developerNotes.add(Number(r.lastInsertRowid));
     }
   }

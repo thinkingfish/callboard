@@ -180,6 +180,11 @@ export class Closing {
     return { ok: true };
   }
 
+  /** Whether something in this task ends its sessions or removes its worktrees: a close or a park of it under way or done, or what the watcher may close it for. */
+  mayEnd(): boolean {
+    return !!this.under || this.closedMs !== null || q.task(this.w.db, this.t.id)?.closed_at != null || this.parked > this.reopened || this.cause().ok;
+  }
+
   /** Notes when the task closes, wherever in a pass or a command that happens, and judges a close the watcher made. */
   look(): void {
     const at = q.task(this.w.db, this.t.id)?.closed_at ?? null;
@@ -232,6 +237,7 @@ export class Closing {
     for (const [path, tree] of this.trees) {
       if (existsSync(path)) continue;
       this.trees.delete(path);
+      this.w.many?.removed(this.t, path);
       const user = this.sessions().find((x) => x.actor.alive && x.actor.cwd === path);
       if (user) this.fail('No session loses its worktree', `${path} was removed while ${user.actor.ref} runs in it`);
       if (!tree.clean) this.fail('No work lost', `${path} was removed with uncommitted files in it`);

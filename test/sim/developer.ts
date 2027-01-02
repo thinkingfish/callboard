@@ -42,6 +42,9 @@ export type DevAct =
   | { act: 'park'; now: boolean }
   | { act: 'reopen' }
   | { act: 'start' }
+  /** With several tasks (test/sim/many.ts): starts a waiting launch whatever holds it, or gives up one whose session shows nothing. */
+  | { act: 'force'; who: Role }
+  | { act: 'give-up'; who: Role }
   /** Merges the branch into the base in the repository, with no PR. */
   | { act: 'by-hand' }
   /** Ends a session a close left running, in its own pane. */
@@ -125,11 +128,12 @@ export function devChoices(t: SimTask, essentialOnly: boolean): { w: number; x: 
     if (actor?.alive && actor.input && w.drafts.has(actor.ref)) out.push({ w: essentialOnly ? 5 : 1, x: { act: 'clear', who } });
     // A hold is released once the session has finished what the developer asked of it.
     if (typedHold(w.db, p) && actor && !actor.busy && !actor.input) out.push({ w: 2, x: { act: 'release', who } });
-    if (!task.closed_at && ['failed', 'offline'].includes(p.status) && !actor?.alive) out.push({ w: 2, x: { act: 'retry', who } });
+    if (!task.closed_at && ['failed', 'offline'].includes(p.status) && !actor?.alive && !w.many?.waits(p.id)) out.push({ w: 2, x: { act: 'retry', who } });
   }
   if (t.closing) out.push(...closingChoices(t, !!task.closed_at, essentialOnly));
   if (task.closed_at) return out;
   // A task whose sessions ended unexpectedly, as attention shows it: resumed, or a role retried as before.
+  if (w.many) out.push(...w.many.devChoices(t, essentialOnly));
   if (!resumeRefusal(w.db, task)) out.push({ w: 2, x: { act: 'resume' } });
   for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", t.id)) {
     out.push({ w: 2, x: { act: 'answer', q: qn.id } });
@@ -143,7 +147,7 @@ export function devChoices(t: SimTask, essentialOnly: boolean): { w: number; x: 
   const noVerdict = /^yao\|no-verdict\|(\d+)$/.exec(shown?.key ?? '');
   if (noVerdict) out.push({ w: 2, x: { act: 'verdict', n: Number(noVerdict[1]) } });
   // Once the advisor is set up (it briefed), the developer may ask it about an idea.
-  if (!essentialOnly && one(w.db, "SELECT 1 FROM briefings WHERE status = 'written'")
+  if (!essentialOnly && one(w.db, "SELECT 1 FROM briefings b JOIN tasks t ON t.id = b.task_id JOIN initiatives i ON i.id = t.initiative_id WHERE b.status = 'written' AND i.client = ?", t.workspace.name)
     && (one<{ n: number }>(w.db, 'SELECT COUNT(*) AS n FROM advisor_consults')?.n ?? 0) < CONSULT_LIMIT) out.push({ w: 0.5, x: { act: 'consult' } });
   const author = t.actorOf('author');
   if (!essentialOnly && cfg.revise && author?.alive && !author.dialog && !author.input && !author.busy) {
@@ -179,7 +183,7 @@ function closingChoices(t: SimTask, closed: boolean, essentialOnly: boolean): { 
     if (c.sessions().length) out.push({ w: 0.2, x: { act: 'close' } });
     return out;
   }
-  if (toStart(t)) out.push({ w: 3, x: { act: 'start' } });
+  if (toStart(t) && !ROLES.some((who) => w.many?.waits(`${t.id}.${who}`))) out.push({ w: 3, x: { act: 'start' } });
   if (essentialOnly) return out;
   out.push({ w: c.cfg.dev.abandon, x: { act: 'abandon' } });
   if (!parkRefusal(w.db, q.task(w.db, t.id)!)) for (const now of [false, true]) out.push({ w: c.cfg.dev.park * (now ? 0.2 : 1), x: { act: 'park', now } });
@@ -276,8 +280,8 @@ export function devAct(t: SimTask, a: DevAct): void {
       t.dev(['briefing', 'skip', t.id]);
       return;
     case 'consult':
-      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = ?", t.workspace.name)) t.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', t.workspace.name]);
-      t.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
+      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = ?", t.workspace.name)) t.dev(['idea', 'add', `Keep a retry budget per operation${w.many ? ` (${t.workspace.name})` : ''}`, '--workspace', t.workspace.name]);
+      t.dev(['advisor', 'consult', `idea:I${one<{ id: number }>(w.db, 'SELECT id FROM ideas WHERE client = ? ORDER BY id', t.workspace.name)!.id}`, 'Would this change how retries are counted?']);
       return;
     case 'end-run':
       t.dev(['close', a.task, '--abandon', '--reason', 'read it']);
@@ -285,6 +289,10 @@ export function devAct(t: SimTask, a: DevAct): void {
     case 'pause-schedule':
     case 'resume-schedule':
       t.dev(['schedule', a.act === 'pause-schedule' ? 'pause' : 'resume', SIM_SCHEDULE]);
+      return;
+    case 'force':
+    case 'give-up':
+      w.many!.dev(t, a);
       return;
     case 'abandon':
       t.dev(['close', t.id, '--abandon', '--reason', 'not now']);

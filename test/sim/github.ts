@@ -31,6 +31,11 @@ export class SimGh {
     return this.pr?.n ?? null;
   }
 
+  /** The same, as last looked at. */
+  get last(): number | null {
+    return this.pr?.n ?? null;
+  }
+
   /** Takes in a PR the scripted gh opened since, and tells gh the number of the next. */
   private adopt(): void {
     const created = join(this.t.repo.ghDir, `created-${this.slug}`);

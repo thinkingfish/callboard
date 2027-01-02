@@ -61,7 +61,7 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'lanes' | 'own-sessions' | 'limits' | 'simulator';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -77,6 +77,9 @@ export const INVARIANTS: Record<InvariantName, string> = {
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
+  lanes: "Invariant 4, lanes: no session is shown another workspace's work, a guess at a name tells it nothing, not even whether it exists, and nothing but the developer changes what is the developer's (test/sim/lanes.ts)",
+  'own-sessions': "Only its own sessions: what ends a session or removes a worktree has its cause in the same task (test/sim/many.ts)",
+  limits: "The shared limits: every workspace's launches get their turn, a start takes no place kept for an older launch of its workspace, and without --force no start puts a workspace above its session limit (test/sim/limits.ts)",
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -155,6 +158,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
     out.push(...typedHold(w, d));
   }
   w.judged = w.deliveries.length;
+  if (w.many) out.push(...w.many.take());
   if (checkPrediction) for (const t of w.tasks) out.push(...predictionHistory(t));
   for (const t of w.tasks) out.push(...stoppedItem(t));
   for (const t of w.tasks) out.push(...ownTurn(t));
