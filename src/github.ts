@@ -343,11 +343,22 @@ export interface Answer {
   err: string;
 }
 
-let answering: ((c: Command) => Answer | null) | null = null;
+type Answering = (c: Command, dir: string | null) => Answer | 'later' | null;
 
-/** For tests: answers a call instead of the process it would start, or, with null, leaves it to that process; null for none. */
-export function useAnswers(answer: ((c: Command) => Answer | null) | null): void {
+let answering: Answering | null = null;
+let waiting: ((ms: number) => void) | null = null;
+
+/**
+ * For tests: answers a call instead of the process it would start, or, with
+ * null, leaves it to that process; null for none. 'later' leaves the call
+ * open, as a process that has not ended does: the test writes the answer in
+ * dir, the call's directory, as the wrapper would. dir is null for a read
+ * that is waited for outside a budget, which has none. wait takes the place
+ * of each wait for an open call, so that it takes no real time.
+ */
+export function useAnswers(answer: Answering | null, wait: ((ms: number) => void) | null = null): void {
   answering = answer;
+  waiting = wait;
 }
 
 function record(db: DB, r: Omit<CallRow, 'id' | 'started_at'>): CallRow {
@@ -359,7 +370,8 @@ function record(db: DB, r: Omit<CallRow, 'id' | 'started_at'>): CallRow {
 }
 
 function start(r: CallRow, c: Command): void {
-  const given = answering?.(c);
+  const given = answering?.(c, dirOf(r.id));
+  if (given === 'later') return;
   if (given) {
     // As the wrapper leaves them, for the same code to settle.
     writeFileSync(join(dirOf(r.id), 'out'), given.out);
@@ -382,6 +394,8 @@ const cell = new Int32Array(new SharedArrayBuffer(4));
 /** Waits, in real time and within the budget, for a call this holder of the lock just started. */
 function awaitCall(r: CallRow): Ended | null {
   const began = performance.now();
+  let slept = 0;
+  const waitedFor = () => (waiting ? slept : performance.now() - began);
   // Read once, not at every look: the simulator's clock moves at each reading, and real time may not decide how far.
   // Within a budget, the budget alone ends the wait, and a later pass judges the call by its limit.
   const at = nowMs();
@@ -389,14 +403,17 @@ function awaitCall(r: CallRow): Ended | null {
   if (most > 0) progress('waiting for GitHub', r.what);
   try {
     for (let pause = 2; ; pause = Math.min(pause * 1.5, 50)) {
-      const waited = performance.now() - began;
+      const waited = waitedFor();
       const end = endOf(r, budget ? at : at + waited);
       const left = most - waited;
       if (end || left <= 0) return end;
-      Atomics.wait(cell, 0, 0, Math.min(pause, left));
+      const ms = Math.min(pause, left);
+      if (waiting) waiting(ms);
+      else Atomics.wait(cell, 0, 0, ms);
+      slept += ms;
     }
   } finally {
-    if (budget) budget.left -= performance.now() - began;
+    if (budget) budget.left -= waitedFor();
   }
 }
 
@@ -437,7 +454,8 @@ export function githubRead(c: Command & { limitMs?: number }): string {
 }
 
 function readNow(c: Command & { limitMs?: number }): string {
-  const given = answering?.(c);
+  const given = answering?.(c, null);
+  if (given === 'later') throw new Error(limitText(c.file, c.limitMs ?? 20_000));
   if (given?.status === 0) return given.out;
   if (given) throw new Error(firstLine(given.err) ?? `Command failed: ${[c.file, ...c.args].join(' ')}`);
   const limitMs = c.limitMs ?? 20_000;

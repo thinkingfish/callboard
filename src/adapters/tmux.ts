@@ -406,19 +406,24 @@ function sessionInfo(head: InspectHead, raw: string): SessionInfo {
   };
 }
 
+/** /proc/net/unix, or the file CALLBOARD_PROC_NET_UNIX names in tests; null when it cannot be read. */
+function unixSockets(): string | null {
+  try {
+    return readFileSync(process.env['CALLBOARD_PROC_NET_UNIX'] || '/proc/net/unix', 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether a process still listens on the Unix socket bound at path, as
- * /proc/net/unix lists it (CALLBOARD_PROC_NET_UNIX in tests): under the path
+ * /proc/net/unix lists it: under the path
  * it was bound to, even once that file is moved or removed. True when the
  * list cannot be read, so nothing is taken for gone without it.
  */
 export function socketListening(path: string): boolean {
-  let text: string;
-  try {
-    text = readFileSync(process.env['CALLBOARD_PROC_NET_UNIX'] || '/proc/net/unix', 'utf8');
-  } catch {
-    return true;
-  }
+  const text = unixSockets();
+  if (text === null) return true;
   return text.split('\n').some((line) => line.trimEnd().endsWith(` ${path}`));
 }
 
@@ -459,12 +464,8 @@ function mountNamespace(pid: string): string | null {
  */
 function anotherServer(path: string | undefined, pid: string | undefined): boolean {
   if (!path || !pid) return false; // a tmux too old to say
-  let text: string;
-  try {
-    text = readFileSync('/proc/net/unix', 'utf8');
-  } catch {
-    return false; // no such list here: the server's answer is all there is
-  }
+  const text = unixSockets();
+  if (text === null) return false; // no such list here: the server's answer is all there is
   // Num RefCount Protocol Flags Type St Inode Path; the flag marks a socket that listens, not one of its connections.
   const listening = new Set(text.split('\n').filter((l) => l.endsWith(` ${path}`)).map((l) => l.trim().split(/\s+/))
     .filter((f) => f[3] === '00010000').map((f) => `socket:[${f[6]}]`));
@@ -544,11 +545,21 @@ export class TmuxAdapter implements RuntimeAdapter {
    */
   private spawn(command: string[], input?: string): ReturnType<typeof spawnSync> {
     if (nowMs() < this.pausedUntil) throw this.timedOut();
-    const r = spawnSync('tmux', command, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
+    const r = this.client(command, input);
     // The error, not the status: see KILL.
     if ((r.error as NodeJS.ErrnoException | undefined)?.code !== 'ETIMEDOUT') return r;
     this.pausedUntil = nowMs() + TMUX_PAUSE_MS;
     throw this.counted(this.timedOut());
+  }
+
+  /** Runs the tmux program. The simulator answers in its place (test/sim/tmuxserver.ts), below everything this adapter does. */
+  protected client(command: string[], input?: string): ReturnType<typeof spawnSync> {
+    return spawnSync('tmux', command, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
+  }
+
+  /** A wait for a session's screen, in real time; the simulator's is on its own clock. */
+  protected wait(ms: number): void {
+    sleepMs(ms);
   }
 
   /** Counts a call that had no answer to go by, and keeps what it said. */
@@ -746,7 +757,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     if (!a) return { idle: false, why: 'session not found', info: null };
     const first = this.screenLooksIdle(a);
     if (!first.idle) return { ...first, info: a };
-    sleepMs((a.pace ?? DEFAULT_PACE).settleMs);
+    this.wait((a.pace ?? DEFAULT_PACE).settleMs);
     const b = this.inspect(ref);
     if (!b || b.tag !== a.tag) return { idle: false, why: 'session changed', info: b };
     if (b.screen !== a.screen) return { idle: false, why: CHANGING, info: b };
@@ -766,7 +777,7 @@ export class TmuxAdapter implements RuntimeAdapter {
       pasted = true;
       // -p: bracketed paste, so newlines do not submit early.
       this.tmux(['paste-buffer', '-p', '-d', '-b', buf, '-t', `=${ref}:`]);
-      sleepMs(this.pasteMs(ref));
+      this.wait(this.pasteMs(ref));
       this.tmux(['send-keys', '-t', `=${ref}:`, 'Enter']);
       return { accepted: true, detail: 'pasted and submitted' };
     } catch (e) {
