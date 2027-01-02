@@ -195,3 +195,26 @@ test('a catch-up prompt is for the tip its round recorded: the checkout, the rou
   assert.match(typed(`git diff ${commit} ${tip}`, `git diff ${commit} ${commit}`), why);
   assert.match(typed(`${commit}..${tip}`, `${tip}..${tip}`), /reads from commit [0-9a-f]{10}, and its round reviewed [0-9a-f]{10}/);
 });
+
+test('a submission made after a reply is asked about by its commit, and the reply by its own round', (t) => {
+  const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0, cfg: { findingsRounds: 1, dev: { type: 1, draft: 0, revise: 1 } } }] }, findingsRounds: 1 });
+  d.dev({ act: 'start' });
+  d.until('the findings to be sent', () => !!one(d.w.db, "SELECT 1 FROM handoffs WHERE kind = 'findings' AND status = 'sent'"));
+  d.finishTurn('author'); // Replies in round 2.
+  d.dev({ act: 'revise' });
+  d.finishTurn('author'); // And submits another commit before a pass sees the reply.
+  const sent = () => one<{ trigger_key: string; round: number | null; commit_sha: string }>(d.w.db, "SELECT trigger_key, round, commit_sha FROM handoffs WHERE kind = 're-review' AND status = 'sent'");
+  d.until('the re-review to be sent', () => !!sent());
+  const h = sent()!;
+  const reply = d.w.tasks[0]!.thread()[1]!;
+  assert.match(h.trigger_key, /^submission:/);
+  assert.equal(h.round, 2);
+  assert.notEqual(h.commit_sha, reply.commit);
+  const { typed } = again(d, 'reviewer', 're-review', h.trigger_key);
+  assert.match(typed('(replying to round 1)', '(replying to round 2)'), /says round 2 replies to round 2, and it replies to 1/);
+  assert.match(typed('answered in round 2', 'answered in round 1'), /is about round 1, and its handoff is about round 2/);
+  assert.match(typed('\nSteps:\n', "\nSteps:\nRead the author's round 1.\n"), /read the author's round 1, and its handoff is about round 2/);
+  assert.match(typed(`git checkout --detach ${h.commit_sha}`, `git checkout --detach ${reply.commit}`), new RegExp(`asks for commit ${reply.commit.slice(0, 10)}, and its handoff is for ${h.commit_sha.slice(0, 10)}`));
+  run(d.w.db, 'UPDATE handoffs SET round = 1 WHERE trigger_key = ?', h.trigger_key);
+  assert.match(typed('', ''), /was made for submission:\d+, which followed round 2 of the author's, and records round 1/);
+});

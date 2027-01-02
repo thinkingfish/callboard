@@ -390,10 +390,17 @@ export class Many {
     if (!by) return;
     const thread = t.thread();
     const made = by === 'round' ? thread.find((r) => r.n === Number(n)) : undefined;
-    const want = by === 'submission' ? one<{ c: string }>(this.w.db, 'SELECT commit_sha AS c FROM submissions WHERE id = ? AND task_id = ?', Number(n), t.id)?.c
+    const sub = by === 'submission' ? one<{ c: string; before: number }>(this.w.db, 'SELECT commit_sha AS c, rounds_before AS before FROM submissions WHERE id = ? AND task_id = ?', Number(n), t.id) : undefined;
+    const want = by === 'submission' ? sub?.c
       : rest === ':catch-up' ? made?.tip ?? made?.commit : made?.commit;
     if (!want) return wrong(`its handoff was made for ${h.trigger_key}, which ${t.id} does not have`);
+    // The round it is about: the one it was made for, or the author's reply that a submission followed.
+    const last = sub && thread[sub.before - 1];
+    const about = sub ? (last?.role === 'author' ? last : undefined) : made;
+    if (sub && h.round !== (about?.n ?? null)) wrong(`its handoff was made for ${h.trigger_key}, which followed ${about ? `round ${about.n} of the author's` : 'no round of the author\'s'}, and records ${h.round === null ? 'none' : `round ${h.round}`}`);
     const line = text.split('\n')[1] ?? '';
+    const said = /\banswered in round (\d+)\b/.exec(line)?.[1];
+    if (said && Number(said) !== about?.n) wrong(`the prompt is about round ${said}, and its handoff is about ${about ? `round ${about.n}` : 'none'}`);
     const named = (from: string, ...res: RegExp[]) => res.flatMap((re) => [...from.matchAll(re)].map((m) => m[1]!));
     const checkouts = named(text, /git checkout --detach ([0-9a-f]+)/g);
     if (/review$|^catch-up$/.test(h.kind) && !checkouts.length) wrong('it asks for a review and names no commit to check out');
@@ -406,9 +413,9 @@ export class Many {
     const reply = /--replies-to (\d+)/.exec(text)?.[1];
     if (h.kind === 'findings' && reply !== n) wrong(`it asks for a reply to ${reply ? `round ${reply}` : 'no round'}, and its handoff was made for round ${n}`);
     const to = /\(replying to round (\d+)\)/.exec(line)?.[1];
-    if (to && Number(to) !== made?.repliesTo) wrong(`it says round ${n} replies to round ${to}, and it replies to ${made?.repliesTo ?? 'none'}`);
+    if (to && Number(to) !== about?.repliesTo) wrong(`it says round ${about?.n ?? said} replies to round ${to}, and it replies to ${about?.repliesTo ?? 'none'}`);
     const read = /Read the author's round (\d+)/.exec(text)?.[1];
-    if (read && thread.find((r) => r.n === Number(read))?.role !== 'author') wrong(`it has its reader read the author's round ${read}, which is not one`);
+    if (read && Number(read) !== about?.n) wrong(`it has its reader read the author's round ${read}, and its handoff is about ${about ? `round ${about.n}` : 'none'}`);
     for (const r of /Your earlier findings are in rounds? ([\d, ]+)\./.exec(text)?.[1]!.split(', ') ?? []) {
       if (thread.find((x) => x.n === Number(r))?.role !== 'reviewer') wrong(`its reader's earlier findings are in round ${r}, which is not a reviewer's`);
     }
