@@ -2,7 +2,7 @@
 id: "publication"
 kind: "troubleshooting"
 requires: ["attention"]
-teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "pr ready", "docs helped", "digest helped", "log", "ack", "close", "answer", "release", "status", "probe", "briefing show", "advisor briefings", "advisor restart", "pref show", "submit"]
+teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "pr ready", "docs helped", "digest helped", "log", "ack", "close", "answer", "release", "status", "probe", "briefing show", "advisor briefings", "advisor restart", "advisor item", "pref show", "submit"]
 for: ["operator"]
 ---
 
@@ -56,7 +56,7 @@ for: ["operator"]
 
    **If the author asks again (Q9 replaces Q7)**, the open Q7 dialog names Q9 even while Q9 awaits review. Copy needed body edits before leaving Q7. They don’t move to Q9. Choose **Open Q9** once available. If Q9 has no comment of its own, your draft comment from Q7 moves to Q9, marked as from Q7 and still unsent. Review Q9’s diff and reapply only relevant edits. If you tried to answer Q7 and the send failed or was superseded, the edits can also appear in a **[not recorded]** pane in [Attention](attention.md).
 
-   **If you approve an edit**, the advisor may check its claims first. The advisor checks for unsupported or overstated claims and omitted behavior changes. The advisor reads the briefing your approval named beside your body.
+   **If you approve an edit**, the advisor may check its claims first. The advisor checks for unsupported or overstated claims and omitted behavior changes. The advisor’s item file or `callboard advisor item` output includes the edited body and any briefing you named, including **Action Items** in older briefings.
 
    **Which briefing goes with an edited body?** The one the dialog showed when you chose **Approve**, or the one you gave `--briefing`. Callboard keeps it with the check. When a clean check sends the approval, that briefing posts, even if another arrived while you waited. If you named none, none posts.
 
@@ -253,3 +253,5 @@ Uncertain writes · [callboard@eda5656:src/github.ts:251](https://github.com/thi
 Lease and history checks · [callboard@eda5656:src/publish.ts:95](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L95) · [callboard@eda5656:src/publish.ts:1082](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L1082) · [callboard@eda5656:src/publish.ts:1315](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/publish.ts#L1315) · [callboard@eda5656:src/core/publish.ts:147](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/core/publish.ts#L147) · [callboard@eda5656:src/privacy.ts:367](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/privacy.ts#L367) · [callboard@eda5656:test/e2e-publish.test.ts:331](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/test/e2e-publish.test.ts#L331)
 
 Base for the private-name scan · [callboard@eda5656:src/db.ts:92](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/db.ts#L92) · [callboard@eda5656:src/privacy.ts:154](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/privacy.ts#L154) · [callboard@eda5656:src/privacy.ts:167](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/privacy.ts#L167) · [callboard@eda5656:src/privacy.ts:302](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/privacy.ts#L302) · [callboard@eda5656:src/privacy.ts:373](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/privacy.ts#L373)
+
+Guide sources · [callboard@0080f65:src/advisor.ts:3536](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/advisor.ts#L3536) · [callboard@0080f65:src/core/advisor.ts:90](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/core/advisor.ts#L90)
