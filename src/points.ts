@@ -24,9 +24,10 @@ import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
 import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes, lookOf } from './advisor.ts';
 import { commentText, publicText, saysNothing } from './publishing/briefingpost.ts';
-import { isAncestor } from './followup.ts';
+import { isAncestor, isIn, makesChange } from './followup.ts';
 import { changedBetween, commitAt, commitsSince } from './scope.ts';
 import { deferring } from './park.ts';
+import { measuredFrom } from './stackwork.ts';
 import { plural } from './view.ts';
 import type { Ctx } from './engine.ts';
 
@@ -117,13 +118,45 @@ export function questionBeside(db: DB, taskId: string): QuestionRow | undefined 
 const textOf = (db: DB, question: number): string | undefined =>
   one<{ text: string }>(db, "SELECT text FROM documents WHERE question_id = ? AND by = 'agent' ORDER BY version DESC LIMIT 1", question)?.text;
 
+/** What git said of a fix and a question's commit, which never changes: asked once. */
+const inCommit = new Map<string, boolean>();
+
+/**
+ * Whether a question's commit has the fix a commit made: it has the commit,
+ * or, where a rebase replaced that, one that makes the same change, or a
+ * commit Callboard itself checked to keep an earlier one's changes, which has
+ * it (src/carry.ts). Null when git does not say. That the commit went missing
+ * is no sign of the fix: a rewrite can drop it.
+ */
+function hasFix(db: DB, task: TaskRow, fix: string, commit: string): boolean | null {
+  const key = `${task.repo} ${fix} ${commit}`;
+  let has = inCommit.get(key) ?? isIn(task.repo, fix, commit);
+  if (has === false && !inCommit.has(key)) has = makesChange(task.repo, fix, measuredFrom(db, task, commit), commit);
+  if (has !== null) inCommit.set(key, has);
+  const from = has ? null : one<{ carry_from: string | null }>(db, 'SELECT carry_from FROM submissions WHERE task_id = ? AND commit_sha = ? AND carry IS NOT NULL AND carry_from != commit_sha ORDER BY id DESC LIMIT 1', task.id, commit)?.carry_from;
+  return from ? hasFix(db, task, fix, from) : has;
+}
+
+/**
+ * Whether a fix that a question lacks is no longer waited for: its commit has
+ * gone from the branch, and the author submitted since they named it, so what
+ * they submitted is what they have. Where git does not say, until the
+ * question has waited as long as for a read. The point then stands open.
+ */
+function fixGone(db: DB, task: TaskRow, p: PointRow, qn: QuestionRow): boolean {
+  if (p.kept !== 0 || !p.fix_commit || !qn.commit_sha || (p.fix_text && !carriedBy(db, p, qn).newText)) return false;
+  const [has, there] = [hasFix(db, task, p.fix_commit, qn.commit_sha), isIn(task.repo, p.fix_commit, `refs/heads/${task.branch}`)];
+  if (has === null || there === null) return nowMs() - Date.parse(qn.created_at) >= READ_WAIT_MS;
+  return !has && !there && !!one(db, 'SELECT 1 FROM submissions WHERE task_id = ? AND commit_sha = ? AND created_at >= ?', task.id, qn.commit_sha, p.answered_at);
+}
+
 /** What a question carries of the fix a point's author named. A commit that counted once counts from then on, as a later rebase replaces the commit, not the fix; the wording is each text's own. */
 function carriedBy(db: DB, p: PointRow, qn: QuestionRow | undefined): Carried {
   if (!qn) return { hasCommit: false, newText: false };
-  const repo = q.task(db, p.task_id)!.repo;
+  const task = q.task(db, p.task_id)!;
   const [then, asked] = [textOf(db, p.question_id), textOf(db, qn.id)];
   return {
-    hasCommit: !!p.fix_commit && (!!p.fixed_at || !!qn.commit_sha && isAncestor(repo, p.fix_commit, qn.commit_sha)),
+    hasCommit: !!p.fix_commit && (!!p.fixed_at || !!qn.commit_sha && hasFix(db, task, p.fix_commit, qn.commit_sha) === true),
     newText: qn.id > p.question_id && qn.created_at >= p.sent_at && then !== undefined && asked !== undefined && then !== asked,
   };
 }
@@ -271,7 +304,7 @@ function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
   const points = batchOf(db, task.id);
   if (!points.length) return end(db, qn, qn.advice && !HOLDS.includes(qn.advice) ? qn.advice : 'none');
   // A fix that counted once holds no later text, even one that lacks it: its answer stands (settleRead), and the point shows as open.
-  if (points.some((p) => p.kept === null || (p.kept === 0 && !p.fixed_at && !isFixed(db, p, qn)))) {
+  if (points.some((p) => p.kept === null || (p.kept === 0 && !p.fixed_at && !isFixed(db, p, qn) && !fixGone(db, task, p, qn)))) {
     const why = unreachable(db, task);
     if (!why) {
       if (qn.advice !== 'author') set(db, qn, { advice: 'author', advice_from: null });
@@ -280,8 +313,11 @@ function answersIn(c: Ctx, task: TaskRow, qn: QuestionRow): boolean {
     logEvent(db, 'advice-open', `Q${qn.id} goes to the developer with points open: ${why}`, { task: task.id });
     return end(db, qn, 'gone');
   }
-  for (const p of points) if (p.kept === 0 && !p.fixed_at) run(db, 'UPDATE advisor_points SET fixed_at = ? WHERE id = ?', now(), p.id);
-  if (points.every((p) => p.kept)) return end(db, qn, 'answered');
+  for (const p of points) if (!p.fixed_at && isFixed(db, p, qn)) run(db, 'UPDATE advisor_points SET fixed_at = ? WHERE id = ?', now(), p.id);
+  const lost = points.filter((p) => p.kept === 0 && !p.fixed_at && !isFixed(db, p, qn));
+  if (lost.length && qn.advice !== 'check') logEvent(db, 'advice-open', `Q${qn.id} waits no longer for ${lost.map((p) => p.name).join(', ')}: the commit named as the fix is not on ${task.branch} any more, and nothing shows that its change is`, { task: task.id });
+  // Nothing to check where no fix is in.
+  if (points.every((p) => p.kept || lost.includes(p))) return end(db, qn, lost.length ? 'gone' : 'answered');
   const client = q.initiative(db, task.initiative_id)!.client;
   const look = lookFor(db, client, qn, 1) ?? (advisorOn(db, task) ? requestLook(db, client, qn, 1) : undefined);
   if (look?.status !== 'waiting') return end(db, qn, look && look.status !== 'failed' ? 'checked' : 'unchecked');
