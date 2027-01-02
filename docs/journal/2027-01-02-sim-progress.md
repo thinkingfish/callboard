@@ -331,8 +331,10 @@ its own idea.
 
 - **`[converged]` excuses less.** It can say that Callboard itself will mark the
   draft ready. With the code for that broken, the item went on saying so, and
-  the rule took it for telling the developer. It now counts only for what they
-  are to do to the PR.
+  the rule took it for telling the developer. It now counts only when they are to
+  approve the text or to mark the draft ready (see the review below).
+- **The park's request takes no review round as its answer.** The plan had it
+  record the last round signed. See the review below.
 - **The developer may skip the advice in the fair part** when an item says so.
 - **One seed in `npm test`, not three,** for the time. Seed 8 finds both I574 and
   the dropped fix. Its replay was compared by hand.
@@ -341,36 +343,55 @@ its own idea.
   and main could move on, and be published, with a draft that the developer had
   merged by hand.
 
+### Review of the implementation
+
+Round 4 found five faults. Each has a test that fails on the code it reviewed.
+
+| Fault | Now |
+| --- | --- |
+| `git patch-id --stable` leaves out whitespace, so a fix that makes a label `"a b"` passed for one that makes it `"ab"`, and a disagreement could vanish | `--verbatim`. Tests: whitespace in a string, an indent, and a binary file are no match, and a clean rebase is |
+| An author that ignored the points and whose last hook was lost was in neither new item: no prompt waited for it, and it was not idle | A session held as working is listed as well when that question waits for it, or when it has sent nothing since the prompt that asked it to |
+| A round signed between two passes, or while the park's request waited, still counted as the answer to the request: the record it was compared with was behind | No review round answers such a request. The note does, or its own marker in the session |
+| A draft marked ready with its placeholder text passed for a published PR, and the simulated developer merged it | The PR's title and body on GitHub must be the approved ones, and its head is read from origin itself. The developer merges no text they never approved |
+| The rule judged only the questions that Callboard had kept | Each `callboard ask` is recorded when it is made. After every event, one that was taken in must have been kept or refused |
+
+The fourth also showed that `[converged]` excused too much still: it asks for
+“your merge of PR #1”, which is no help for a PR that must not be merged. With the
+edit of the text really taken out of Callboard, and its check before `gh pr
+ready`, the rule as reviewed let the task close, and the rule as it stands fails.
+
+The scenario of the lost hook goes through both new items and fails without
+either, so it took the place of the one for the second item alone.
+
 ## Outcome
 
 Done, on branch `sim-progress`, which merges as this task's one PR.
 
 1. Met but for three rows: see the table above.
 2. Met: seeds 1, 7, and 8 fail without the fix for I574, and close with it.
-3. Met: 500 seeds on the code as fixed, with 5 workers in each of two lanes at a
-   load of 20 to 33. None fails, and none hits a known issue. The rule for
-   `[converged]` was tightened after they ran. Only a run that stays open can
-   change by that, and the four that did end the same under the final rule.
+3. Met: 500 seeds on the code and the rule as they stand after round 4, with 5
+   workers in each of two lanes at a load of 10 to 25. None fails, and none hits
+   a known issue. The same seeds passed before that round too.
 
    | Seeds | Runs | Time | Failed | Closed | PR ready, left open | Told |
    | --- | --- | --- | --- | --- | --- | --- |
-   | `--progress`, 100 to 189 and 1000 to 1109 | 200 | 918 s | 0 | 199 | 0 | 1 |
-   | `--progress --closing`, 300 to 349 | 50 | 182 s | 0 | 49 | 0 | 1 |
-   | `--progress --silence`, 1400 to 1449 | 50 | 239 s | 0 | 50 | 0 | 0 |
-   | `--closing`, 700 to 749 | 50 | 141 s | 0 | 49 | 1 | 0 |
-   | `--silence`, 800 to 849 | 50 | 144 s | 0 | 49 | 1 | 0 |
-   | `--advice`, 500 to 534 | 35 | 99 s | 0 | 35 | 0 | 0 |
-   | `--drafts`, 550 to 584 | 35 | 112 s | 0 | 35 | 0 | 0 |
-   | `--journal`, 600 to 629 | 30 | 119 s | 0 | 30 | 0 | 0 |
+   | `--progress`, 100 to 189 and 1000 to 1109 | 200 | 790 s | 0 | 199 | 0 | 1 |
+   | `--progress --closing`, 300 to 349 | 50 | 157 s | 0 | 49 | 0 | 1 |
+   | `--progress --silence`, 1400 to 1449 | 50 | 210 s | 0 | 50 | 0 | 0 |
+   | `--closing`, 700 to 749 | 50 | 120 s | 0 | 49 | 1 | 0 |
+   | `--silence`, 800 to 849 | 50 | 121 s | 0 | 49 | 1 | 0 |
+   | `--advice`, 500 to 534 | 35 | 84 s | 0 | 35 | 0 | 0 |
+   | `--drafts`, 550 to 584 | 35 | 97 s | 0 | 35 | 0 | 0 |
+   | `--journal`, 600 to 629 | 30 | 104 s | 0 | 30 | 0 | 0 |
 
    Both `told` runs have an author that ended its turn and never submitted.
 4. Met: eight old seeds (three plain, two with advice, and one each with drafts,
    closing, and silence) give the same logs as on `5c5e2fc1`. Progress seed 8
    gave the same log twice and on replay, and seed 7 on replay.
-5. Met: at a load of 12 to 20 on 16 cores, the simulator's two files use 40 s
-   (30 s of scenarios, 10 s for the seed). With `test/cli-advice-rebase.test.ts`
-   (10 s) and `test/followup-fix.test.ts` (1 s), all new files use 51 s. The
-   cases for I574 have a file of their own because they took
+5. Met: at a load of about 10 on 16 cores, the simulator's two files use 42 s
+   (34 s of scenarios, 8 s for the seed). With `test/cli-advice-rebase.test.ts`
+   (10 s) and `test/followup-fix.test.ts` (2 s), all new files use 54 s. On a
+   busier machine, at a load of 28, the scenarios alone took 63 s. The cases for I574 have a file of their own because they took
    `test/cli-advice.test.ts` past its 75 s.
 
 No end-to-end test was removed.

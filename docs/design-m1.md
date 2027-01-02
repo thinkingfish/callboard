@@ -2859,7 +2859,8 @@ or stopped, on it (callboard.221).
 landed after its turn's end, stays `working` for Callboard, which then types
 nothing into it. Once it has had no hook for `idle-after` and its screen shows
 an empty input prompt and no sign of work, it is listed here too, if it has the
-turn or a prompt waits for it. Work it started that still makes progress holds
+turn, a prompt or a question waits for it, or it has sent nothing since the prompt
+that asked it to. Work it started that still makes progress holds
 this back until `waiting-after`. Callboard does not change the state by itself:
 the item asks you to look, type into the session, and release it. The hooks of
 that turn put its state right (callboard.299).
