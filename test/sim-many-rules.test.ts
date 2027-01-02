@@ -4,11 +4,11 @@
 // test/sim-many.test.ts show the same rules content with what Callboard does.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { memoryMakerIds } from '../src/advisor.ts';
 import { draftText } from '../src/core/ghwrites.ts';
+import { execFileSync } from '../src/spawn.ts';
 import { one, run } from '../src/store.ts';
 import { Drive, type Several } from './sim/drive.ts';
 import type { Role } from './sim/harness.ts';
