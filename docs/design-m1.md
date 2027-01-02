@@ -5188,7 +5188,12 @@ such session". The adapter's later calls fail at once for 10 s. A command
 that fails at once says as little, unless tmux says it has no such session
 or no process listens on its socket path any longer: it throws
 `TmuxUnreachable`, a `TmuxTimeout`. So does an answer from a new server
-while an earlier one still listens on the same path. The pass
+while an earlier one still listens on the same path. And so does a session
+not found where this process looks that runs on the server it was started on:
+a launch keeps the socket path of its server (`launches.place`, which only the
+adapter reads), and the adapter asks there before it says a session has gone.
+A watcher started with another `TMUX_TMPDIR`, or another server name, then
+lists `[tmux]` with the right directory and ends nothing. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is

@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { type DB, getSetting, homeId, logEvent, now, setSetting, tx } from './db.ts';
 import { type ParticipantRow, type Requester, type WaitRow, type TaskRow, type LaunchRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { agyProfile, askCodexSkillServers, buildLaunch, profileSelection, roleHarnessProblem, type HarnessName } from './adapters/harness.ts';
-import { TmuxTimeout, type TmuxAdapter } from './adapters/tmux.ts';
+import { TmuxTimeout, type TmuxAdapter, unlessStuck } from './adapters/tmux.ts';
 import type { LaunchCommand } from './adapters/types.ts';
 import { briefing, INLINE_BRIEFING_MAX } from './core/prompts.ts';
 import { renderPrefs } from './core/prefs.ts';
@@ -1038,8 +1038,10 @@ function askForSession(db: DB, adapter: TmuxAdapter, p: ParticipantRow, text: st
     return { participant: p.id, launch: launchId, outcome: `failed: ${cause}` };
   }
   crashPoint('after-launch', p.role);
+  // Kept from the start: a watcher that looks for sessions at another place would take this one for gone.
+  const place = unlessStuck(() => adapter.status(launch.adapter_ref)?.place, undefined) ?? null;
   tx(db, () => {
-    run(db, "UPDATE launches SET status = 'started', started_at = ? WHERE id = ?", now(), launchId);
+    run(db, "UPDATE launches SET status = 'started', started_at = ?, place = ? WHERE id = ?", now(), place, launchId);
     run(db, 'UPDATE participants SET adapter_tag = ? WHERE id = ?', tag, p.id);
   });
   return { participant: p.id, launch: launchId, outcome: `started ${launch.adapter_ref}; awaiting startup confirmation` };

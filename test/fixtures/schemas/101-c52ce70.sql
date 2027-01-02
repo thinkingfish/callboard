@@ -574,7 +574,8 @@ CREATE TABLE launches (
   started_at      TEXT,
   resolved_at     TEXT,
   launcher        TEXT,            -- the process asking for its session, while requested (src/ticklock.ts, processMark)
-  start_failures  INTEGER NOT NULL DEFAULT 0 -- how many starts in a row failed before it, which Callboard followed by itself (src/startagain.ts); 0 for one asked for
+  start_failures  INTEGER NOT NULL DEFAULT 0, -- how many starts in a row failed before it, which Callboard followed by itself (src/startagain.ts); 0 for one asked for
+  place           TEXT             -- where the adapter found its session, opaque to all but the adapter (SessionInfo.place); NULL until it has
 );
 
 CREATE TABLE messages (

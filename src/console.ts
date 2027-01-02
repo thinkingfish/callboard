@@ -59,7 +59,7 @@ import { attention } from './view.ts';
 import { cleanupFinding } from './delegate.ts';
 import { waitingRunTask } from './testqueue.ts';
 import { measuredFrom } from './stackwork.ts';
-import { type ParticipantRow, type QuestionRow, all, one, q, questionTask } from './store.ts';
+import { type ParticipantRow, type QuestionRow, all, one, q, questionTask, sessionsStarted } from './store.ts';
 import { type Ctx, taskSnapshot } from './engine.ts';
 import { latestConverged } from './core/codediff.ts';
 import { parseMarkdown } from './core/markdown.ts';
@@ -659,7 +659,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 export function startConsole(o: ConsoleOpts): Promise<ConsoleHandle> {
   const db = openDb(dbPath());
   // Read for each use: the setting can change while the console runs.
-  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''));
+  const adapter = adapterNow(() => getSetting(db, TMUX_SERVER_SETTING, ''), () => sessionsStarted(db));
   const c: Ctx = {
     db,
     get adapter() {

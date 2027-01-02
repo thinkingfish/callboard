@@ -6,7 +6,8 @@ import { spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { nowMs } from '../clock.ts';
-import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo } from './types.ts';
+import { basename, dirname } from 'node:path';
+import type { DeliveryResult, LaunchCommand, Pace, RuntimeAdapter, SessionInfo, StartedSession } from './types.ts';
 
 /**
  * The pace of Claude Code and Codex (see Pace): their screens redraw in
@@ -276,13 +277,14 @@ export const SESSION_COLS = 200;
  * and `config set tmux-server` may change the setting while no session
  * runs; a process that kept the adapter it started with would look for new
  * sessions on the old server. The adapter is rebuilt only when the server
- * changes.
+ * changes. started gives the sessions that have not ended, which it looks
+ * for where they were started before it says that one has gone.
  */
-export function adapterNow(setting: () => string): () => TmuxAdapter {
+export function adapterNow(setting: () => string, started: () => StartedSession[]): () => TmuxAdapter {
   let current: TmuxAdapter | null = null;
   return () => {
     const server = tmuxServer(setting());
-    if (current?.server !== server) current = new TmuxAdapter(server);
+    if (current?.server !== server) current = new TmuxAdapter(server, limitMs(), started);
     return current;
   };
 }
@@ -308,6 +310,19 @@ export class TmuxTimeout extends Error {}
  * session as a timeout does, and callers treat it as one.
  */
 export class TmuxUnreachable extends TmuxTimeout {}
+
+/** What a look at the wrong server says: where the right one is, and the TMUX_TMPDIR that leads there when only the directory differs. */
+function misplaced(socket: string, server: string): TmuxUnreachable {
+  const sockets = dirname(socket);
+  const dir = basename(socket) === (server || 'default') && basename(sockets) === `tmux-${process.getuid?.() ?? 0}` ? dirname(sockets) : null;
+  return new TmuxUnreachable(`sessions Callboard started run on the tmux server at ${socket}, and this process looks for them at another place${dir ? `: it needs TMUX_TMPDIR=${dir}` : ''}`);
+}
+
+/** The place misplaced's words name, and the TMUX_TMPDIR they give; null for any other silence. */
+export function misplacedAt(said: string): { socket: string; dir: string | null } | null {
+  const m = /^sessions Callboard started run on the tmux server at (.+), and this process looks for them at another place(?:: it needs TMUX_TMPDIR=(.+))?$/.exec(said);
+  return m && { socket: m[1]!, dir: m[2] ?? null };
+}
 
 /** Why a session is not idle: text in its input box, whatever it says; and a screen that did not hold still. */
 export const UNSENT = 'input box holds unsent text';
@@ -350,6 +365,7 @@ const INSPECT_FORMAT = `${SERVER_FORMAT}\t#{session_created}\t#{@callboard_launc
 
 interface InspectHead {
   created: string;
+  place: string | undefined;
   launch: string | undefined;
   dead: string | undefined;
   status: string | undefined;
@@ -367,7 +383,7 @@ function inspectHead(out: string): InspectHead | null {
     if (anotherServer(path, pid)) throw new TmuxUnreachable(ANOTHER_SERVER);
     return null;
   }
-  return { created, launch, dead, status, width, settle: paceMs(settleMs), paste: paceMs(pasteMs) };
+  return { created, place: path, launch, dead, status, width, settle: paceMs(settleMs), paste: paceMs(pasteMs) };
 }
 
 /** The screen's capture: -e keeps colours, which tell a dim placeholder from typed text; a dead pane's last output may already be in history, so it is included. */
@@ -376,7 +392,7 @@ function captureArgs(ref: string, dead: string | undefined): string[] {
 }
 
 function sessionInfo(head: InspectHead, raw: string): SessionInfo {
-  const { created, launch, dead, status, width, settle, paste } = head;
+  const { created, place, launch, dead, status, width, settle, paste } = head;
   return {
     tag: created,
     launchId: launch ? Number(launch) : null,
@@ -384,6 +400,7 @@ function sessionInfo(head: InspectHead, raw: string): SessionInfo {
     exitStatus: dead === '1' && status ? Number(status) : null,
     screen: stripSgr(raw),
     rawScreen: raw,
+    ...(place ? { place } : {}),
     ...(width && Number(width) > 0 ? { width: Number(width) } : {}),
     ...(settle !== null && paste !== null ? { pace: { settleMs: settle, pasteMs: paste } } : {}),
   };
@@ -475,6 +492,18 @@ function saysAbsent(stderr: string): boolean {
   return !!m && !socketListening((m[1] ?? m[2])!);
 }
 
+/** The command that lists the sessions of the server at a socket path. */
+const placeArgs = (place: string): string[] => ['-u', '-S', place, 'list-sessions', '-F', `${SERVER_FORMAT}\t#{session_name}`];
+
+/** Why what the server at a place answered (placeArgs) leaves one of refs perhaps running there, or null when none is. */
+function elsewhere(server: string, place: string, refs: ReadonlySet<string>, ok: boolean, said: string): TmuxUnreachable | null {
+  if (!ok) return saysAbsent(said.trimEnd()) ? null : unreachable(said);
+  const lines = said.split('\n').filter(Boolean).map((l) => l.split('\t'));
+  if (lines.some(([, , name]) => refs.has(name!))) return misplaced(place, server);
+  const [at, pid] = lines[0] ?? [];
+  return anotherServer(at, pid) ? new TmuxUnreachable(ANOTHER_SERVER) : null;
+}
+
 /** What a command that failed says, on one line. */
 const unreachable = (said: string) => new TmuxUnreachable(`tmux could not be reached, though its server may still run (${said.trim().split('\n')[0]})`);
 
@@ -491,14 +520,18 @@ export class TmuxAdapter implements RuntimeAdapter {
   /** What the last of those said, in tmux's own words where it gave any. */
   lastSilence = '';
 
-  constructor(server = '', timeoutMs = limitMs()) {
+  /** The sessions Callboard started that have not ended, as far as it knows, each with the socket of its server. */
+  private readonly started: () => StartedSession[];
+
+  constructor(server = '', timeoutMs = limitMs(), started: () => StartedSession[] = () => []) {
     this.server = server;
     this.timeoutMs = timeoutMs;
+    this.started = started;
   }
 
   /** Runs a tmux command and returns its output; throws what tmux said when it fails, and TmuxTimeout when it does not answer. */
   private tmux(args: string[], input?: string): string {
-    const r = this.spawn(args, input);
+    const r = this.spawn(clientArgs(this.server, args), input);
     if (r.status !== 0) throw new Error(`tmux ${args[0]}: ${String(r.stderr ?? '').trim() || r.error?.message.split('\n')[0] || `exited with ${r.status ?? r.signal}`}`);
     return String(r.stdout);
   }
@@ -509,9 +542,9 @@ export class TmuxAdapter implements RuntimeAdapter {
    * that: a pass that asks about thirty sessions waits for one timeout, not
    * thirty, and sends a stuck server no more commands to run later.
    */
-  private spawn(args: string[], input?: string): ReturnType<typeof spawnSync> {
+  private spawn(command: string[], input?: string): ReturnType<typeof spawnSync> {
     if (nowMs() < this.pausedUntil) throw this.timedOut();
-    const r = spawnSync('tmux', clientArgs(this.server, args), { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
+    const r = spawnSync('tmux', command, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: this.timeoutMs, killSignal: KILL });
     // The error, not the status: see KILL.
     if ((r.error as NodeJS.ErrnoException | undefined)?.code !== 'ETIMEDOUT') return r;
     this.pausedUntil = nowMs() + TMUX_PAUSE_MS;
@@ -523,6 +556,34 @@ export class TmuxAdapter implements RuntimeAdapter {
     this.timeouts++;
     this.lastSilence = e.message;
     return e;
+  }
+
+  /**
+   * Throws TmuxUnreachable when a session that is not on the server this
+   * process asks runs on the one it was started on: that one's socket is at
+   * another path, as for a watcher started with another TMUX_TMPDIR, or
+   * another tmux-server name. Asked only about sessions not found here, so a
+   * pass that finds them all asks nothing more.
+   */
+  private soughtWhereStarted(gone: (ref: string) => boolean): void {
+    for (const [place, refs] of this.placesOf(gone)) {
+      const r = this.spawn(placeArgs(place));
+      const why = elsewhere(this.server, place, refs, r.status === 0, String((r.status === 0 ? r.stdout : r.stderr) ?? ''));
+      if (why) throw this.counted(why);
+    }
+  }
+
+  /** The sessions not found here, by the place each was started at. */
+  private placesOf(gone: (ref: string) => boolean): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const s of this.started()) if (gone(s.ref)) out.set(s.place, (out.get(s.place) ?? new Set()).add(s.ref));
+    return out;
+  }
+
+  /** A session tmux has no such of here, once it is not where it was started either: null, or it throws. */
+  private absentEverywhere(ref: string): null {
+    this.soughtWhereStarted((r) => r === ref);
+    return null;
   }
 
   /** Runs a look at one session: null when tmux says there is none, and TmuxUnreachable, counted, when a failure does not tell. */
@@ -602,7 +663,7 @@ export class TmuxAdapter implements RuntimeAdapter {
    */
   status(ref: string): Omit<SessionInfo, 'screen' | 'rawScreen' | 'width'> | null {
     const head = this.look(() => inspectHead(this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT])));
-    if (!head) return null;
+    if (!head) return this.absentEverywhere(ref);
     const { screen: _screen, rawScreen: _raw, width: _width, ...rest } = sessionInfo(head, '');
     return rest;
   }
@@ -614,7 +675,7 @@ export class TmuxAdapter implements RuntimeAdapter {
    */
   inspect(ref: string): SessionInfo | null {
     const head = this.look(() => inspectHead(this.tmux(['display-message', '-p', '-t', `=${ref}:`, INSPECT_FORMAT])));
-    if (!head) return null;
+    if (!head) return this.absentEverywhere(ref);
     let raw = '';
     try {
       raw = this.tmux(captureArgs(ref, head.dead));
@@ -631,8 +692,8 @@ export class TmuxAdapter implements RuntimeAdapter {
    * is an error, never a session that is not there.
    */
   async inspectAsync(ref: string, timeoutMs = this.timeoutMs): Promise<SessionInfo | null> {
-    const run = (args: string[]) => new Promise<string>((ok, fail) => {
-      execFile('tmux', clientArgs(this.server, args), { encoding: 'utf8', timeout: timeoutMs, killSignal: KILL, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+    const run = (args: string[], command = clientArgs(this.server, args)) => new Promise<string>((ok, fail) => {
+      execFile('tmux', command, { encoding: 'utf8', timeout: timeoutMs, killSignal: KILL, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
         if (!err) return ok(stdout);
         if ((err as { killed?: boolean }).killed) return fail(this.timedOut(timeoutMs));
         fail(new Error(`tmux ${args[0]}: ${String(stderr).trim() || err.message.split('\n')[0]}`));
@@ -644,7 +705,16 @@ export class TmuxAdapter implements RuntimeAdapter {
     } catch (e) {
       head = this.noSession(e);
     }
-    if (!head) return null;
+    if (!head) {
+      for (const [place, refs] of this.placesOf((r) => r === ref)) {
+        const why = await run(['list-sessions'], placeArgs(place)).then((said) => elsewhere(this.server, place, refs, true, said), (e: unknown) => {
+          if (e instanceof TmuxTimeout) throw e;
+          return elsewhere(this.server, place, refs, false, (e as Error).message);
+        });
+        if (why) throw this.counted(why);
+      }
+      return null;
+    }
     let raw = '';
     try {
       raw = await run(captureArgs(ref, head.dead));
@@ -702,7 +772,7 @@ export class TmuxAdapter implements RuntimeAdapter {
     } catch (e) {
       if (e instanceof TmuxTimeout) return { accepted: false, detail: e.message, ...(pasted ? { unsure: true } : {}) };
       try {
-        this.spawn(['delete-buffer', '-b', buf]);
+        this.spawn(clientArgs(this.server, ['delete-buffer', '-b', buf]));
       } catch { /* the buffer stays; what the paste's failure said still holds */ }
       return { accepted: false, detail: (e as Error).message.split('\n')[0] ?? 'tmux error' };
     }
@@ -738,7 +808,7 @@ export class TmuxAdapter implements RuntimeAdapter {
 
   /** Ends a session, if there is one. Throws TmuxTimeout when tmux does not answer, or cannot be reached: the session may still run, or end later. */
   kill(ref: string): void {
-    const r = this.spawn(['kill-session', '-t', `=${ref}`]);
+    const r = this.spawn(clientArgs(this.server, ['kill-session', '-t', `=${ref}`]));
     if (r.status === 0 || this.status(ref) === null) return;
     throw this.counted(unreachable(String(r.stderr ?? '')));
   }
@@ -764,6 +834,7 @@ export class TmuxAdapter implements RuntimeAdapter {
       const [, , name, pid, path] = line.split('\t');
       if (name && !out.has(name)) out.set(name, { pid: pid ? Number(pid) : null, path: path ?? '' });
     }
+    this.soughtWhereStarted((ref) => !out.has(ref));
     return out;
   }
 }
