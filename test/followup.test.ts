@@ -40,6 +40,22 @@ test('a private name is found in added lines, new paths, commit messages, and fi
   assert.equal(placesSummary([{ place: 'a:1', name: 'x' }, { place: 'a:1', name: 'y' }, { place: 'b:2', name: 'x' }, { place: 'c:3', name: 'x' }, { place: 'd:4', name: 'x' }]), 'a:1, b:2, c:3, and 1 more place');
 });
 
+test('a private name is hidden wherever it is found, whatever its letters do in lower case, and nothing else is', () => {
+  const long = '\u0130stanbul'.toLowerCase();
+  for (const [text, names, want] of [
+    [`\u0130x ${long}.`, ['\u0130stanbul'], '\u0130x <private>.'],
+    ['\u0130x \u0130STANBUL.', [long], '\u0130x <private>.'],
+    ['for \u{10428}cme', ['\u{10400}cme'], 'for <private>'],
+    ['\u039f\u0394\u039f\u03a3 \u03bf\u03b4\u03bf\u03c3 \u03bf\u03b4\u03bf\u03c2', ['\u03bf\u03b4\u03bf\u03c2'], '<private> <private> <private>'],
+    ['Acme Corp, acmeACME', ['acme', 'Acme Corp'], '<private>, <private><private>'],
+    ['x abcd y', ['abc', 'bcd'], 'x <private> y'],
+    ['my private acme', ['private', 'acme'], 'my <private> <private>'],
+    ['none here', ['acme', ''], 'none here'],
+  ] as const) {
+    assert.equal(redact(text, names), want);
+  }
+});
+
 test('a git log that is not whole records is never taken for one with nothing in it', () => {
   const [a, b] = ['a'.repeat(40), 'b'.repeat(40)];
   assert.deepEqual(logRecords(`${a}\0one\x01two\0${b}\0\0`, 2, 2), [[a, 'one\x01two'], [b, '']]);

@@ -71,14 +71,14 @@ who adds the name is there to read what it says, and adding the name again asks 
 It is small enough to build: one file, `src/pastprs.ts`.
 
 **Its limits (I559).** One GraphQL question asks for 20 PRs. The newest 1,000 are read,
-in at most 100 questions, where GitHub allows 5,000 points an hour. Whether a repository
-is public is one of those questions; the advisor found them uncounted.
-An answer kept from the last hour is not one, so trying again goes on from there (round
-5). Older PRs are
-counted in the output. Repositories known to be private are skipped. When a question
-fails for one PR, its batch is asked again in halves. When it fails for any other
-reason, the rest of that repository is listed as not checked, without more questions. The first version left out the second half of a
-batch when the first half failed that way (round 1).
+in at most 100 questions, where GitHub allows 5,000 points an hour. Asking whether a
+repository is public is one of those questions, which the advisor found uncounted. An
+answer kept from the last hour is not one, so trying again goes on from there (round 5).
+Older PRs are counted in the output. Repositories known to be private are skipped. When
+a question fails for one PR, its batch is asked again in halves. When it fails for any
+other reason, the rest of that repository is listed as not checked, without more
+questions. The first version left out the second half of a batch when the first half
+failed that way (round 1).
 
 ## Results
 
