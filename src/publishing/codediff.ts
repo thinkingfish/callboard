@@ -4,7 +4,7 @@
 // nothing, in the task's repository, whose worktrees share its commits.
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { type DiffFile, diffFiles, parseNumstat } from './core/codediff.ts';
+import { type DiffFile, diffFiles, parseNumstat } from '../core/codediff.ts';
 
 /** The most of `git diff` read; past it the diff is cut off. */
 const PATCH_BYTES = 4 << 20;

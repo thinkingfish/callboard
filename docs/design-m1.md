@@ -2027,7 +2027,7 @@ carries what they would read instead:
   (`answer --approve --briefing B<n>`, `questions.briefing_id`). The
   console sends the ID of the one its form shows, so posting never rests on
   comparing times. Approvals from before `approvals_name_briefings_since`
-  keep the rule they were made under (`keptHere` in `src/briefingpost.ts`).
+  keep the rule they were made under (`keptHere` in `src/publishing/briefingpost.ts`).
   The comment leaves out the points that count as fixed. Its text is kept
   with the question when it is first offered (`questions.offer_text`), so
   what is posted is what the developer saw.
@@ -3155,14 +3155,14 @@ other answer is a comment: the author revises the body and asks again.
 From convergence to an open PR with its number in the journal, the
 developer answers one question.
 
-**Callboard publishes** (callboard.70, `src/publish.ts`). The developer
-asked on 2026-12-02 that the GitHub steps not depend on the author's
+**Callboard publishes** (callboard.70, `src/publishing/publish.ts`). The
+developer asked on 2026-12-02 that the GitHub steps not depend on the author's
 session: an author in a lane has no credential, and a parked or ended one
-cannot push. Each pass, for each open pair task with an approved PR body,
-with delivery on or off and whether or not its sessions run (before an
-approval it publishes only [a draft at convergence](#a-draft-at-convergence)). What a pass does next is one pure function's
-to say (`nextPublish`, `src/core/publish.ts`), which a test checks in every
-case:
+cannot push. Each pass, for each open pair task with an approved PR body, with
+delivery on or off and whether or not its sessions run (before an approval it
+publishes only [a draft at convergence](#a-draft-at-convergence)). What a pass
+does next is one pure function's to say (`nextPublish`,
+`src/core/publish.ts`), which a test checks in every case:
 
 - **Where origin pushes.** Callboard pushes only to a GitHub repository it
   can name from origin's fetch URL: the one it checks for private names

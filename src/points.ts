@@ -23,7 +23,7 @@ import { firstClaim, pointsPrompt, sectionText } from './core/advisor.ts';
 import { flagOf } from './core/digest.ts';
 import { givesFigure } from './core/routing.ts';
 import { advisorOn, authorOf, type BriefingRow, cancelOwn, type CheckRow, addHandoff, dropLook, adviceComes, latestBriefing, lookComes, lookOf } from './advisor.ts';
-import { commentText, publicText, saysNothing } from './briefingpost.ts';
+import { commentText, publicText, saysNothing } from './publishing/briefingpost.ts';
 import { isAncestor } from './followup.ts';
 import { changedBetween, commitAt, commitsSince } from './scope.ts';
 import { deferring } from './park.ts';

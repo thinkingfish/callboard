@@ -15,8 +15,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { nextPublish, type Act, type Ask, type Facts } from '../src/core/publish.ts';
-import { ROOT, tempDir } from './base.ts';
+import { nextPublish, type Act, type Ask, type Facts } from '../../src/core/publish.ts';
+import { ROOT, tempDir } from '../base.ts';
 
 type Decide = (f: Ask) => Act;
 type Read = Partial<Facts>;

@@ -1,7 +1,7 @@
 // A task's code change, as the console's approval dialog shows it: which
 // commit a PR body describes, and `git diff` output split into files with
 // their line counts, cut off where it grows too large to read. Pure: the
-// git commands that produce the input are in src/codediff.ts.
+// git commands that produce the input are in src/publishing/codediff.ts.
 import type { Round } from './thread.ts';
 
 /** The latest round in which a reviewer signed converged, or null. */

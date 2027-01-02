@@ -9,7 +9,7 @@ import { type DB, logEvent, now, tx } from './db.ts';
 import { callboardHome } from './paths.ts';
 import { one, type DocumentRow, type QuestionRow, type TaskRow, q, run } from './store.ts';
 import { diffSummary, docAnswer } from './core/document.ts';
-import { requestReady } from './publish.ts';
+import { requestReady } from './publishing/publish.ts';
 import { changedSince } from './followup.ts';
 import { measuredFrom } from './stackwork.ts';
 

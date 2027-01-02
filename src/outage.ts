@@ -1,5 +1,5 @@
 // What waits because GitHub could not be reached: a publish the developer
-// approved (src/publish.ts) and the watcher's reads of a PR (src/prwatch.ts).
+// approved (src/publishing/publish.ts) and the watcher's reads of a PR (src/prwatch.ts).
 // Each is tried again by itself, less often each time, and a call that GitHub
 // answers brings what waits forward. Attention shows them all as one item.
 import { type DB, getSetting, now, setSetting } from './db.ts';

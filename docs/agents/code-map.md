@@ -149,20 +149,27 @@ and the rules a change there keeps. There is no need to read it whole.
 
 ## Publishing, GitHub, CI, and checks
 
+- `src/publishing/` holds what only publishing does, and `test/publishing/` its
+  tests. The decision is pure, so it is in `src/core/publish.ts`. What other
+  workflows use too stays in `src/`, with its tests in `test/`: `github.ts`,
+  `outage.ts`, `privacy.ts`, `prwatch.ts`, `conflicts.ts`, and `documents.ts`.
+  Put a new file by asking whether another workflow would need it if Callboard
+  published nothing. `src/publishing/codediff.ts` reads the change a PR body
+  describes, for the approval dialog.
 - `src/core/publish.ts` holds what Callboard does next with a task's PR as one
   pure function (`nextPublish`), which asks for each fact only when nothing
-  before it decides. `test/publish-decision.test.ts` checks it in every case
-  against rules, and takes out each of its conditions: write one condition to
-  an `if`, and add a rule with a new one. `test/publish-sequences.test.ts`
-  follows every sequence of lost answers to an open, and
-  `test/publish-pass.test.ts` checks when a pass reads each thing, and that an
-  open goes where its check looked.
-- `src/publish.ts` reads those facts and does what it says: what Callboard
-  publishes once the developer approves a PR body: each converged commit
-  pushed (forced only for a stacked task, after a rebase Callboard asked for,
-  over the commit it is known to have pushed or one the developer named), the
-  PR opened, a newly approved body set on it, the PR marked ready, failures
-  and an edited body raised to the developer; and, where
+  before it decides. `test/publishing/publish-decision.test.ts` checks it in
+  every case against rules, and takes out each of its conditions: write one
+  condition to an `if`, and add a rule with a new one.
+  `test/publishing/publish-sequences.test.ts` follows every sequence of lost
+  answers to an open, and `test/publishing/publish-pass.test.ts` checks when a
+  pass reads each thing, and that an open goes where its check looked.
+- `src/publishing/publish.ts` reads those facts and does what it says: what
+  Callboard publishes once the developer approves a PR body: each converged
+  commit pushed (forced only for a stacked task, after a rebase Callboard
+  asked for, over the commit it is known to have pushed or one the developer
+  named), the PR opened, a newly approved body set on it, the PR marked ready,
+  failures and an edited body raised to the developer; and, where
   `pr.draft-at-convergence` is on, a draft with placeholder text opened at
   convergence, before any approval (`draft_prs` keeps which PRs carry no
   approved text yet). `src/prwatch.ts` polls task PRs with `gh`, and what CI's
@@ -191,11 +198,11 @@ and the rules a change there keeps. There is no need to read it whole.
   later pass reads from `<home>/github/<id>/` and the `github_calls` table. A
   read not answered yet throws `GithubPending`, which a catch that falls back
   to a default must let through (`letPending`). A task has one write in flight
-  at a time, settled by what its row says it was for. `src/ghwrite.ts` is the
-  child that opens a PR, edits one's text, or marks one ready: it reads,
-  checks, and writes in one process (`src/guardedwrite.ts`, which a test can
-  also run in its own). `src/core/ghwrites.ts` holds the rules for a write
-  whose answer was lost.
+  at a time, settled by what its row says it was for.
+  `src/publishing/ghwrite.ts` is the child that opens a PR, edits one's text,
+  or marks one ready: it reads, checks, and writes in one process
+  (`src/publishing/guardedwrite.ts`, which a test can also run in its own).
+  `src/core/ghwrites.ts` holds the rules for a write whose answer was lost.
 - `src/outage.ts` holds what waits because GitHub could not be reached: a
   failed publish tried again by itself, and the watcher's reads that an
   answered call brings forward (attention's one `[github]` item, `outageItem`
@@ -288,14 +295,14 @@ and the rules a change there keeps. There is no need to read it whole.
   also beside a later text, until the author answers it with the same command.
   `src/core/points.ts` holds its pure rules. `test/advice.ts` sets such a
   question up for the tests.
-- `src/briefingpost.ts` decides which briefing may post on a PR Callboard
-  opened and handles the private-name check, posting and retries. Only the
-  briefing the approval named goes there (`answer --approve --briefing B<n>`;
-  the console names the one its form shows), and none that has nothing to add.
-  `keptHere` says why another stays here, and holds the rule for approvals
-  made before they named one. For briefings in the first section structure,
-  `postedText` in `src/core/advisor.ts` omits “What collaborators need to
-  know”. `briefing show` reports posting status.
+- `src/publishing/briefingpost.ts` decides which briefing may post on a PR
+  Callboard opened and handles the private-name check, posting and retries.
+  Only the briefing the approval named goes there (`answer --approve
+  --briefing B<n>`; the console names the one its form shows), and none that
+  has nothing to add. `keptHere` says why another stays here, and holds the
+  rule for approvals made before they named one. For briefings in the first
+  section structure, `postedText` in `src/core/advisor.ts` omits “What
+  collaborators need to know”. `briefing show` reports posting status.
 - `src/overview.ts` holds a stack's overview, the advisor's page about the
   whole stack (`callboard stack`): its members, kept after they close; when an
   update is due; the stack's files in a session's case, and the reading that
@@ -307,9 +314,9 @@ and the rules a change there keeps. There is no need to read it whole.
   SVG may hold, the order, the line, the changes, and the index's limit in
   bytes. The console shows an SVG only in an `img`, never in the page. A point
   that starts with `[stack]` stays off the PR, as does everything of the
-  overview (`publicText` in `src/briefingpost.ts`). This file and
-  `src/advisor.ts`, `src/points.ts`, and `src/briefingpost.ts` import each
-  other: use none of the others' constants while a module loads.
+  overview (`publicText` in `src/publishing/briefingpost.ts`). This file and
+  `src/advisor.ts`, `src/points.ts`, and `src/publishing/briefingpost.ts`
+  import each other: use none of the others' constants while a module loads.
   `test/overviews.ts` sets one up for the tests.
 - `src/writer.ts` is the writer: one standing docs session per workspace
   (lifecycle `writer`, off until the `writer` preference is on), its queue of

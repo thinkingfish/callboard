@@ -65,7 +65,7 @@ import { latestConverged } from './core/codediff.ts';
 import { parseMarkdown } from './core/markdown.ts';
 import { parseItem } from './core/advisor.ts';
 import { memoryView } from './advisor.ts';
-import { codeDiff } from './codediff.ts';
+import { codeDiff } from './publishing/codediff.ts';
 import type { Round } from './core/thread.ts';
 import type { SessionInfo } from './adapters/types.ts';
 import { type ActionEntry, type ActionState, type ActionWait, ACTION_LIMIT, FINISHED, STALL_MS, activity, actionLog, secs, shownArg } from './consolelog.ts';

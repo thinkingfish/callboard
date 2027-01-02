@@ -45,9 +45,9 @@ import { hasCommits, isAncestor, journalState, keepsJournal, prBodyPath, rangeDi
 import { remoteOf } from './derive.ts';
 import { checkCarry, type Offered } from './carry.ts';
 import { readNotes } from './core/carry.ts';
-import { everPushed, lapsedApprovals, logOnce, mayDraft, newerRevision, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publish.ts';
+import { everPushed, lapsedApprovals, logOnce, mayDraft, newerRevision, publishPass, settlePublishes, unreadHeld, type PublishInput } from './publishing/publish.ts';
 import { pausedRead } from './outage.ts';
-import { postBriefings, settlePosts } from './briefingpost.ts';
+import { postBriefings, settlePosts } from './publishing/briefingpost.ts';
 import { GithubPending, githubBudget, githubStep, writeOf, letPending } from './github.ts';
 import { readVisibilities } from './policy.ts';
 import { recordFolders } from './repository.ts';

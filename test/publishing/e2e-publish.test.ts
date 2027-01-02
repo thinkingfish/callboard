@@ -13,10 +13,10 @@
 // and reviewer's later moves; those two run in tmux, with the fake harness.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from '../src/spawn.ts';
+import { execFileSync } from '../../src/spawn.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, seededPair, setup, typeInto, waitFor, waitForScreen, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { advance, agentDid, atPrompt, basicInitiative, fakeGh, openGate, rows, seededConverged, seededPair, setup, typeInto, waitFor, waitForScreen, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 const converged = (body = 'Nothing actionable.') => [{ checkout: '' }, { note: { role: 'reviewer', verdict: 'converged', body } }];
 
