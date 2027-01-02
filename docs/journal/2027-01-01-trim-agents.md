@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: []
+prs: [256]
 ---
 
 # Trim AGENTS.md, so that every session loads less
