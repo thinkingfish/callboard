@@ -1,0 +1,277 @@
+---
+status: open
+opened: 2027-01-02
+updated: 2027-01-02
+prs: []
+---
+
+# Grow the simulator, part 5: several tasks and workspaces
+
+Callboard task `callboard.298`, branch `sim-many-tasks`, for idea I396. Single-PR
+lifecycle. This is the plan; no code is written yet. Part 1 and the split into
+parts are in [2026-12-29-sim-close.md](2026-12-29-sim-close.md).
+
+## Goal
+
+The simulator runs one task in one workspace. After this it runs three or four
+tasks in two or three workspaces, in an order a seed chooses, and fails a run when:
+
+- one workspace sees or touches another's work;
+- an agent's command changes what only the developer may change;
+- a close, a park, or a launch given up ends another task's session;
+- a limit keeps a workspace, or the launch that waited longest, from its turn.
+
+It is also the base for I482 (linked tasks), which builds on this branch.
+
+## What is checked now
+
+| Rule | Now |
+| --- | --- |
+| Right recipient (3) | For each handoff, with one task, so no delivery can go to another task |
+| Lanes (4) | Not in the simulator. `test/cli-lanes.test.ts` runs every read once, in one fixed state |
+| Closes (5) | Only the one task's sessions are known to the checks |
+| Session limit | `test/launch-waits.test.ts`, in fixed states. The simulator sets no limit |
+
+Most past leaks were not a missing filter. They were a sentence put together from
+another task: what a task waits for, why a signal was refused, why standby
+waits. Such a sentence appears only in some states, which is what random runs reach.
+
+Measured on 2027-01-02 at `3ba97de3`, load average about 7:
+
+- One seed takes about 3.5 s of CPU (seeds 9 and 33).
+- One agent running 30 reads once, on an open task, takes 0.58 s. So reads
+  cannot all run after every event.
+
+## How `World` holds several tasks
+
+This is the first commit. It changes no run of any old seed.
+
+| Record | Holds |
+| --- | --- |
+| `SimWorkspace` | Name, profiles, initiative, session limit, and its private words (below) |
+| `SimRepo` | Folder, bare origin, GitHub name, and its PRs by branch |
+| `SimTask` | ID, workspace, repository, branch, base, title; its thread; and what the checks remember for one task: the last prediction judged, the commits accepted for publishing, the last pass over it, its `Closing` record |
+
+- `World` has a list of each. Actors stay one list, since a launch belongs to one
+  participant. An actor is found by participant, so by task and role, or by
+  workspace for its advisors and memory-maker.
+- A rule about one task takes the `SimTask`, and `checkInvariants` runs it for each.
+  Global rules (at most once, typed hold) stay as they are.
+- An event gets an optional `on`: the number of its task, or of its workspace for an
+  advisor or the memory-maker. Without it, it is the first one's. So old logs and the
+  three saved regressions read as before.
+- The scheduler adds each task's choices to one weighted list, in task order. With
+  one task, the list and the random draws are the ones of today. In the fair
+  part, tasks take turns.
+- The scripted `gh` answers by repository and branch, where it now has
+  `feat/demo` built in. Each PR has its own file, head, and base.
+- A run is over when every task is.
+
+What I482 needs is there: `base` may name another task's branch, a repository
+holds several PRs, and a task may wait for another.
+
+These records go in `test/sim/tasks.ts`. `SimGh` stays in `scheduler.ts`, and edits to
+shared files stay small, because callboard.297 changes `World` at the same time.
+`scheduler.ts` has room for 85 more lines. If that is not enough, `SimGh` moves
+to a file of its own, in a commit that only moves it.
+
+**Proof that old runs are unchanged.** Before and after this commit, the event log
+and everything Callboard printed are compared for 30 seeds of each option
+(plain, `--closing`, `--drafts`, `--journal`, `--advice`), every seed `npm test`
+runs, and the saved regressions.
+
+## A run with several tasks
+
+`manyFor(seed)` in `test/sim/many.ts` takes `configFor(seed)` and adds `many`, drawn
+from a random stream of its own. `npm run sim -- --many` explores with it, and
+it combines with the other options.
+
+Drawn for each seed:
+
+- Two or three workspaces, and three or four tasks. At least one workspace has two.
+- A repository for each workspace, or one that two workspaces share. Sharing is
+  allowed, and is where PR numbers and branches are closest to another's.
+- A session limit for each workspace: none, two, or three. A pair needs two.
+- Whether a task waits for a task of another workspace (`task after`).
+- Each task's harnesses and misbehavior, as `configFor` draws them.
+
+New events:
+
+| Event | What happens |
+| --- | --- |
+| Start | The developer starts a planned task, now and then with `--force` |
+| Read | A session runs one read, drawn from every read in `LANES` |
+| Try | A session runs something it may not: a developer's command, a read that names another workspace's work, or a signal for another task |
+| Memory | Available memory falls below the threshold, or comes back |
+| No start | A launched session shows nothing, so its launch goes unconfirmed. The developer abandons it and retries |
+| Close, park, reopen | Those of part 1, on any task |
+
+Some tries set `CALLBOARD_TASK` to the task they name. The command then lets the signal
+through, and only the next pass can refuse it.
+
+## The rules
+
+Each is judged from the world's own record, not by the functions under test
+(`launchGate`, `heldLaunches`, the scopes in `src/cli/access.ts`).
+
+### Invariant 4: lanes
+
+**Nothing of another workspace is shown.** Each workspace has private words that
+appear nowhere else: its name, its initiative, and its tasks' IDs, branches, titles,
+briefs, commits, PR numbers, questions, and review text. Its repository's name is one
+when it is not shared. No session is given another workspace's words in:
+
+- what a read or a refused command prints;
+- a briefing, a prompt, or a file either one names, an advisor's case included;
+- the title, body, or comment Callboard writes on a PR of its task.
+
+Every read in `LANES` also runs once for one session of each workspace, when the
+random part of a run ends. A read added to `LANES` and not to the simulator fails
+a test, as in `test/cli-lanes.test.ts`.
+
+**A guess tells nothing.** A session that names `hush.1` may see that word again,
+since it wrote it. So each try that names another workspace's work is made twice:
+with the real name, and with one nobody has. Both must print the same but for the
+name. A line of a later view that holds the real name must be there for the other
+too. This keeps the first rule strict without failing on a session's own words.
+
+Numbers counted across workspaces (launches, handoffs, questions) are left out. A
+session can tell from a gap that something else ran. That is known and accepted in
+[2026-12-29-false-and-missing-alerts.md](2026-12-29-false-and-missing-alerts.md).
+
+**Only the developer changes the developer's state.** After each event that is not
+the developer's, these are unchanged: workspaces, initiatives and delivery,
+preferences, delegations, roles and assignments, answers and approvals, verdicts set
+by hand, and round caps. A pass may close or park a task only for a cause from the
+developer, as part 1 judges it. An agent's command changes no row at all: it leaves a
+signal, and the next pass may change only its own task for it.
+
+### Invariant 3: the right recipient
+
+Today's rule stays. Added, for everything typed into a session:
+
+- The handoff's task is the session's own task. An advisor's or memory-maker's
+  is of its own workspace.
+- An answer goes to the session that asked, and the question is of its task.
+- The session runs in that task's worktree, and no two tasks' live sessions share one.
+- The branch and round in a review prompt are the task's.
+
+### Only its own sessions
+
+Each `/exit`, each confirmation pressed, each session killed, and each worktree
+removed must have a cause in the same task: a close or a park under way, a merge
+acknowledged, an abandoned or replaced launch, or a session that had already
+exited. Advisors are left out, because one on standby is ended when any
+workspace's launch is short of memory. For them, only the workspace of what they
+work on is judged.
+
+Invariant 5 runs for every task, so a close of one that waits never excuses a
+fault in another.
+
+### The shared limits
+
+The world counts live sessions and waiting launches by itself.
+
+- **Every workspace gets its turn.** A waiting launch is ready when its workspace is
+  below its limit, memory is there, and its task is not parked. No launch stays ready
+  for more passes than there are ready launches ahead of it, plus two. Passes
+  while another launch still waits for its confirmation do not count, as Callboard
+  starts one at a time.
+- **A kept place is not taken.** When a session starts without `--force`, each older
+  waiting launch of its workspace that could have started just before can still start.
+- **The limit holds.** Without `--force`, a start never puts a workspace above its
+  limit.
+
+I568, an open idea, is about limits that differ between initiatives of one
+workspace. Random runs give each workspace one limit, so they do not meet it. A
+named scenario covers two initiatives with different limits, as #264's review found.
+
+## Bugs to put back
+
+Each is put back in a scratch copy, and must fail by the rule named. The first
+ten happened. The rest are made up, for rules with no recorded bug.
+
+| Bug | Found in | Rule that must fail |
+| --- | --- | --- |
+| A task that waits for another workspace's task names it in `status` and `attention` | `agent-lanes`, round 1 | Nothing is shown |
+| `status <task>` ignores the task and prints every workspace | #163 | Nothing is shown |
+| `resources --workspace` from a session is obeyed | `resource-manager`, round 1 | Nothing is shown |
+| A refused signal's reason differs when the name it gave exists | #199, round 1 | A guess tells nothing |
+| Why standby waits names another workspace's launch | #214 | Nothing is shown |
+| A question from another task's session is accepted, and its answer typed there | `m1-core`, round 1 | Right recipient |
+| One workspace at its limit holds every other's launches | #214 | Every workspace gets its turn |
+| A start takes the place kept for an older launch | #264 (I464) | A kept place is not taken |
+| The same, where the older launch has a lower limit of its own | #264, round 1 | The same, in its scenario |
+| Two branches share worktree directories (`docs-x`, `docs/x`) | #264 (I562) | No two tasks share a worktree |
+| A read added without a scope | made up | Nothing is shown |
+| A developer's command let through to a session | made up | Only the developer changes it |
+| A PR compared with other workspaces' PRs in a shared repository | made up | Nothing is shown |
+| A close, and a park, that take the initiative's sessions | made up | Only its own sessions |
+| An abandoned launch that ends the role's session in another task | made up | Only its own sessions |
+| A start that does not look at the limit | made up | The limit holds |
+
+The `docs-x` bug needs a derived task, which random runs do not make. It gets a named
+scenario. A random run must also find at least four of the first eight by itself,
+so the events and their weights are shown to reach such states.
+
+Two recorded bugs are left where they are tested. A workspace named so that its
+advisor's ID meets another's memory-maker stays in `test/advisor-memory.test.ts`:
+the name would be one of its private words. The test queue's leaks need real runs.
+
+## Files
+
+- `test/sim/tasks.ts` (new): the three records, and the setup of several.
+- `test/sim/many.ts` (new): `manyFor`, the new events, and the limits' rules.
+- `test/sim/lanes.ts` (new): private words, reads, tries, and invariant 4.
+- `test/sim/scheduler.ts`, `world.ts`, `developer.ts`, `invariants.ts`, `closing.ts`,
+  `drive.ts`, `main.ts`: a task where there was the one, and the new option.
+- `test/sim-many.test.ts` (new): named scenarios.
+- `test/sim-many-seeds.test.ts` (new): the fixed seeds.
+- `test/areas.json`, `docs/agents/tests.md`: the new files and the option.
+
+Nothing in `src/` changes, unless a run finds a bug whose fix is small. That gets
+a commit of its own, with the shrunk run as its test.
+
+## Time
+
+- A seed is expected to take 12 to 20 s of CPU: up to four times today's 3.5 s, and
+  a read sweep for each workspace.
+- `npm test` gets at most 60 s of CPU more: about 25 s of scenarios and two seeds. If a
+  seed costs more than expected, one is kept. Both files stay under 75 s each.
+- 300 seeds of `--many` are explored before the review of the code. The entry will say
+  how many ran and how long they took.
+
+## End-to-end tests
+
+One candidate: the only test of `test/e2e-lanes.test.ts`. It runs a pair to
+convergence beside another workspace and looks for that workspace's words in every
+prompt. It goes only if a scenario makes each of its assertions and the entry says
+where. `test/e2e-namespace.test.ts` stays: what bubblewrap hides is not simulated.
+
+## Decision Criteria
+
+1. The first commit changes no old run, by the comparison above.
+2. Each bug in the table fails by the rule named beside it, and four of the first
+   eight also in random runs.
+3. 300 seeds of `--many` finish with no failure but known issues. A new bug in
+   Callboard is fixed here if the fix is small. Otherwise it is listed in
+   `test/sim/known.ts` with its regression, and proposed as an idea.
+4. The same seed gives the same run twice, and on replay.
+5. The new tests use at most 60 s of CPU in `npm test`.
+
+## Tests first
+
+The first commit has no failing test, since it must change nothing; the comparison
+stands in for one. Each rule is written before the bug it must catch is put back, and
+the failing output goes in the submission. A bug found in Callboard gets a failing run
+before its fix.
+
+## Risks
+
+- **A word that is not private.** A short word such as a PR number could turn up by
+  chance. Each is made long and distinct: PRs of the other tasks count from 4101.
+- **The world's count of sessions may differ from Callboard's** for a pass, when a
+  session has just died. That is why a launch must be passed over more than once.
+- **One process.** All agents run in the simulator's process, so a leak through a
+  file another session could open is not seen. That is bubblewrap's to stop.
+- **Two stacks change `World` at once.** Whichever merges second takes the conflict.
