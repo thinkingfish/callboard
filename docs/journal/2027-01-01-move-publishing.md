@@ -125,7 +125,7 @@ existing tests stand in for one.
 ## Outcome
 
 Built as planned: 5 source files and 11 tests moved, with no file left at an old path.
-Compared between `ad257a4a` and `f2c89081`, with old paths mapped to new.
+Compared between `968b0a1e` and `5ffca30a`, with old paths mapped to new.
 
 | Criterion | Result |
 | --- | --- |
@@ -140,7 +140,7 @@ Compared between `ad257a4a` and `f2c89081`, with old paths mapped to new.
 - **Paths built from parts.** `test/gh-here.ts` and `test/cli-gh-here.test.ts` build the
   path of `ghwrite.ts` with `join`. The script did not see these, and neither would
   the type check. A search for the bare file name found them.
-- **Tests run**, all passing: `callboard check --quick` on `f2c89081`, with 53 unit,
+- **Tests run**, all passing: `callboard check --quick` on `deecad2b`, with 53 unit,
   15 CLI, and 3 end-to-end files. All 11 moved tests are among them. I named
   `e2e-prwatch`, `cli-slow-github`, `cli-gh-here`, and `cli-private-range` besides, since
   they publish through the moved child. CI's full check is still to run.
