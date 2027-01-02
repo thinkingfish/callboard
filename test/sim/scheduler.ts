@@ -355,7 +355,7 @@ export class World implements RuntimeHost {
     // An advisor or a memory-maker acts on any task of its workspace, and a schedule's worker on its own: they read nothing of the host's that is a task's.
     const own = this.taskOf(participant);
     const t = own ?? this.tasks.find((x) => participant.startsWith(`advisor-${x.workspace.name}`)) ?? this.first;
-    this.many?.starting(participant, cmd.argv.at(-1)!);
+    this.many?.starting(participant, cmd.argv.at(-1)!, cmd.cwd);
     const a = new Actor(new TaskHost(t), ref, launchId, cmd, role === 'reviewer' ? t.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : t.cfg.author.mis);
     if (own?.closing) {
       const c = own.closing.cfg;
@@ -518,7 +518,7 @@ export class World implements RuntimeHost {
     const done = t.closing?.command(argv);
     if (this.many) this.many.limits.forced = argv.includes('--force');
     const r = runCli(argv, { cwd: t.repo.path, adapter: this.runtime, db: this.db });
-    done?.();
+    done?.(r.code);
     if (this.many) this.many.limits.forced = false;
     this.printed = r.out;
     this.note(`  $ callboard ${argv.join(' ')} → ${r.code}${r.code ? `:\n${r.out.trim().split('\n').map((l) => `      ${l}`).join('\n')}` : ''}`);
@@ -806,11 +806,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; times?: number[
         const v = finish(w);
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w.notes);
       }
-      const left = w.tasks.find((t) => !t.closedAt);
-      const snap = (left ?? w.first).snapshot();
-      outcome = !left ? 'closed' : snap?.prediction.next === 'converged' ? 'converged' : 'stalled';
-      why = snap ? `${snap.prediction.next}: ${snap.prediction.reason}` : 'no snapshot';
-      if (outcome === 'stalled') why += stallWhy(left!);
+      ({ outcome, why } = outcomeOf(w));
       if (stuck) kinds['sim:stuck-working'] = 1;
       for (const r of all<{ kind: string; n: number }>(w.db, 'SELECT kind, COUNT(*) AS n FROM events GROUP BY kind')) kinds[r.kind] = r.n;
       for (const [k, n] of Object.entries(w.counts)) kinds[`sim:${k}`] = n;
@@ -831,6 +827,16 @@ export function finish(w: World): Violation[] {
   for (let i = 0; i < 2; i++) w.top({ e: { k: 'tick' } }, false);
   for (const c of w.closings) c.atEnd();
   return checkInvariants(w, true);
+}
+
+/** How the run ended: one open task that has not converged stalls it, whatever became of the others. */
+export function outcomeOf(w: World): { outcome: RunResult['outcome']; why: string } {
+  const open = w.tasks.filter((t) => !t.closedAt);
+  const standing = open.find((t) => t.snapshot()?.prediction.next !== 'converged');
+  const left = standing ?? open[0];
+  const snap = (left ?? w.first).snapshot();
+  const why = `${w.many && left ? `${left.id}: ` : ''}${snap ? `${snap.prediction.next}: ${snap.prediction.reason}` : 'no snapshot'}${standing ? stallWhy(standing) : ''}`;
+  return { outcome: !left ? 'closed' : standing ? 'stalled' : 'converged', why };
 }
 
 /** What a stalled run's handoffs wait on. */

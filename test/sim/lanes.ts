@@ -50,8 +50,10 @@ export const READS: Record<string, (o: Own) => string[][]> = {
 
 export const readsFor = (o: Own): string[][] => Object.values(READS).flatMap((f) => f(o));
 
-/** Reads of the machine, whose figures differ from one run to the next: looked at for words, and left out when two runs are compared. */
-const OF_THE_MACHINE = ['resources', 'tests'];
+/** What a read says of the machine, whose figures differ from one run to the next: whole lines, and sizes in the others. Left out when two runs are compared. */
+const ofTheMachine = (text: string): string => text
+  .replace(/^(Memory|Swap|Pressure|Test queue:) .*$/gm, '$1 <machine>')
+  .replace(/\b[\d.]+ (?:[KMGT]i)?B\b/g, '<size>');
 
 /** What a try names: a task, and the rest of it. */
 export interface Target { task: string; workspace: string; initiative: string; branch: string }
@@ -164,8 +166,8 @@ export class Lanes {
       const line = text.split('\n').find((l) => this.foreign(own, mine ? this.withoutGuesses(l) : l)) ?? '';
       this.fail(`${participant}, of workspace ${own.name}, was shown ${word}, in ${what}: ${line.trim().slice(0, 240)}`);
     }
-    if (mine && !OF_THE_MACHINE.some((x) => what.startsWith(`callboard ${x}`))) this.observe(`${participant}: ${what}\n${text}`);
-    for (const f of this.named(text)) this.shown(participant, `${f.path.slice(this.w.paths.dir.length + 1)}, which ${what.slice(0, 60)} names`, f.text);
+    if (mine) this.observe(`${participant}: ${what}\n${/^callboard (resources|tests)\b/.test(what) ? ofTheMachine(text) : text}`);
+    for (const f of this.named(own, text)) this.shown(participant, `${f.path.slice(this.w.paths.dir.length + 1)}, which ${what.slice(0, 60)} names`, f.text);
   }
 
   /** Something a session of the guessing workspace could observe, kept for the comparison of the two runs. */
@@ -181,8 +183,8 @@ export class Lanes {
       .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}/g, '<written>'));
   }
 
-  /** The files of Callboard's the text names, a directory's own files included, each once for every time it changes. */
-  private named(text: string): { path: string; text: string }[] {
+  /** The files of Callboard's the text names, a directory's own files included, each once for every workspace told of it, and again when it changes. */
+  private named(own: SimWorkspace, text: string): { path: string; text: string }[] {
     const out: { path: string; text: string }[] = [];
     const at = [this.w.paths.home, this.w.paths.tmp];
     for (const m of new Set(text.match(/\/[\w./@+-]+/g) ?? [])) {
@@ -191,8 +193,8 @@ export class Lanes {
       const files = statSync(path).isDirectory() ? readdirSync(path).map((n) => join(path, n)) : [path];
       for (const f of files) {
         const s = statSync(f);
-        if (!s.isFile() || !/\.(md|txt|json)$/.test(f) || this.files.get(f) === s.mtimeMs) continue;
-        this.files.set(f, s.mtimeMs);
+        if (!s.isFile() || !/\.(md|txt|json)$/.test(f) || this.files.get(`${own.n}:${f}`) === s.mtimeMs) continue;
+        this.files.set(`${own.n}:${f}`, s.mtimeMs);
         out.push({ path: f, text: readFileSync(f, 'utf8') });
       }
     }
@@ -202,8 +204,8 @@ export class Lanes {
   /** The text of each task's PR, which that workspace's people read. */
   published(t: SimTask): void {
     const f = t.gh.last ? join(t.repo.ghDir, `text-${t.gh.last}.json`) : '';
-    if (!f || !existsSync(f) || this.files.get(f) === statSync(f).mtimeMs) return;
-    this.files.set(f, statSync(f).mtimeMs);
+    if (!f || !existsSync(f) || this.files.get(`${t.workspace.n}:${f}`) === statSync(f).mtimeMs) return;
+    this.files.set(`${t.workspace.n}:${f}`, statSync(f).mtimeMs);
     this.shown(`${t.id}.author`, `PR #${t.gh.last}'s text`, readFileSync(f, 'utf8'));
   }
 

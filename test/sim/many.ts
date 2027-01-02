@@ -318,9 +318,13 @@ export class Many {
 
   // ------------------------------------------------------------ the record
 
-  /** A session starts. */
-  starting(participant: string, prompt: string): void {
+  /** A session starts, in a directory: its task's own for its role, whether or not another task's session is in the wrong one. */
+  starting(participant: string, prompt: string, cwd: string): void {
     this.limits.starting(participant);
+    const t = this.w.taskOf(participant);
+    const role = participant.split('.').pop()!;
+    const own = t && join(t.repo.path, '.callboard-worktrees', `${t.branch.replaceAll('/', '-')}-${role}`);
+    if (own && cwd !== own) this.found.push({ inv: 'right-recipient', text: `${participant} starts in ${cwd}, and its task's worktree for it is ${own}` });
     this.lanes.shown(participant, 'its first prompt', prompt);
   }
 
@@ -350,7 +354,7 @@ export class Many {
     this.lanes.shown(me, 'a prompt', text);
     const wrong = (why: string) => this.found.push({ inv: 'right-recipient', text: `${a.ref}, ${me}'s session, was typed into: ${why}` });
     const t = this.w.taskOf(me);
-    const h = handoff === null ? undefined : one<{ task_id: string; trigger_key: string; kind: string }>(this.w.db, 'SELECT task_id, trigger_key, kind FROM handoffs WHERE id = ?', handoff);
+    const h = handoff === null ? undefined : one<{ task_id: string; trigger_key: string; kind: string; round: number | null }>(this.w.db, 'SELECT task_id, trigger_key, kind, round FROM handoffs WHERE id = ?', handoff);
     if (h) {
       if (t ? h.task_id !== t.id : this.workspaceOfTask(h.task_id) !== this.lanes.workspaceOf(me)) wrong(`H${handoff} (${h.kind}) is of ${h.task_id}`);
       const asked = /^answer:Q(\d+)$/.exec(h.trigger_key)?.[1];
@@ -359,6 +363,20 @@ export class Many {
     }
     if (!t) return;
     for (const m of text.matchAll(/--branch ([\w./-]+)/g)) if (m[1] !== t.branch) wrong(`the prompt is about branch ${m[1]}, and its task's is ${t.branch}`);
+    this.roundsNamed(t, text, h, wrong);
+  }
+
+  /** The rounds and commits a prompt asks about: the task's own, by its thread and what its author submitted, and the round the handoff was made for. */
+  private roundsNamed(t: SimTask, text: string, h: { trigger_key: string; round: number | null } | undefined, wrong: (why: string) => void): void {
+    const thread = t.thread();
+    const made = Number(/^round:(\d+)/.exec(h?.trigger_key ?? '')?.[1] ?? 0);
+    if (made && h!.round !== made) wrong(`its handoff was made for round ${made} and records round ${h!.round}`);
+    // "signed review round 1 on <branch> (commit X)", "answered in round 2 (replying to round 1) on <branch>, now at commit X", "Your round 3 on <branch> has verdict converged for commit X".
+    const about = /\b(?:signed (?:review )?|answered in |Your )round (\d+)\b/.exec(text)?.[1];
+    if (about && made && Number(about) !== made) wrong(`the prompt is about round ${about}, and its handoff was made for round ${made}`);
+    for (const n of new Set([about, /--replies-to (\d+)/.exec(text)?.[1]])) if (n && !thread.some((r) => r.n === Number(n))) wrong(`the prompt names round ${n}, which the review thread of ${t.id} does not have`);
+    const own = new Set([...thread.flatMap((r) => [r.commit, r.tip]), ...t.submits.map((s) => s.commit)].filter(Boolean));
+    for (const m of text.matchAll(/(?:\(commit|at commit|for commit|--commit) ([0-9a-f]{40})\b/g)) if (!own.has(m[1]!)) wrong(`the prompt names commit ${m[1]!.slice(0, 10)}, which is neither submitted nor reviewed on ${t.id}`);
   }
 
   private workspaceOfTask(id: string): SimWorkspace | undefined {

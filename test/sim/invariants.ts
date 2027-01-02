@@ -278,7 +278,7 @@ function publishRules(t: SimTask): Violation[] {
 function memoryRules(w: World, client: string): Violation[] {
   const out: Violation[] = [];
   const maker = memoryMakerIds(client).participant;
-  const changes = all<{ id: number; note_id: number; action: string; launch_id: number | null }>(w.db, "SELECT id, note_id, action, launch_id FROM advisor_memory_log WHERE client = ? ORDER BY id");
+  const changes = all<{ id: number; note_id: number; action: string; launch_id: number | null }>(w.db, "SELECT id, note_id, action, launch_id FROM advisor_memory_log WHERE client = ? ORDER BY id", client);
   const cited = (change: number) => all<{ id: number; source: string; status: string }>(w.db,
     'SELECT p.id, p.source, p.status FROM advisor_change_proposals c JOIN advisor_proposals p ON p.id = c.proposal_id WHERE c.change_id = ? ORDER BY p.id', change);
   // A note once written in the developer's words stays theirs: only a change citing a proposal of theirs may touch it after.
@@ -297,7 +297,7 @@ function memoryRules(w: World, client: string): Violation[] {
     if (theirs && c.action !== 'remove') developers.add(c.note_id);
   }
   const ps = all<{ id: number; status: string; n: number }>(w.db,
-    "SELECT p.id, p.status, (SELECT COUNT(*) FROM advisor_change_proposals c WHERE c.proposal_id = p.id) AS n FROM advisor_proposals p WHERE p.client = ? ORDER BY p.id");
+    "SELECT p.id, p.status, (SELECT COUNT(*) FROM advisor_change_proposals c WHERE c.proposal_id = p.id) AS n FROM advisor_proposals p WHERE p.client = ? ORDER BY p.id", client);
   const firstWaiting = ps.find((p) => p.status === 'waiting')?.id ?? Infinity;
   for (const p of ps) {
     if (p.status !== 'waiting' && p.id > firstWaiting) out.push({ inv: 'memory', text: `P${p.id} is ${p.status} while the earlier P${firstWaiting} waits: proposals are settled in order` });
@@ -364,9 +364,10 @@ function poolRules(w: World, client: string): Violation[] {
   const out: Violation[] = [];
   const max = Number(valueOf(prefsFor(w.db, { client }), 'advisor.max-sessions') ?? 3);
   const live = all<{ participant_id: string }>(w.db, `SELECT l.participant_id FROM launches l JOIN participants p ON p.id = l.participant_id
-    WHERE p.task_id LIKE 'advisor-acme%' AND p.id != ? AND l.status IN ('requested', 'started', 'confirmed')
-    AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = l.participant_id)`, memoryMakerIds(client).participant);
-  if (live.length > max) out.push({ inv: 'pool', text: `${live.length} advisor sessions are live (${live.map((l) => l.participant_id).join(', ')}), more than advisor.max-sessions ${max}` });
+    JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
+    WHERE i.lifecycle = 'advisor' AND i.client = ? AND p.id != ? AND l.status IN ('requested', 'started', 'confirmed')
+    AND l.id = (SELECT MAX(id) FROM launches WHERE participant_id = l.participant_id)`, client, memoryMakerIds(client).participant);
+  if (live.length > max) out.push({ inv: 'pool', text: `${live.length} advisor sessions of ${client} are live (${live.map((l) => l.participant_id).join(', ')}), more than advisor.max-sessions ${max}` });
   for (const s of all<{ participant: string; task_id: string | null; case_dir: string | null; checkout: string | null }>(w.db, "SELECT participant, task_id, case_dir, checkout FROM advisor_sessions WHERE item = 'standby'")) {
     if (s.task_id || s.case_dir || s.checkout) out.push({ inv: 'pool', text: `${s.participant} is on standby but holds a case (${s.task_id ?? '-'}, ${s.case_dir ?? '-'}, ${s.checkout ?? '-'})` });
   }

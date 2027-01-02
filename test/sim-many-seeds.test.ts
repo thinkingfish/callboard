@@ -8,8 +8,8 @@ import { manyFor, withMany } from './sim/many.ts';
 import { configFor, runSim } from './sim/scheduler.ts';
 import { judge } from './sim/seeds.ts';
 
-test('seed 4 of several tasks: no workspace sees or ends another\'s work, each gets its turn, and every other invariant holds, after every event', (t) => {
-  judge(t, runSim(manyFor(4)));
+test('seed 52 of several tasks: no workspace sees or ends another\'s work, each gets its turn, and every other invariant holds, after every event', (t) => {
+  judge(t, runSim(manyFor(52)));
 });
 
 test('the option for several tasks is drawn beside a run\'s configuration, and changes nothing of it', () => {

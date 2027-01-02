@@ -108,7 +108,7 @@ export interface Paths {
   ghBin: string;
 }
 
-const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PRESSURE', 'CALLBOARD_MOUNTS', 'CALLBOARD_SHM', 'PATH', 'SIM_GH_DIR',
+const ENV_KEYS = ['CALLBOARD_HOME', 'CALLBOARD_TEST_QUEUE', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PRESSURE', 'CALLBOARD_MOUNTS', 'CALLBOARD_SHM', 'PATH', 'SIM_GH_DIR',
   'CALLBOARD_TEST_CLOCK', 'CALLBOARD_GITHUB_WAIT_MS', 'GIT_ALLOW_PROTOCOL', 'CALLBOARD_CRASH_AT', 'CALLBOARD_CRASH_ROLE', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE', ...IDENTITY] as const;
 
 /**
@@ -246,6 +246,8 @@ export function enterWorld(p: Paths, clock: SimClock): () => void {
   // origin's URL is GitHub's: a fetch or ls-remote of it fails at once, and never waits on the real network. Pushes go to a file.
   process.env['GIT_ALLOW_PROTOCOL'] = 'file';
   process.env['TMPDIR'] = p.tmp;
+  // Its own test queue: the machine's lists the runs of whoever works there now.
+  process.env['CALLBOARD_TEST_QUEUE'] = join(p.dir, 'test-queue');
   process.env['CALLBOARD_MEMINFO'] = join(p.dir, 'proc-meminfo');
   process.env['CALLBOARD_PRESSURE'] = join(p.dir, 'proc-pressure');
   process.env['CALLBOARD_MOUNTS'] = join(p.dir, 'proc-mounts');

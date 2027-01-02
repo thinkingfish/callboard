@@ -80,6 +80,7 @@ export class Closing {
   // When each thing last happened, in the world's order; -1 for never.
   private reopened = -1;
   private parked = -1;
+  private resumed = -1;
   private merged = -1;
   private closeIt = -1;
   private acked: { round: number; seq: number } = { round: 0, seq: -1 };
@@ -95,16 +96,20 @@ export class Closing {
 
   // ------------------------------------------------------------ the record
 
-  /** Before a command of the developer's; the function returned is called once it ends. */
-  command(argv: string[]): () => void {
+  /** Before a command of the developer's; the function returned is called once it ends, with its exit code. */
+  command(argv: string[]): (code: number) => void {
     const seq = this.w.seq();
     const around = this.under;
     const closes = argv[0] === 'close' || (argv[0] === 'answer' && argv[2] === 'close it');
     if (argv[0] === 'answer' && closes) this.closeIt = seq;
+    const parkedBefore = this.parked;
     if (argv[0] === 'park') this.parked = seq;
     if (argv[0] === 'reopen') this.reopened = seq;
     if (closes) this.under = { wasClosed: this.closedMs !== null, passes: this.cfg.passes };
-    return () => {
+    return (code) => {
+      // A refused park parks nothing. A resume ends the park, or calls it off.
+      if (argv[0] === 'park' && code !== 0) this.parked = parkedBefore;
+      if (argv[0] === 'resume' && code === 0) this.resumed = this.w.seq();
       this.look();
       this.under = around;
       const acks = argv[0] === 'ack' || (closes && !argv.includes('--abandon') && this.closedMs !== null);
@@ -182,7 +187,7 @@ export class Closing {
 
   /** Whether something in this task ends its sessions or removes its worktrees: a close or a park of it under way or done, or what the watcher may close it for. */
   mayEnd(): boolean {
-    return !!this.under || this.closedMs !== null || q.task(this.w.db, this.t.id)?.closed_at != null || this.parked > this.reopened || this.cause().ok;
+    return !!this.under || this.closedMs !== null || q.task(this.w.db, this.t.id)?.closed_at != null || this.parked > Math.max(this.reopened, this.resumed) || this.cause().ok;
   }
 
   /** Notes when the task closes, wherever in a pass or a command that happens, and judges a close the watcher made. */
