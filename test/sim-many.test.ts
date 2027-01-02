@@ -195,6 +195,20 @@ test('a session that reads the advisor\'s status changes nothing, though the adv
   d.do({ k: 'read', who: 'author', n });
 });
 
+test('a refusal sent again by another way is told of alike, whether or not anybody has the name', () => {
+  // The signal the command writes, and then the same put in the lane by hand: when somebody has the name it is refused for another reason, and told in the same words.
+  const ask = (how: 'as' | 'lane') => TRIES.findIndex((x) => x.how === how && (x.how !== 'lane' || (x.kind === 'ask' && x.data({ task: 'T', workspace: '', initiative: '', branch: '' }, 'own').task === 'T')));
+  const attention = readsFor({ task: '', workspace: '', initiative: '', repo: '' }).findIndex((r) => r[0] === 'attention');
+  const act = (n: number): Entry => ({ e: { k: 'try', who: 'author', n, to: 1 } });
+  const steps = (n: number): Entry[] => Array.from({ length: n }, () => ({ e: { k: 'actor', who: 'author' } }));
+  const log: Entry[] = [{ e: { k: 'dev', a: { act: 'start' } } }, ...steps(6), { e: { k: 'tick' } },
+    act(ask('as')), { e: { k: 'tick' } }, ...steps(6), { e: { k: 'tick' } },
+    act(ask('lane')), { e: { k: 'tick' } }, ...steps(6), { e: { k: 'tick' } }, { e: { k: 'read', who: 'author', n: attention } }];
+  const r = runSim(severalOf({ limits: [null, null], tasks: [{ ws: 0 }, { ws: 1 }], guess: { ws: 0, names: 'real' } }), { replay: log, fairEvents: 0 });
+  assert.equal(r.failure, null, r.failure?.message);
+  assert.match(r.seen!.at(-1)!, /a session sends signals only for its own task/, 'attention lists the refusal that was sent again');
+});
+
 test('a session that runs every read there is sees nothing of another workspace: not what its task waits for, whose launch is ahead, or whose sessions run', (t) => {
   const d = new Drive(t, { many: { limits: [2, null], shared: true, tasks: [{ ws: 0 }, { ws: 1 }, { ws: 1 }, { ws: 0, after: 1 }] } });
   start(d, 0);
