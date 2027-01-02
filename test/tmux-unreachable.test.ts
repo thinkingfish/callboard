@@ -18,7 +18,7 @@ import { recordTmux, waitOf } from '../src/gate.ts';
 import { launchParticipant, startWaiting } from '../src/launch.ts';
 import { resumeTask } from '../src/park.ts';
 import { attention } from '../src/view.ts';
-import { tempDir, waitFor } from './helpers.ts';
+import { ownHome, tempDir, waitFor } from './helpers.ts';
 import { noSockets } from './sockets.ts';
 
 const SERVER = 'cb-lost';
@@ -83,6 +83,7 @@ function server(t: TestContext): Lost {
 
 /** demo.1 with an author on that session, its launch in the given state. */
 function author(t: TestContext, s: Lost, launch: string, status: string): { db: DB; c: Ctx } {
+  ownHome(t, s.dir);
   const db = openDb(join(s.dir, 'callboard.db'));
   t.after(() => db.close());
   const at = new Date().toISOString();
