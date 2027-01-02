@@ -406,11 +406,22 @@ Done, on branch `sim-progress`, which merges as this task's one PR.
 4. Met: eight old seeds (three plain, two with advice, and one each with drafts,
    closing, and silence) give the same logs as on `5c5e2fc1`. Progress seed 8
    gave the same log twice and on replay, and seed 7 on replay.
-5. Met: at a load of about 10 on 16 cores, the simulator's two files use 43 s
-   (some 34 s of scenarios, the rest for the seed). With `test/cli-advice-rebase.test.ts`
-   (10 s) and `test/followup-fix.test.ts` (2 s), all new files use 55 s. On a
-   busier machine, at a load of 28, the scenarios alone took 63 s. The cases for I574 have a file of their own because they took
-   `test/cli-advice.test.ts` past its 75 s.
+5. Met on a machine with room, by little, and passed on a busy one. CPU of the
+   four new files, run one at a time on 16 cores at a load of 6 to 8, three times:
+
+   | File | CPU |
+   | --- | --- |
+   | `test/sim-progress.test.ts` (scenarios) | 34.6 to 36.4 s |
+   | `test/sim-progress-seeds.test.ts` (the seed) | 8.0 to 8.4 s |
+   | `test/cli-advice-rebase.test.ts` (I574 and its rebases) | 12.6 to 13.3 s |
+   | `test/followup-fix.test.ts` | 1.5 to 1.6 s |
+   | Total of a pass | 57.2 to 59.2 s |
+
+   At a load of 28, the scenarios alone once took 63 s. The simulator's two
+   files, which are the seeds and scenarios the brief limits, use 44 s of the
+   total. The cases for I574 have a file of their own because they took
+   `test/cli-advice.test.ts` past its 75 s. They share one setup: a second one,
+   for the cases of round 6, cost 2 s more.
 
 No end-to-end test was removed.
 
