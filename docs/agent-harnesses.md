@@ -134,6 +134,8 @@ file was written: every switch went on the command line.
 
 Before PR #144 gave the rule this form, Codex 0.177.4’s approval review read the ban on `close` as covering `callboard writer close` and rejected it in [two writer sessions, W20 and W69](journal/2026-12-16-writer-close-rule.md#evidence). In W69 the writer’s notes already included the developer’s permission to close inputs. That permission outside the rule was insufficient. Both denials appear in the rejected calls’ output in the sessions’ [rollouts](#5-transcript).
 
+A writable spool alone doesn’t tell you whether Codex will review a command. Callboard adds the spool with `--add-dir` (`callboard@0080f65c:src/adapters/harness.ts:238`). In a separate Codex 0.179.0 filesystem test, `codex sandbox` in `workspace-write` mode allowed `touch` in a scratch spool listed in `sandbox_workspace_write.writable_roots`. That test didn’t exercise automatic approval review. What triggered review in the two writer sessions remains unknown.
+
 The [wording test](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/test/writer.test.ts#L833) checks the [rule](https://github.com/thinkingfish/callboard/blob/0c4e01613a9b7a7fbd4a865642cce3db67bd3816/src/core/writer.ts#L204) across prompt forms. It cannot guarantee approval.
 
 ## 10. Headless

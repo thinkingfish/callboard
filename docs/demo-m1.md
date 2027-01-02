@@ -239,6 +239,10 @@ callboard briefing show demo-a.1
 callboard advisor status --workspace orchard
 ```
 
+**If the first briefing doesn’t arrive**, check `callboard status demo-a.1` for a review or CI hold. After convergence and CI, read the state in `callboard briefing show demo-a.1`. For a skipped or failed read, run `callboard briefing ask demo-a.1`.
+
+**If either briefing stalls**, use the **attach** command in advisor status for the assigned session. Check for a permission prompt or a refused submission. If no session starts or the advisor is stuck, follow [Advisor startup](guide/advisor.md#advisor-startup). Restarting ends the whole pool, including your standby.
+
 ### Give one advisor the correction
 
 **Developer’s shell** — check `callboard advisor status --workspace orchard`.
@@ -450,6 +454,8 @@ callboard advisor status --workspace orchard
 callboard plan demo-a.2 && callboard start demo-a.2
 ```
 
+If review stops advancing, check **Next** in `callboard status demo-a.2` and resolve any hold in `callboard attention`. If the reviewer has findings, [follow the next round](guide/review.md). The advisor waits for implementation review to converge.
+
 After convergence and any CI wait, compare advisor status with `callboard status demo-a.2`. Look for the author’s draft request while the advisor reads. L24 is one possible assignment. Follow the launch that actually takes the case.
 
 ```text
@@ -492,7 +498,13 @@ Abandoning a task drops its docs note.
 ## Demo 6: park the retry-policy task during PR review
 
 Return to the first task from Demo 5, `demo-a.1`. Keep it open.
-After you approve its PR body, Callboard opens the retry-policy PR.
+In the developer’s shell, run `callboard attention`. If **[converged]**
+still shows a wait, follow its instructions. Find the PR-body question
+for **demo-a.1**. Compare the title and the file named after
+**The body to approve** with the diff. Check the account with `gh auth status`.
+If you want to publish that text, run `callboard answer Q2 --approve`,
+replacing Q2 with that question’s number. Callboard opens the PR or
+updates the existing draft. Check the title and body on GitHub.
 Start this exercise once the watcher is polling that PR.
 Keep `callboard watch` running. PR #54, the notes, and the feedback below
 are examples.

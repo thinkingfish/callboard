@@ -2419,7 +2419,7 @@ on the same task, such as a later convergence, is delegated as usual.
 
 **When the delegate needs the developer.** Decided on 2026-11-29: the
 author asks for approval of the PR body, with
-`callboard ask --task <its task> --kind pr-body --file <body>` (the
+`callboard ask --task <its task> --kind pr-body --title "<title>" --file <body> "<question>"` (the
 decision dialog, #17). That question is a `[decision]`, never delegated
 and never answered under a delegation, and the developer's answer goes
 back to the author's session. So the brief's `callboard request --kind approve-pr-body` is not
@@ -4233,7 +4233,7 @@ notification), since it would not hold.
 
 **Questions that carry a PR body (requested by Yao on 2026-11-29).** A
 converged task's author asks for the PR body's approval with
-`callboard ask --task T --kind pr-body --file <path> "<question>"`. The
+`callboard ask --task T --kind pr-body --title "<title>" --file <path> "<question>"`. The
 `ask` command reads the file when it runs and sends its text through the
 spool, so the developer reviews the body as it was when asked; later
 edits to the file reach nobody. When Callboard ingests the question it
@@ -4374,11 +4374,13 @@ empty file, and one over 64 KiB.
   instruction is given twice. The answer prompt for a PR-body
   question names Callboard's copy of the body the developer answered
   about: their version when they edited it, otherwise version 1. The
-  author's own file may have changed since it asked, so an approval
-  means opening the PR with that copy's text exactly, and a comment
-  means revising from it and asking again. Before pushing, the author
-  runs `callboard private-check` on the copy, and makes sure the body,
-  the diff, and the commit messages name no workspace the work is for. The
+  author's own file may have changed since it asked. On approval,
+  Callboard publishes the approved title and that copy of the body.
+  On a request for changes, the author revises from that copy and asks
+  again. Before asking, the author runs
+  `callboard private-check --task T --file <path>` on the draft and checks
+  that the body, diff and commit messages name no workspace the work is for.
+  Callboard checks the branch before it pushes. The
   check covers every name the developer marked private (`privacy.names`);
   beyond it, the author looks only for names it saw in its brief, task, or
   thread. The prompt says it cannot list workspaces and needs no list:
