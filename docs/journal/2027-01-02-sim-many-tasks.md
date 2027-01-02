@@ -330,7 +330,7 @@ Round 1 had two findings, both right:
 - `test/sim/tasks.ts` and `setup.ts`: the records, and the setup of every task.
   `test/sim/github.ts`: the scripted GitHub, moved out of `scheduler.ts` in a commit that
   only moves it.
-- `test/sim-many.test.ts` (10 tests), `test/sim-many-rules.test.ts` (6 tests, one of them with 6 parts, that
+- `test/sim-many.test.ts` (9 tests), `test/sim-many-rules.test.ts` (6 tests, one of them with 6 parts, that
   give a rule something wrong and expect it to object), and
   `test/sim-many-seeds.test.ts` (seed 52).
 - Each world has its own directory for the test queue. Before, `callboard tests` in a
@@ -387,8 +387,10 @@ seed 13, differed in one cleanup event that depends on files on the machine. Run
 gave the same result on both trees.
 
 **Exploration.** Seeds 1 to 340 of `--many` ran in 65 minutes with 9 jobs, on a machine
-busy with other work, with all five fixes and every rule as it is now: 281 closed every task, 24
-converged, 35 stalled, and none failed. An earlier run of seeds 1 to 300 had found the bugs
+busy with other work: 281 closed every task, 24 converged, 35 stalled, and none failed. That was
+after round 4 of the review, with the first five fixes and the rules of that time. The rules
+on prompts, drafts, and journals changed later, and a sixth fix came; the runs made then are given
+with rounds 6, 8, and 10 below. An earlier run of seeds 1 to 300 had found the bugs
 above. Its memory rules checked nothing (see the review below), so its
 counts are not given here.
 
@@ -405,12 +407,15 @@ run again to see what stopped it:
 | 1 | The park note, above |
 | 2 | The run ended too early: one while a reviewer was starting again after a crash, one while the developer retried a close and an unconfirmed prompt had not yet been reported |
 
-**The older options.** 30 seeds each of plain, `--closing`, `--drafts`, and `--advice` ran on
-the same rules. All 120 closed, and none failed.
+**The older options.** 30 seeds each of plain, `--closing`, `--drafts`, and `--advice` ran at
+the same stage, after round 4. All 120 closed, and none failed.
 
 **Repeats.** Seeds 4, 52, and 148 gave the same run twice, and on replay.
 
-**Bugs put back.** All 19 fail by the rule named in the table, also with the rules as they are now. Random runs (seeds 1 to 18) found
+**Bugs put back.** All 19 failed by the rule named in the table, with the rules as they were
+after round 4. After round 10, 17 were put back again: 16 caught by a scenario and one by
+random runs. The other two, a developer's command let through and a PR compared with other
+workspaces', were not. Random runs (seeds 1 to 18) found
 nine of the first ten by themselves. The one they missed, a task that waits for another
 workspace's, is caught by its scenario.
 
@@ -491,6 +496,11 @@ Round 10 had two, both right:
 
 Joining two scenarios that guess also found the last leak in the table above. Seeds 1 to 40
 of `--many --drafts` ran again in 12 minutes with 6 jobs, and none failed.
+
+Round 12 had two, both right. In the shared world the check on the journal needed a PR that the
+check before it had made, so it failed when that one was skipped. The PRs are now made for
+all, and each of the six parts passes alone and with any other left out. This entry also
+gave results from after round 4 as if they were for the last revision; it now says which is which.
 
 ## Decisions
 
