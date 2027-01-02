@@ -7,7 +7,7 @@
 // Callboard starts a derived task itself only when the target repo is in the
 // initiative's scope and delivery is on. Anything else waits for the
 // developer, who can approve it and widen the scope in one step.
-import { nextTaskId } from './tasks.ts';
+import { claimBranch, directoryTask, nextTaskId, sharesDirectories } from './tasks.ts';
 import { conflictWith, workspaceOfTask } from './rejected.ts';
 import { isWorkspaceRepo, otherWorkspacesRepo } from './lanes.ts';
 import { execFileSync } from './spawn.ts';
@@ -121,6 +121,8 @@ export function proposeDerivation(c: Ctx, source: TaskRow, by: ParticipantRow | 
   if (!resolves(repo, branch) && !resolves(repo, base)) throw new Error(`neither ${branch} nor base ${base} exists in ${repo}`);
   const existing = one<TaskRow>(c.db, 'SELECT * FROM tasks WHERE repo = ? AND branch = ?', repo, branch);
   if (existing) throw conflictWith(c.db, workspaceOfTask(c.db, source.id), existing.id, `${branch} in ${repo} is already task ${existing.id}`);
+  const shares = directoryTask(c.db, repo, branch);
+  if (shares) throw conflictWith(c.db, workspaceOfTask(c.db, source.id), shares.id, sharesDirectories(branch, shares));
 
   const remote = remoteOf(repo);
   const ini = q.initiative(c.db, source.initiative_id)!;
@@ -169,6 +171,8 @@ export function startDerivation(c: Ctx, id: number, requester: Requester): Deriv
     JSON.parse(dv.inputs_json) as DerivedInput[],
   );
   const taskId = tx(c.db, () => {
+    // Looked at again where nothing else can write: another task may have been added since the request.
+    claimBranch(c.db, dv.repo, dv.branch);
     const t = nextTaskId(c.db, source.initiative_id);
     run(c.db, 'INSERT INTO tasks (id, initiative_id, repo, branch, base, title, origin, brief, derived_from, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       t, source.initiative_id, dv.repo, dv.branch, dv.base, dv.title, `derived from ${source.id} (D${id})`, brief, source.id, now());
@@ -189,6 +193,8 @@ export function acceptDerivation(c: Ctx, id: number, widen?: 'owner' | 'repo'): 
   if (!dv) throw new Error(`no derivation D${id}`);
   if (dv.status !== 'proposed') throw new Error(`D${id} is already ${dv.status}`);
   const ini = q.task(c.db, dv.source_task)!.initiative_id;
+  // Before the scope changes, so that a refused approval changes nothing.
+  claimBranch(c.db, dv.repo, dv.branch);
   if (widen) {
     if (!dv.remote) throw new Error(`${dv.repo} has no origin remote to add to the scope`);
     const pattern = widen === 'owner' ? ownerOf(dv.remote) : dv.remote;
