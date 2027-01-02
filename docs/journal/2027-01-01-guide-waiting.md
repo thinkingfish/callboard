@@ -54,7 +54,9 @@ from Waiting step 4. The second reported no guesses.
 The editor’s trials exposed a risk in that shortcut. A planned role
 can belong to a held task. Waiting and Attention now point to **Start**
 before a developer can override the hold. I also redirected links to the
-moved schedule advice and added checks before exiting a lead’s session.
+moved schedule advice. Later trials showed why developers need the
+unfiltered views. The guide now uses them to check other workspaces’
+memory reservations and a lead’s remaining grants before exiting.
 
 ## Skill feedback
 

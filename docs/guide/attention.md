@@ -117,7 +117,7 @@ Read the role’s line in `callboard status`. For a fetch, a tmux timeout or a r
 | **[waiting: you]** | Every session that holds a place under the session limit waits on you, so nothing can free one without you. The item names that work: a question to answer, a PR to merge, a finished task to close or a reviewer to start now because its author holds the last place. |
 | **[waiting: session limit]** | A lead started the task and can free a place by closing a finished one. The lead gets this item. It returns to you if the lead goes quiet or you take it back. |
 
-**[waiting: you]** is always yours. An ordinary session-limit wait has no item. If every slot is held by an idle turn, look for **[idle]** on those turns. Those items are yours, whatever you delegated. Idleness alone doesn’t trigger **[waiting: you]**.
+**[waiting: you]** is always yours. An ordinary session-limit wait has no item. If every slot is held by an idle turn, look for **[idle]** on those turns. Every **[idle]** item is yours, whatever you delegated. Idleness alone doesn’t trigger **[waiting: you]**.
 
 **Who gets a shortage** (**[waiting: memory]**, **[waiting: pressure]** or either with the session limit)? You do unless one lead requested every waiting role on the task and still holds a covering `ready` grant. That same rule applies to **[waiting: session limit]**, which also requires a task the lead can close. Check **Delegated** and see [when the item comes back to you](delegation.md#steps) (step 4).
 
