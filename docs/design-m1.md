@@ -1289,8 +1289,9 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   task. A second handoff to the same branch is rejected. Callboard also
   refuses a different branch in the same repository
   if it would share another task's worktree directories. For example,
-  `feat/x` and `feat-x` both give `feat-x-<role>`. Pick a branch name
-  that gives different directories.
+  `feat/x` and `feat-x` both give `feat-x-<role>`, because each `/`
+  becomes `-`. Run `derive` again with a branch name that gives
+  different directories, such as `feat-x-upstream`.
 - **Scope.** Each initiative has a list of remote owners and repos:
   `callboard initiative scope <id> add github.com/<owner>[/<repo>]`.
   `initiative add` seeds it with the owner of each initiative repo, and
@@ -1307,10 +1308,18 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   by itself. `callboard derive reject D<n>` declines it.
   If another task claimed the branch or its worktree directories after
   proposal, acceptance fails before widening scope. The proposal stays
-  pending. As developer, reject it and ask the author to propose a branch
-  with different worktree directories.
+  pending. As developer, ask the source task's author in its session
+  to run `derive` again with a different branch, the same note and the
+  same input files. Keep the old proposal pending if the author, note or
+  files are unavailable. Rejection doesn't notify the author, and
+  `callboard derive list` doesn't show the note.
 
-Branch checks · [callboard@871fd4d:src/tasks.ts:170](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/tasks.ts#L170) · [callboard@871fd4d:src/derive.ts:124](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L124) · [callboard@871fd4d:src/derive.ts:175](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L175) · [callboard@871fd4d:src/derive.ts:197](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L197) · [callboard@871fd4d:test/derive.test.ts:114](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/test/derive.test.ts#L114)
+  Run `callboard derive list` to find the new ID for the same source
+  task and repository with the new branch. Once the replacement is
+  listed as `proposed` or `started`, reject only the old ID with
+  `callboard derive reject D<n>`.
+
+Branch checks · [callboard@871fd4d:src/tasks.ts:170](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/tasks.ts#L170) · [callboard@871fd4d:src/derive.ts:124](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L124) · [callboard@871fd4d:src/derive.ts:175](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L175) · [callboard@871fd4d:src/derive.ts:197](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L197) · [callboard@871fd4d:test/derive.test.ts:114](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/test/derive.test.ts#L114) · [callboard@871fd4d:src/derive.ts:208](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L208) · [callboard@871fd4d:src/cli/reviews.ts:302](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/cli/reviews.ts#L302)
 
 ## Solo tasks (decided with Yao)
 
@@ -4986,9 +4995,10 @@ since the machine is one. A session limit holds only the launches it
 counts, those of its own workspace's tasks. It
 starts one per pass, and none while another launch is still requested or
 started, so the memory a new session takes shows in the next judgement.
-The developer's own `start` is judged on its own, not queued behind
-older waits. Callboard never stops, closes, or kills anything to make
-room. Closing the task drops its waiting launches.
+The developer's own `start` is judged at once. Without `--force` it
+still joins the line if it would take a place an older launch of its
+workspace could use. Callboard never stops, closes, or kills anything
+to make room. Closing the task drops its waiting launches.
 
 **Reporting.** `callboard resources [--workspace W]` prints available memory
 and the total, swap used, pressure, the session count, each tmpfs mount,
