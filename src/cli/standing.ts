@@ -13,7 +13,7 @@ import {
   scopeOf as delegationScope,
 } from '../delegate.ts';
 import {
-  addStanding, addWorknote, changeStanding, changeWorknote, delegateWorkspace, delegateWorkspaces, doneWorknote, endStanding, handoffText as delegateHandoffText, inForceCount,
+  addStanding, addWorknote, answersText, changeStanding, changeWorknote, delegateWorkspace, delegateWorkspaces, doneWorknote, endStanding, handoffText as delegateHandoffText, inForceCount,
   standingOf, standingText, stateOf, taskIn, useStanding, worknoteOf, worknoteText,
 } from '../standing.ts';
 import { LIMITS, isStandingKind, isWorknoteKind, parseRef, standingProblem, tasksOf } from '../core/standing.ts';
@@ -221,13 +221,13 @@ export function worknoteCmd(db: DB, rest: string[], say: (s: string) => void): v
 }
 
 export function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void): void {
-  const a = args(argv, { peek: { type: 'boolean' }, workspace: { type: 'string' } });
+  const a = args(argv, { peek: { type: 'boolean' }, answers: { type: 'boolean' }, workspace: { type: 'string' } });
   const named = a.positionals[0];
   if (self) {
     if (named !== undefined && named !== self.agent) die(`delegate handoff: a delegate reads its own handoff; the developer reads ${named}'s`);
     let text: string;
     try {
-      text = delegateHandoffText(c, self.client, self.agent, !a.values.peek);
+      text = a.values.answers ? answersText(c.db, self.client, self.agent) : delegateHandoffText(c, self.client, self.agent, !a.values.peek);
     } catch (e) {
       die((e as Error).message);
     }
@@ -238,7 +238,7 @@ export function delegateHandoff(c: Ctx, argv: string[], say: (s: string) => void
   const r = delegateWorkspace(c.db, named, a.values.workspace);
   if ('refuse' in r) die(r.refuse);
   // The developer's read: what the delegate would resume from, never recorded as its handoff.
-  process.stdout.write(delegateHandoffText(c, r.client, named, false));
+  process.stdout.write(a.values.answers ? answersText(c.db, r.client, named) : delegateHandoffText(c, r.client, named, false));
   void say;
 }
 

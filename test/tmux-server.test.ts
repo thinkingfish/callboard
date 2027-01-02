@@ -36,7 +36,7 @@ test('the variable names the server over the setting; neither means the default 
 test('a long-running process follows the setting as it changes, unless the variable names the server', (t) => {
   withEnv(t, { CALLBOARD_TMUX_SERVER: undefined });
   let setting = 'one';
-  const adapter = adapterNow(() => setting);
+  const adapter = adapterNow(() => setting, () => []);
   const first = adapter();
   assert.equal(first.server, 'one');
   assert.equal(adapter(), first, 'the same adapter while the server stays');

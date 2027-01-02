@@ -16,7 +16,7 @@ import { delegatedText } from '../src/view.ts';
 import { checkDelegated, isHeld, isYours } from '../src/delegate.ts';
 import { resourcesText, setCommand, TMUX_WAIT, trackMemory } from '../src/gate.ts';
 import { setPref } from '../src/prefs.ts';
-import { startWaiting } from '../src/launch.ts';
+import { startTask, startWaiting } from '../src/launch.ts';
 import { resumeTask } from '../src/park.ts';
 import { shedStandby, statusLines } from '../src/advisor.ts';
 import { buildBoard, consoleAct } from '../src/board.ts';
@@ -327,6 +327,90 @@ test("a full session limit in one workspace holds only its own launches; short m
   startWaiting(w.c);
   assert.deepEqual(all<{ participant_id: string }>(w.db, "SELECT participant_id FROM launches WHERE participant_id != 'demo.1.worker'").map((r) => r.participant_id), ['hush.1.worker']);
   assert.deepEqual(all<{ participant_id: string }>(w.db, 'SELECT participant_id FROM launch_waits ORDER BY since').map((r) => r.participant_id), ['demo.3.worker', 'demo.4.worker']);
+});
+
+test('a start takes no place an older launch of its workspace waits for, unless it is forced or there is room for both (I464)', (t) => {
+  const w = world(t);
+  const started = () => all<{ participant_id: string }>(w.db, "SELECT participant_id FROM launches WHERE participant_id NOT LIKE '%.1.worker' ORDER BY id").map((r) => r.participant_id);
+  const confirm = () => run(w.db, "UPDATE launches SET status = 'confirmed'");
+  const planned = (id: string) => { w.waits(id, { roles: ['worker'] }); run(w.db, 'DELETE FROM launch_waits WHERE participant_id = ?', `${id}.worker`); };
+  const start = (id: string, force = false) => startTask(w.db, w.c.adapter, id, undefined, { force }).map((r) => r.outcome).join('; ');
+  w.limit(2);
+  w.session('demo.1');
+  w.waits('demo.3', { min: 10, roles: ['worker'] });
+  for (const id of ['demo.4', 'demo.5', 'hush.2']) planned(id);
+
+  // One place is free, and demo.3 has waited for it: demo.4 stands in line behind it.
+  assert.equal(start('demo.4'), 'waiting: session limit: 2nd in line, 1 of 2 sessions (resources.max-sessions), and a place is kept for demo.3.worker, which has waited longer. Callboard starts it by itself once a place is free (the watcher must be running); to start it now: callboard start demo.4 --role worker --force');
+  assert.deepEqual(started(), []);
+  // Another workspace's line is its own, and asking again for the one that waited longest starts it.
+  assert.match(start('hush.2'), /^started /);
+  assert.match(start('demo.3'), /^started /);
+  confirm();
+  // With room for the one that waits and for another, nobody is held.
+  run(w.db, "UPDATE participants SET status = 'running' WHERE id IN ('demo.3.worker', 'hush.2.worker')");
+  w.limit(4);
+  assert.match(start('demo.5'), /^started /);
+  run(w.db, "UPDATE participants SET status = 'running' WHERE id = 'demo.5.worker'");
+  confirm();
+  // The watcher then takes the line in its order.
+  startWaiting(w.c);
+  assert.deepEqual(started(), ['hush.2.worker', 'demo.3.worker', 'demo.5.worker', 'demo.4.worker']);
+});
+
+test("a start leaves each older launch the place it could take under its own initiative's limit, whatever limit the start has (I464)", (t) => {
+  const w = world(t);
+  run(w.db, "INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES ('wide', 'Wide', 'acme', 1, ?)", ago(60));
+  const cap = (ini: string, n: number | null) => (n === null
+    ? run(w.db, "DELETE FROM prefs WHERE layer = 'initiative' AND scope = ?", ini)
+    : run(w.db, "INSERT OR REPLACE INTO prefs (layer, scope, key, value, set_at) VALUES ('initiative', ?, ?, ?, ?)", ini, LIMIT, String(n), ago(60)));
+  const start = (id: string) => {
+    const before = all<{ id: number }>(w.db, 'SELECT id FROM launches').length;
+    const outcome = startTask(w.db, w.c.adapter, id)[0]!.outcome;
+    // Put back as it was: each case asks about the same line.
+    if (all(w.db, 'SELECT id FROM launches').length > before) {
+      run(w.db, 'DELETE FROM launches WHERE participant_id = ?', `${id}.worker`);
+      run(w.db, "UPDATE participants SET status = 'planned', adapter_ref = NULL WHERE id = ?", `${id}.worker`);
+    }
+    run(w.db, 'DELETE FROM launch_waits WHERE participant_id = ?', `${id}.worker`);
+    return outcome;
+  };
+  w.session('demo.1');
+  w.waits('demo.3', { min: 10, roles: ['worker'] });
+  w.waits('wide.1', { roles: ['worker'] });
+  // One session runs. demo.3 may be the second; wide.1, started first, would be that one and leave demo.3 none.
+  cap('demo', 2);
+  const held = /^waiting: session limit: 2nd in line, 1 of 2 sessions \(resources\.max-sessions\), and a place is kept for demo\.3\.worker, which has waited longer\./;
+  cap('wide', 3);
+  assert.match(start('wide.1'), held);
+  cap('wide', null);
+  assert.match(start('wide.1'), held, 'nor with no limit of its own');
+  // demo.3's own limit holds it already, so no start takes a place from it.
+  cap('demo', 1);
+  cap('wide', 3);
+  assert.match(start('wide.1'), /^started /);
+  // demo.3 has room beyond the limit of wide.1, which takes nothing from it.
+  cap('demo', 3);
+  cap('wide', 2);
+  assert.match(start('wide.1'), /^started /);
+});
+
+test('a forced start goes ahead of the line, and a parked launch in it holds no place (I464)', (t) => {
+  const w = world(t);
+  const start = (id: string, force = false) => startTask(w.db, w.c.adapter, id, undefined, { force }).map((r) => r.outcome).join('; ');
+  w.limit(2);
+  w.session('demo.1');
+  w.waits('demo.3', { min: 10, roles: ['worker'] });
+  w.waits('demo.4', { min: 1, roles: ['worker'] });
+  assert.match(start('demo.4'), /^waiting: session limit: 2nd in line/);
+  run(w.db, "UPDATE tasks SET parked_at = ?, parked_how = 'park' WHERE id = 'demo.3'", ago(5));
+  assert.match(start('demo.4'), /^started /);
+  const x = world(t);
+  x.limit(2);
+  x.session('demo.1');
+  x.waits('demo.3', { min: 10, roles: ['worker'] });
+  x.waits('demo.4', { min: 1, roles: ['worker'] });
+  assert.match(startTask(x.db, x.c.adapter, 'demo.4', undefined, { force: true })[0]!.outcome, /^started /);
 });
 
 test('a wait on the session limit ends no advisor on standby, since memory is not short', (t) => {

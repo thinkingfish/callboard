@@ -44,8 +44,16 @@ export interface SessionInfo {
   rawScreen: string;
   /** The terminal's width in columns, when the adapter knows it. */
   width?: number;
+  /** Where the adapter found it, opaque to all but the adapter: a session is looked for there too before it counts as gone (StartedSession). */
+  place?: string;
   /** The pace the session was launched with, when it has one of its own. */
   pace?: Pace;
+}
+
+/** A session Callboard started and has not seen end, and the place it was found at (SessionInfo.place). */
+export interface StartedSession {
+  ref: string;
+  place: string;
 }
 
 export interface DeliveryResult {

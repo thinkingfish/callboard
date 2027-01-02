@@ -1,4 +1,5 @@
 // Typed row access over the SQLite store.
+import type { StartedSession } from './adapters/types.ts';
 import type { DB } from './db.ts';
 import type { CarryKind, ReportOutcome, SentRequest, SubmissionRef } from './core/predict.ts';
 
@@ -125,6 +126,8 @@ export interface LaunchRow {
   requested_at: string;
   started_at: string | null;
   resolved_at: string | null;
+  /** Where the adapter found its session (SessionInfo.place), opaque to the rest; null until it has. */
+  place: string | null;
   /** How many starts in a row failed before it, each followed by Callboard itself. */
   start_failures: number;
 }
@@ -421,6 +424,12 @@ export interface PredictionRow {
 
 export function all<T>(db: DB, sql: string, ...params: (string | number | null)[]): T[] {
   return db.prepare(sql).all(...params) as unknown as T[];
+}
+
+/** The sessions Callboard started and has not seen end, each where its adapter found it: for the adapter, which looks there before it says one has gone. */
+export function sessionsStarted(db: DB): StartedSession[] {
+  return all<StartedSession>(db, `SELECT l.adapter_ref AS ref, l.place FROM launches l JOIN participants p ON p.id = l.participant_id
+    WHERE l.place IS NOT NULL AND l.status IN ('requested', 'started', 'confirmed', 'unconfirmed', 'ambiguous') AND p.status NOT IN ('offline', 'ended')`);
 }
 
 export function one<T>(db: DB, sql: string, ...params: (string | number | null)[]): T | undefined {

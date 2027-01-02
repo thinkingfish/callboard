@@ -49,6 +49,7 @@ import { type Ctx, TURN_FAILED, typedHold } from './engine.ts';
 import { turnErrorKind, type TurnErrorKind } from './core/turnerrors.ts';
 import { holdCausedBy, releaseCommand } from './delegate.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, run } from './store.ts';
+import { type Denials, codexDenialLine, newDenials } from './denials.ts';
 import { type HarnessName, codexTurnEnd, findCodexRollout } from './adapters/harness.ts';
 import { type Background, type Procs, backgroundText, duration, idleBackground, lazyProcs } from './background.ts';
 import { type WorkState, claudeWorkLine, codexWorkLine, newWorkState, refreshWork } from './inharness.ts';
@@ -117,6 +118,8 @@ export interface Usage {
   work?: WorkState;
   /** Codex, a session's own file: when its last turn ended other than on an error; null while one runs, and after an error. */
   turnEnd?: string | null;
+  /** Codex's: the command its approval review rejected in the session's last turn (src/denials.ts). */
+  denials?: Denials;
 }
 
 /** 2: the calls are kept too (usage_calls), and subagents' transcripts are read. 3: Codex's skill calls are kept too (skill_uses). 4: so are its reads of a skill's SKILL.md. */
@@ -538,6 +541,7 @@ export function readOne(db: DB, l: LaunchRow, p: ParticipantRow, f: SessionFile,
       if (work) codexWorkLine(work, s);
       const end = main ? codexTurnEnd(s) : undefined;
       if (end !== undefined) u.turnEnd = end;
+      if (main) codexDenialLine(u.denials ??= newDenials(), s);
       const f = main ? codexFailedTurn(s) : null;
       if (f) failed.push(f);
     }

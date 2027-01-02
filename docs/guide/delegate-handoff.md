@@ -72,7 +72,7 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
    callboard answer Q1 "Keep it as a draft."
    ```
 
-   If you already replied in the lead’s conversation, record that reply instead. Run `callboard answered Q1 --note "Keep it as a draft."` in the shell or type `:answered Q1 Keep it as a draft.` in the console and press Enter. Without the note, a fresh session sees only “(answered in the terminal)”.
+   If you already replied in the lead’s conversation, record that reply instead. Run `callboard answered Q1 --note "Keep it as a draft."` in the shell or type `:answered Q1 Keep it as a draft.` in the console and press Enter. Attention shows this command too. Without the note, a fresh session sees only “(answered in the terminal)”.
 
    Callboard saves the reply for the handoff without sending it to any session. To alert a running lead, tell it in its conversation to check its handoff. For this walkthrough, ask it to run `callboard delegate handoff --as orchard-lead --workspace orchard --peek` so the notices remain for step 7.
 
@@ -101,7 +101,7 @@ Callboard can infer the workspace if the lead holds delegations in only one. If 
 
 6. **Developer.** Preview with `callboard delegate handoff orchard-lead --workspace orchard`. In **Questions to the developer**, find Q1’s reply under **Answered since the last handoff**. Look for G1 under **Ended since the last handoff** and F1 under **Working notes**.
 
-7. **Delegate.** Start a fresh session in any harness with the same home, workspace and delegate name. Check at startup and whenever the developer mentions news. Preview with `--peek` as often as you like. **Record once per check** after reading the notices and saving anything you’ll need later with `worknote add`. The final command here repeats the recording just to show which updates disappear.
+7. **Delegate.** Start a fresh session in any harness with the same home, workspace and delegate name. Check at startup and whenever the developer mentions news. Preview with `--peek` as often as you like. **Record once per check** after reading the notices and saving anything you’ll need later with `worknote add`. The final command here repeats the recording just to show which updates disappear. To read an answer again after that, run `callboard delegate handoff --as orchard-lead --workspace orchard --answers`. It lists every answer and records nothing.
 
    ```sh
    callboard delegate handoff --as orchard-lead --workspace orchard --peek
