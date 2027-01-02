@@ -246,7 +246,7 @@ export interface Wait { part: keyof typeof PARTS; what: string; on: { session: s
 const SESSION = new Set(['idle', 'stopped', 'permission', 'typed', 'relay', 'profile', 'handoff-blocked', 'handoff-uncertain', 'handoff-unconfirmed', 'launch-failed', 'launch-unconfirmed', 'launch-ambiguous']);
 /** Of those, the ones a word typed into the session may settle. */
 const LOOKS = new Set(['idle', 'stopped', 'handoff-blocked']);
-/** Items about the PR that wait for the developer: [converged] is one only when it says what it waits for. */
+/** Items about the PR that wait for the developer. [converged] is one only when what it waits for is theirs to do to the PR: a draft to be marked ready by Callboard is not. */
 const PR = new Set(['publish', 'pr-closed', 'ci', 'private-name', 'pr-body-edited', 'close-waits']);
 
 /** Whether an item tells the developer of a wait: whether it is about that, and asks something of them. */
@@ -256,7 +256,7 @@ export function excuses(w: Pick<World, 'taskId' | 'db' | 'actorOf'>, i: Attentio
   if (x.on === 'hold') return i.kind.startsWith('hold-') || i.kind === 'decision';
   if (x.on === 'pr') {
     if (i.kind === 'decision') return ['pr-body', 'no-pr'].includes(one<{ kind: string | null }>(w.db, 'SELECT kind FROM questions WHERE id = ?', Number(i.key.replace('decision:Q', '')))?.kind ?? '');
-    return PR.has(i.kind) || (i.kind === 'converged' && !!i.waitsOn);
+    return PR.has(i.kind) || (i.kind === 'converged' && /\bPR\b/.test(i.waitsOn ?? '') && !/by Callboard/.test(i.waitsOn!));
   }
   if ('question' in x.on) return i.key === `decision:Q${x.on.question}`;
   if (i.kind === 'session-ended') return !w.actorOf(x.on.session.split('.').pop() as Role)?.alive;

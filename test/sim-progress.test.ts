@@ -3,7 +3,7 @@
 // do it. Scenarios of a lost hook and a crash, which the developer gets going
 // again by what attention says alone; small bugs put into a run's database,
 // each of which stops the task in silence, and the part of the rule that says
-// so; and which items tell of which wait. Seeds are in
+// so; and which items tell of which wait. A seed is in
 // test/sim-progress-seeds.test.ts; npm run sim -- --progress --seeds N explores more.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -95,8 +95,8 @@ test('an item tells only of what it is about', () => {
     { on: { question: 1 }, yes: [item('decision', { key: 'decision:Q1' })], no: [item('decision', { key: 'decision:Q2' }), item('converged', { waitsOn: 'your merge' })] },
     {
       on: 'pr',
-      yes: [item('decision', { key: 'decision:Q1' }), item('publish'), item('pr-closed'), item('ci'), item('converged', { waitsOn: 'your merge' })],
-      no: [item('decision', { key: 'decision:Q2' }), item('converged'), item('merged'), item('idle', { participant: 'demo.1.author' })],
+      yes: [item('decision', { key: 'decision:Q1' }), item('publish'), item('pr-closed'), item('ci'), item('converged', { waitsOn: 'your merge of PR #7' })],
+      no: [item('decision', { key: 'decision:Q2' }), item('converged'), item('converged', { waitsOn: 'your answer to Q2' }), item('converged', { waitsOn: 'PR #7, a draft, to be marked ready (by Callboard, as you asked), then your merge of it' }), item('merged'), item('idle', { participant: 'demo.1.author' })],
     },
     { on: 'hold', yes: [item('hold-round-cap'), item('decision', { key: 'decision:Q2' })], no: [item('converged'), item('session-ended')] },
     { on: 'park', yes: [item('parked', { action: 'nothing: it goes on by itself' }), item('parking')], no: [item('converged'), item('session-ended')] },

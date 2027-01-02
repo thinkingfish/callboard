@@ -312,8 +312,17 @@ PRs on, and `--journal` an engineering journal the author closes
 answers, and checks that Callboard takes no silence for an answer
 (`test/sim/silence.ts`). The real tmux adapter and the real code for GitHub
 calls then run on models of the two programs (`test/sim/tmuxserver.ts`,
-`test/sim/github.ts`). `--outages` runs one seed once for each call it makes
+`test/sim/github.ts`). `--progress` has main move on and the author rebase,
+loses more hooks, and has a developer who, once the run is fair, does only what
+attention asks (`withProgress` in `test/sim/progress.ts`). `--outages` runs one seed once for each call it makes
 to GitHub, with GitHub out of reach for 12 minutes from that call on.
+
+Every run that ends with its task open, whatever its options, is brought to rest
+and judged: the clock passes every limit Callboard sets itself, and then
+whatever the task still waits for must be in attention, in an item about that
+very thing (`excuses` in `test/sim/progress.ts`). If it is, the run ends `told`;
+if not, it fails as `progress`. An item of a new kind that asks the developer to
+act on a session or a PR goes in the lists there.
 
 To reproduce a failure, use `--seed` with the options that found it. For
 example, `npm run sim -- --closing --seed 42 --no-shrink` prints seed 42’s
@@ -328,6 +337,7 @@ in use keep their runs. These run it in `npm test`: `test/sim-seeds-*.test.ts`
 `test/sim-scenarios.test.ts`, `test/sim-publish.test.ts`,
 `test/sim-draft-seeds.test.ts` (a seed with draft PRs on),
 `test/sim-advice-seeds.test.ts`, and, each with scenarios that drive a run by
-hand through `test/sim/drive.ts`, `test/sim-close*.test.ts` (closing) and
-`test/sim-silence*.test.ts` (silence). `npm run sim:core` checks the pure
+hand through `test/sim/drive.ts`, `test/sim-close*.test.ts` (closing),
+`test/sim-silence*.test.ts` (silence), and `test/sim-progress*.test.ts` (a
+task that stops). `npm run sim:core` checks the pure
 core exhaustively.
