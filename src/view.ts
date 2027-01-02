@@ -43,6 +43,7 @@ import { unpostedBriefing, unreached, unsent } from './outage.ts';
 import { approvedBody, bodyDrift, checksWord, forCommit, openedBeside, overCommit, publishProblem, type PublishInput } from './publish.ts';
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
+import { deniedIn, deniedText } from './denials.ts';
 import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
@@ -1057,6 +1058,8 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
   const last = describePrompt(c.db, stop.last.speaker);
   const owed = describePrompt(c.db, stop.owed.speaker);
   const read = c.adapter.readCommand(part.adapter_ref!);
+  const launch = q.latestLaunch(c.db, part.id);
+  const denied = launch ? deniedIn(c.db, launch.id) : null;
   return {
     key: `stopped:${part.id}:${stop.last.spool}`, kind: 'stopped', initiative: t.ini_name, task: t.id, at: stop.at, participant: part.id,
     // A delegate's message can be its work while another session has the task's turn.
@@ -1065,7 +1068,7 @@ export function stoppedItem(c: Ctx, t: TaskRow & { ini_name: string }, part: Par
       : `${who} stopped on its turn at ${clock(stop.at)} after ${last}, with no submission, round, question, or report since ${last === owed ? 'it' : owed}. `) +
       (stop.error
         ? errorText(c, part, stop.error)
-        : `It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
+        : `${denied ? `${deniedText(denied)} ` : ''}It may have asked something in its session: Callboard reads no chat replies, so a question there reaches nobody.`) +
       (stop.draft ? ` It wrote a draft in its harness's plan folder, which nobody is told of: ${stop.draft}.` : ''),
     read,
     // A delegate's hold with no developer's typing: Callboard, and any other delegate, types nothing there until the release.
