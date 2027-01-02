@@ -220,6 +220,7 @@ test("the event for a tmux that does not answer keeps tmux's own words", (t) => 
 });
 
 test('a prompt whose Enter could not reach tmux is unsure: its text is in the input box. In a session that has gone, it was not typed', (t) => {
+  if (noSockets(t)) return;
   const s = server(t);
   let meanwhile = () => {};
   const a = new (class extends TmuxAdapter {
