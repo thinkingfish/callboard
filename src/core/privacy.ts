@@ -12,21 +12,49 @@ export interface Hit {
 /** What stands in for a private name inside a path or label that is shown. */
 export const REDACTED = '<private>';
 
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+/** Text as names are compared in: lower case, where a Greek sigma is the same letter at a word's end. Each character of it by itself folds to its own part of this. */
+const fold = (s: string): string => s.toLowerCase().replaceAll('ς', 'σ');
 
-/** The text with every listed name, in any case, replaced by <private>: for paths and labels that are shown. */
+/**
+ * The text with every listed name, as namesIn finds it, replaced by
+ * <private>: for paths and labels that are shown. Lower case may be longer
+ * than the text, so what is found there is taken back to the characters it
+ * came from. Names that overlap are replaced together.
+ */
 export function redact(text: string, names: readonly string[]): string {
-  let out = text;
-  for (const n of [...names].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRe(n), 'giu'), REDACTED);
-  return out;
+  const low = fold(text);
+  const spans: [from: number, to: number][] = [];
+  for (const n of names.map(fold)) {
+    for (let i = n ? low.indexOf(n) : -1; i >= 0; i = low.indexOf(n, i + n.length)) spans.push([i, i + n.length]);
+  }
+  if (!spans.length) return text;
+  // Where the character behind each place of the folded text starts and ends in the text.
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let at = 0;
+  for (const ch of text) {
+    for (let i = fold(ch).length; i > 0; i--) {
+      starts.push(at);
+      ends.push(at + ch.length);
+    }
+    at += ch.length;
+  }
+  let out = '';
+  let done = 0;
+  let last = -1;
+  for (const [a, b] of spans.sort((x, y) => x[0] - y[0] || y[1] - x[1])) {
+    const [from, to] = [starts[a]!, ends[b - 1]!];
+    if (from >= last) out += text.slice(done, from) + REDACTED;
+    last = Math.max(last, to);
+    done = last;
+  }
+  return out + text.slice(done);
 }
 
 /** Case-insensitive, anywhere in the text: a name inside a longer word still counts. */
 export function namesIn(text: string, names: readonly string[]): string[] {
-  const low = text.toLowerCase();
-  return names.filter((n) => low.includes(n.toLowerCase()));
+  const low = fold(text);
+  return names.filter((n) => low.includes(fold(n)));
 }
 
 /** Each line of a text that holds a name, numbered from 1, as "<label>:<line>". */

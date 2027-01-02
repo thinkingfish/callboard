@@ -198,11 +198,13 @@ from('posted', 'the item for an edited body keeps a name marked private since ou
     assert.equal(names?.split('\n')[0], scope.length ? undefined : `Atlantis, ${word}, acme/demo`);
   }
   assert.doesNotMatch(e.cb('status', task), /atlantis/i);
-  // A name is hidden in whatever case it is found, in every script that has one.
-  gh.set(7, { body: 'Asked for by \u{10428}cme.' });
-  e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', '\u{10400}cme');
-  await e.tickUntil('the other edit seen', () => item().includes('Names found'));
-  assert.match(item('--workspace', 'acme'), /\+ Asked for by <private>\./);
+  // A name is hidden in whatever case it is found: in every script that has one, and where its lower case is longer or depends on what follows.
+  for (const [name, shown] of [['\u{10400}cme', '\u{10428}cme'], ['\u0130stanbul', '\u0130stanbul'.toLowerCase()], ['\u039f\u0394\u039f\u03a3', '\u03bf\u03b4\u03bf\u03c3']] as const) {
+    gh.set(7, { body: `\u0130 asked, for ${shown}.` });
+    e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', name);
+    await e.tickUntil('the other edit seen', () => item().includes(`Names found: ${name}`));
+    assert.ok(item('--workspace', 'acme').includes('+ \u0130 asked, for <private>.'), item('--workspace', 'acme'));
+  }
 });
 
 from('posted', 'a dismissal of what the PR shows leaves a held push held, and one of the commits leaves the PR\'s item; no scoped view shows a name in the PR\'s address', async ({ e, task, gh, s }) => {

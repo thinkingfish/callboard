@@ -138,4 +138,10 @@ test('asking whether a repository is public counts toward the questions asked of
   const out = e.cb(...ADD, 'Umbrella');
   assert.equal(gh.calls().filter((c) => c.startsWith('repo view') || c.startsWith('api graphql')).length, 100);
   assert.equal(out.match(/PR #\d+ of demo\.\d+ [^\n]*: the limit of 100 questions to GitHub was reached/g)?.length, 3, out);
+  // What is known of a repository is not asked again, so trying again goes on from there.
+  text(gh, 2, 'For Umbrella.\n');
+  gh.visibility('PUBLIC', 'acme/r2');
+  const again = e.cb(...ADD, 'Umbrella');
+  assert.ok(again.includes(`PR #2 of demo.2 (${url(2, 'acme/r2')}), in the PR body:1`), again);
+  assert.doesNotMatch(again, /limit of 100/);
 });

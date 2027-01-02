@@ -7,7 +7,7 @@ import { type DB } from './db.ts';
 import { insideTestRoot } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { scanText, placesSummary, redact } from './core/privacy.ts';
-import { checkShown, gh, mayBePublic, privateNamesFor, type Visibility, visibilityOf } from './privacy.ts';
+import { checkShown, gh, knownVisibility, mayBePublic, privateNamesFor, type Visibility, visibilityOf } from './privacy.ts';
 import { shownTexts } from './prwatch.ts';
 import { shellWord } from './prefs.ts';
 import { all, q, type PrRow } from './store.ts';
@@ -51,7 +51,10 @@ export function checkPastPrs(db: DB, client: string | null, names: readonly stri
   let questions = 0;
   // Past the limit it is not known, and the PRs are then named as not checked.
   const visibility = new Map<string, Visibility>();
-  for (const { repo } of rows) if (!visibility.has(repo)) visibility.set(repo, questions++ < QUESTIONS ? visibilityOf(`github.com/${repo}`.toLowerCase(), db).visibility : 'unknown');
+  for (const { repo } of rows) {
+    if (visibility.has(repo)) continue;
+    visibility.set(repo, knownVisibility(db, repo.toLowerCase()) ?? (questions++ < QUESTIONS ? visibilityOf(`github.com/${repo}`.toLowerCase(), db).visibility : 'unknown'));
+  }
   const due = rows.filter((r) => mayBePublic(visibility.get(r.repo)!));
   if (!due.length) return [];
   const newest = due.slice(0, most());

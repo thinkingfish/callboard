@@ -42,6 +42,12 @@ export type Visibility = 'public' | 'private' | 'internal' | 'none' | 'unknown';
 
 const VISIBILITY_TTL_MS = 60 * 60 * 1000;
 
+/** What gh said of a repository on GitHub within the hour, or null. */
+export function knownVisibility(db: DB, slug: string): Visibility | null {
+  const [v, at] = getSetting(db, `visibility:${slug}`, '').split(' ');
+  return v && at && nowMs() - Date.parse(at) < VISIBILITY_TTL_MS ? v as Visibility : null;
+}
+
 /**
  * Whether a repository's origin is public, from gh. No origin is none; a
  * remote gh cannot answer for is unknown, which counts as possibly public.
@@ -51,15 +57,12 @@ export function visibilityOf(remote: string | null, db?: DB): { visibility: Visi
   if (!remote) return { visibility: 'none', why: null };
   const slug = githubSlug(remote);
   if (!slug) return { visibility: 'unknown', why: `${remote} is not on GitHub, so Callboard cannot ask whether it is public` };
-  const key = `visibility:${slug}`;
-  if (db) {
-    const [v, at] = getSetting(db, key, '').split(' ');
-    if (v && at && nowMs() - Date.parse(at) < VISIBILITY_TTL_MS) return { visibility: v as Visibility, why: null };
-  }
+  const known = db && knownVisibility(db, slug);
+  if (known) return { visibility: known, why: null };
   try {
     const v = String((JSON.parse(gh(['repo', 'view', slug, '--json', 'visibility'])) as { visibility?: string }).visibility ?? '').toLowerCase();
     if (v !== 'public' && v !== 'private' && v !== 'internal') return { visibility: 'unknown', why: `gh reported visibility "${v}" for ${slug}` };
-    if (db) setSetting(db, key, `${v} ${now()}`);
+    if (db) setSetting(db, `visibility:${slug}`, `${v} ${now()}`);
     return { visibility: v, why: null };
   } catch (e) {
     letPending(e);

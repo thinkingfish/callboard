@@ -52,6 +52,12 @@ a name any number of times, and 150,000 of them ended the check with an error an
 item (round 1). The check now gives the first 20 lines of a file for each name and
 counts the rest, which also keeps the author's prompt short.
 
+**One comparison finds a name and hides it (I560).** A name was found in the lower case
+of a text and hidden by a pattern that ignores case. The two differ for some letters, as
+in `İstanbul`, whose lower case is longer, and the name then stayed in view (the advisor,
+and round 5). Both now use one folded text, and what is found in it is taken back to the
+characters it came from.
+
 **Checks are made again once (I561).** A commit found clean before may hold a name in
 a binary file. The key a check is kept by now ends in `+text`. Older checks are made
 again, and a dismissal stands unless more is found. A place that counts a file's further
@@ -66,7 +72,9 @@ It is small enough to build: one file, `src/pastprs.ts`.
 
 **Its limits (I559).** One GraphQL question asks for 20 PRs. The newest 1,000 are read,
 in at most 100 questions, where GitHub allows 5,000 points an hour. Whether a repository
-is public is one of those questions; the advisor found them uncounted. Older PRs are
+is public is one of those questions; the advisor found them uncounted.
+An answer kept from the last hour is not one, so trying again goes on from there (round
+5). Older PRs are
 counted in the output. Repositories known to be private are skipped. When a question
 fails for one PR, its batch is asked again in halves. When it fails for any other
 reason, the rest of that repository is listed as not checked, without more questions. The first version left out the second half of a
@@ -86,8 +94,8 @@ Each test failed before its change, run as
 | the same, "a file is read as it is…" | `No private names found`, and, past that, no check on record |
 | `cli-past-prs`, "when GitHub goes away…" | PRs 29 to 20 of the batch were not named |
 | the same, "a dismissal from before…" | the dismissed `[private-name]` item came back |
-| `cli-past-prs`, "asking whether…" | 103 questions to GitHub, where 100 were wanted |
-| `cli-publish-briefing`, a name in Deseret letters of the other case | the name was found, and shown |
+| `cli-past-prs`, "asking whether…" | 103 questions to GitHub, where 100 were wanted; later, a second try read no PR |
+| `cli-publish-briefing`, a name whose case changes in Deseret, and one in Turkish | the name was found, and shown |
 | `cli-past-prs`, the other three | no line about PRs, and no question to GitHub |
 
 - The third test first put `.gitattributes` in the author's worktree, and git reads the
