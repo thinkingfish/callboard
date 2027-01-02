@@ -104,7 +104,7 @@ import { spawnSync } from '../src/spawn.ts';
 import { withStdio } from '../src/stdio.ts';
 import { copiesArgs, fillStore } from '../src/copies.ts';
 import { createRequire } from 'node:module';
-import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -130,6 +130,7 @@ import { errorAnnotations, type FileTime } from './tier-times.ts';
 import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { asTimes, fileTimeLine } from './parts.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
+import { testFiles } from './suite.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -456,7 +457,7 @@ type Tier = 'unit' | 'cli' | 'e2e';
 /** A test file's tier, by its name (see the top of this file). */
 const tierOf = (f: string): Tier => (basename(f).startsWith('e2e-') ? 'e2e' : basename(f).startsWith('cli-') ? 'cli' : 'unit');
 const isE2e = (f: string) => tierOf(f) === 'e2e';
-const suite = readdirSync(join(PROJECT, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
+const suite = testFiles(PROJECT);
 const given = QUICK ? named.map((text) => ({ text, files: [text] })) : passThrough(named);
 const paths = [...new Set(given.flatMap((a) => a.files ?? []))];
 // A path or glob that names no file stops the run: the rest of the selection, or the whole suite in its place,

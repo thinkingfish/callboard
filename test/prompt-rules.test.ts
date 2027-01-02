@@ -5,8 +5,8 @@
 // rule no prompt matches any more is named, with its file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import ts from 'typescript';
 import * as advisor from '../src/core/advisor.ts';
 import * as docs from '../src/core/docs.ts';
@@ -15,6 +15,7 @@ import * as prompts from '../src/core/prompts.ts';
 import type { OwedRebase } from '../src/core/stackwork.ts';
 import * as writer from '../src/core/writer.ts';
 import { ROOT } from './base.ts';
+import { testFiles } from './suite.ts';
 
 /** Words the tests themselves type, answer, or say to an agent, which a rule may match too: no prompt of Callboard's own has them. */
 const TYPED = ['are you there?', 'Put it in the report and signal done.', 'The progress one', 'Write the report and signal done.', 'Use British spelling.'];
@@ -112,14 +113,14 @@ interface Rule {
 
 /** Every `match` of a fake agent's script in the end-to-end tests and the helpers they share. */
 function rules(): Rule[] {
-  const files = readdirSync(join(ROOT, 'test')).filter((f) => /^e2e-.*\.test\.ts$/.test(f) || f === 'helpers.ts' || f === 'briefing-fixtures.ts');
+  const files = [...testFiles(ROOT).filter((f) => basename(f).startsWith('e2e-')), 'test/helpers.ts', 'test/briefing-fixtures.ts'];
   return files.flatMap((f) => {
-    const src = ts.createSourceFile(f, readFileSync(join(ROOT, 'test', f), 'utf8'), ts.ScriptTarget.Latest);
+    const src = ts.createSourceFile(f, readFileSync(join(ROOT, f), 'utf8'), ts.ScriptTarget.Latest);
     const out: Rule[] = [];
     const visit = (n: ts.Node) => {
       if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && ts.isIdentifier(n.name) && n.name.text === 'match') {
         const v = ts.isPropertyAssignment(n) ? n.initializer : null;
-        out.push({ file: `test/${f}`, line: src.getLineAndCharacterOfPosition(n.getStart(src)).line + 1, match: v && ts.isStringLiteralLike(v) ? v.text : null });
+        out.push({ file: f, line: src.getLineAndCharacterOfPosition(n.getStart(src)).line + 1, match: v && ts.isStringLiteralLike(v) ? v.text : null });
       }
       ts.forEachChild(n, visit);
     };

@@ -1,7 +1,7 @@
 {
   "quick": "npm run check:quick --",
   "picks": true,
-  "unit": ["test/*.test.ts", "!test/e2e-*.test.ts"],
+  "unit": ["test/**/*.test.ts", "!test/**/e2e-*.test.ts", "!test/**/fixtures/**"],
   "apart": [
     {
       "name": "tests of the test tools",
@@ -36,7 +36,7 @@
       "paths": [
         "test/run.ts", "test/helpers.ts", "test/base.ts", "test/inprocess.ts", "test/fake-agent.ts", "test/tmux-server.ts", "test/admission.ts", "test/place.ts",
         "test/cpugate.ts", "test/cpugate-preload.ts", "test/tier-times.ts", "test/file-budget.ts", "test/left-output.ts", "test/output-preload.ts", "test/offline.ts", "test/sockets.ts", "test/leftovers.check.ts", "test/coverage.ts", "test/coverage-preload.ts",
-        "test/reads.ts", "test/reads-preload.ts", "test/cpu-limit.ts", "test/parts.ts", "test/areas.ts", "test/pick.ts", "test/changed.ts", "test/blocks.ts", "test/blocks-preload.ts"
+        "test/reads.ts", "test/reads-preload.ts", "test/cpu-limit.ts", "test/parts.ts", "test/areas.ts", "test/pick.ts", "test/changed.ts", "test/blocks.ts", "test/blocks-preload.ts", "test/suite.ts"
       ]
     },
     {
@@ -58,12 +58,12 @@
     {
       "name": "end-to-end test",
       "check": "self",
-      "paths": ["test/e2e-*.test.ts"]
+      "paths": ["test/**/e2e-*.test.ts", "!test/**/fixtures/**"]
     },
     {
       "name": "unit or CLI test",
       "check": "quick",
-      "paths": ["test/*.test.ts", "test/areas.json", "test/cpu-limits.json", "test/size-limits.json", "test/split.json", "test/ci-times.json"]
+      "paths": ["test/**/*.test.ts", "!test/**/fixtures/**", "test/areas.json", "test/cpu-limits.json", "test/size-limits.json", "test/split.json", "test/ci-times.json"]
     },
     {
       "name": "code",

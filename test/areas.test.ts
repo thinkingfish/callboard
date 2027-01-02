@@ -35,6 +35,9 @@ test('a file no area claims, one two areas claim, and one that is gone are each 
     'test/glue.test.ts is in no area: add "test/glue.test.ts" to "tests" of the area it belongs to in test/areas.json (paint, wood)',
     'test/pot.ts is in no area: add "test/pot.ts" to "source" of the area it belongs to in test/areas.json (paint, wood)',
   ]);
+  assert.deepEqual(areaProblems(D, [...FILES, 'test/wood/saw.test.ts', 'test/wood/fixtures/b.test.ts']), [
+    'test/wood/saw.test.ts is in no area: add "test/wood/saw.test.ts" to "tests" of the area it belongs to in test/areas.json (paint, wood)',
+  ], 'a test in a subdirectory is a test, and a fixture there is none');
   const twice = { ...D, areas: [D.areas[0]!, { ...D.areas[1]!, source: ['src/wood/**', 'src/paint.ts', 'src/cli.ts'] }] };
   assert.deepEqual(areaProblems(twice, FILES), [
     'src/cli.ts is in wood and the shared files: leave it in one, in test/areas.json',

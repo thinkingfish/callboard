@@ -29,7 +29,7 @@ test('a limit for a file that is gone, or that is short now, is to be taken out'
 });
 
 test('the code is held to it, the page and its styles too, and no fixture', () => {
-  assert.deepEqual(['src/a.ts', 'src/core/b.cjs', 'src/console.html', 'src/console/page.css', 'test/a.test.ts', 'test/sim/b.ts', 'test/fixtures/c.ts', 'test/areas.json', 'docs/a.md'].filter(isSized),
+  assert.deepEqual(['src/a.ts', 'src/core/b.cjs', 'src/console.html', 'src/console/page.css', 'test/a.test.ts', 'test/sim/b.ts', 'test/fixtures/c.ts', 'test/sim/fixtures/c.ts', 'test/areas.json', 'docs/a.md'].filter(isSized),
     ['src/a.ts', 'src/core/b.cjs', 'src/console.html', 'src/console/page.css', 'test/a.test.ts', 'test/sim/b.ts']);
 });
 

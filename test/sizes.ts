@@ -9,6 +9,7 @@
 // reviewer to weigh. A new limit is the file's length plus 100, rounded up to
 // the next hundred. One a file no longer needs is taken out. Fixtures have no limit.
 // Its name does not end in .test.ts, so the suite does not run it.
+import { isFixture } from './suite.ts';
 
 export const SIZE_LIMITS_FILE = 'test/size-limits.json';
 
@@ -33,7 +34,7 @@ export function asSizeLimits(text: string): SizeLimits {
 export const linesOf = (text: string) => text.split('\n').length - (text === '' || text.endsWith('\n') ? 1 : 0);
 
 /** Whether a file is held to the limit. */
-export const isSized = (f: string) => /^(?:src|test)\/.*\.(?:[cm]?[jt]s|html|css)$/.test(f) && !f.startsWith('test/fixtures/');
+export const isSized = (f: string) => /^(?:src|test)\/.*\.(?:[cm]?[jt]s|html|css)$/.test(f) && !isFixture(f);
 
 /** What is wrong, a line each, with what to do, given each file's length in lines. */
 export function sizeProblems(d: SizeLimits, sizes: ReadonlyMap<string, number>): string[] {

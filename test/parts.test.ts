@@ -2,13 +2,14 @@
 // divided by. That the workflow runs each part once is in test/ci.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { ROOT, tempDir } from './base.ts';
 import { asTimes, fileTimeLine, fileTimesIn, medians, partFiles, PARTS, refresh, split } from './parts.ts';
+import { testFiles } from './suite.ts';
 
-const suite = readdirSync(join(ROOT, 'test')).filter((f) => f.endsWith('.test.ts')).map((f) => `test/${f}`).sort();
+const suite = testFiles(ROOT);
 const names = (n: number) => Array.from({ length: n }, (_, i) => `test/f${i}.test.ts`);
 
 test('split: for any number of parts, every file is in exactly one, with a time recorded or without', () => {
@@ -35,7 +36,7 @@ test('partFiles: the six parts hold every test file once, four of unit and CLI f
   const parts = PARTS.map((_, i) => partFiles(i + 1, PARTS.length, suite, times));
   assert.equal(parts.length, 6);
   assert.deepEqual(parts.flat().sort(), suite);
-  parts.forEach((files, i) => assert.ok(files.every((f) => f.startsWith('test/e2e-') === i >= 4), `part ${i + 1}`));
+  parts.forEach((files, i) => assert.ok(files.every((f) => basename(f).startsWith('e2e-') === i >= 4), `part ${i + 1}`));
 });
 
 test('partFiles refuses another total, a part outside it, and a part with no file', () => {
@@ -50,12 +51,30 @@ test('node test/parts.ts prints a part\'s files, and fails, printing none, when 
   const run = (...args: string[]) => spawnSync(process.execPath, [join(ROOT, 'test', 'parts.ts'), ...args], { encoding: 'utf8' });
   const ok = run('5', '6');
   assert.equal(ok.status, 0, ok.stderr);
-  assert.ok(ok.stdout.trim().split('\n').every((f) => f.startsWith('test/e2e-')), ok.stdout);
+  assert.ok(ok.stdout.trim().split('\n').every((f) => basename(f).startsWith('e2e-')), ok.stdout);
   for (const args of [['7', '6'], ['1', '5'], ['1'], []]) {
     const bad = run(...args);
     assert.notEqual(bad.status, 0, args.join(' '));
     assert.equal(bad.stdout, '');
   }
+});
+
+test('a test in a subdirectory is in one part, of its tier; one in a fixture directory is in none', (t) => {
+  const dir = tempDir(t);
+  const unit = ['test/a.test.ts', 'test/b.test.ts', 'test/shop/a.test.ts', 'test/shop/cli-a.test.ts'];
+  const e2e = ['test/e2e-a.test.ts', 'test/shop/deep/e2e-a.test.ts'];
+  for (const f of [...unit, ...e2e, 'test/shop/helper.ts', 'test/fixtures/p/test/x.test.ts', 'test/shop/fixtures/y.test.ts']) {
+    mkdirSync(dirname(join(dir, f)), { recursive: true });
+    writeFileSync(join(dir, f), '');
+  }
+  writeFileSync(join(dir, 'test', 'ci-times.json'), '{}');
+  const parts = PARTS.map((_, i) => {
+    const r = spawnSync(process.execPath, [join(ROOT, 'test', 'parts.ts'), String(i + 1), '6'], { encoding: 'utf8', env: { ...process.env, CALLBOARD_TEST_PROJECT: dir } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim().split('\n');
+  });
+  assert.deepEqual(parts.slice(0, 4).flat().sort(), unit);
+  assert.deepEqual(parts.slice(4).flat().sort(), e2e);
 });
 
 test('the times a run prints are read back from a CI log, and each file\'s median taken over the runs', () => {

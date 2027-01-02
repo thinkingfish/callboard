@@ -233,7 +233,7 @@
       "name": "tools",
       "about": "the test runner and what it is made of",
       "source": [
-        "test/admission.ts", "test/blocks.ts", "test/blocks-preload.ts", "test/changed.ts", "test/areas.ts", "test/sizes.ts", "test/split.ts", "test/pick.ts", "test/coverage.ts",
+        "test/admission.ts", "test/blocks.ts", "test/blocks-preload.ts", "test/changed.ts", "test/areas.ts", "test/sizes.ts", "test/suite.ts", "test/split.ts", "test/pick.ts", "test/coverage.ts",
         "test/coverage-preload.ts", "test/cpu-limit.ts", "test/cpugate.ts", "test/cpugate-preload.ts", "test/file-budget.ts", "test/file-times.ts",
         "test/inprocess.ts", "test/left-output.ts", "test/leftovers.check.ts", "test/leftovers.ts", "test/offline.ts", "test/ordered.ts",
         "test/output-preload.ts", "test/parts.ts", "test/place.ts", "test/reads.ts", "test/reads-preload.ts", "test/run.ts", "test/runner-helpers.ts",
