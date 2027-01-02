@@ -339,6 +339,12 @@ export function taskState(c: Ctx, t: TaskRow): string {
 /** How many days of a delegate's status notes make a task one it follows. */
 const NOTE_DAYS = 7;
 
+/** The questions a delegate asked in a workspace: those that name none of its tasks, and those on one. */
+function askedBy(db: DB, client: string, agent: string): QuestionRow[] {
+  return all<QuestionRow>(db, 'SELECT * FROM questions WHERE raised_by = ? ORDER BY id', agent)
+    .filter((x) => x.client === client || (x.task_id !== null && taskIn(db, client, x.task_id) !== null));
+}
+
 /** Everything one delegate's handoff renders: from the database, and a task's stage from its review thread (taskSnapshot), as status reads it. */
 export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffData {
   const db = c.db;
@@ -379,8 +385,7 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
     return [];
   });
 
-  const mine = (x: QuestionRow) => x.client === client || (x.task_id !== null && taskIn(db, client, x.task_id) !== null);
-  const asked = all<QuestionRow>(db, 'SELECT * FROM questions WHERE raised_by = ? ORDER BY id', agent).filter(mine);
+  const asked = askedBy(db, client, agent);
   const questions = {
     open: asked.filter((x) => x.status === 'open').map((x) => ({ ref: `Q${x.id}`, text: x.text, task: x.task_id, at: x.created_at, files: questionFiles(db, x.id).map((f) => f.path) })),
     answered: asked.filter((x) => x.status === 'answered' && !last?.seen.answered.includes(x.id))
@@ -404,6 +409,13 @@ export function gatherHandoff(c: Ctx, client: string, agent: string): HandoffDat
   }).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
   return { agent, client, now: new Date(atMs).toISOString(), lastHandoff: last?.at ?? null, delegations, instructions, ended, notes, held, questions, tasks, seen };
+}
+
+/** Every answer to a question the delegate asked in the workspace, oldest first, whatever its handoffs recorded. */
+export function answersText(db: DB, client: string, agent: string): string {
+  const answered = askedBy(db, client, agent).filter((x) => x.status === 'answered');
+  if (!answered.length) return `No question of ${agent}'s in workspace ${client} has an answer yet.\n`;
+  return answered.map((x) => `Q${x.id}${x.task_id ? ` on ${x.task_id}` : ''}, answered ${x.answered_at ?? x.created_at}: ${x.text}\n  Answer: ${x.answer ?? ''}\n`).join('');
 }
 
 /** The handoff as text, and, unless it is only a look (--peek, or the developer's), recorded with what it gathered. */

@@ -1144,7 +1144,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     }
     for (const qn of q.openQuestions(c.db, t.id)) {
       const asker = qn.raised_by ? q.participant(c.db, qn.raised_by) : undefined;
-      const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id}`;
+      const where = asker?.adapter_ref ? `, or reply in ${c.adapter.attachCommand(asker.adapter_ref)} then: callboard answered Q${qn.id}` : `, or reply in the asker's terminal then: callboard answered Q${qn.id} --note "<what you replied>"`;
       const from = qn.kind === 'no-pr'
         ? `Q${qn.id} from Callboard, on task ${t.id} "${t.title || t.branch}"`
         : `Q${qn.id} from ${asker ? sessionName(c.db, asker) : `${qn.raised_by ?? 'unknown'} (external)`}, blocking task ${t.id} "${t.title || t.branch}"`;
@@ -1360,7 +1360,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
     items.push({
       key: `decision:Q${qn.id}`, kind: 'decision', initiative: `Delegate ${agent} of ${qn.client}`, task: '-', at: qn.created_at, participant: null,
       ...askedItem(from, qn, files.length ? [`Attached: ${files.join(', ')}.`] : []), brief: `${from}; the question is in callboard attention`,
-      action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id}`,
+      action: `callboard answer Q${qn.id} "<answer>", or reply in ${agent}'s conversation, then: callboard answered Q${qn.id} --note "<what you replied>"`,
     });
   }
   // Schedules: a run that could not be queued, due times skipped in a row, an auto-merge run's PR that needs you.

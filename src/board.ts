@@ -907,7 +907,7 @@ function questionView(c: Ctx, i: AttentionItem): QuestionView | null {
       id: qn.id, kind: qn.kind ?? 'plain', title: qn.title, text: qn.text, context: qn.context, asker: null, agent: qn.raised_by, outside: false, doc: null, pr: null, delegate: qn.raised_by,
       handoff: qn.raised_by ? handoffCommand(qn.raised_by, qn.client ?? '') : null,
       files: questionFiles(c.db, qn.id).map((f) => ({ source: f.source, path: f.path, text: f.text })),
-      attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and mark it answered (callboard answered Q${qn.id})` },
+      attach: { command: null, note: `${agent} is a delegate of workspace ${qn.client}, not a session Callboard launched, so there is nothing to attach to: answer here, or reply in ${agent}'s conversation and record your reply, so that a fresh session of it sees it (callboard answered Q${qn.id} --note "<what you replied>")` },
     };
   }
   const held = doc ? heldApproval(c.db, qn.id) : null;

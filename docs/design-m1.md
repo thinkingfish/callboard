@@ -2556,7 +2556,9 @@ instructions not in force and the questions answered. The next handoff
 lists those it did not see, so a change in the same millisecond, or one
 made between gathering and recording, is in the next one, and no handoff
 repeats one. A first handoff lists every answer, and no instruction as
-ended: nothing was followed from Callboard before it. Waking the lead to
+ended: nothing was followed from Callboard before it. `--answers` lists
+every answer to the delegate's questions instead, whatever was recorded, and
+records nothing. Waking the lead to
 refresh its notes is a later task.
 
 **A question that names no task.** A delegate asks the developer from
