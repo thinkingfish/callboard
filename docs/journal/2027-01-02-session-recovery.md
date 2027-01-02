@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-02
 updated: 2027-01-02
-prs: []
+prs: [269]
 ---
 
 # Check the original tmux server before resuming work
