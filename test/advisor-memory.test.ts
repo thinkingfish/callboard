@@ -19,12 +19,14 @@ import { eventState, sendHandoff, type Ctx } from '../src/engine.ts';
 import { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { attention } from '../src/view.ts';
 import { noteStartFailed } from '../src/advisordown.ts';
-import { tempDir } from './helpers.ts';
+import { ownHome, tempDir } from './helpers.ts';
 
 const T0 = '2026-12-01T09:00:00.000Z';
 
 function pool(t: { after: (fn: () => void) => void }): { db: DB; c: Ctx } {
-  const db = openDb(join(tempDir(t), 'callboard.db'));
+  const dir = tempDir(t);
+  ownHome(t, dir);
+  const db = openDb(join(dir, 'callboard.db'));
   t.after(() => db.close());
   for (const client of ['acme', 'beta']) {
     run(db, 'INSERT INTO clients (name) VALUES (?)', client);
@@ -223,9 +225,6 @@ test("a seat whose ID is another workspace's is never this workspace's: workspac
 
 test('a case written where cases were kept before they moved under the advisor home is still its session\'s to write, and goes when its task closes', (t) => {
   const { db } = pool(t);
-  const was = process.env['CALLBOARD_HOME'];
-  process.env['CALLBOARD_HOME'] = tempDir(t);
-  t.after(() => (was === undefined ? delete process.env['CALLBOARD_HOME'] : (process.env['CALLBOARD_HOME'] = was)));
   const old = legacyCaseDir('demo.1');
   mkdirSync(old, { recursive: true });
   writeFileSync(join(old, 'briefing.md'), 'a draft');

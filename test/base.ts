@@ -11,6 +11,7 @@ import { availableParallelism, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { offline } from './offline.ts';
 import { ownRoot } from './place.ts';
+import './real-home.ts';
 
 export const ROOT = resolve(import.meta.dirname, '..');
 
@@ -52,6 +53,25 @@ export function testRoot(): string {
 /** The part of a test context the helpers use: node:test's TestContext has it. */
 export interface Cleanup {
   after: (fn: () => void) => void;
+}
+
+/** Has this process's Callboard code use `dir` as its home until the test ends: for a test that calls it directly, with no setup(t). */
+export function ownHome(t: Cleanup, dir: string): void {
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir;
+  t.after(() => void (was === undefined ? delete process.env['CALLBOARD_HOME'] : (process.env['CALLBOARD_HOME'] = was)));
+}
+
+/** What `fn` returns with `dir` as this process's Callboard home, for the one call: for a view of a test home's database, as buildBoard makes it. */
+export function inHome<T>(dir: string, fn: () => T): T {
+  const was = process.env['CALLBOARD_HOME'];
+  process.env['CALLBOARD_HOME'] = dir;
+  try {
+    return fn();
+  } finally {
+    if (was === undefined) delete process.env['CALLBOARD_HOME'];
+    else process.env['CALLBOARD_HOME'] = was;
+  }
 }
 
 /** Cleanups not yet run, so a process that exits early still runs them. */

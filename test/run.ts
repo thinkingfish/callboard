@@ -78,7 +78,8 @@
 //   (test/cpu-limits.json, test/cpu-limit.ts) fails the run, which names it;
 //   in CI it is only named, as is one past it by less than half in a run
 //   whose CPU gate held files back.
-// - No test reaches the network (test/offline.ts).
+// - No test reaches the network (test/offline.ts), nor opens a lock of the
+//   developer's Callboard home (test/real-home.ts).
 // - Where sockets are refused, as in an agent's sandbox, the run leaves out
 //   the tests marked as needing one and the end-to-end files, names them,
 //   and says it passed only in part (test/sockets.ts). Never in CI, and never
@@ -728,7 +729,7 @@ delete env['CALLBOARD_TEST_TIMES'];
 /** Where each test file's process records its output (test/output-preload.ts), for watchBudgets. */
 const outputsDir = join(root, 'outputs');
 mkdirSync(outputsDir);
-const outputArgs = [...copiesArgs(), '--import', join(import.meta.dirname, 'output-preload.ts')];
+const outputArgs = [...copiesArgs(), '--import', join(import.meta.dirname, 'output-preload.ts'), '--import', join(import.meta.dirname, 'real-home.ts')];
 // Where the tests that need a socket say they left themselves out; set only where this run's own probe was refused one.
 const socketTests = join(root, 'socket-tests');
 delete env[NO_SOCKETS_VAR];
