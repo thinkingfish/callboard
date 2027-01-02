@@ -582,6 +582,7 @@ export class World implements RuntimeHost, ActorHost {
     // Commands about ideas and the advisor read no session's hooks.
     if (argv[0] !== 'idea' && argv[0] !== 'advisor') this.knownSeq = this.seq();
     const done = this.closing?.command(argv);
+    this.silence?.commanding(argv);
     const r = runCli(argv, { cwd: this.paths.repo, adapter: this.silence?.tmux.command() ?? this.runtime, db: this.db });
     done?.();
     this.silence?.command(argv, r);
@@ -804,7 +805,7 @@ export class World implements RuntimeHost, ActorHost {
 }
 
 /** Runs one simulation: from its seed, or by replaying a log. Never throws for an invariant: the result carries the failure. */
-export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean; fairEvents?: number } = {}): RunResult {
+export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean; fairEvents?: number; /** A bug to put in, before the first event. */ bug?: (db: DB) => void } = {}): RunResult {
   const t0 = Date.now();
   const paths = makePaths();
   const clock = new SimClock();
@@ -820,6 +821,7 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
     w = new World(cfg, paths, clock);
     {
       setUp(w);
+      opts.bug?.(w.db);
       const check = (i: number, e: Ev) => {
         const v = checkInvariants(w!, e.k !== 'jump');
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w!.notes);
@@ -855,6 +857,16 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           ok = step({ e }, false);
         }
       }
+      // With silence: what GitHub still owes, and whether it came. False when it owes nothing.
+      const recover = (): boolean => {
+        if (!w!.silence?.owed()) return false;
+        for (const e of w!.silence.drain()) if (!(ok = step({ e }, false))) return true;
+        // What the drain found after its last event.
+        const v = w!.silence.check();
+        if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w!.notes);
+        ok = !v.length;
+        return true;
+      };
       if (ok) w.setFair(true);
       if (ok && !w.over()) {
         let quiet = 0;
@@ -864,12 +876,13 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
           const fp = w.fingerprint();
           quiet = fp === last ? quiet + 1 : 0;
           last = fp;
-          if (quiet >= 12 && !w.gh.mergeUnseen()) {
-            if (!w.silence?.outstanding()) break;
-            for (const e of w.silence.drain()) if (!(ok = step({ e }, false))) break;
+          if (ok && quiet >= 12 && !w.gh.mergeUnseen()) {
+            if (!recover()) break;
             quiet = 0;
           }
         }
+        // The events may have run out first.
+        if (ok && !w.over()) recover();
       }
       if (ok && w.closing) {
         const v = finish(w);

@@ -217,6 +217,12 @@ export class Silence {
     return this.items().find((i) => i.kind === 'publish' && i.task === this.w.taskId);
   }
 
+  /** Before a command of the developer's: a retry is right only for what the last attempt left. */
+  commanding(argv: string[]): void {
+    const asks = argv[0] === 'pr' && argv[1] === 'retry' && this.asks();
+    if (asks) this.judgeAsk(asks);
+  }
+
   /** After a command of the developer's. */
   command(argv: string[], r: CliResult): void {
     const seq = this.w.seq();
@@ -246,21 +252,44 @@ export class Silence {
     return this.w.submits.some((s) => s.seq > a.seq) ? null : a;
   }
 
-  /** The events of the drain: everything answers, the clock passes the longest pause three times, and passes and sessions go on, until GitHub holds the approval. */
+  /** Whether the task goes on, and [github] says that something waits for it. */
+  private waits(): AttentionItem | undefined {
+    const t = q.task(this.w.db, this.w.taskId);
+    return !t || t.closed_at || t.parked_at || t.park_requested_at ? undefined : this.items().find((i) => i.kind === 'github');
+  }
+
+  /** Whether a run may not end yet: an approval is not carried out, or something waits for GitHub. */
+  owed(): boolean {
+    return !!(this.outstanding() || this.waits());
+  }
+
+  /**
+   * The events of the drain: everything answers, the clock passes the longest pause three times, and passes and sessions
+   * go on, until GitHub holds the approval and nothing waits for it. What is wrong then is for check(), after the last event.
+   */
   *drain(): Generator<Ev> {
     this.draining = true;
     try {
       for (let i = 0; i < 3 && this.outstanding(); i++) {
         yield { k: 'jump', ms: LONGEST_PAUSE_MS };
-        for (let j = 0; j < 12 && this.outstanding(); j++) yield this.w.fairNext(j);
+        // Three events in a row that change nothing: what is left waits for the clock.
+        for (let j = 0, quiet = 0, last = ''; j < 12 && quiet < 3 && this.outstanding(); j++) {
+          yield this.w.fairNext(j);
+          const now = `${this.w.fingerprint()} ${this.github.calls.length}`;
+          quiet = now === last ? quiet + 1 : 0;
+          last = now;
+        }
       }
       const a = this.outstanding();
       if (a) this.fail('outage', `GitHub answers again, and after ${3 * 31} minutes of passes it still does not hold what Q${a.q} approved: ${this.holds()}`);
       else {
-        // One more pass reads what waited.
-        yield { k: 'jump', ms: LONGEST_PAUSE_MS };
-        yield { k: 'tick' };
-        const left = this.items().find((i) => i.kind === 'github');
+        for (let e = this.fairNext(); e; e = this.fairNext()) yield e;
+        // One more pass reads what waited, or finds that the call for it was lost, which the next makes again.
+        for (let i = 0; i < 3 && (i === 0 || this.waits()); i++) {
+          yield { k: 'jump', ms: LONGEST_PAUSE_MS };
+          yield { k: 'tick' };
+        }
+        const left = this.waits();
         if (left) this.fail('outage', `GitHub answers again, and attention still lists: ${left.text}`);
       }
     } finally {
@@ -332,20 +361,23 @@ export class Silence {
     const row = one<PrRow>(this.w.db, 'SELECT * FROM prs WHERE task_id = ?', this.w.taskId);
     this.pr = row;
     if (was && !row) this.fail('recorded', `PR #${was.number} is on GitHub, and Callboard has no record of it any more`);
-    if (!row?.state) return;
-    if (was?.number === row.number && was.state === row.state && was.polled_at === row.polled_at) return;
-    if (row.error && was?.number === row.number && was.state !== row.state) this.fail('recorded', `a read of PR #${row.number} failed (${row.error}), and its state went from ${was.state} to ${row.state}`);
+    if (!row) return;
+    const same = was?.number === row.number;
+    if (same && was.state === row.state && was.polled_at === row.polled_at) return;
+    if (same && was.state && !row.state) this.fail('recorded', `PR #${row.number} was known to be ${was.state}, and Callboard has no state for it any more${row.error ? `: a read of PR #${row.number} failed (${row.error})` : ''}`);
+    else if (row.error && same) this.fail('recorded', `a read of PR #${row.number} failed (${row.error}), and its state went from ${was.state} to ${row.state}, as read at ${was.polled_at} and at ${row.polled_at}`);
+    if (!row.state) return;
     const from = Math.min(passBegan, Date.parse(was?.poll_started_at ?? '') || Infinity);
     const had = this.github.states.filter((s) => s.n === row.number);
     const since = had.filter((s, i) => s.at >= from || i === had.length - 1 || had[i + 1]!.at >= from);
     if (!since.some((s) => s.state === row.state)) this.fail('recorded', `PR #${row.number} is recorded as ${row.state}, and on GitHub it was ${since.map((s) => s.state).join(', then ') || 'not there'} since the read began`);
   }
 
-  /** [publish] asks the developer: right only where a call's own process was lost, since no outage needs their help. */
+  /** [publish] asks the developer: right only where the attempt that failed lost a call's own process, since no outage needs their help. */
   private judgeAsk(x: AttentionItem): void {
     if (/private name|does not descend/.test(x.text)) return;
-    const since = this.approvals.at(-1)?.seq ?? 0;
-    const met = this.github.calls.filter((c) => c.side === 'publishing' && c.trouble && c.seq > since);
+    const before = one<{ id: number | null }>(this.w.db, 'SELECT MAX(id) AS id FROM publishes WHERE task_id = ? AND id < (SELECT MAX(id) FROM publishes WHERE task_id = ?)', this.w.taskId, this.w.taskId)!.id ?? 0;
+    const met = this.github.calls.filter((c) => c.side === 'publishing' && c.trouble && c.after === before);
     if (!met.length || met.some((c) => c.trouble === 'gone' || c.trouble === 'killed')) return;
     this.fail('outage', `after nothing but an outage, attention asks the developer: ${x.text}`);
   }
@@ -354,13 +386,14 @@ export class Silence {
   check(): Violation[] {
     this.carried();
     const w = this.w;
-    const alive = w.actors.filter((a) => a.alive && !this.tmux.killed.has(a.launchId));
+    const alive = w.actors.filter((a) => a.alive);
     for (const a of alive) {
       const l = one<{ status: string; participant_id: string }>(w.db, 'SELECT status, participant_id FROM launches WHERE id = ?', a.launchId);
       const p = l && q.participant(w.db, l.participant_id);
       const latest = p && q.latestLaunch(w.db, p.id)?.id === a.launchId;
       const said = l?.status === 'failed' ? `launch L${a.launchId} failed` : latest && HELD.includes(p!.status) ? `${p!.id} is ${p!.status}` : null;
-      if (said) this.once(`1:${a.launchId}`, 'silent-session', `${a.ref} runs, and Callboard recorded that ${said}`);
+      // One Callboard asked tmux to end is over for it, whenever tmux does it.
+      if (said && !this.tmux.killed.has(a.launchId)) this.once(`1:${a.launchId}`, 'silent-session', `${a.ref} runs, and Callboard recorded that ${said}`);
       const other = alive.find((b) => b !== a && b.caller.participant === a.caller.participant);
       if (other) this.once(`2:${a.caller.participant}`, 'one-session', `${a.caller.participant} has two sessions running at once: ${a.ref} and ${other.ref}`);
     }

@@ -50,6 +50,8 @@ export interface Call {
   writes: boolean;
   /** In the world's order. */
   seq: number;
+  /** The last publish recorded when it was made: the calls of one attempt at a step have the same. */
+  after: number;
   /** What went wrong with it, if anything did. */
   trouble: GhTrouble | null;
   dir: string | null;
@@ -216,7 +218,7 @@ export class SimGithub {
     // No call to GitHub: done here all the same, since a process of its own would take real time, and a pass waits on the world's clock.
     if (!as) return plain(c);
     this.w.pause(`github:${as.kind}`);
-    const x: Call = { n: this.calls.length, ...as, seq: this.w.seq(), trouble: null, dir, open: null };
+    const x: Call = { n: this.calls.length, ...as, seq: this.w.seq(), after: one<{ id: number | null }>(this.w.db, 'SELECT MAX(id) AS id FROM publishes WHERE task_id = ?', this.w.taskId)!.id ?? 0, trouble: null, dir, open: null };
     this.calls.push(x);
     this.w.count('github-call');
     const met = this.meet(x);
@@ -390,4 +392,3 @@ export class SimGithub {
     };
   }
 }
-
