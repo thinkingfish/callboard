@@ -13,7 +13,7 @@ import { all, one, q, run, type FindingRow, type ParticipantRow, type Requester,
 import { chainForTask, prefsFor, prefsForTask, rowsFor, shellWord } from './prefs.ts';
 import { formatBytes, layerName, parseBytes, valueOf, winningRow, type Effective } from './core/prefs.ts';
 import { diskUsage, processTable, procPaths, readMemory, tmpfsUsage, treeRss, type Memory, type Tmpfs } from './resources.ts';
-import { unlessStuck } from './adapters/tmux.ts';
+import { misplacedAt, unlessStuck } from './adapters/tmux.ts';
 import { taskSnapshot, type Ctx } from './engine.ts';
 import { pendingRename, RENAME_ACTION, renameLeftText } from './renamemoves.ts';
 import { removeScratch, scratchLanesDir, scratchRoot } from './lanes.ts';
@@ -293,6 +293,35 @@ export function heldLaunches(db: DB, mem: Memory = readMemory()): HeldLaunch[] {
     else if (!behind) blocked = true;
     return { ...held, place, behind };
   });
+}
+
+/** Which of these waiting launches could start, taken in their order from this many sessions, each under its own session limit. */
+function couldStart(line: readonly HeldLaunch[], sessions: number): HeldLaunch[] {
+  let n = sessions;
+  return line.filter((h) => {
+    const max = h.gate.t.maxSessions;
+    if (isShort(h.gate.reasons) || (max !== null && n >= max)) return false;
+    n++;
+    return true;
+  });
+}
+
+/**
+ * Why a launch there is room for stands in line all the same: started now, it
+ * would leave an older launch of its workspace, which could start now, no
+ * place under that one's own limit. Limits may differ by initiative, so what
+ * counts is what the older ones lose, not the limit of this one. Null when
+ * they lose nothing: it may start.
+ */
+export function placesTaken(db: DB, p: ParticipantRow, task: TaskRow, g: Gate): string | null {
+  if (isStanding(db, task)) return null;
+  const client = workspaceOfTask(db, task);
+  const line = heldLaunches(db, g.mem).filter((h) => h.client === client && h.place !== null);
+  const mine = line.findIndex((h) => h.p.id === p.id);
+  const older = mine < 0 ? line : line.slice(0, mine);
+  const after = couldStart(older, g.sessions + 1);
+  const loses = couldStart(older, g.sessions).find((h) => !after.includes(h));
+  return loses ? `${limitText(g.sessions, loses.gate.t.maxSessions!, [older.length + 1])}, and a place is kept for ${loses.p.id}, which has waited longer` : null;
 }
 
 /** Whether what holds a launch is only a policy: nothing is short. */
@@ -601,6 +630,8 @@ function lockItem(db: DB, full: boolean): AttentionItem | null {
 // ---------------------------------------------------------------- a tmux that does not answer
 
 const TMUX_STUCK = 'tmux_stuck_since';
+/** What the adapter said when it last had no answer, for [tmux]: the watcher is another process than the one that shows it. */
+const TMUX_SAID = 'tmux_stuck_said';
 
 /** Since when the watcher's passes have had no answer from tmux; null when the last one did. */
 export function tmuxStuckSince(db: DB): string | null {
@@ -610,6 +641,8 @@ export function tmuxStuckSince(db: DB): string | null {
 /** Records what a pass found: tmux answered all through it, or it did not. The first pass without an answer sets the time, and its event keeps what tmux said. */
 export function recordTmux(c: Ctx, answered: boolean): void {
   const since = tmuxStuckSince(c.db);
+  const said = answered ? '' : c.adapter.lastSilence ?? '';
+  if (said !== getSetting(c.db, TMUX_SAID, '')) setSetting(c.db, TMUX_SAID, said);
   if (answered === !since) return;
   setSetting(c.db, TMUX_STUCK, answered ? '' : now());
   if (answered) logEvent(c.db, 'tmux-answered', `tmux answers again; it had not since ${since}`);
@@ -621,6 +654,15 @@ export function recordTmux(c: Ctx, answered: boolean): void {
 function tmuxItem(c: Ctx): AttentionItem | null {
   const since = tmuxStuckSince(c.db);
   if (!since) return null;
+  const at = misplacedAt(getSetting(c.db, TMUX_SAID, ''));
+  if (at) {
+    const there = `tmux -S ${shellWord(at.socket)} list-sessions`;
+    return {
+      key: `tmux:${since}`, kind: 'tmux', initiative: '-', task: '-', at: since,
+      text: `Since ${clock(since)}, sessions Callboard started run on the tmux server at ${at.socket}, and the watcher looks for them at another place. Until it finds them, Callboard types into no session and starts or ends none, and it takes none of them for ended.`,
+      action: `${at.dir ? `stop the watcher and start it again with TMUX_TMPDIR=${shellWord(at.dir)}` : "stop the watcher and start it again with the environment and tmux-server setting the sessions were started with"}, and the console too; to see the sessions: ${there}`,
+    };
+  }
   const list = `tmux ${c.adapter.server ? `-L ${c.adapter.server} ` : ''}list-sessions`;
   return {
     key: `tmux:${since}`, kind: 'tmux', initiative: '-', task: '-', at: since,

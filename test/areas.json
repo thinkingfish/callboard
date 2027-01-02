@@ -81,12 +81,12 @@
       "name": "usage",
       "about": "what sessions use: transcripts, background work, prices, session logs",
       "source": [
-        "src/agents.ts", "src/background.ts", "src/core/sessionlogs.ts", "src/core/usage.ts", "src/inharness.ts", "src/sessionlogs.ts",
+        "src/agents.ts", "src/background.ts", "src/core/sessionlogs.ts", "src/core/usage.ts", "src/denials.ts", "src/inharness.ts", "src/sessionlogs.ts",
         "src/usage.ts", "test/fixtures/agents/**", "test/fixtures/inharness/**"
       ],
       "tests": [
         "test/agents.test.ts", "test/cli-gc.test.ts", "test/cli-price.test.ts", "test/cli-usage.test.ts", "test/e2e-agents.test.ts",
-        "test/inharness.test.ts", "test/sessionlogs.test.ts", "test/usage.test.ts"
+        "test/denials.test.ts", "test/inharness.test.ts", "test/sessionlogs.test.ts", "test/usage.test.ts"
       ]
     },
     {

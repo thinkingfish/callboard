@@ -2556,7 +2556,9 @@ instructions not in force and the questions answered. The next handoff
 lists those it did not see, so a change in the same millisecond, or one
 made between gathering and recording, is in the next one, and no handoff
 repeats one. A first handoff lists every answer, and no instruction as
-ended: nothing was followed from Callboard before it. Waking the lead to
+ended: nothing was followed from Callboard before it. `--answers` lists
+every answer to the delegate's questions instead, whatever was recorded, and
+records nothing. Waking the lead to
 refresh its notes is a later task.
 
 **A question that names no task.** A delegate asks the developer from
@@ -4926,6 +4928,13 @@ worked out afresh rather than read from `launch_waits`, whose text is from
 the last try: "session limit: 2nd in line, 12 of 12 sessions
 (resources.max-sessions)".
 
+A start without `--force` takes no place that an older launch of its
+workspace waits for (`placesTaken` in `src/gate.ts`): when an older one that
+could start now would have no place left under its own limit, the start joins
+the line, and its outcome names that launch. One that could not start now, as
+one of a parked task or one its own initiative's limit holds, keeps no place
+from it.
+
 `src/launchwaits.ts` decides what a wait asks, and of whom. There is one
 item for a task, labeled with its causes:
 
@@ -5184,7 +5193,12 @@ such session". The adapter's later calls fail at once for 10 s. A command
 that fails at once says as little, unless tmux says it has no such session
 or no process listens on its socket path any longer: it throws
 `TmuxUnreachable`, a `TmuxTimeout`. So does an answer from a new server
-while an earlier one still listens on the same path. The pass
+while an earlier one still listens on the same path. And so does a session
+not found where this process looks that runs on the server it was started on:
+a launch keeps the socket path of its server (`launches.place`, which only the
+adapter reads), and the adapter asks there before it says a session has gone.
+A watcher started with another `TMUX_TMPDIR`, or another server name, then
+lists `[tmux]` with the right directory and ends nothing. The pass
 leaves out each step that starts, ends, or judges a session, does the
 rest, and records since when, which attention lists as `[tmux]`, first
 under "Something looks wrong". A prompt cut off while it was typed is
