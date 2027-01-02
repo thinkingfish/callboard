@@ -122,6 +122,59 @@ existing tests stand in for one.
 - **Open branches that change a moved file.** Git follows a rename when it merges, but a
   new import in such a branch keeps its old path. The type check names each one.
 
+## Outcome
+
+Built as planned: 5 source files and 11 tests moved, with no file left at an old path.
+Compared between `ad257a4a` and `f2c89081`, with old paths mapped to new.
+
+| Criterion | Result |
+| --- | --- |
+| 1. Tests and tiers | The same 272 files, each in its tier. CI's two end-to-end parts are unchanged. 29 files changed between the four unit and CLI parts, whose recorded loads are the same |
+| 2. Picks | The same tests for each of 10,304 changes: one to, and one after, each line of the area's 20 source files and helpers. For 2,930 of them no test is known, before and after |
+| 3. Renames | Git shows 16 renames. 78 import lines changed, and each names the same file as before. 11 other lines changed, all comments that name a moved path |
+| 4. Scope | The class, unit file or not, covering sets, and advisor lists are the same for all 868 paths |
+| 5. Old paths | None left |
+
+- **Why 29 files changed part.** `test/ci-times.json` has no time for them. Such files
+  are dealt out in the order of their paths, which the move changes.
+- **Paths built from parts.** `test/gh-here.ts` and `test/cli-gh-here.test.ts` build the
+  path of `ghwrite.ts` with `join`. The script did not see these, and neither would
+  the type check. A search for the bare file name found them.
+- **Tests run**, all passing: `callboard check --quick` on `f2c89081`, with 53 unit,
+  15 CLI, and 3 end-to-end files. All 11 moved tests are among them. I named
+  `e2e-prwatch`, `cli-slow-github`, `cli-gh-here`, and `cli-private-range` besides, since
+  they publish through the moved child. CI's full check is still to run.
+- **The records are filled again** on this machine. A test of the area is known to run
+  1,679 lines of the five source files, where it was 1,682.
+
+## What the next workflow's move should do differently
+
+- **Decide by the question, not by the area.** An area lists what a change picks. 9 of the 20
+  tests in this one, and 6 of its 11 source files outside `src/core/`, belong to shared helpers.
+- **Choose one with few shared files.** The console is the best next: no other area imports
+  its four files. Launching, preferences, closing, and digest have no file that only
+  they use, so those need the question asked of each file.
+- **Move by script, then compare.** The script took a list of files, and it can run
+  again when main moves. Both scripts were temporary. The next move needs the same two:
+  I proposed keeping them, as an idea for the developer.
+- **Keep the costs of the comparison fixed.** Mine read the live ones. After a run recorded
+  the new paths it reported 9,972 false differences, until I mapped those too.
+- **Search for the bare file names**, for paths built from parts.
+- **Refresh `test/ci-times.json` first**, so that no file changes part.
+- **Run the moved tests once before the merge**, as here, so that the picks have records.
+
+## Are layers 2 to 6 still wanted?
+
+My view, for the developer to decide. Layers are those of
+[the plan to split the big files](2027-01-01-split-files.md). This move made none of
+these files smaller: each only got new import paths.
+
+| Layer | View |
+| --- | --- |
+| 2, `engine.ts` and 3, `view.ts` | Still wanted, with another cut. They conflict most, and mostly in their imports. Each workflow's move should take its own functions out of them, and the pass stays in `engine.ts`. That replaces the files by subject in the plan. It is a split, not a whole-file move, so it should be a PR of its own after the workflow has a directory |
+| 4, the console page, and 5, its test | Still wanted as planned. The page is one workflow already, so they are the console's move |
+| 6, `advisor.ts` | Still wanted, as the advisor's move: its files to `src/advisor/` first, and the split after |
+
 ## Appendix: Skills Invoked
 
 - `engineering-journal`: this entry.
