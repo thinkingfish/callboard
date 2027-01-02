@@ -374,9 +374,15 @@ Done, on branch `sim-silence`, which merges as this task's one PR.
    | `--outages`, every call | 10 | 30 s | 0 | 0 | 10 | 0 | 0 |
    | `--outages --drafts`, every call | 25 | 107 s | 0 | 0 | 25 | 0 | 0 |
 
-   I read 7 of the 15 stalled runs, and silence caused none of them: a resumed
-   session that is given no work again, or hooks that arrived out of order.
-   The old `--closing` runs stall in the same way (1 of 40).
+   I looked at where each of the 15 stalled runs stood at its end:
+
+   - Four (closing seeds 28, 47, 65, and 158) show a bug in Callboard. A close
+     cancels a prompt that waits. If the sessions are still up when the task
+     is reopened, the prompt is never sent again, and attention says nothing.
+     It happens without silence too, and has an idea of its own.
+   - The others are of kinds the simulator had before: hooks that were lost or
+     came out of order, a session at a permission prompt, or an author that
+     ended its turn with nothing to show for it.
 3. Met: the 14 runs of seeds that `npm test` makes today (seven plain, three
    with closing, two with drafts, one each with the journal and advice) give
    the same logs as before.
@@ -391,7 +397,9 @@ No end-to-end test was removed.
 ## Deferred or Reopen Items
 
 - The known issue `dead-pane-elsewhere` has its own idea.
-- A run that stalls still fails nothing. That is I394.
+- So has the prompt that a reopen does not send again.
+- A run that stalls still fails nothing. That is I394, whose check should catch
+  that bug.
 
 ## Appendix: Skills Invoked
 
