@@ -2,7 +2,7 @@
 id: "writer"
 kind: "extension"
 requires: ["first-pair", "ideas"]
-teaches: ["pref set", "writer ask", "writer status", "writer track", "idea list", "idea show", "docs show", "docs helped", "digest helped", "verdict", "task add", "ask", "plan", "start", "log", "writer restart", "writer retry", "writer dismiss", "probe", "agents", "release"]
+teaches: ["pref set", "pref show", "workspace list", "writer ask", "writer status", "writer track", "idea list", "idea show", "docs show", "docs helped", "digest helped", "verdict", "task add", "ask", "plan", "start", "log", "writer restart", "writer retry", "writer dismiss", "probe", "agents", "release"]
 for: ["operator"]
 ---
 
@@ -22,9 +22,18 @@ for: ["operator"]
 
    Run `callboard writer status --workspace orchard` and use the session’s **attach** command to read the last turn. Attention alone can’t tell you whether approval was denied.
 
-   **For Codex**, run `callboard probe writer-orchard.writer`. The ID after **session** is the thread ID. Run `callboard agents --task writer-orchard` and read the profile directory at the end of the writer’s **type** line. That directory is the writer’s `CODEX_HOME`. Under it, find the rollout file `sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl` whose name ends in that thread ID followed by `.jsonl`. Look for a rejected call and check its output for the command and [approval reason](../agent-harnesses.md#9-sandbox-and-protected-paths).
+   **For Codex**, run `callboard probe writer-orchard.writer`. The ID after **session** is the thread ID. Run `callboard agents --task writer-orchard` and read the profile directory at the end of the writer’s **type** line. That directory is the writer’s `CODEX_HOME`. Under it, find the rollout file `sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl` whose name ends in that thread ID followed by `.jsonl`. Find the attempted command for W7 and check the result of that same call for [Codex’s approval decision](../agent-harnesses.md#9-sandbox-and-protected-paths). A mention of a denial in the writer’s reply alone doesn’t confirm one.
 
-   Prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle. If the live session is stuck, run `callboard writer restart --workspace orchard`. This ends the session, queues the input in progress again, clears delays and retry counts on paused inputs and tries the queue immediately. A fresh session doesn’t inherit the hold. Restart leaves failed inputs failed.
+   For repeated Codex denials, check the briefing as described below before you prompt or restart the writer. Otherwise, prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle.
+
+   **Before any restart**, copy anything you need from the conversation. The fresh session gets its input and the writer’s recorded notes. It inherits neither the conversation nor the typing hold. When the writer requests a docs task, Callboard creates it and any new idea together with the decision on W7. If W7 is still in progress, restarting won’t duplicate either.
+
+   If the live session is stuck, run `callboard writer restart --workspace orchard`. This ends the session, queues the input in progress again, clears delays and retry counts on paused inputs and tries the queue immediately. Failed inputs stay failed.
+
+   **If Codex keeps denying the same command**, check the reason before retrying. If it mistakes closing a writer input for closing a task, find out whether the session has the [corrected rule](../agent-harnesses.md#9-sandbox-and-protected-paths). Look in the session’s first prompt in the rollout for `This rule does not cover`. If that prompt only names a briefing file, look in that file instead. Do this before you restart the writer.
+
+   - **If the rule is missing**, update Callboard and [restart the watcher](workspace.md#check-a-repository-before-publishing) on the new version. Then run `callboard writer restart --workspace orchard` to get the new briefing.
+   - **If the rule is there**, save the command and reason for a bug report. To continue on Claude, first check in `callboard workspace list` that the workspace has a Claude profile. Run `callboard pref show --workspace orchard` and look at **writer.model**. A dash means the profile’s default. If it names a Codex model, run `callboard pref set --workspace orchard writer.model MODEL`, replacing MODEL with a Claude model name. Then run `callboard pref set --workspace orchard writer.harness claude` and `callboard writer restart --workspace orchard`. This changes the writer for the whole workspace.
 
    **If a launch fails before work starts**, even during tmux creation, Callboard tries again by itself after 5 minutes, 30 minutes and 2 hours. Writer status shows W7 waiting, with the cause and the time of the next try. Later inputs wait behind it. Run `callboard writer retry W7` to try on the next pass instead.
 
