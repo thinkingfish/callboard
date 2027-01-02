@@ -30,6 +30,12 @@ contributors a way to verify a move. The guide links pin the checks to
 The branch changes documentation only. The publishing move supplies
 the example and changes none of the publication decisions.
 
+During review, a scratch Git repository confirmed that a moved
+worktree still holds its branch and a plain amend keeps the author.
+The guide now distinguishes solo workers from pair roles and checks
+both Git identities. The filename search also covers the third path
+built in `test/cli-gh-here.test.ts`.
+
 ## Skill Feedback
 
 ### sharable-artifact (beta)
@@ -44,3 +50,4 @@ the example and changes none of the publication decisions.
 - `technical-prose` — separate decisions by the evidence a reader sees.
 - `sharable-artifact` (beta) — check the design page and its themes.
 - `engineering-journal` — record the scope and outcome.
+- `review-exchange` — track the editor’s findings and the fixes.
