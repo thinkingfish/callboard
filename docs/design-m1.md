@@ -5178,7 +5178,7 @@ process. With `--closing`, a watcher pass can run while a developer’s
 close waits with the tick lock free. The scheduler bars another pass
 inside that pass. Live commands and the watcher run in separate processes
 (`callboard@b1e70c9:test/sim/scheduler.ts:518`, `test/sim/closing.ts:162`).
-To replay a race, see `test/sim/` under [Layout](../AGENTS.md#layout).
+To replay a race, see [The simulator](agents/tests.md#the-simulator).
 
 **Tests clean up after themselves.** `setup(t)` and `tempDir(t)` in
 `test/helpers.ts` register a `t.after` that kills the test's tmux
