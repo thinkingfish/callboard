@@ -3,13 +3,13 @@
 // files, and where a large diff is cut off.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from '../src/spawn.ts';
+import { execFileSync } from '../../src/spawn.ts';
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { blockPath, diffFiles, isGenerated, latestConverged, parseNumstat, splitPatch, unquotePath } from '../src/core/codediff.ts';
-import { codeDiff } from '../src/codediff.ts';
-import { tempDir } from './helpers.ts';
-import type { Round } from '../src/core/thread.ts';
+import { blockPath, diffFiles, isGenerated, latestConverged, parseNumstat, splitPatch, unquotePath } from '../../src/core/codediff.ts';
+import { codeDiff } from '../../src/publishing/codediff.ts';
+import { tempDir } from '../helpers.ts';
+import type { Round } from '../../src/core/thread.ts';
 
 const round = (n: number, role: string, verdict: Round['verdict'], commit: string): Round => ({
   n, agent: role, role, verdict, branch: 'feat/x', base: 'main', commit, mergeBase: 'mb', repliesTo: null, written: '', body: '', hash: '',

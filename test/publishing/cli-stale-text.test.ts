@@ -7,11 +7,11 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { openDb } from '../src/db.ts';
-import { execFileSync } from '../src/spawn.ts';
-import { buildBoard } from '../src/board.ts';
-import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { basicInitiative, beforeStatement, BIN, cbAsync, cbHere, fakeGh, inHome, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { openDb } from '../../src/db.ts';
+import { execFileSync } from '../../src/spawn.ts';
+import { buildBoard } from '../../src/board.ts';
+import type { TmuxAdapter } from '../../src/adapters/tmux.ts';
+import { basicInitiative, beforeStatement, BIN, cbAsync, cbHere, fakeGh, inHome, rows, savedHome, seededPair, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 type Asked = { t: TestContext; e: Env; s: Seeded; id: number; first: string; gh: FakeGh };
 

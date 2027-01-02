@@ -8,9 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openDb } from '../src/db.ts';
-import { run } from '../src/store.ts';
-import { advance, basicInitiative, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { openDb } from '../../src/db.ts';
+import { run } from '../../src/store.ts';
+import { advance, basicInitiative, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 const DOWN = 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com';
 const TIMEOUT = 'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout';

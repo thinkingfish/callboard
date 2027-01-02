@@ -14,8 +14,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { briefing, shortBriefing } from './briefing-fixtures.ts';
-import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { briefing, shortBriefing } from '../briefing-fixtures.ts';
+import { advance, basicInitiative, clockNow, fakeGh, rows, savedHome, seededConverged, setup, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 /** A briefing stored in the old structure, before the PR body was the author's own: it posts without its input for the body. */
 const BRIEFING = [

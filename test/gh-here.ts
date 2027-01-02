@@ -1,7 +1,7 @@
 // GitHub's answers given in the test's own process, for a home whose fake gh
 // is asked to (fakeGh(e, { here: true })): what src/github.ts would start as a
 // shell, gh, and for a write a Node child of ours, is worked out here from the
-// same files (test/fake-gh.ts, src/guardedwrite.ts). git stays the real git.
+// same files (test/fake-gh.ts, src/publishing/guardedwrite.ts). git stays the real git.
 //
 // A call that is to be lost, held, or slowed, and every call while the passes
 // are not to wait for GitHub, takes the real path: those are about the
@@ -10,12 +10,12 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { useAnswers, type Answer, type Command } from '../src/github.ts';
-import { guardedWrite } from '../src/guardedwrite.ts';
+import { guardedWrite } from '../src/publishing/guardedwrite.ts';
 import { spawnSync } from '../src/spawn.ts';
 import { answerGh } from './fake-gh.ts';
 
 const SPAWN = process.env['CALLBOARD_TEST_GH'] === 'spawn';
-const GHWRITE = resolve(import.meta.dirname, '..', 'src', 'ghwrite.ts');
+const GHWRITE = resolve(import.meta.dirname, '..', 'src', 'publishing', 'ghwrite.ts');
 /** How long a test home's pass waits for GitHub (setup in test/helpers.ts): one that waits less is about not waiting. */
 export const WAIT_MS = '60000';
 

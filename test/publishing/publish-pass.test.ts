@@ -1,5 +1,5 @@
-// What a publishing pass (publishPass, src/publish.ts) reads, and when: the
-// decision asks for facts one at a time (test/publish-decision.test.ts), and
+// What a publishing pass (publishPass, src/publishing/publish.ts) reads, and when: the
+// decision asks for facts one at a time (test/publishing/publish-decision.test.ts), and
 // this checks that nothing is read before it is asked for, and that what is
 // done goes where the check of it looked. Queries are watched, and GitHub's
 // answers given, in the test's own process.
@@ -7,14 +7,14 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { WriteSpec } from '../src/core/ghwrites.ts';
-import { openDb, type DB } from '../src/db.ts';
-import { useAnswers } from '../src/github.ts';
-import { setPref } from '../src/prefs.ts';
-import { publishPass, type PublishInput } from '../src/publish.ts';
-import { execFileSync } from '../src/spawn.ts';
-import { q, run } from '../src/store.ts';
-import { tempDir } from './helpers.ts';
+import type { WriteSpec } from '../../src/core/ghwrites.ts';
+import { openDb, type DB } from '../../src/db.ts';
+import { useAnswers } from '../../src/github.ts';
+import { setPref } from '../../src/prefs.ts';
+import { publishPass, type PublishInput } from '../../src/publishing/publish.ts';
+import { execFileSync } from '../../src/spawn.ts';
+import { q, run } from '../../src/store.ts';
+import { tempDir } from '../helpers.ts';
 
 const AT = '2026-12-01T10:00:00.000Z';
 const CHECKED = 'https://github.com/demo/checked.git';

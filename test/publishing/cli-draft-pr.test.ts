@@ -12,12 +12,12 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { openDb } from '../src/db.ts';
-import { neverDelegated } from '../src/delegate.ts';
-import { mergeWait } from '../src/view.ts';
-import { questionPr } from '../src/publish.ts';
-import type { QuestionRow } from '../src/store.ts';
-import { basicInitiative, fakeGh, rows, savedHome, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { openDb } from '../../src/db.ts';
+import { neverDelegated } from '../../src/delegate.ts';
+import { mergeWait } from '../../src/view.ts';
+import { questionPr } from '../../src/publishing/publish.ts';
+import type { QuestionRow } from '../../src/store.ts';
+import { basicInitiative, fakeGh, rows, savedHome, seededConverged, seededPair, setup, waitFor, type Env, type FakeGh, type Seeded } from '../helpers.ts';
 
 /** What a converged task's merge waits on, as a delegate's attention has it. */
 function waitOf(e: Env, task: string, commit: string): string | undefined {

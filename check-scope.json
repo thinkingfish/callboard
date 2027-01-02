@@ -74,7 +74,7 @@
   "advisor": {
     "read": [
       { "name": "the database", "paths": ["src/db.ts"] },
-      { "name": "publishing and GitHub", "paths": ["src/publish.ts", "src/core/publish.ts", "src/briefingpost.ts", "src/github.ts", "src/ghwrite.ts", "src/core/ghwrites.ts", "src/guardedwrite.ts", "src/prwatch.ts"] },
+      { "name": "publishing and GitHub", "paths": ["src/publishing/publish.ts", "src/core/publish.ts", "src/publishing/briefingpost.ts", "src/github.ts", "src/publishing/ghwrite.ts", "src/core/ghwrites.ts", "src/publishing/guardedwrite.ts", "src/prwatch.ts"] },
       { "name": "permissions and lanes", "paths": ["src/lanes.ts", "src/core/lanes.ts", "src/privacy.ts", "src/core/privacy.ts", "src/delegate*.ts", "src/rejected.ts", "src/refus*.ts"] },
       { "name": "the engine", "paths": ["src/engine.ts", "src/core/predict.ts"] }
     ],
