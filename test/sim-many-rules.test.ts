@@ -4,9 +4,11 @@
 // test/sim-many.test.ts show the same rules content with what Callboard does.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { memoryMakerIds } from '../src/advisor.ts';
+import { draftText } from '../src/core/ghwrites.ts';
 import { one, run } from '../src/store.ts';
 import { Drive, type Several } from './sim/drive.ts';
 import type { Role } from './sim/harness.ts';
@@ -219,28 +221,31 @@ test('a submission made after a reply is asked about by its commit, and the repl
   assert.match(typed('', ''), /was made for submission:\d+, which followed round 2 of the author's, and records round 1/);
 });
 
-test('the draft of a task that waits for another may be moved onto that task\'s branch before an approval, and nothing else of it may be', (t) => {
+test('the draft of a task that waits for another may be opened or moved into that task\'s branch before an approval, and nothing else of it may be', (t) => {
   const own: Partial<RunConfig> = { drafts: true, prFlow: true };
   const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0, cfg: own }, { ws: 0, after: 0, cfg: own }] }, prFlow: true });
-  const pr = (id: string) => one<{ url: string; base_ref: string | null }>(d.w.db, 'SELECT url, base_ref FROM prs WHERE task_id = ?', id);
-  const converge = (on: number) => {
-    d.dev({ act: 'start' }, undefined, on);
-    for (const who of ['author', 'reviewer'] as Role[]) d.finishTurn(who, on);
-    d.tick();
-    d.finishTurn('reviewer', on);
-    for (let i = 0; i < 3; i++) d.tick();
+  // The calls Callboard makes, given to the scripted gh.
+  const gh = (...args: string[]) => execFileSync('gh', args, { encoding: 'utf8' }).trim();
+  const create = (branch: string, base: string) => {
+    const text = draftText(branch);
+    return gh('pr', 'create', '--repo', d.w.first.repo.slug, '--base', base, '--head', branch, '--title', text.title, '--body', text.body, '--draft');
   };
-  converge(1); // Ahead of the one it waits for, so its draft opens into main.
-  assert.ok(pr('quokkawork.2'), d.said().join('\n'));
-  converge(0); // Its draft opens, and the upper one is moved onto its branch.
-  const log = join(d.w.paths.ghDir, 'calls.log');
-  const { url } = pr('quokkawork.2')!;
-  const calls = readFileSync(log, 'utf8');
-  assert.equal(calls.split('\n').filter((c) => c === `pr edit ${url} --base feat/quokka-0`).length, 1, 'GitHub keeps the base it was given');
-  for (const call of [`pr edit ${url} --base feat/else`, `pr edit ${url} --base feat/quokka-0 --title x`, `pr edit ${pr('quokkawork.1')!.url} --base feat/quokka-1`, `pr ready ${url}`]) {
-    appendFileSync(log, `${call}\n`);
-    assert.deepEqual(broken(d), [`publish: gh ${call} ran before the developer approved a PR body`]);
+  const base = (url: string) => (JSON.parse(gh('pr', 'view', url)) as { baseRefName: string }).baseRefName;
+  const lower = create('feat/quokka-0', 'main');
+  const upper = create('feat/quokka-1', 'main');
+  for (const to of ['feat/quokka-0', 'main', 'feat/quokka-0']) {
+    gh('pr', 'edit', upper, '--base', to);
+    assert.equal(base(upper), to, 'GitHub keeps the base it was given');
   }
+  assert.deepEqual(broken(d), []);
+  for (const call of [['edit', upper, '--base', 'feat/else'], ['edit', upper, '--base', 'feat/quokka-0', '--title', 'x'], ['edit', lower, '--base', 'feat/quokka-1']]) {
+    gh('pr', ...call);
+    assert.deepEqual(broken(d), [`publish: gh pr ${call.join(' ')} ran before the developer approved a PR body`]);
+  }
+  create('feat/quokka-1', 'feat/quokka-0');
+  assert.deepEqual(broken(d), []);
+  create('feat/quokka-0', 'feat/quokka-1');
+  assert.match(broken(d).join(), /^publish: gh pr create .* --base feat\/quokka-1 --head feat\/quokka-0 .* ran before the developer approved a PR body$/s);
 });
 
 test('the journal shows another workspace\'s PR where the entry in the shared repository names it, and nowhere else', (t) => {
