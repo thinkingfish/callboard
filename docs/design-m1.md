@@ -4828,8 +4828,8 @@ reads `/proc/locks` instead, which lists held flocks by device
 and inode and takes no lock. The kernel writes the file a page at a time
 by position in its list of locks, so a lock freed elsewhere during a
 reading can shift a lock held all along out of it. So the watcher reads
-it until two readings in a row agree, or ten times, and counts a lock
-held in any reading. A session in a lane runs its
+it again, up to ten times in all, before it believes that nobody holds a
+ticket or run file that is there, and counts a lock held in any reading. A session in a lane runs its
 tests in a pid namespace and a `/tmp` of its own, so the queue is read
 through that `flock` process's `/proc/<pid>/root`. A background task or
 monitor that the harness records and the process tree also shows counts
