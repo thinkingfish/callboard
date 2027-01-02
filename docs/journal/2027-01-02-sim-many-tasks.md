@@ -129,14 +129,34 @@ Every read in `LANES` also runs once for one session of each workspace, when the
 random part of a run ends. A read added to `LANES` and not to the simulator fails
 a test, as in `test/cli-lanes.test.ts`.
 
-**A guess tells nothing.** A session that names `hush.1` may see that word again,
-since it wrote it. So each try that names another workspace's work is made twice:
-with the real name, and with one nobody has. Both must print the same but for the
-name. A line of a later view that holds the real name must be there for the other
-too. This keeps the first rule strict without failing on a session's own words.
+**A guess tells nothing.** A session that names another workspace's work must learn
+nothing, not even whether it exists. A leak of this kind may hold no private word: an
+attention item that appears only when the name is real, or a notice that is missing
+(round 1 of the review). So two whole runs are compared, not two lines:
 
-Numbers counted across workspaces (launches, handoffs, questions) are left out. A
-session can tell from a gap that something else ran. That is known and accepted in
+- A seed is either a *guessing* seed, whose sessions name other workspaces' work, or
+  one whose sessions never do. Without guesses, "nothing is shown" has no exception.
+- A guessing seed runs twice. The second run replays the first one's event log from
+  the start, and each guessed name is one nobody has, of the same length. So each
+  guess is made from the same state, with the same refusals counted before it.
+- Everything the sessions of the guessing workspace could observe must be the same in
+  both, in the same order: each command's output and exit status, each text typed
+  and into which session, each briefing and the files it names, and each
+  session started or ended. Something in one run only, either one, is a failure.
+- Only the guessed name is replaced before comparing. The counters need nothing, since
+  the two runs count alike. Times may differ by a second, as the two paths may read
+  the clock a different number of times.
+- The developer's views are not compared: there the two must differ (I466).
+
+In a guessing run, the word a session wrote itself may come back to it, and the
+comparison is what judges it. Any other private word still fails.
+
+Some guesses arrive as a signal in the workspace's lane directory of the spool, as a
+session in a lane sends them. Those go through a check of their own
+(`ownWorkspaceOnly`), where the missing notice was. No lane is started for this.
+
+Numbers counted across workspaces (launches, handoffs, questions) are no private
+words. A session can tell from a gap that something else ran. That is known and accepted in
 [2026-12-29-false-and-missing-alerts.md](2026-12-29-false-and-missing-alerts.md).
 
 **Only the developer changes the developer's state.** After each event that is not
@@ -170,17 +190,28 @@ fault in another.
 
 ### The shared limits
 
-The world counts live sessions and waiting launches by itself.
+The world counts live sessions and waiting launches by itself. It counts only the
+sessions `resources.max-sessions` limits: authors, reviewers, and workers. Standing
+sessions (advisors, memory-makers, the writer) take no place under that limit and need
+none, so they are in none of the three rules' counts, nor in the line of launches
+the last two judge. Only memory, and the one launch at a time, hold them. The `pool`
+invariant already limits the advisors.
 
 - **Every workspace gets its turn.** A waiting launch is ready when its workspace is
-  below its limit, memory is there, and its task is not parked. No launch stays ready
+  below its limit (for a standing session, always), memory is there, and its task is
+  not parked. No launch stays ready
   for more passes than there are ready launches ahead of it, plus two. Passes
   while another launch still waits for its confirmation do not count, as Callboard
   starts one at a time.
 - **A kept place is not taken.** When a session starts without `--force`, each older
   waiting launch of its workspace that could have started just before can still start.
-- **The limit holds.** Without `--force`, a start never puts a workspace above its
-  limit.
+- **The limit holds.** Without `--force`, a start of a session the limit counts never
+  puts its workspace above it.
+
+A named scenario holds the standing sessions to this. In a workspace with a limit of
+two, an advisor starts beside a running pair, which must be allowed. A third task's
+launch waits. Once the pair's task closes, it must start while the advisor still
+runs.
 
 I568, an open idea, is about limits that differ between initiatives of one
 workspace. Random runs give each workspace one limit, so they do not meet it. A
@@ -189,7 +220,7 @@ named scenario covers two initiatives with different limits, as #264's review fo
 ## Bugs to put back
 
 Each is put back in a scratch copy, and must fail by the rule named. The first
-ten happened. The rest are made up, for rules with no recorded bug.
+twelve happened. The rest are made up, for rules with no recorded bug.
 
 | Bug | Found in | Rule that must fail |
 | --- | --- | --- |
@@ -197,6 +228,8 @@ ten happened. The rest are made up, for rules with no recorded bug.
 | `status <task>` ignores the task and prints every workspace | #163 | Nothing is shown |
 | `resources --workspace` from a session is obeyed | `resource-manager`, round 1 | Nothing is shown |
 | A refused signal's reason differs when the name it gave exists | #199, round 1 | A guess tells nothing |
+| Refused reads of another workspace's task raise an item in the session's own attention, which names nothing; those of a task nobody has do not | `quiet-alarms` (I466) | A guess tells nothing |
+| A lane's signal that names another workspace's participant is told to nobody; one that names nobody's is told to its sender | #199, round 3 | A guess tells nothing |
 | Why standby waits names another workspace's launch | #214 | Nothing is shown |
 | A question from another task's session is accepted, and its answer typed there | `m1-core`, round 1 | Right recipient |
 | One workspace at its limit holds every other's launches | #214 | Every workspace gets its turn |
@@ -209,9 +242,10 @@ ten happened. The rest are made up, for rules with no recorded bug.
 | A close, and a park, that take the initiative's sessions | made up | Only its own sessions |
 | An abandoned launch that ends the role's session in another task | made up | Only its own sessions |
 | A start that does not look at the limit | made up | The limit holds |
+| Advisors counted under the session limit | made up | Every workspace gets its turn, in its scenario |
 
 The `docs-x` bug needs a derived task, which random runs do not make. It gets a named
-scenario. A random run must also find at least four of the first eight by itself,
+scenario. A random run must also find at least four of the first ten by itself,
 so the events and their weights are shown to reach such states.
 
 Two recorded bugs are left where they are tested. A workspace named so that its
@@ -235,10 +269,12 @@ a commit of its own, with the shrunk run as its test.
 ## Time
 
 - A seed is expected to take 12 to 20 s of CPU: up to four times today's 3.5 s, and
-  a read sweep for each workspace.
-- `npm test` gets at most 60 s of CPU more: about 25 s of scenarios and two seeds. If a
-  seed costs more than expected, one is kept. Both files stay under 75 s each.
-- 300 seeds of `--many` are explored before the review of the code. The entry will say
+  a read sweep for each workspace. A guessing seed costs twice that.
+- `npm test` gets at most 60 s of CPU more: about 25 s of scenarios, one of them
+  a short guessing run with its second, and one or two seeds that do not guess. A whole
+  guessing seed joins them only if it fits. Both files stay under 75 s each.
+- 300 seeds of `--many` are explored before the review of the code, one in three of
+  them guessing. The entry will say
   how many ran and how long they took.
 
 ## End-to-end tests
@@ -252,7 +288,7 @@ where. `test/e2e-namespace.test.ts` stays: what bubblewrap hides is not simulate
 
 1. The first commit changes no old run, by the comparison above.
 2. Each bug in the table fails by the rule named beside it, and four of the first
-   eight also in random runs.
+   ten also in random runs.
 3. 300 seeds of `--many` finish with no failure but known issues. A new bug in
    Callboard is fixed here if the fix is small. Otherwise it is listed in
    `test/sim/known.ts` with its regression, and proposed as an idea.
@@ -275,3 +311,12 @@ before its fix.
 - **One process.** All agents run in the simulator's process, so a leak through a
   file another session could open is not seen. That is bubblewrap's to stop.
 - **Two stacks change `World` at once.** Whichever merges second takes the conflict.
+
+## Review of the plan
+
+Round 1 had two findings, both right:
+
+- Comparing only the lines that hold the guessed name missed a leak with no name in it.
+  Two whole runs are now compared, and two recorded bugs of that kind are put back.
+- The limits' rules counted advisors, which the session limit does not. They are now
+  left out, with a scenario and a bug for it.
