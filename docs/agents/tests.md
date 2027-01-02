@@ -308,6 +308,12 @@ moment and judges what each close did (`test/sim/closing.ts`). `--advice` has
 the author fix, keep, or ignore the advisor's points, `--drafts` turns draft
 PRs on, and `--journal` an engineering journal the author closes
 (`withAdvice`, `withDrafts`, `withJournal` in `test/sim/scheduler.ts`).
+`--silence` has tmux and GitHub stop answering, answer late, and lose their
+answers, and checks that Callboard takes no silence for an answer
+(`test/sim/silence.ts`). The real tmux adapter and the real code for GitHub
+calls then run on models of the two programs (`test/sim/tmuxserver.ts`,
+`test/sim/github.ts`). `--outages` runs one seed once for each call it makes
+to GitHub, with GitHub out of reach for 12 minutes from that call on.
 
 To reproduce a failure, use `--seed` with the options that found it. For
 example, `npm run sim -- --closing --seed 42 --no-shrink` prints seed 42’s
@@ -317,9 +323,11 @@ failure absent from `test/sim/known.ts` and saves it under
 replay all saved regressions.
 
 A new option goes in a function like these, never in `configFor`, so the seeds
-in use keep their runs. `test/sim-seeds-*.test.ts` (the seeds in
-`test/sim/seeds.ts`), `test/sim-engine.test.ts`, `test/sim-scenarios.test.ts`,
-`test/sim-publish.test.ts`, `test/sim-draft-seeds.test.ts` (a seed with draft
-PRs on), `test/sim-advice-seeds.test.ts`, and `test/sim-close*.test.ts`
-(closing, whose scenarios drive a run by hand through `test/sim/drive.ts`) run
-it in `npm test`. `npm run sim:core` checks the pure core exhaustively.
+in use keep their runs. These run it in `npm test`: `test/sim-seeds-*.test.ts`
+(the seeds in `test/sim/seeds.ts`), `test/sim-engine.test.ts`,
+`test/sim-scenarios.test.ts`, `test/sim-publish.test.ts`,
+`test/sim-draft-seeds.test.ts` (a seed with draft PRs on),
+`test/sim-advice-seeds.test.ts`, and, each with scenarios that drive a run by
+hand through `test/sim/drive.ts`, `test/sim-close*.test.ts` (closing) and
+`test/sim-silence*.test.ts` (silence). `npm run sim:core` checks the pure
+core exhaustively.

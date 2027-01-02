@@ -220,7 +220,7 @@ export class Closing {
     this.look();
     if (this.under) this.under.passes--;
     const s = this.sessions();
-    this.exitedAtStart = this.closedMs !== null && !this.under && !s.some((x) => x.actor.alive) ? s.map((x) => x.actor) : [];
+    this.exitedAtStart = this.closedMs !== null && !this.under && !s.some((x) => x.actor.alive) && !this.w.silence?.halfStarted() ? s.map((x) => x.actor) : [];
   }
 
   /** After every event, those inside a close or a pass included. */
@@ -250,13 +250,14 @@ export class Closing {
     for (const { who, actor } of this.sessions()) {
       if (!actor.alive || listed.has(`${this.w.taskId}.${who}`)) continue;
       const since = this.w.clock.t - this.closedMs;
-      const why = this.exited(actor) ? 'took its /exit and still runs' : this.held(actor) ? 'the developer typed into it' : since > timeout + 1000 ? `the task closed ${Math.round(since / 1000)}s ago` : null;
+      const why = this.exited(actor) ? 'took its /exit and still runs' : this.held(actor) ? 'the developer typed into it' : since > timeout + 1000 && this.w.silence?.heard !== false ? `the task closed ${Math.round(since / 1000)}s ago` : null;
       if (why) this.fail('No silent leftover', `${this.w.taskId} is closed and ${actor.ref} still runs, but attention does not list it (${why})`);
     }
     for (const a of this.exitedAtStart) {
-      if (this.w.runtime.actor(a.ref) === a) this.fail('An exited leftover is cleaned up', `every session of ${this.w.taskId} had exited before the pass, which left ${a.ref}'s dead pane`);
+      // A pass that tmux did not answer could not look.
+      if (this.w.silence?.heard !== false && this.w.runtime.actor(a.ref) === a) this.fail('An exited leftover is cleaned up', `every session of ${this.w.taskId} had exited before the pass, which left ${a.ref}'s dead pane${this.w.silence?.lostSight.has(a.launchId) ? ': a pass whose tmux was another server had recorded it as gone' : ''}`);
     }
-    this.kept();
+    if (this.w.silence?.heard !== false) this.kept();
   }
 
   /** Each launch's session is recorded as ended once, whatever reopens follow. */
@@ -280,6 +281,8 @@ export class Closing {
       const a = this.w.actorOf(who);
       const tree = a && this.trees.get(a.cwd);
       if (!a || !tree || !existsSync(a.cwd) || this.w.runtime.actor(a.ref) || this.judgedKept.has(a.launchId)) continue;
+      // A session tmux ended late, after its close: the worktrees go once the task's other sessions have exited too.
+      if (this.w.silence && this.sessions().length) continue;
       // Judged once, when its session is over: what is published later is not looked at again.
       this.judgedKept.add(a.launchId);
       if (tree.clean && this.published(tree.head)) this.fail('An exited leftover is cleaned up', `${a.ref} ended and ${this.w.taskId} is closed, but its worktree ${a.cwd} is still there, clean and with ${tree.head.slice(0, 10)} published`);
@@ -308,7 +311,7 @@ export class Closing {
 
   /** The participants attention lists a left session of. */
   listed(): Set<string> {
-    return this.w.still(() => new Set(attention(this.w.ctx, 'acme').filter((i) => i.kind === 'close-left' && i.task === this.w.taskId).map((i) => i.participant!)));
+    return this.w.still(() => new Set(attention(this.w.silence?.look ?? this.w.ctx, 'acme').filter((i) => i.kind === 'close-left' && i.task === this.w.taskId).map((i) => i.participant!)));
   }
 
   /** Whether the developer typed into the session, Callboard has read that, and nothing released it since. */

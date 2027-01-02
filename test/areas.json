@@ -258,7 +258,8 @@
       "tests": [
         "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-advice-seeds.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
         "test/sim-engine.test.ts", "test/sim-layout.test.ts", "test/sim-merged.test.ts", "test/sim-predict.test.ts", "test/sim-prefs.test.ts",
-        "test/sim-publish.test.ts", "test/sim-scenarios.test.ts", "test/sim-seams.test.ts", "test/sim-seeds-1.test.ts", "test/sim-seeds-2.test.ts", "test/sim-seeds-3.test.ts"
+        "test/sim-publish.test.ts", "test/sim-scenarios.test.ts", "test/sim-seams.test.ts", "test/sim-seeds-1.test.ts", "test/sim-seeds-2.test.ts", "test/sim-seeds-3.test.ts", "test/sim-silence-seeds.test.ts",
+        "test/sim-silence.test.ts"
       ]
     }
   ]

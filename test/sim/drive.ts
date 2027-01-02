@@ -8,12 +8,16 @@ import { attention, attentionText, type AttentionItem } from '../../src/view.ts'
 import { one } from '../../src/store.ts';
 import type { ClosingConfig } from './closing.ts';
 import type { DevAct } from './developer.ts';
-import { type Role, WELL_BEHAVED } from './harness.ts';
-import { checkInvariants } from './invariants.ts';
+import { type HarnessKind, type Role, WELL_BEHAVED } from './harness.ts';
+import { checkInvariants, type Violation } from './invariants.ts';
 import { describeEv, type Entry, type Ev, finish, type RunConfig, setUp, SimFailure, World } from './scheduler.ts';
+import type { SilenceConfig } from './silence.ts';
 import { enterWorld, makePaths, removePaths, SimClock } from './world.ts';
 
 const QUIET: ClosingConfig = { reopens: 9, dev: { abandon: 1, park: 1, ack: 1, byHand: 1 }, ignoreExit: 0, ownTurn: 1, litter: 0, stray: 0, gap: 0, passes: 9 };
+
+/** tmux and GitHub that fail only where the test says so. */
+const STILL: SilenceConfig = { tmux: 0, tmuxKinds: [], github: 0, githubKinds: [], end: 1 };
 
 /** What happens at the points Callboard waits at: at each point named, once; or as a function of the point. */
 export type At = Record<string, Ev[]> | ((point: string) => Ev[]);
@@ -23,11 +27,11 @@ export class Drive {
   private readonly log: Entry[] = [];
   private readonly cfg: RunConfig;
 
-  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; advice?: RunConfig['advice']; closing?: Partial<ClosingConfig> } = {}) {
+  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; advice?: RunConfig['advice']; closing?: Partial<ClosingConfig>; harness?: HarnessKind; silence?: boolean; drafts?: boolean } = {}) {
     const mis = { ...WELL_BEHAVED };
     this.cfg = {
-      seed: 5, author: { harness: 'claude', mis }, reviewer: { harness: 'claude', mis }, findingsRounds: o.findingsRounds ?? 0, concurrency: 0,
-      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing }, ...(o.advice ? { advice: o.advice } : {}),
+      seed: 5, author: { harness: o.harness ?? 'claude', mis }, reviewer: { harness: o.harness ?? 'claude', mis }, findingsRounds: o.findingsRounds ?? 0, concurrency: 0,
+      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing }, ...(o.advice ? { advice: o.advice } : {}), ...(o.silence ? { silence: STILL } : {}), ...(o.drafts ? { drafts: true } : {}),
     };
     const paths = makePaths();
     const clock = new SimClock();
@@ -58,7 +62,8 @@ export class Drive {
     this.log.push(entry);
     this.w.top(entry, false);
     if (left.size) throw new Error(`"${describeEv(e)}" never reached ${[...left.keys()].join(', ')}`);
-    this.judge();
+    // The prediction is read from git each time, and the scenarios with silence are about other rules.
+    this.judge(checkInvariants(this.w, !this.w.silence));
   }
 
   /** Each session that took an /exit, exiting. */
@@ -66,7 +71,7 @@ export class Drive {
     return (['author', 'reviewer'] as const).filter((who) => this.w.actorOf(who)?.queue[0]?.a === 'exit').map((who) => ({ k: 'actor', who }));
   }
 
-  private judge(vs = checkInvariants(this.w, true)): void {
+  private judge(vs: Violation[]): void {
     if (vs.length) throw new SimFailure(vs[0]!, this.cfg.seed, this.log, this.w.notes);
   }
 
@@ -112,11 +117,11 @@ export class Drive {
 
   /** What attention lists for the task. */
   items(): AttentionItem[] {
-    return this.w.still(() => attention(this.w.ctx, 'acme')).filter((i) => i.task === this.w.taskId);
+    return this.w.still(() => attention(this.w.silence?.look ?? this.w.ctx, 'acme')).filter((i) => i.task === this.w.taskId);
   }
 
   text(): string {
-    return this.w.still(() => attentionText(this.w.ctx, 'acme')).replace(/\n\s+/g, ' ');
+    return this.w.still(() => attentionText(this.w.silence?.look ?? this.w.ctx, 'acme')).replace(/\n\s+/g, ' ');
   }
 
   events(kind: string): number {

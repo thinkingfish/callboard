@@ -1,4 +1,4 @@
-// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--journal] [--advice] [--closing]
+// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--journal] [--advice] [--closing] [--silence] [--outages]
 //
 // Explores seeds: runs the simulation for seeds S..S+N-1 (default 1..100),
 // J processes at once (default 4), and prints each failing seed with its
@@ -12,13 +12,18 @@
 // advisor's points (withDrafts, withJournal, and withAdvice in
 // test/sim/scheduler.ts).
 // --closing closes, abandons, parks, and reopens the task at any moment
-// (test/sim/closing.ts). Exits 1 when a seed fails in a way not
-// known. A seed whose worker exits badly or reports no result, or whose
+// (test/sim/closing.ts). --silence has tmux and GitHub stop answering, answer
+// late, and lose their answers (withSilence in test/sim/silence.ts). --outages
+// runs one seed's PR from approval to merge over and over, with GitHub out of
+// reach for 12 minutes from another call on each time: a seed is then the
+// number of that call, and without --seeds every call has its turn.
+// Exits 1 when a seed fails in a way not known. A seed whose worker exits badly or reports no result, or whose
 // actions throw, fails as a simulator failure.
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { configFor, formatLog, runSim, type RunConfig, type RunResult, withAdvice, withDrafts, withJournal } from './scheduler.ts';
 import { closingFor } from './closing.ts';
+import { withOutage, withSilence } from './silence.ts';
 import { shrink, writeRegression } from './shrink.ts';
 import { knownIssue } from './known.ts';
 import type { InvariantName } from './invariants.ts';
@@ -28,16 +33,24 @@ import { simTempRoot } from './world.ts';
 const a = parseArgs({
   options: {
     seeds: { type: 'string' }, from: { type: 'string' }, seed: { type: 'string' }, jobs: { type: 'string' },
-    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, journal: { type: 'boolean' }, advice: { type: 'boolean' }, closing: { type: 'boolean' }, worker: { type: 'boolean' },
+    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, journal: { type: 'boolean' }, advice: { type: 'boolean' }, closing: { type: 'boolean' }, silence: { type: 'boolean' }, outages: { type: 'boolean' }, worker: { type: 'boolean' },
   },
 });
 
+/** The seed whose run --outages repeats: it goes from a start to a merge. */
+const OUTAGE_SEED = 9;
+/** What a worker runs its seed with, besides. */
+const RUN_OPTIONS = ['drafts', 'journal', 'advice', 'closing', 'silence', 'outages'] as const;
+
 /** A seed's configuration, as this command's options change it. */
-function config(seed: number): RunConfig {
+function config(n: number): RunConfig {
+  const seed = a.values.outages ? OUTAGE_SEED : n;
   const cfg = a.values.closing ? closingFor(seed) : configFor(seed);
   const drafts = a.values.drafts ? withDrafts(cfg) : cfg;
   const journal = a.values.journal ? withJournal(drafts) : drafts;
-  return a.values.advice ? withAdvice(journal) : journal;
+  const advice = a.values.advice ? withAdvice(journal) : journal;
+  const silence = a.values.silence ? withSilence(advice) : advice;
+  return a.values.outages ? withOutage(silence, n) : silence;
 }
 
 /** Runs one seed in this process. A run that throws, which runSim does only if the world cannot be set up, is a failed seed. */
@@ -52,8 +65,9 @@ function one(seed: number, printLog: boolean): Line {
   return { seed, outcome: r.outcome, why: r.why, ms: r.ms, events: r.log.length, failure: r.failure ? { inv: r.failure.inv, message: r.failure.message } : null, kinds: r.kinds, stuck: r.stuck };
 }
 
-const from = Number(a.values.seed ?? a.values.from ?? 1);
-const count = a.values.seed ? 1 : Number(a.values.seeds ?? 100);
+const from = Number(a.values.seed ?? a.values.from ?? (a.values.outages ? 0 : 1));
+// How many calls a run makes is known from one with no outage.
+const count = a.values.seed ? 1 : Number(a.values.seeds ?? (a.values.outages ? Math.max(1, (one(-1, false).kinds['sim:github-call'] ?? 0) - from) : 100));
 
 const jobs = Math.max(1, Math.min(Number(a.values.jobs ?? 4), count));
 const lines: Line[] = [];
@@ -90,7 +104,7 @@ async function explore(): Promise<void> {
 
 async function worker(seeds: number[]): Promise<void> {
   for (const s of seeds) {
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...(a.values.drafts ? ['--drafts'] : []), ...(a.values.journal ? ['--journal'] : []), ...(a.values.advice ? ['--advice'] : []), ...(a.values.closing ? ['--closing'] : [])], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', import.meta.filename, '--worker', '--seed', String(s), ...RUN_OPTIONS.filter((o) => a.values[o]).map((o) => `--${o}`)], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     const [code, signal] = await new Promise<[number | null, string | null]>((r) => child.on('close', (c, sig) => r([c, sig])));

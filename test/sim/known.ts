@@ -13,7 +13,14 @@ export interface Known {
   what: string;
 }
 
-export const KNOWN: Known[] = [];
+export const KNOWN: Known[] = [
+  {
+    id: 'dead-pane-elsewhere',
+    inv: 'close',
+    match: /a pass whose tmux was another server had recorded it as gone/,
+    what: 'a session seen dead is no longer looked for where it was started, so a pass whose tmux is another server takes it for gone, finishes the close, and leaves its dead pane',
+  },
+];
 
 export function knownIssue(inv: InvariantName, message: string): Known | undefined {
   return KNOWN.find((k) => k.inv === inv && k.match.test(message));

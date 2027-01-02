@@ -60,7 +60,8 @@ export interface Typed {
   spooledSeq: number | null;
 }
 
-export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator';
+export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator'
+  | 'silent-session' | 'one-session' | 'one-arrival' | 'perhaps-typed' | 'silent-pass' | 'one-pr' | 'recorded' | 'github-wait' | 'outage';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -76,6 +77,15 @@ export const INVARIANTS: Record<InvariantName, string> = {
   publish: "What Callboard publishes: nothing reaches origin or GitHub before the developer approved a PR body, but for a converged commit and a draft PR with a placeholder text where the workspace turned drafts at convergence on; origin's branch only moves forward (never a forced push); each commit on it is one whose convergence the review history accepted (not one still waiting for a catch-up); and a commit holding a name marked private never reaches a public origin",
   schedule: "A schedule's runs: at most one run of a schedule has an open task (no pile-ups); a run is queued or skipped only at one of the schedule's due times, after it counts from, each once, in order; and each run's window starts where the last run that succeeded before it ended, or at the schedule's start, and ends at its due time, so windows never skip or overlap",
   close: 'Invariant 5, a close is safe: it loses no work, leaves no session running that attention does not list, happens only for a cause, and a reopen starts clean (the rules are in test/sim/closing.ts)',
+  'silent-session': 'Silence 1, a silent session is not an ended one: while a session runs, whichever server or place tmux answers from, Callboard records neither its launch as failed nor its participant as gone',
+  'one-session': 'Silence 2, one session for a role: no participant has two sessions running at once',
+  'one-arrival': "Silence 3, one arrival: no handoff reaches a session twice unless the developer sent it again, and the watcher's /exit reaches it once, however late tmux does what it was asked",
+  'perhaps-typed': 'Silence 4, perhaps typed is not "not typed": a handoff tmux was asked to paste, and did not answer for to the Enter, is held as uncertain',
+  'silent-pass': 'Silence 5, silence stops the pass, and is said: after a command tmux did not answer, the pass types nothing more; attention lists [tmux] after it, and no longer after a pass tmux answered throughout',
+  'one-pr': "Silence 6, one PR: Callboard asks GitHub for no second PR while the one it opened is open",
+  recorded: 'Silence 7, what is recorded happened: a publish is recorded as done only if GitHub did it, a PR is in a state GitHub had since the read of it began, and a read that failed changes none of it',
+  'github-wait': "Silence 8, GitHub's silence holds up nobody: one pass waits at most 3 seconds for GitHub in all",
+  outage: 'Silence 9, an outage ends by itself: once GitHub answers again, it comes to hold what the developer approved, with no help from them, and [github] goes',
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -149,6 +159,8 @@ export function checkAtDelivery(w: World, d: Delivery, actor: Actor): void {
 /** Every violation in the world's record so far; each delivery is judged once. */
 export function checkInvariants(w: World, checkPrediction: boolean): Violation[] {
   const out: Violation[] = [];
+  // First: where an older rule sees the same fault, the one about the silence says why.
+  if (w.silence) out.push(...w.silence.check());
   for (const d of w.deliveries.slice(w.judged)) {
     for (const p of d.problems) out.push(p);
     out.push(...typedHold(w, d));
@@ -405,7 +417,7 @@ function stoppedItem(w: World): Violation[] {
   const out: Violation[] = [];
   const noProcs = () => ({ pane: () => null, table: null });
   for (const p of q.participantsOf(w.db, w.taskId)) {
-    const stop = unsignalledStop(w.ctx, p, noProcs);
+    const stop = unsignalledStop(w.silence?.look ?? w.ctx, p, noProcs);
     if (!stop) continue;
     w.count('stopped-judged');
     const launch = q.latestLaunch(w.db, p.id);
@@ -460,7 +472,7 @@ function predictionHistory(w: World): Violation[] {
   ]);
   if (w.predictionChecked === key) return [];
   w.predictionChecked = key;
-  const snap = taskSnapshot(w.ctx, task);
+  const snap = taskSnapshot(w.silence?.look ?? w.ctx, task);
   const rows = all<{ id: number; revision: string; commit_sha: string; rounds_before: number; plan: number; carry: CarryKind | null; carry_round: number | null; carry_from: string | null }>(w.db,
     'SELECT id, revision, commit_sha, rounds_before, plan, carry, carry_round, carry_from FROM submissions WHERE task_id = ? ORDER BY id', task.id);
   const rejected = new Set(all<{ spool_name: string }>(w.db, 'SELECT spool_name FROM rejected_signals').map((r) => r.spool_name));
