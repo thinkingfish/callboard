@@ -321,6 +321,14 @@ test that failed before:
   for a read that had come already. Callboard pushes a commit only once, with
   delivery on too, so the PR is now held up once a later read shows another head.
 
+The review of these fixes found that the second went too far. A PR recorded by
+hand in place of the one Callboard pushed to gets the commit pushed again, so it
+only waits. The line now asks publishing's own `pushed`. The test of that showed
+one more fault: the line held a PR up when delivery was off, as its commit would
+not be pushed. Delivery stops a push only before the text is approved, so this
+hold, which the plan asked for, is gone. It stays for CI, which Callboard asks
+for only with delivery on.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:using-superpowers`: loaded at the session's start.

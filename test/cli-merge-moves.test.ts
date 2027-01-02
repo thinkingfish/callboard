@@ -3,8 +3,8 @@
 // line is shown, and what one workspace sees of another's PRs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
 import { actFor, begin } from '../src/cli/common.ts';
 import { mergeCmd } from '../src/cli/merging.ts';
@@ -12,7 +12,7 @@ import { openDb } from '../src/db.ts';
 import { type Acting, checkDelegated } from '../src/delegate.ts';
 import type { Ctx } from '../src/engine.ts';
 import { rows } from './helpers.ts';
-import { asked, type Case, end, type Home, inDb, line, lint, mainMoves, on, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
+import { asked, BRANCH, type Case, end, type Home, inDb, line, lint, mainMoves, on, refused, runReady, stageOf, ticks } from './ci-retest-home.ts';
 
 /** Runs callboard merge here for a delegate its gate let through before; what it says as it exits with 2. */
 function letThrough(c: Ctx, gate: Acting, argv: string[]): string {
@@ -221,6 +221,43 @@ onReady('a PR that GitHub did not let Callboard merge is held up, and the next s
   assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'OPEN' AND mergeable = 'MERGEABLE' AND checks = 'passing' AND due_at IS NOT NULL AND poll_started_at IS NULL").length, 1);
   assert.equal(line(e)[0], 'demo.1: 1st in line, not ready · Callboard tried to merge it and failed');
   assert.deepEqual(merges(), ['pull/1', 'pull/2']);
+});
+
+onReady('a PR recorded by hand in place of the one pushed to stays next while its reviewed commit is pushed to it, with delivery on or off', async (h) => {
+  const { e, gh } = h;
+  ticks(e);
+  // The branch is back at main on GitHub, where a new PR is opened from it. What is pushed there waits at a gate.
+  e.git('push', '-qf', 'origin', `${h.main}:refs/heads/${BRANCH[1]}`);
+  const hook = join(e.git('remote', 'get-url', 'origin'), 'hooks', 'pre-receive');
+  const gate = join(e.dir, 'push-gate');
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, `#!/bin/sh\nwhile [ ! -e '${gate}' ]; do sleep 0.05; done\n`, { mode: 0o755 });
+  const wait = e.env['CALLBOARD_GITHUB_WAIT_MS'];
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  try {
+    const was = gh.view(1);
+    gh.pr(4, { head: `@github:${BRANCH[1]}`, headRef: BRANCH[1], checks: 'passing', mergeable: 'MERGEABLE' });
+    gh.set(4, { title: was.title, body: was.body, isDraft: false });
+    e.cb('delivery', 'off', 'demo');
+    e.cb('pr', '--task', 'demo.1', '--url', 'https://github.com/acme/demo/pull/4');
+    await e.tickUntil('the push under way', () => rows(e, "SELECT 1 FROM github_calls WHERE task_id = 'demo.1' AND step = 'push'").length === 1);
+    assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 4 AND polled_at IS NOT NULL AND head_oid = '" + h.main + "'").length, 1);
+    for (const delivery of ['off', 'on']) {
+      e.cb('delivery', delivery, 'demo');
+      assert.deepEqual(line(e).slice(0, 2), ['demo.1: merging next · its latest commit is to be pushed', 'demo.2: 2nd to merge'], `delivery ${delivery}`);
+    }
+    autoMerge(h, 'demo.2');
+    ticks(e);
+    writeFileSync(gate, '');
+    await e.tickUntil('the push', () => rows(e, "SELECT 1 FROM prs WHERE number = 4 AND head_oid = '" + h.heads[1] + "'").length === 1);
+    assert.match(line(e)[0]!, /^demo\.1: merging next/);
+    assert.deepEqual(gh.calls().filter((c) => c.startsWith('pr merge')), []);
+  } finally {
+    writeFileSync(gate, '');
+    rmSync(hook);
+    if (wait === undefined) delete e.env['CALLBOARD_GITHUB_WAIT_MS'];
+    else e.env['CALLBOARD_GITHUB_WAIT_MS'] = wait;
+  }
 });
 
 test('moving a PR in the merge line', (t) => runReady(t, cases));

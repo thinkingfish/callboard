@@ -19,7 +19,7 @@ import { journalState } from './followup.ts';
 import { deferring } from './park.ts';
 import { ciDecides, prefsForTask } from './prefs.ts';
 import { ciJobs, othersRun, readingDue, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
-import { approvedBody, headUnread, publishProblem, pushDone } from './publishing/publish.ts';
+import { approvedBody, headUnread, publishProblem, pushed } from './publishing/publish.ts';
 import { leadMayReuse } from './scope.ts';
 import { linksOf, measuredFrom, moveOf, stackState } from './stackwork.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
@@ -141,15 +141,15 @@ function readyFacts(c: Ctx, e: Pick<Entry, 'task' | 'pr'>): Pick<LineFacts, 'hel
   // An auto-merge run tries each head once (mergeStand in src/schedule.ts).
   if (pr.head_oid && one(db, 'SELECT 1 FROM schedule_runs WHERE task_id = ? AND merge_head = ? AND merge_error IS NOT NULL', task.id, pr.head_oid)) return held('Callboard tried to merge it and failed');
   if (pr.draft && pr.body_question !== null && !readyWanted(db, task.id)) return held('a draft nobody asked to mark ready');
-  const pushed = pr.head_oid === on.commit;
+  const there = pr.head_oid === on.commit;
   // Pushed since the last read of the PR, whose head is still the one before.
-  const sent = !pushed && headUnread(db, task, on.commit);
-  // Callboard pushes a commit once, so one it pushed that a later read does not find is for a person to look at.
-  if (!pushed && !sent && pushDone(db, task, on.commit)) return held('its branch on GitHub is not at the reviewed commit');
-  if (!pushed && !sent && !delivers(db, task)) return held('delivery is off, so its latest commit is not pushed');
+  const sent = !there && headUnread(db, task, on.commit);
+  // Publishing counts the commit as pushed and makes no other push, so one that a later read does not find is for a person to look at.
+  // Any other it pushes by itself, with delivery off too: the text is approved.
+  if (!there && !sent && pushed(db, task, on.commit)) return held('its branch on GitHub is not at the reviewed commit');
   const ci = ciDecides(db, task);
   let lacksCi = false;
-  if (pushed) {
+  if (there) {
     if (failedChecks(db, task, pr)) return held('a check fails');
     if (unsettledBesides(pr, ci).length) return held('a check ended without a result');
     const lacks = mergeLacks(db, task, pr);
@@ -164,7 +164,7 @@ function readyFacts(c: Ctx, e: Pick<Entry, 'task' | 'pr'>): Pick<LineFacts, 'hel
   return {
     held: null,
     needs: () => {
-      if (!pushed && !sent && pr.polled_at) return 'its latest commit is to be pushed';
+      if (!there && !sent && pr.polled_at) return 'its latest commit is to be pushed';
       // What the last read said may no longer hold: a merge or a push since asked for a newer one, as the Check line and an auto-merge say too.
       if (!pr.polled_at || sent || stack?.kind === 'unseen' || readingDue(pr) || (ci && othersRun(pr) === null)) return 'GitHub is to be read again';
       if (approvedBody(db, task.id)?.qn.id !== pr.body_question) return 'its approved text is to be set on GitHub';
