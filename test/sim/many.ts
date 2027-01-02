@@ -367,7 +367,7 @@ export class Many {
   }
 
   /** The rounds and commits a prompt asks about: the task's own, by its thread and what its author submitted, and the round the handoff was made for. */
-  private roundsNamed(t: SimTask, text: string, h: { trigger_key: string; round: number | null } | undefined, wrong: (why: string) => void): void {
+  private roundsNamed(t: SimTask, text: string, h: { trigger_key: string; kind: string; round: number | null } | undefined, wrong: (why: string) => void): void {
     const thread = t.thread();
     const made = Number(/^round:(\d+)/.exec(h?.trigger_key ?? '')?.[1] ?? 0);
     if (made && h!.round !== made) wrong(`its handoff was made for round ${made} and records round ${h!.round}`);
@@ -377,6 +377,41 @@ export class Many {
     for (const n of new Set([about, /--replies-to (\d+)/.exec(text)?.[1]])) if (n && !thread.some((r) => r.n === Number(n))) wrong(`the prompt names round ${n}, which the review thread of ${t.id} does not have`);
     const own = new Set([...thread.flatMap((r) => [r.commit, r.tip]), ...t.submits.map((s) => s.commit)].filter(Boolean));
     for (const m of text.matchAll(/(?:\(commit|at commit|for commit|--commit) ([0-9a-f]{40})\b/g)) if (!own.has(m[1]!)) wrong(`the prompt names commit ${m[1]!.slice(0, 10)}, which is neither submitted nor reviewed on ${t.id}`);
+    if (h) this.stepsFor(t, text, h, wrong);
+  }
+
+  /**
+   * The commit and round a review prompt has its reader act on, each step by itself: the simulated reader takes one of
+   * them, and would hide another that is wrong. The trigger says which they are: a submission's commit, a round's, or for
+   * a catch-up the tip its round recorded.
+   */
+  private stepsFor(t: SimTask, text: string, h: { trigger_key: string; kind: string; round: number | null }, wrong: (why: string) => void): void {
+    const [, by, n, rest] = /^(submission|round):(\d+)(:.*)?$/.exec(h.trigger_key) ?? [];
+    if (!by) return;
+    const thread = t.thread();
+    const made = by === 'round' ? thread.find((r) => r.n === Number(n)) : undefined;
+    const want = by === 'submission' ? one<{ c: string }>(this.w.db, 'SELECT commit_sha AS c FROM submissions WHERE id = ? AND task_id = ?', Number(n), t.id)?.c
+      : rest === ':catch-up' ? made?.tip ?? made?.commit : made?.commit;
+    if (!want) return wrong(`its handoff was made for ${h.trigger_key}, which ${t.id} does not have`);
+    const line = text.split('\n')[1] ?? '';
+    const named = (from: string, ...res: RegExp[]) => res.flatMap((re) => [...from.matchAll(re)].map((m) => m[1]!));
+    const checkouts = named(text, /git checkout --detach ([0-9a-f]+)/g);
+    if (/review$|^catch-up$/.test(h.kind) && !checkouts.length) wrong('it asks for a review and names no commit to check out');
+    const asked = [...checkouts, ...named(text, /git review-note [^\n]*--commit ([0-9a-f]+)/g, /git log --oneline [0-9a-f]+\.\.([0-9a-f]+)/g, /git diff [0-9a-f]+ ([0-9a-f]+)/g),
+      ...named(line, ...(h.kind === 'catch-up' ? [/the branch was at ([0-9a-f]+)/g] : [/(?:\(commit|at commit) ([0-9a-f]+)/g]))];
+    for (const c of new Set(asked)) if (c !== want) wrong(`it asks for commit ${c.slice(0, 10)}, and its handoff is for ${want.slice(0, 10)}`);
+    const since = named(line, /for commit ([0-9a-f]+)/g)[0];
+    for (const c of named(text, /git log --oneline ([0-9a-f]+)\.\./g, /git diff ([0-9a-f]+) /g)) if (c !== since) wrong(`it reads from commit ${c.slice(0, 10)}, and its round reviewed ${since?.slice(0, 10) ?? 'none it names'}`);
+    if (made?.tip && since && since !== made.commit) wrong(`it says round ${n} reviewed commit ${since.slice(0, 10)}, and that round names ${made.commit.slice(0, 10)}`);
+    const reply = /--replies-to (\d+)/.exec(text)?.[1];
+    if (h.kind === 'findings' && reply !== n) wrong(`it asks for a reply to ${reply ? `round ${reply}` : 'no round'}, and its handoff was made for round ${n}`);
+    const to = /\(replying to round (\d+)\)/.exec(line)?.[1];
+    if (to && Number(to) !== made?.repliesTo) wrong(`it says round ${n} replies to round ${to}, and it replies to ${made?.repliesTo ?? 'none'}`);
+    const read = /Read the author's round (\d+)/.exec(text)?.[1];
+    if (read && thread.find((r) => r.n === Number(read))?.role !== 'author') wrong(`it has its reader read the author's round ${read}, which is not one`);
+    for (const r of /Your earlier findings are in rounds? ([\d, ]+)\./.exec(text)?.[1]!.split(', ') ?? []) {
+      if (thread.find((x) => x.n === Number(r))?.role !== 'reviewer') wrong(`its reader's earlier findings are in round ${r}, which is not a reviewer's`);
+    }
   }
 
   private workspaceOfTask(id: string): SimWorkspace | undefined {

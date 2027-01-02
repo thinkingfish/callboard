@@ -135,22 +135,63 @@ test('a session that starts in a sibling task\'s checkout is found, though no se
   assert.match(broken(d).join('\n'), /^right-recipient: quokkawork\.1\.reviewer starts in .*quokka-1-reviewer, and its task's worktree for it is .*quokka-0-reviewer/);
 });
 
-test('a prompt that names a sibling\'s round or commit on the right branch is found', (t) => {
-  const d = new Drive(t, { many: SIBLINGS, findingsRounds: 1 });
-  for (const on of [0, 1]) d.dev({ act: 'start' }, undefined, on);
-  const sent = (n: number) => one<{ id: number; prompt: string }>(d.w.db, "SELECT id, prompt FROM handoffs WHERE task_id = ? AND kind = 'findings' AND status = 'sent'", d.w.tasks[n]!.id);
-  d.until('both reviews to send findings', () => !!sent(0) && !!sent(1), 120);
-  const [a, b] = [sent(0)!, sent(1)!];
-  const author = d.w.actorOf('author')!;
-  const typed = (text: string) => {
-    d.w.many!.delivering(author, text, a.id);
+/** A prompt as it was handed to a session of the first task, given to the rule again with a change. */
+function again(d: Drive, who: Role, kind: string, at: string): { prompt: string; typed: (from: string, to: string) => string } {
+  const h = one<{ id: number; prompt: string }>(d.w.db, 'SELECT id, prompt FROM handoffs WHERE task_id = ? AND kind = ? AND trigger_key = ?', d.w.taskId, kind, at)!;
+  const typed = (from: string, to: string) => {
+    assert.ok(!from || h.prompt.includes(from), `the prompt has "${from}"`);
+    d.w.many!.delivering(d.w.actorOf(who)!, h.prompt.replace(from, to), h.id);
     return broken(d).join('\n');
   };
-  assert.equal(typed(a.prompt), '');
-  const commit = (x: { prompt: string }) => /\(commit ([0-9a-f]{40})\)/.exec(x.prompt)![1]!;
-  assert.notEqual(commit(a), commit(b));
-  assert.match(typed(a.prompt.replaceAll(commit(a), commit(b))), /^right-recipient: .* the prompt names commit [0-9a-f]{10}, which is neither submitted nor reviewed on quokkawork\.1/);
-  assert.match(typed(a.prompt.replace('review round 1', 'review round 7')), /about round 7, and its handoff was made for round 1[^]*names round 7, which the review thread of quokkawork\.1 does not have/);
-  run(d.w.db, 'UPDATE handoffs SET round = 2 WHERE id = ?', a.id);
-  assert.match(typed(a.prompt), /made for round 1 and records round 2/);
+  assert.equal(typed('', ''), '');
+  return { prompt: h.prompt, typed };
+}
+
+test('a prompt that names another round or commit is found, in any one of its steps: a sibling\'s, or an earlier one of its own', (t) => {
+  const d = new Drive(t, { many: SIBLINGS, findingsRounds: 2 });
+  for (const on of [0, 1]) d.dev({ act: 'start' }, undefined, on);
+  d.until('the second findings, and a submission of the sibling\'s', () => !!d.w.tasks[1]!.submits.length
+    && !!one(d.w.db, "SELECT 1 FROM handoffs WHERE task_id = ? AND trigger_key = 'round:3' AND status = 'sent'", d.w.taskId), 160);
+  const [first, second] = d.w.tasks[0]!.thread().map((r) => r.commit) as [string, string];
+  const sibling = d.w.tasks[1]!.submits[0]!.commit;
+  assert.equal(new Set([first, second, sibling]).size, 3);
+
+  const review = again(d, 'reviewer', 're-review', 'round:2');
+  for (const other of [sibling, first]) {
+    const why = new RegExp(`^right-recipient: .* asks for commit ${other.slice(0, 10)}, and its handoff is for ${second.slice(0, 10)}`, 'm');
+    assert.match(review.typed(`git checkout --detach ${second}`, `git checkout --detach ${other}`), why);
+    assert.match(review.typed(`--commit ${second}`, `--commit ${other}`), why);
+    assert.match(review.typed(`now at commit ${second}`, `now at commit ${other}`), why);
+  }
+  assert.match(review.typed(`git checkout --detach ${second}`, 'Look at the branch'), /names no commit to check out/);
+  assert.match(review.typed('in round 1.', 'in round 2.'), /earlier findings are in round 2, which is not a reviewer's/);
+  assert.match(review.typed('(replying to round 1)', '(replying to round 2)'), /says round 2 replies to round 2, and it replies to 1/);
+
+  const findings = again(d, 'author', 'findings', 'round:3');
+  assert.match(findings.typed('--replies-to 3', '--replies-to 1'), /^right-recipient: .* asks for a reply to round 1, and its handoff was made for round 3/);
+  assert.match(findings.typed('--replies-to 3', ''), /asks for a reply to no round, and its handoff was made for round 3/);
+  assert.match(findings.typed('review round 3', 'review round 7'), /about round 7, and its handoff was made for round 3[^]*names round 7, which the review thread of quokkawork\.1 does not have/);
+  assert.match(findings.typed(`(commit ${second})`, `(commit ${sibling})`), /^right-recipient: .* the prompt names commit [0-9a-f]{10}, which is neither submitted nor reviewed on quokkawork\.1/);
+  run(d.w.db, "UPDATE handoffs SET round = 2 WHERE task_id = ? AND trigger_key = 'round:3'", d.w.taskId);
+  assert.match(findings.typed('', ''), /made for round 3 and records round 2/);
+});
+
+test('a catch-up prompt is for the tip its round recorded: the checkout, the round to sign, and the range to read', (t) => {
+  const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0, cfg: { dev: { type: 1, draft: 0, revise: 1 } } }] } });
+  d.dev({ act: 'start' });
+  d.until('the first review to be sent', () => !!one(d.w.db, "SELECT 1 FROM handoffs WHERE kind = 'first-review' AND status = 'sent'"));
+  d.finishTurn('author');
+  d.dev({ act: 'revise' });
+  d.finishTurn('author');
+  d.finishTurn('reviewer');
+  d.until('the catch-up to be sent', () => !!one(d.w.db, "SELECT 1 FROM handoffs WHERE kind = 'catch-up' AND status = 'sent'"));
+  // The simulated reviewer names no commit, so the bridge recorded the tip: the commit it reviewed is the first one submitted.
+  const [commit, tip] = [d.w.tasks[0]!.submits[0]!.commit, d.w.tasks[0]!.thread()[0]!.commit];
+  assert.notEqual(tip, commit);
+  const { typed } = again(d, 'reviewer', 'catch-up', 'round:1:catch-up');
+  const why = new RegExp(`asks for commit ${commit.slice(0, 10)}, and its handoff is for ${tip.slice(0, 10)}`);
+  assert.match(typed(`git checkout --detach ${tip}`, `git checkout --detach ${commit}`), why);
+  assert.match(typed(`--commit ${tip}`, `--commit ${commit}`), why);
+  assert.match(typed(`git diff ${commit} ${tip}`, `git diff ${commit} ${commit}`), why);
+  assert.match(typed(`${commit}..${tip}`, `${tip}..${tip}`), /reads from commit [0-9a-f]{10}, and its round reviewed [0-9a-f]{10}/);
 });
