@@ -881,7 +881,8 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     items.push({
       ...base, key: `private-name:${t.id}:${unread.commit}:unread`, kind: 'private-name', at: unread.at,
       text: `Commit ${unread.commit.slice(0, 10)} of ${t.id} could not be checked for private names, so Callboard does not push it: ${unread.why}.`,
-      action: `nothing, if it clears by itself: Callboard tries again on each pass. If it stays, look at the repository: git -C ${t.repo} fsck`,
+      action: unread.files ? `have the author take it out of the commits that add it, and submit again: while names are marked private, Callboard pushes no commit it cannot check`
+        : `nothing, if it clears by itself: Callboard tries again on each pass. If it stays, look at the repository: git -C ${t.repo} fsck`,
     });
   }
   const check = blockingCheck(c.db, t.id);

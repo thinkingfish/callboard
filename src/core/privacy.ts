@@ -40,9 +40,9 @@ export function scanText(label: string, text: string, names: readonly string[]):
 
 /**
  * Names in the added lines of a unified diff (git diff --no-color --unified=0
- * -M), numbered as in the new file. Removed lines are not published by the
+ * --text -M), numbered as in the new file. Removed lines are not published by the
  * branch, so they do not count. Paths are scanPaths's: a diff gives an empty
- * or a binary file's in no line of its own.
+ * file's in no line of its own.
  */
 export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   const hits: Hit[] = [];
@@ -68,7 +68,8 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     }
     if (!file) continue;
     if (l.startsWith('+')) {
-      for (const name of namesIn(l.slice(1), names)) hits.push({ place: `${redact(file, names)}:${line}`, name });
+      // Text in UTF-16 has a NUL beside each ASCII letter.
+      for (const name of namesIn(l.slice(1).replaceAll('\0', ''), names)) hits.push({ place: `${redact(file, names)}:${line}`, name });
       line++;
     } else if (l.startsWith(' ')) {
       line++;
