@@ -19,7 +19,7 @@ function escapeRe(s: string): string {
 /** The text with every listed name, in any case, replaced by <private>: for paths and labels that are shown. */
 export function redact(text: string, names: readonly string[]): string {
   let out = text;
-  for (const n of [...names].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRe(n), 'gi'), REDACTED);
+  for (const n of [...names].sort((a, b) => b.length - a.length)) out = out.replace(new RegExp(escapeRe(n), 'giu'), REDACTED);
   return out;
 }
 
@@ -92,6 +92,18 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   }
   endFile();
   return hits;
+}
+
+/**
+ * Whether a place that counts a file's further lines (scanDiff) says no more
+ * than these hits did: an earlier Callboard gave each line by itself.
+ */
+export function countedIn(h: Hit, before: readonly Hit[]): boolean {
+  const m = /^(.*), (\d+) more lines?( in commit [0-9a-f]+)$/s.exec(h.place);
+  if (!m) return false;
+  const [, file, more, commit] = m;
+  const lines = before.filter((b) => b.name === h.name && b.place.startsWith(`${file}:`) && b.place.endsWith(commit!) && /^\d+$/.test(b.place.slice(file!.length + 1, -commit!.length)));
+  return lines.length >= LINES_GIVEN + Number(more);
 }
 
 /** Names in the paths a commit changes, adds, or renames to, from git's --name-only -z. */

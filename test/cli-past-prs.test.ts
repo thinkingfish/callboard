@@ -26,7 +26,7 @@ function past(e: Env, n: number, o: { state?: string; closed?: boolean; repo?: s
   const id = `${like}.${n}`;
   exec(e, `INSERT INTO tasks (id, initiative_id, repo, branch, base, title, created_at, closed_at)
     SELECT '${id}', initiative_id, repo, 'feat/${n}', base, title, created_at, ${closed ? "'2026-12-02T00:00:00.000Z'" : 'NULL'} FROM tasks WHERE id = '${like}.1';
-    INSERT INTO prs (task_id, url, repo, number, recorded_at, state) VALUES ('${id}', '${url(n, repo)}', '${repo}', ${n}, '2026-12-01T00:00:${String(n % 60).padStart(2, '0')}.000Z', '${state}')`);
+    INSERT INTO prs (task_id, url, repo, number, recorded_at, state) VALUES ('${id}', '${url(n, repo)}', '${repo}', ${n}, '${new Date(Date.parse('2026-12-01T00:00:00.000Z') + n * 1000).toISOString()}', '${state}')`);
   return id;
 }
 /** What GitHub shows of PR n. */
@@ -129,4 +129,13 @@ test('a private repository needs no read, and past the limit the oldest PRs are 
   assert.match(out, /PR #49 of demo\.49/);
   assert.doesNotMatch(out, /PR #20 /);
   assert.match(out, /5 older PRs.*newest 25/);
+});
+
+test('asking whether a repository is public counts toward the questions asked of GitHub, and the PRs of those left are named', (t) => {
+  const { e, gh } = home(t);
+  gh.visibility('PRIVATE');
+  for (let n = 2; n <= 104; n++) past(e, n, { repo: `acme/r${n}` });
+  const out = e.cb(...ADD, 'Umbrella');
+  assert.equal(gh.calls().filter((c) => c.startsWith('repo view') || c.startsWith('api graphql')).length, 100);
+  assert.equal(out.match(/PR #\d+ of demo\.\d+ [^\n]*: the limit of 100 questions to GitHub was reached/g)?.length, 3, out);
 });

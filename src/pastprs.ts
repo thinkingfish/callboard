@@ -7,7 +7,7 @@ import { type DB } from './db.ts';
 import { insideTestRoot } from './clock.ts';
 import { callboardHome } from './paths.ts';
 import { scanText, placesSummary, redact } from './core/privacy.ts';
-import { checkShown, gh, mayBePublic, privateNamesFor, visibilityOf } from './privacy.ts';
+import { checkShown, gh, mayBePublic, privateNamesFor, type Visibility, visibilityOf } from './privacy.ts';
 import { shownTexts } from './prwatch.ts';
 import { shellWord } from './prefs.ts';
 import { all, q, type PrRow } from './store.ts';
@@ -19,7 +19,7 @@ const AT_ONCE = 20;
 const COMMENTS = 100;
 /** How many PRs are read when names are added, the newest first; a test home may set fewer. */
 const MOST = 1000;
-/** How many questions in all: one that fails is asked again in halves, to leave out only the PR it failed for. */
+/** How many questions in all, whether a repository is public among them: one that fails is asked again in halves, to leave out only the PR it failed for. */
 const QUESTIONS = 100;
 
 function most(): number {
@@ -48,7 +48,10 @@ export function checkPastPrs(db: DB, client: string | null, names: readonly stri
   const rows = all<PrRow>(db, `SELECT p.* FROM prs p JOIN tasks t ON t.id = p.task_id JOIN initiatives i ON i.id = t.initiative_id
     WHERE (p.state = 'MERGED' OR t.closed_at IS NOT NULL OR i.lifecycle != 'active') AND (? IS NULL OR i.client = ?)
     ORDER BY COALESCE(p.merged_at, p.state_at, p.recorded_at) DESC, p.number DESC`, client, client);
-  const visibility = new Map([...new Set(rows.map((r) => r.repo))].map((repo) => [repo, visibilityOf(`github.com/${repo}`.toLowerCase(), db).visibility]));
+  let questions = 0;
+  // Past the limit it is not known, and the PRs are then named as not checked.
+  const visibility = new Map<string, Visibility>();
+  for (const { repo } of rows) if (!visibility.has(repo)) visibility.set(repo, questions++ < QUESTIONS ? visibilityOf(`github.com/${repo}`.toLowerCase(), db).visibility : 'unknown');
   const due = rows.filter((r) => mayBePublic(visibility.get(r.repo)!));
   if (!due.length) return [];
   const newest = due.slice(0, most());
@@ -56,14 +59,13 @@ export function checkPastPrs(db: DB, client: string | null, names: readonly stri
   const unread: string[] = [];
   const label = (r: PrRow) => `PR #${r.number} of ${r.task_id} (${r.url})`;
   const say = (r: PrRow, text: string) => redact(`  ${label(r)}${text}`, privateNamesFor(db, q.task(db, r.task_id)!));
-  let questions = 0;
   /** Reads some PRs of one repository. Returns why nothing more of it is to be asked, with each of these PRs not read noted, or null. */
   const check = (repo: string, some: readonly PrRow[]): string | null => {
     const failed = (why: string, which = some) => {
       for (const r of which) unread.push(say(r, `: ${why}`));
       return why;
     };
-    if (questions++ >= QUESTIONS) return failed('too many questions to GitHub failed before it');
+    if (questions++ >= QUESTIONS) return failed(`the limit of ${QUESTIONS} questions to GitHub was reached`);
     let texts: Map<number, Text>;
     try {
       texts = read(repo, [...new Set(some.map((r) => r.number))]);

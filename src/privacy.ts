@@ -13,7 +13,7 @@ import { githubRead, letPending } from './github.ts';
 import { normalizeRemote, remoteOf } from './derive.ts';
 import { githubRefPath } from './core/check.ts';
 import { identityText, noBaseText, notOwnText, resetText } from './core/prompts.ts';
-import { inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPaths, scanPeople, scanText, type Hit } from './core/privacy.ts';
+import { countedIn, inIdentity, logRecords, placesOf, redact, scanDiff, scanMessages, scanPaths, scanPeople, scanText, type Hit } from './core/privacy.ts';
 import { all, one, run, q, type PrivateCheckRow, type TaskRow } from './store.ts';
 
 /** Runs gh read-only; throws with gh's own first line of error. Under the tick lock it waits only so long, then throws GithubPending (src/github.ts). */
@@ -359,8 +359,9 @@ function checked(db: DB, t: TaskRow, commit: string, names: string[]): PrivateCh
   if (same && same.names_key === key && mayBePublic(same.visibility as Visibility) && covers(t.repo, same.read_from, from)) return same;
   const hits = mayBePublic(vis.visibility) ? scanBranch(t.repo, from, commit, t.branch, names) : [];
   // Read again over other commits: what the developer dismissed stays so unless there is more.
-  const seen = new Set(same ? hitsOf(same).map((h) => JSON.stringify([h.place, h.name])) : []);
-  const more = hits.some((h) => !seen.has(JSON.stringify([h.place, h.name])));
+  const before = same ? hitsOf(same) : [];
+  const seen = new Set(before.map((h) => JSON.stringify([h.place, h.name])));
+  const more = hits.some((h) => !seen.has(JSON.stringify([h.place, h.name])) && !countedIn(h, before));
   run(db, `INSERT INTO private_checks (task_id, commit_sha, names_key, remote, visibility, why, hits_json, checked_at, dismissed_at, read_from)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(task_id, commit_sha) DO UPDATE SET names_key = excluded.names_key, remote = excluded.remote, visibility = excluded.visibility,

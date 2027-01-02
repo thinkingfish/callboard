@@ -549,3 +549,22 @@ test('a commit checked before authors were read is checked again, and a dismissa
   ticks(s, 1);
   assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
 });
+
+test('a dismissal from before a file had its later lines counted stands, unless there are more of them', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'off');
+  a.converge({ files: [{ file: 'one.md', text: 'for Umbrella\n'.repeat(22) }] });
+  ticks(s, 1);
+  const at = s.e.git('rev-parse', '--short=7', 'feat/demo');
+  assert.equal(places(s.e, 'demo.1')[0]!.at(-1), `one.md, 2 more lines in commit ${at}`);
+  // As an earlier Callboard recorded it: each line by itself, and dismissed.
+  const before = (lines: number) => exec(s.e, `UPDATE private_checks SET names_key = substr(names_key, 1, 16) || '+people', dismissed_at = '2026-12-01T00:00:00.000Z',
+    hits_json = '${JSON.stringify(Array.from({ length: lines }, (_, i) => ({ place: `one.md:${i + 1} in commit ${at}`, name: 'Umbrella' })))}'`);
+  before(22);
+  ticks(s, 1);
+  assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
+  before(21);
+  ticks(s, 1);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+});
