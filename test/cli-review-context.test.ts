@@ -305,6 +305,22 @@ test('a catch-up says that a submission it covers is a rebase (I408)', (t) => {
   assert.ok(r.prompt.includes(`the author rebased the branch, which was at ${old},`), r.prompt);
 });
 
+test("a catch-up is not taken for received by the reviewer's own round it follows, which was signed before it was sent", (t) => {
+  const e = setup(t);
+  const s = seededPair(e);
+  const old = s.commit('draft.md', 'draft v1\n');
+  s.submit();
+  e.cb('tick');
+  deliver(e);
+  // The branch moves on while the reviewer signs.
+  const head = s.commit('draft.md', 'draft v2\n');
+  sign(e, s, old, 'converged');
+  e.cb('tick');
+  assert.equal(requests(e).at(-1)!.kind, 'catch-up');
+  assert.equal(rows<{ round: number }>(e, "SELECT round FROM handoffs WHERE to_participant = 'demo.1.reviewer' ORDER BY id DESC LIMIT 1")[0]!.round, 1);
+  answeredOnlyByItsOwnVerdict(e, s, head);
+});
+
 for (const first of [true, false]) {
   test(`a note submitted at the same commit after the ${first ? 'first review' : 're-review'} request was sent reaches the reviewer though it converged without it (I406)`, (t) => {
     const e = setup(t);
