@@ -1287,7 +1287,11 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   the author runs `derive`, at most 64 KiB. They become the new task's
   brief. Nothing else from the old session reaches the new one.
 - **Who may hand off.** Only the source task's author. One branch is one
-  task; a second handoff to the same branch is rejected.
+  task. A second handoff to the same branch is rejected. Callboard also
+  refuses a different branch in the same repository
+  if it would share another task's worktree directories. For example,
+  `feat/x` and `feat-x` both give `feat-x-<role>`. Pick a branch name
+  that gives different directories.
 - **Scope.** Each initiative has a list of remote owners and repos:
   `callboard initiative scope <id> add github.com/<owner>[/<repo>]`.
   `initiative add` seeds it with the owner of each initiative repo, and
@@ -1302,6 +1306,12 @@ callboard derive --task <task> --repo <path> --branch <name> --note-file <file> 
   `callboard derive accept D<n>` starts it, and `--add-scope owner|repo`
   also adds the target's owner or repo to the scope so the next one starts
   by itself. `callboard derive reject D<n>` declines it.
+  If another task claimed the branch or its worktree directories after
+  proposal, acceptance fails before widening scope. The proposal stays
+  pending. As developer, reject it and ask the author to propose a branch
+  with different worktree directories.
+
+Branch checks · [callboard@871fd4d:src/tasks.ts:170](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/tasks.ts#L170) · [callboard@871fd4d:src/derive.ts:124](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L124) · [callboard@871fd4d:src/derive.ts:175](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L175) · [callboard@871fd4d:src/derive.ts:197](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/src/derive.ts#L197) · [callboard@871fd4d:test/derive.test.ts:114](https://github.com/thinkingfish/callboard/blob/871fd4db9063d18118abc1d145404aaaa81fc295/test/derive.test.ts#L114)
 
 ## Solo tasks (decided with Yao)
 
