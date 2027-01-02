@@ -5612,6 +5612,14 @@ for all reported files. An older runner can leave that list empty. A
 whole-run estimate is separate from each file’s limit. For the lane
 alternative see [Waiting, step 11](guide/waiting.md#only-for-tasks-on-callboard-itself).
 
+A run whose queue directory is another one (`XDG_RUNTIME_DIR` set to it)
+waits for no run of this queue, but uses the same machine. On Linux
+`callboard tests` finds such runs in `/proc`, by their command and
+environment (`src/testrunsapart.ts`), and names each with its directory and
+task, after the queue. They are not counted and cannot be moved. Runs that
+the runner's own tests start are left out: those under another run, and
+those whose queue is in a test run's own directory.
+
 For scripts, replace boolean assumptions about `held` with `limit` for
 slow end-to-end capacity, `place` for the single quick place and null for
 neither. Lane, cost and estimates can be unknown. For a ten core-minute

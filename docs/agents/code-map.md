@@ -145,7 +145,8 @@ and the rules a change there keeps. There is no need to read it whole.
   `src/core/testqueue.ts` holds the order, the lanes' rules, and what a run is
   expected to cost, which `test/admission.ts` reads too, and the estimates.
   `src/testqueuefiles.ts` holds the runner's files themselves, which the
-  runner reads through it without loading the database.
+  runner reads through it without loading the database. `src/testrunsapart.ts`
+  finds, in `/proc`, the runs of another queue directory, which are only named.
 
 ## Publishing, GitHub, CI, and checks
 

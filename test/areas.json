@@ -212,7 +212,7 @@
       "name": "machine",
       "about": "memory, launches that wait, the test queue as Callboard reads it, clocks, paths",
       "source": [
-        "src/clock.ts", "src/core/testqueue.ts", "src/gate.ts", "src/launchwaits.ts", "src/paths.ts", "src/resources.ts", "src/testqueue.ts", "src/testqueuefiles.ts"
+        "src/clock.ts", "src/core/testqueue.ts", "src/gate.ts", "src/launchwaits.ts", "src/paths.ts", "src/resources.ts", "src/testqueue.ts", "src/testqueuefiles.ts", "src/testrunsapart.ts"
       ],
       "tests": [
         "test/cli-cleanup-temp.test.ts", "test/cli-test-files.test.ts", "test/clock.test.ts", "test/e2e-resources.test.ts", "test/launch-waits.test.ts", "test/resources.test.ts",

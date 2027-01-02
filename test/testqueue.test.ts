@@ -666,3 +666,61 @@ test('a reader that cannot write the queue\'s directory, or finds the admission 
   await put('callboard-test-admit.lock', {});
   assert.deepEqual(view().runs.map((r) => [r.pid, r.state]), listed);
 });
+
+/** A process in a fake /proc: node test/run.ts in `cwd` unless `args` says otherwise, started 10 minutes ago on a machine up for an hour. */
+function fakeProc(proc: string, pid: number, p: { ppid?: number; cwd: string; env: Record<string, string>; args?: string[] }): void {
+  const d = join(proc, String(pid));
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(proc, 'uptime'), '3600.00 3600.00\n');
+  writeFileSync(join(d, 'stat'), `${pid} (node) S ${[p.ppid ?? 1, ...Array(17).fill(0), 300_000].join(' ')}\n`);
+  writeFileSync(join(d, 'cmdline'), [...(p.args ?? ['node', '--disable-warning=ExperimentalWarning', 'test/run.ts', '--quick']), ''].join('\0'));
+  writeFileSync(join(d, 'environ'), Object.entries(p.env).map(([k, v]) => `${k}=${v}\0`).join(''));
+  symlinkSync(p.cwd, join(d, 'cwd'));
+}
+
+test('callboard tests names the runs that wait in a queue directory of their own, with the directory and the task, and none that the runner\'s own tests start', (t) => {
+  const { dir, q, db, home, author, other } = world(t);
+  const proc = join(dir, 'proc');
+  const own = join(dir, 'own-queue');
+  // The run's root of this very test is a cb-run-* directory, as is what the runner's tests give the runs they start: these are named outright.
+  const at = (name: string) => `/elsewhere/${name}`;
+  for (const w of [author, other]) {
+    mkdirSync(join(w, 'test'));
+    for (const f of ['run.ts', 'admission.ts']) writeFileSync(join(w, 'test', f), '');
+  }
+  mkdirSync(own);
+  const session = { CALLBOARD_TASK: 'demo.1', CALLBOARD_HOME_ID: home, CALLBOARD_PARTICIPANT: 'demo.1.author' };
+  fakeProc(proc, 101, { cwd: author, env: { XDG_RUNTIME_DIR: at('mine'), ...session } });
+  // Started by hand, in side.1's worktree, with no XDG_RUNTIME_DIR: the queue is in its temp directory.
+  fakeProc(proc, 102, { cwd: other, env: { TMPDIR: at('tmp') } });
+  // In this queue (by another name of the directory too), whether or not its files say so yet.
+  symlinkSync(q, join(dir, 'queue-link'));
+  fakeProc(proc, 103, { cwd: author, env: { XDG_RUNTIME_DIR: q } });
+  fakeProc(proc, 104, { cwd: author, env: { XDG_RUNTIME_DIR: join(dir, 'queue-link') } });
+  // The runner's own tests' runs: under another run, or with a queue in a test run's directory.
+  fakeProc(proc, 105, { ppid: 103, cwd: author, env: { XDG_RUNTIME_DIR: at('nested') } });
+  fakeProc(proc, 106, { cwd: author, env: { XDG_RUNTIME_DIR: '/dev/shm/cb-run-abc123/cb-test-x' } });
+  // No runner: a shell and an editor that name one, and another project's test/run.ts.
+  fakeProc(proc, 107, { cwd: author, env: { XDG_RUNTIME_DIR: at('sh') }, args: ['sh', '-c', 'node test/run.ts'] });
+  fakeProc(proc, 108, { cwd: author, env: { XDG_RUNTIME_DIR: at('tsc') }, args: ['node', 'tsc.js', 'test/run.ts'] });
+  fakeProc(proc, 109, { cwd: dir, env: { XDG_RUNTIME_DIR: at('none') } });
+
+  const v = testQueueView(db, { dir: q, proc });
+  assert.deepEqual(v.apart.map((r) => [r.pid, r.task, r.role, r.queue, r.forMs]), [
+    [101, 'demo.1', 'author', at('mine'), 600_000],
+    [102, 'side.1', 'author', at('tmp'), 600_000],
+  ]);
+  const text = testsText(v);
+  assert.match(text, /\nNot in this queue \(a queue directory of their own, so neither waits for the other, but they use the same machine\):\n {2}pid 101 {2}demo\.1 title demo\.1 \(author\): started 10m ago, queue directory \/elsewhere\/mine\n {2}pid 102 {2}side\.1 title side\.1 \(author\): started 10m ago, queue directory \/elsewhere\/tmp\n/);
+  assert.match(text, /\nNo test run is in progress or waiting in this queue\.\n/);
+
+  // A workspace is told of its own runs, and how many there are besides, with no other's names.
+  const acme = testQueueView(db, { dir: q, proc, client: 'acme' });
+  assert.deepEqual([acme.apart.map((r) => r.pid), acme.apartOthers], [[101], 1]);
+  assert.match(testsText(acme), /queue directory \/elsewhere\/mine\n {2}and 1 run not of this workspace\n/);
+  assert.doesNotMatch(testsText(acme), /side\.1|elsewhere\/tmp/);
+
+  // The console's board says nothing of them, nor does a view of a queue a test names.
+  assert.deepEqual(testQueueView(db, { dir: q, proc, coarse: true }).apart, []);
+  assert.deepEqual(testQueueView(db, { dir: q }).apart, []);
+});

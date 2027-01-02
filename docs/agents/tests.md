@@ -57,7 +57,8 @@ sandbox, waits its turn too, but later runs may go before it; a slow one fails
 at once and says to run it outside.
 
 `callboard tests` lists the runs in progress and each lane's waiting runs,
-with each one's task, cost, and why it waits, and
+with each one's task, cost, and why it waits, names the runs that queue in
+another directory (an `XDG_RUNTIME_DIR` of their own), and
 `callboard tests first <task>|<pid>` moves one to the head of its lane.
 
 ## Stopping a run
