@@ -139,4 +139,15 @@ onReady('a PR that merged or closed leaves the line, one reopened is back in its
   assert.deepEqual(line(e), ['demo.1: 1st in line, not ready · its task is parked', 'demo.3: merging next · ready to merge']);
 });
 
+onReady('a PR whose branch on GitHub someone else moved is held up once it was read, with delivery on or off', (h) => {
+  const { e, gh } = h;
+  ticks(e);
+  gh.set(1, { headRefOid: h.heads[3]! });
+  for (const delivery of ['on', 'off']) {
+    e.cb('delivery', delivery, 'demo');
+    ticks(e);
+    assert.deepEqual(line(e).slice(0, 2), ['demo.1: 1st in line, not ready · its branch on GitHub is not at the reviewed commit', 'demo.2: merging next · ready to merge'], `delivery ${delivery}`);
+  }
+});
+
 test('the merge line where CI runs the full check', (t) => runReady(t, cases));

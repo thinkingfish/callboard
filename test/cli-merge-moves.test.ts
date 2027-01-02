@@ -178,12 +178,18 @@ onReady('two workspaces share the line: a place counts every PR, a scoped view n
   assert.equal(line(e).at(-1), 'demo.3: behind #1 · stacked on it');
 });
 
-onReady('Callboard merges an auto-merge run\'s PR only once it is the one that merges next', (h) => {
-  const { e, gh } = h;
+/** Makes the tasks runs of an auto-merge schedule. */
+function autoMerge(h: Home, ...tasks: string[]): void {
+  const { e } = h;
   const brief = join(e.dir, 'brief.md');
   writeFileSync(brief, 'Do it.\n');
   e.cb('schedule', 'add', 'auto', '--initiative', 'demo', '--every', 'day', '--after', '06:00', '--brief-file', brief, '--template', 'fakepair', '--pr', 'auto-merge');
-  inDb(e, "INSERT INTO schedule_runs (schedule_id, due_at, since, until, task_id, status, at) SELECT id, '2026-11-29T12:00:00Z', '2026-11-28T12:00:00Z', '2026-11-29T12:00:00Z', 'demo.2', 'queued', '2026-11-29T12:00:00Z' FROM schedules");
+  tasks.forEach((task, i) => inDb(e, `INSERT INTO schedule_runs (schedule_id, due_at, since, until, task_id, status, at) SELECT id, '2026-11-2${9 - i}T12:00:00Z', '2026-11-2${8 - i}T12:00:00Z', '2026-11-2${9 - i}T12:00:00Z', '${task}', 'queued', '2026-11-29T12:00:00Z' FROM schedules`));
+}
+
+onReady('Callboard merges an auto-merge run\'s PR only once it is the one that merges next', (h) => {
+  const { e, gh } = h;
+  autoMerge(h, 'demo.2');
   const merges = () => gh.calls().filter((c) => c.startsWith('pr merge'));
   ticks(e);
   assert.deepEqual(merges(), []);
@@ -200,6 +206,21 @@ onReady('Callboard merges an auto-merge run\'s PR only once it is the one that m
   ticks(e);
   assert.equal(merges().length, 1);
   assert.match(merges()[0]!, /pull\/2 /);
+});
+
+onReady('a PR that GitHub did not let Callboard merge is held up, and the next scheduled one merges', (h) => {
+  const { e, gh } = h;
+  autoMerge(h, 'demo.1', 'demo.2');
+  const merges = () => gh.calls().filter((c) => c.startsWith('pr merge')).map((c) => /pull\/\d+/.exec(c)![0]);
+  gh.failMerge('GraphQL: Merging is blocked by a rule (mergePullRequest)');
+  ticks(e, 1);
+  assert.deepEqual(merges(), ['pull/1']);
+  gh.failMerge(null);
+  ticks(e);
+  // Read again since, it is green still.
+  assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = 1 AND state = 'OPEN' AND mergeable = 'MERGEABLE' AND checks = 'passing' AND due_at IS NOT NULL AND poll_started_at IS NULL").length, 1);
+  assert.equal(line(e)[0], 'demo.1: 1st in line, not ready · Callboard tried to merge it and failed');
+  assert.deepEqual(merges(), ['pull/1', 'pull/2']);
 });
 
 test('moving a PR in the merge line', (t) => runReady(t, cases));

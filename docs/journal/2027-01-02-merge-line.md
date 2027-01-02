@@ -311,6 +311,16 @@ The second review found two more:
 - After an upgrade the new column is empty until the next read, and a running
   check was missed. Until then, any check that runs counts as another's.
 
+After convergence, the developer's advisor found two PRs that read as merging
+next for good, and so kept scheduled ones behind them waiting. Each now has a
+test that failed before:
+
+- GitHub refused an auto-merge run's merge. Callboard does not try that head
+  again, so the PR is now held up.
+- Someone else moved a PR's branch after Callboard pushed it. The line waited
+  for a read that had come already. Callboard pushes a commit only once, with
+  delivery on too, so the PR is now held up once a later read shows another head.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:using-superpowers`: loaded at the session's start.

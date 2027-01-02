@@ -2925,7 +2925,8 @@ of it; whoever merges follows it.
   moves or passes, never past one the developer moved.
 - **Who follows it.** CI's retests take its order; one that is held up is tested
   by itself, never as the first of a pair. An auto-merge run whose text
-  was approved waits until it is the one merging next. A solo run has no text
+  was approved waits until it is the one merging next; once its merge failed,
+  it is held up, as Callboard tries a head once. A solo run has no text
   to approve, so it is in no line. Nor is a fork's PR.
 - **Off.** `merge.order` set to `none` on a repository, the developer's choice:
   nothing of the line is shown, and no run waits for it.

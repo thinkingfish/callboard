@@ -19,7 +19,7 @@ import { journalState } from './followup.ts';
 import { deferring } from './park.ts';
 import { ciDecides, prefsForTask } from './prefs.ts';
 import { ciJobs, othersRun, readingDue, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
-import { approvedBody, publishProblem } from './publishing/publish.ts';
+import { approvedBody, headUnread, publishProblem, pushDone } from './publishing/publish.ts';
 import { leadMayReuse } from './scope.ts';
 import { linksOf, measuredFrom, moveOf, stackState } from './stackwork.ts';
 import { all, one, q, run, type PrRow, type TaskRow } from './store.ts';
@@ -138,10 +138,14 @@ function readyFacts(c: Ctx, e: Pick<Entry, 'task' | 'pr'>): Pick<LineFacts, 'hel
   if (pr.error) return held('GitHub could not be read');
   if (pr.mergeable === 'CONFLICTING') return held(`conflicts with ${base}`);
   if (pr.review_decision === 'CHANGES_REQUESTED') return held('changes requested on GitHub');
+  // An auto-merge run tries each head once (mergeStand in src/schedule.ts).
+  if (pr.head_oid && one(db, 'SELECT 1 FROM schedule_runs WHERE task_id = ? AND merge_head = ? AND merge_error IS NOT NULL', task.id, pr.head_oid)) return held('Callboard tried to merge it and failed');
   if (pr.draft && pr.body_question !== null && !readyWanted(db, task.id)) return held('a draft nobody asked to mark ready');
   const pushed = pr.head_oid === on.commit;
   // Pushed since the last read of the PR, whose head is still the one before.
-  const sent = !pushed && one<{ commit_sha: string | null }>(db, "SELECT commit_sha FROM publishes WHERE task_id = ? AND step = 'push' AND status = 'done' ORDER BY id DESC LIMIT 1", task.id)?.commit_sha === on.commit;
+  const sent = !pushed && headUnread(db, task, on.commit);
+  // Callboard pushes a commit once, so one it pushed that a later read does not find is for a person to look at.
+  if (!pushed && !sent && pushDone(db, task, on.commit)) return held('its branch on GitHub is not at the reviewed commit');
   if (!pushed && !sent && !delivers(db, task)) return held('delivery is off, so its latest commit is not pushed');
   const ci = ciDecides(db, task);
   let lacksCi = false;

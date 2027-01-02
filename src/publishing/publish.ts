@@ -1258,9 +1258,15 @@ function perform(c: Out, task: TaskRow, act: Exclude<Act, { do: 'nothing' | 'wai
 }
 
 /** Whether the PR's head on record is from before Callboard pushed this commit: only a read begun since says what is there now. */
-function headUnread(db: DB, task: TaskRow, commit: string): boolean {
+export function headUnread(db: DB, task: TaskRow, commit: string): boolean {
+  const push = pushDone(db, task, commit);
+  return !!push && (q.pr(db, task.id)!.polled_at ?? '') <= push.at;
+}
+
+/** Callboard's push of this commit, which it makes once, or undefined. */
+export function pushDone(db: DB, task: TaskRow, commit: string): PublishRow | undefined {
   const push = lastAttempt(db, task.id, 'push', { commit });
-  return push?.status === 'done' && (q.pr(db, task.id)!.polled_at ?? '') <= push.at;
+  return push?.status === 'done' ? push : undefined;
 }
 
 /**
