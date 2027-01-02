@@ -86,7 +86,13 @@ stall, as `[merged]` did in one harsh run.
 | A session | Those that name that participant, or a prompt to it, and ask for an action |
 | A question | `[decision]` for that question |
 | The PR | `[decision]` for its text or its close, `[publish]`, `[pr-closed]`, `[ci]`, `[converged]` when it says what it waits for from the developer |
-| Anything | `[parked]`, `[session-ended]`, a hold of the whole task (`hold-*`) |
+| A session that ended | `[session-ended]`, for the participants whose own session is over by the world's record |
+| The review turn | `hold-*`, or `[decision]` for an open question, which holds the turn |
+| Anything, in a task the developer parked | The park itself: it was their command |
+
+`[session-ended]` names a task, not a participant, and is listed just when
+another session of the task runs on. So a reviewer that exited after its last
+round does not excuse an author who waits for a prompt that never came.
 
 `[converged]` and `[advisor]` as news excuse nothing. Nor does a sentence in
 `[converged]` that the author still has something to bring: that is the wait
@@ -137,21 +143,33 @@ Each is a commit of its own, and starts with its failing test.
    session's state by itself: the hooks stay the evidence, and a screen only
    decides what to ask the developer. The screen is read only after the 30
    minutes.
-2. **I574.** A point answered with a commit counts once the question is for a
-   submission made after that answer, and the task's branch no longer has the
-   commit. The author rewrote the branch and submitted the result, so the commit
-   they named can never come. While the branch still has it, the wait stands, as
-   today. If the rewrite dropped the fix, the advisor's check of the fixes, which
-   follows, reads the new commit. I prefer this to the options in the idea:
-   - *An ancestor of a submission that converged* misses the case seen, where
-     the rebase came before that review ended.
-   - *Patch IDs* fail when the rebase resolves a conflict or squashes.
+2. **I574.** When the question's commit does not contain the commit F that the
+   author named, one of four things holds:
+
+   | What git shows | What happens |
+   | --- | --- |
+   | The change is there: a commit of the question's own has F's patch ID, or Callboard itself checked that the rebase changed nothing (`carry`) from a commit that has F | The point counts as fixed, as today |
+   | F is still on the task's branch | The wait stands, as today: the author has yet to submit it |
+   | F is proven gone from the branch, the author has submitted since their answer, and nothing shows the change | The point stays open and holds the question no longer. The developer gets it with “the author says it is fixed, but not in this commit” |
+   | Git could not say | Nothing is concluded, and the next pass asks again. 15 minutes after the question was asked, the developer gets it with the point open |
+
+   So a fix is never certified because its commit went missing, and the question
+   never waits for good. `fixed_at` is set only in the first case. The third
+   case comes from a rebase that resolved a conflict or squashed, and equally
+   from a fix that was dropped: Callboard cannot tell them apart, and says so
+   rather than guess. It uses what exists: a question already goes to the
+   developer with points open when the author's session has gone.
+
+   `isAncestor` (`src/followup.ts`) gives the same `false` for “no” and for a
+   failed read. The new code reads git's exit status: 1 is a proven no, and
+   anything else is no answer. A commit git no longer has counts as gone.
 3. **A park's request for a note** records the last round signed, as every
    other prompt does.
 
 The `advice` invariant gains the world's record of each rebase (old commit, new
 commit), and accepts a fix only where the question's commit has the one that
-replaced it. So it still catches a fix that no question carried.
+replaced it. The author's rebase sometimes drops the fix in the model, so the
+invariant also catches a point that counts when its fix is not there.
 
 I577 (a prompt that a close cancelled is not sent again after a reopen whose
 sessions still run) breaks part 1 of the rule as the code stands. It has an idea
@@ -165,13 +183,20 @@ proves as small as those above.
 - **`test/sim-progress-seeds.test.ts`**: two or three seeds of `--progress`,
   which between them take every new event, one of them with a rebase between an
   answer and its count.
-- Unit or CLI tests of the three changes in `src/`.
+- Unit or CLI tests of the three changes in `src/`. For I574: a clean rebase
+  counts; a rebase that dropped the fix leaves the point open and the question
+  before the developer, with the advisor at work and with none to be had; a fix
+  still on the branch goes on waiting; a git read that fails concludes nothing.
+- Unit tests of the table of excuses. Each row has a case that excuses and one
+  that does not. For `[session-ended]`: the recipient itself ended, and a
+  bystander ended while the live author waits for a missing prompt.
 
 Bugs put back, each in a scratch copy, and the part that must fail:
 
 | Bug | Part |
 | --- | --- |
 | I574, as the code stands | 2 and 4: the question waits for an author who was asked and has answered |
+| A point counts as fixed once its commit has gone from the branch, which this plan first proposed | The `advice` invariant, when the rebase dropped the fix |
 | A session held as working is not listed, as the code stands | 1, and 4 in a converged task |
 | The park's request counts as received, as the code stands | 4 |
 | I577, as the code stands | 1 |
@@ -225,7 +250,9 @@ Written before the implementation.
 
 - **The table of excuses is where the rule can go soft.** An item that excuses
   too much hides stalls. So the table is short, each row ties an item to what it
-  is about, and a unit test holds news items to excusing nothing.
+  is about, and unit tests hold each row to that, and news to excusing nothing.
+- **A conflicted rebase brings an open point to the developer** even where the fix
+  survived. That costs them a look, and is better than a false “fixed”.
 - **The model may be wrong instead of Callboard**, as in parts 1 and 2. Each
   failure is traced in the code before it is called a bug.
 - **A false idle turn.** A session whose screen looks idle while it works would be
@@ -240,7 +267,20 @@ Written before the implementation.
   rebase.
 - Delegates: an item of a delegate's counts as told.
 
+## Review of the plan
+
+Round 1 found two faults.
+
+- The first fix for I574 counted any fix whose commit had gone from the branch,
+  and left a dropped fix to the advisor's check. That check is no backstop: the
+  point is stamped as fixed before the check is asked for, and the question goes
+  on without it when it fails or runs out of time. A point now counts only on
+  evidence of the change.
+- `[session-ended]` excused every wait of the task. It now excuses only waits for
+  the sessions that ended.
+
 ## Appendix: Skills Invoked
 
 - `superpowers:using-superpowers`: loaded at the start of the session.
 - `engineering-journal`: this entry.
+- `superpowers:receiving-code-review`, `review-exchange`: the review rounds.
