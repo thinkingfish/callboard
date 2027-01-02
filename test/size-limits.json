@@ -1,0 +1,27 @@
+{
+  "lines": 1000,
+  "files": {
+    "src/advisor.ts": { "lines": 4000, "why": "layer 6 of docs/journal/2027-01-01-split-files.md splits it" },
+    "src/agents.ts": { "lines": 1300, "why": "older than the limit" },
+    "src/board.ts": { "lines": 1500, "why": "layer 4 of docs/journal/2027-01-01-split-files.md splits it" },
+    "src/close.ts": { "lines": 1200, "why": "older than the limit" },
+    "src/console.html": { "lines": 7600, "why": "layer 4 of docs/journal/2027-01-01-split-files.md splits it" },
+    "src/console.ts": { "lines": 1700, "why": "startConsole is one closure of 880 lines: taking it apart is a redesign" },
+    "src/core/prompts.ts": { "lines": 1400, "why": "older than the limit" },
+    "src/db.ts": { "lines": 2300, "why": "mostly the schema, one text that grows with it" },
+    "src/engine.ts": { "lines": 3000, "why": "layer 2 of docs/journal/2027-01-01-split-files.md splits it" },
+    "src/gate.ts": { "lines": 1200, "why": "older than the limit" },
+    "src/lanes.ts": { "lines": 1200, "why": "older than the limit" },
+    "src/launch.ts": { "lines": 1200, "why": "older than the limit" },
+    "src/publish.ts": { "lines": 1500, "why": "older than the limit" },
+    "src/view.ts": { "lines": 1800, "why": "layer 3 of docs/journal/2027-01-01-split-files.md splits it" },
+    "src/writer.ts": { "lines": 1700, "why": "older than the limit" },
+    "test/admission.ts": { "lines": 1300, "why": "older than the limit" },
+    "test/cli-console.test.ts": { "lines": 1200, "why": "older than the limit" },
+    "test/console-page.test.ts": { "lines": 7100, "why": "layer 5 of docs/journal/2027-01-01-split-files.md splits it" },
+    "test/helpers.ts": { "lines": 1400, "why": "older than the limit" },
+    "test/run.ts": { "lines": 1300, "why": "older than the limit" },
+    "test/speakers.test.ts": { "lines": 1600, "why": "older than the limit" },
+    "test/writer.test.ts": { "lines": 1500, "why": "older than the limit" }
+  }
+}

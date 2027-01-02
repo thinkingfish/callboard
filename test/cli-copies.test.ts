@@ -238,15 +238,16 @@ test('a lane runs the installed checkout\'s copies, reads no other checkout\'s, 
   assert.equal(other.start(), 'OTHER-CHECKOUT-SECRET 1');
   copyOf(e.home, 'OTHER-CHECKOUT-SECRET');
 
-  const seen = inLane(e, `cd ${SEEN} && grep -rl "never fail the harness" . | wc -l; grep -rl OTHER-CHECKOUT-SECRET "$CALLBOARD_HOME"; ls "$CALLBOARD_HOME/code"`);
+  // A comment of src/cli/access.ts alone, which also refuses an unknown command.
+  const seen = inLane(e, `cd ${SEEN} && grep -rl "it never runs for an agent" . | wc -l; grep -rl OTHER-CHECKOUT-SECRET "$CALLBOARD_HOME"; ls "$CALLBOARD_HOME/code"`);
   assert.equal(seen.out.trim(), '1\nown', 'the CLI\'s copy is there, the other checkout\'s text is not, nor any other place of copies');
 
   const at = SEEN.replaceAll('"', '');
-  const change = inLane(e, `f=$(grep -rl "never fail the harness" ${SEEN}); for c in "echo x >> $f" "rm -f $f" "mv $f $f.x" "touch ${at}/new" "mkdir ${at}/d"; do sh -c "$c" 2>/dev/null && echo "did: $c"; done; echo tried`);
+  const change = inLane(e, `f=$(grep -rl "it never runs for an agent" ${SEEN}); for c in "echo x >> $f" "rm -f $f" "mv $f $f.x" "touch ${at}/new" "mkdir ${at}/d"; do sh -c "$c" 2>/dev/null && echo "did: $c"; done; echo tried`);
   assert.equal(change.out.trim(), 'tried');
 
   // The copy is what the lane runs: said otherwise from outside, it is what is printed.
-  const cli = filesUnder(laneDirs(e)[0]!).find((f) => readFileSync(f, 'utf8').includes('never fail the harness'))!;
+  const cli = filesUnder(laneDirs(e)[0]!).find((f) => readFileSync(f, 'utf8').includes('it never runs for an agent'))!;
   writeFileSync(cli, readFileSync(cli, 'utf8').replace('unknown command', 'command from the copy'));
   assert.match(inLane(e, `"${join(ROOT, 'bin', 'callboard')}" not-a-command`).out, /command from the copy "not-a-command"/);
 });

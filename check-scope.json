@@ -63,7 +63,7 @@
     {
       "name": "unit or CLI test",
       "check": "quick",
-      "paths": ["test/*.test.ts", "test/areas.json", "test/cpu-limits.json", "test/ci-times.json"]
+      "paths": ["test/*.test.ts", "test/areas.json", "test/cpu-limits.json", "test/size-limits.json", "test/split.json", "test/ci-times.json"]
     },
     {
       "name": "code",

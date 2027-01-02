@@ -241,6 +241,13 @@ text. Change it here, not in a harness-specific copy.
   CPU gate held files back. Share the file's setup (`savedHome`) or split it by subject. If
   it needs the time, give it a limit of its own there, with why, for the
   reviewer to weigh.
+- `test/size-limits.json` sets the most lines a file of `src/` or `test/` may
+  have (1,000), and a limit of its own for each that is longer. A longer file
+  fails `test/sizes.test.ts`. Split it by subject, or set or raise its own
+  limit there, with why, for the reviewer to weigh. To split one of the files
+  the stack of `docs/journal/2027-01-01-split-files.md` names, use
+  `node test/split.ts` with the map in `test/split.json`; `--check <commit>`
+  lists what a split changed.
 
 ## Layout
 
@@ -257,7 +264,12 @@ text. Change it here, not in a harness-specific copy.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
   items under, an action read as its steps, and a question set apart from its
-  context, in the console and the CLI. `src/cli.ts` holds the commands.
+  context, in the console and the CLI.
+- `src/cli.ts` is where a command starts: `dispatch` names each one's function
+  in a line. `src/cli/` holds them, a file for each subject, over
+  `src/cli/common.ts` (what they share) and `src/cli/access.ts` (who may run
+  which: a new command needs a lane in `LANES` there). Its text for
+  `callboard help` is in `src/cli/help.ts`.
 - `src/console.ts` is the web console; `src/consoleworker.ts` its worker
   threads, which build the board and read the usage pane's pivot, so no
   request waits on either; `src/consolelog.ts` its record of itself (each
