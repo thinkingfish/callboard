@@ -377,27 +377,27 @@ Done, on branch `sim-progress`, which merges as this task's one PR.
 1. Met but for three rows: see the table above.
 2. Met: seeds 1, 7, and 8 fail without the fix for I574, and close with it.
 3. Met: 500 seeds on the code and the rule as they stand after round 4, with 5
-   workers in each of two lanes at a load of 10 to 25. None fails, and none hits
+   workers in each of two lanes at a load of 10 to 28. None fails, and none hits
    a known issue. The same seeds passed before that round too.
 
    | Seeds | Runs | Time | Failed | Closed | PR ready, left open | Told |
    | --- | --- | --- | --- | --- | --- | --- |
-   | `--progress`, 100 to 189 and 1000 to 1109 | 200 | 790 s | 0 | 199 | 0 | 1 |
-   | `--progress --closing`, 300 to 349 | 50 | 157 s | 0 | 49 | 0 | 1 |
-   | `--progress --silence`, 1400 to 1449 | 50 | 210 s | 0 | 50 | 0 | 0 |
-   | `--closing`, 700 to 749 | 50 | 120 s | 0 | 49 | 1 | 0 |
-   | `--silence`, 800 to 849 | 50 | 121 s | 0 | 49 | 1 | 0 |
-   | `--advice`, 500 to 534 | 35 | 84 s | 0 | 35 | 0 | 0 |
-   | `--drafts`, 550 to 584 | 35 | 97 s | 0 | 35 | 0 | 0 |
-   | `--journal`, 600 to 629 | 30 | 104 s | 0 | 30 | 0 | 0 |
+   | `--progress`, 100 to 189 and 1000 to 1109 | 200 | 1097 s | 0 | 199 | 0 | 1 |
+   | `--progress --closing`, 300 to 349 | 50 | 239 s | 0 | 49 | 0 | 1 |
+   | `--progress --silence`, 1400 to 1449 | 50 | 325 s | 0 | 50 | 0 | 0 |
+   | `--closing`, 700 to 749 | 50 | 173 s | 0 | 49 | 1 | 0 |
+   | `--silence`, 800 to 849 | 50 | 126 s | 0 | 49 | 1 | 0 |
+   | `--advice`, 500 to 534 | 35 | 124 s | 0 | 35 | 0 | 0 |
+   | `--drafts`, 550 to 584 | 35 | 106 s | 0 | 35 | 0 | 0 |
+   | `--journal`, 600 to 629 | 30 | 121 s | 0 | 30 | 0 | 0 |
 
    Both `told` runs have an author that ended its turn and never submitted.
 4. Met: eight old seeds (three plain, two with advice, and one each with drafts,
    closing, and silence) give the same logs as on `5c5e2fc1`. Progress seed 8
    gave the same log twice and on replay, and seed 7 on replay.
-5. Met: at a load of about 10 on 16 cores, the simulator's two files use 42 s
-   (34 s of scenarios, 8 s for the seed). With `test/cli-advice-rebase.test.ts`
-   (10 s) and `test/followup-fix.test.ts` (2 s), all new files use 54 s. On a
+5. Met: at a load of about 10 on 16 cores, the simulator's two files use 43 s
+   (some 34 s of scenarios, the rest for the seed). With `test/cli-advice-rebase.test.ts`
+   (10 s) and `test/followup-fix.test.ts` (2 s), all new files use 55 s. On a
    busier machine, at a load of 28, the scenarios alone took 63 s. The cases for I574 have a file of their own because they took
    `test/cli-advice.test.ts` past its 75 s.
 
