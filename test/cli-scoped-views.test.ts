@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LANES } from '../src/cli.ts';
+import { LANES } from '../src/cli/access.ts';
 import { openDb } from '../src/db.ts';
 import { all, run } from '../src/store.ts';
 import { setup, type Env } from './helpers.ts';

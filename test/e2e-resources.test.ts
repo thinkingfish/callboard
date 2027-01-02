@@ -284,7 +284,7 @@ test("two workspaces: the gate counts the whole machine and keeps a workspace's 
   assert.match(pick.out, /a session Callboard launched sees only its own workspace's resources/);
   assert.doesNotMatch(pick.out.replace(/--workspace globex/, ''), secret);
   assert.match(e.cbRaw(agent, 'resources', '--workspace', 'acme').out, /^Sessions {3}1 session of workspace acme running/m);
-  // attention is scoped by the lane gate (src/cli.ts), which refuses another workspace's --workspace outright.
+  // attention is scoped by the lane gate (src/cli/access.ts), which refuses another workspace's --workspace outright.
   const picked = e.cbRaw(agent, 'attention', '--workspace', 'globex');
   assert.equal(picked.status, 2);
   assert.match(picked.out, /you can read only your own workspace's work \(workspace acme\)/);
