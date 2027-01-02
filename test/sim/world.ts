@@ -90,6 +90,14 @@ export function simTempRoot(): string {
   return ownRoot();
 }
 
+/** A repository of the run: its folder, its bare origin, its name on GitHub, and the scripted gh's files for it. */
+export interface RepoPaths {
+  path: string;
+  origin: string;
+  slug: string;
+  ghDir: string;
+}
+
 export interface Paths {
   dir: string;
   home: string;
@@ -108,14 +116,16 @@ const ENV_KEYS = ['CALLBOARD_HOME', 'TMPDIR', 'CALLBOARD_MEMINFO', 'CALLBOARD_PR
  * simulator writes in SIM_GH_DIR, in sh so a call costs a few milliseconds.
  *   gh repo view <slug> --json visibility   visibility (PRIVATE unless told)
  *   gh api user                             {"login":"dev"}
- *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json, its head (@ORIGIN@) read from origin/feat/demo, with the
+ *   gh pr view <url>/pull/<n> --json ...    pr-<n>.json, its head (@ORIGIN@) read from its branch on origin, with the
  *                                           title, body, and isDraft the commands below left (text-<n>.json)
- *   gh pr create ...                        opens PR #<next> (1 unless told) from pr-template.json,
- *                                           and says so in created, which the simulator's GitHub adopts
+ *   gh pr create ... --head <b>             opens PR #<next-b> (1 unless told) from pr-template-<b>.json,
+ *                                           and says so in created-<b>, which the simulator's GitHub adopts
  *   gh pr list ...                          [], as before Callboard's first PR
  *   gh pr edit ...                          sets its title and body
  *   gh pr ready <url>                       clears isDraft
  *   gh api repos/.../git/ref/heads/<b>      the head of <b> in the bare origin Callboard pushes to
+ * Its files are in SIM_GH_DIR for the first repository, and for any other in
+ * <name>/gh beside it. Every call is logged in SIM_GH_DIR.
  */
 const GH = `#!/bin/sh
 # What a create, an edit, or a ready leaves of the PR's text: JSON members, which pr view adds to its answer.
@@ -131,29 +141,39 @@ text() {
 }
 d="$SIM_GH_DIR"
 printf '%s\\n' "$*" >> "$d/calls.log"
+# The repository a call is about, and the branch a create names.
+r= h= p=
+for a in "$@"; do
+  case "$p" in --repo|view) r=\${r:-$a} ;; --head) h=$(printf '%s' "$a" | tr / -) ;; esac
+  case "$a" in https://github.com/*/pull/*) r=\${a#https://github.com/} ;; repos/*) r=\${a#repos/} ;; esac
+  p=$a
+done
+r=\${r#*/}; r=\${r%%/*}
+[ -n "$r" ] && [ -d "$d/../$r/gh" ] && g="$d/../$r/gh" || g=$d
 case "$1 $2" in
-  "repo view") printf '{"visibility":"%s"}\\n' "$(cat "$d/visibility" 2>/dev/null || echo PRIVATE)" ;;
+  "repo view") printf '{"visibility":"%s"}\\n' "$(cat "$g/visibility" 2>/dev/null || echo PRIVATE)" ;;
   "api user") echo '{"login":"dev"}' ;;
   "pr view")
     n=$(printf '%s' "$3" | sed -n 's|.*/pull/\\([0-9]*\\).*|\\1|p')
-    head=$(git -C "$d/../repo" rev-parse refs/remotes/origin/feat/demo 2>/dev/null)
-    if [ -n "$n" ] && [ -f "$d/pr-$n.json" ]; then
-      s=$(sed "s|@ORIGIN@|$head|" "$d/pr-$n.json")
-      if [ -f "$d/text-$n.json" ]; then printf '%s,' "\${s%?}"; cat "$d/text-$n.json"; echo '}'; else printf '%s\\n' "$s"; fi
+    if [ -n "$n" ] && [ -f "$g/pr-$n.json" ]; then
+      b=$(sed -n 's/.*"headRefName":"\\([^"]*\\)".*/\\1/p' "$g/pr-$n.json")
+      head=$(git -C "$g/../repo" rev-parse "refs/remotes/origin/$b" 2>/dev/null)
+      s=$(sed "s|@ORIGIN@|$head|" "$g/pr-$n.json")
+      if [ -f "$g/text-$n.json" ]; then printf '%s,' "\${s%?}"; cat "$g/text-$n.json"; echo '}'; else printf '%s\\n' "$s"; fi
     else echo "no pull requests found for $3" >&2; exit 1; fi ;;
   "pr create")
-    n=$(cat "$d/next" 2>/dev/null || echo 1)
-    cp "$d/pr-template.json" "$d/pr-$n.json"
-    text "$d/text-$n.json" create "$@"
-    echo "$n" > "$d/created"
+    n=$(cat "$g/next-$h" 2>/dev/null || echo 1)
+    cp "$g/pr-template-$h.json" "$g/pr-$n.json"
+    text "$g/text-$n.json" create "$@"
+    echo "$n" > "$g/created-$h"
     echo "https://github.com/acme/demo/pull/$n" ;;
   "pr edit"|"pr ready")
-    text "$d/text-\${3##*/}.json" "$2" "$@"
+    text "$g/text-\${3##*/}.json" "$2" "$@"
     echo "$3" ;;
   "pr list") echo '[]' ;;
   "api repos/"*)
     b=$(printf '%s' "$2" | sed -n 's|^repos/[^/]*/[^/]*/git/ref/heads/||p')
-    git -C "$d/../origin.git" rev-parse --verify --quiet "refs/heads/$b" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+    git -C "$g/../origin.git" rev-parse --verify --quiet "refs/heads/$b" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   *) echo "sim gh: unsupported: $*" >&2; exit 1 ;;
 esac
 `;
@@ -181,22 +201,38 @@ export function makePaths(): Paths {
   writeFileSync(join(dir, 'proc-meminfo'), meminfo({ available: 64, total: 96 }));
   writeFileSync(join(dir, 'proc-pressure'), pressureFile(0));
   writeFileSync(join(dir, 'proc-mounts'), '');
+  makeRepo(p, 'demo');
+  return p;
+}
+
+/** Where a repository of the run is: the first beside its home, any other in a folder of its own. */
+export function repoPaths(p: Paths, name: string): RepoPaths {
+  if (name === 'demo') return { path: p.repo, origin: join(p.dir, 'origin.git'), slug: 'acme/demo', ghDir: p.ghDir };
+  const at = join(p.dir, name);
+  return { path: join(at, 'repo'), origin: join(at, 'origin.git'), slug: `${name}-org/${name}`, ghDir: join(at, 'gh') };
+}
+
+/** Makes a repository with the bridge installed, whose origin reads as GitHub's and whose pushes go to a bare one. */
+export function makeRepo(p: Paths, name: string): RepoPaths {
+  const r = repoPaths(p, name);
+  const url = `https://github.com/${r.slug}.git`;
+  for (const d of [r.path, r.ghDir]) mkdirSync(d, { recursive: true });
   // Fixed dates, so the repository's commits are the same in every run.
   const env = { ...process.env, GIT_AUTHOR_DATE: '2026-12-01T09:00:00-0800', GIT_COMMITTER_DATE: '2026-12-01T09:00:00-0800' };
-  git(p.repo, ['init', '-q', '-b', 'main']);
-  git(p.repo, ['config', 'user.email', 'sim@example.invalid']);
-  git(p.repo, ['config', 'user.name', 'Sim']);
-  writeFileSync(join(p.repo, 'spec.md'), 'milestone spec\n');
-  git(p.repo, ['add', '.']);
-  git(p.repo, ['commit', '-qm', 'init'], env);
-  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: p.repo, stdio: 'pipe' });
-  git(p.repo, ['remote', 'add', 'origin', 'https://github.com/acme/demo.git']);
+  git(r.path, ['init', '-q', '-b', 'main']);
+  git(r.path, ['config', 'user.email', 'sim@example.invalid']);
+  git(r.path, ['config', 'user.name', 'Sim']);
+  writeFileSync(join(r.path, 'spec.md'), 'milestone spec\n');
+  git(r.path, ['add', '.']);
+  git(r.path, ['commit', '-qm', 'init'], env);
+  execFileSync('bash', [join(ROOT, 'bridge', 'install.sh')], { cwd: r.path, stdio: 'pipe' });
+  git(r.path, ['remote', 'add', 'origin', url]);
   // Callboard's pushes go to a bare repository; origin still reads as GitHub's.
-  git(dir, ['init', '-q', '--bare', join(dir, 'origin.git')]);
-  git(p.repo, ['config', `url.${join(dir, 'origin.git')}.pushInsteadOf`, 'https://github.com/acme/demo.git']);
+  git(p.dir, ['init', '-q', '--bare', r.origin]);
+  git(r.path, ['config', `url.${r.origin}.pushInsteadOf`, url]);
   // Published, as a branch's base is where a PR can be opened: main moves here alone from then on.
-  git(p.repo, ['push', '-q', 'origin', 'main']);
-  return p;
+  git(r.path, ['push', '-q', 'origin', 'main']);
+  return r;
 }
 
 /** Points this process at a run's world: its home, temp directory, memory files, gh, and clock. Returns what puts it back. */

@@ -8,8 +8,9 @@ import { receiptOverdue, typedHold } from '../../src/engine.ts';
 import { all, one, q, type HandoffRow, type ParticipantRow } from '../../src/store.ts';
 import { parkRefusal, resumeRefusal } from '../../src/park.ts';
 import { hasWork, toStart } from './closing.ts';
-import { SIM_ENTRY, type Role } from './harness.ts';
-import { SIM_SCHEDULE, type World } from './scheduler.ts';
+import type { Role } from './harness.ts';
+import { SIM_SCHEDULE } from './scheduler.ts';
+import type { SimTask } from './tasks.ts';
 import { gitEnvAt, gitIn } from './world.ts';
 
 export type DevAct =
@@ -88,85 +89,87 @@ export const TYPED_LIMIT = 3;
 export const CONSULT_LIMIT = 2;
 
 /** With a journal, the developer merges once the PR's head closes the entry, as the merge steps say. */
-function journalClosed(w: World): boolean {
-  if (!w.journal) return true;
+function journalClosed(t: SimTask): boolean {
+  if (!t.cfg.journal) return true;
   try {
-    return /^status: shipped$/m.test(gitIn(w.paths.repo, ['show', `refs/remotes/origin/feat/demo:${SIM_ENTRY}`]));
+    return /^status: shipped$/m.test(gitIn(t.repo.path, ['show', `refs/remotes/origin/${t.branch}:${t.entry}`]));
   } catch {
     return false;
   }
 }
 
 /** The developer's possible actions now, each with how likely it is to be taken. */
-export function devChoices(w: World, essentialOnly: boolean): { w: number; x: DevAct }[] {
+export function devChoices(t: SimTask, essentialOnly: boolean): { w: number; x: DevAct }[] {
+  const { w } = t;
   const out: { w: number; x: DevAct }[] = [];
   // The schedule's runs wait for the developer, who closes them sooner or later; the schedule is paused and resumed now and then.
-  if (w.cfg.schedule && !essentialOnly) {
+  if (w.cfg.schedule && t.n === 0 && !essentialOnly) {
     for (const r of all<{ id: string }>(w.db, "SELECT t.id FROM schedule_runs r JOIN tasks t ON t.id = r.task_id WHERE t.closed_at IS NULL ORDER BY t.id")) out.push({ w: 0.5, x: { act: 'end-run', task: r.id } });
     const paused = one<{ paused_at: string | null }>(w.db, 'SELECT paused_at FROM schedules WHERE removed_at IS NULL')?.paused_at;
     out.push({ w: 0.1, x: { act: paused ? 'resume-schedule' : 'pause-schedule' } });
   }
-  const task = q.task(w.db, w.taskId);
-  if (!task || (task.closed_at && !w.closing)) return out;
-  const cfg = w.cfg.dev;
+  const task = q.task(w.db, t.id);
+  if (!task || (task.closed_at && !t.closing)) return out;
+  const cfg = t.cfg.dev;
   for (const who of ROLES) {
-    const p = q.participant(w.db, `${w.taskId}.${who}`);
-    const actor = w.actorOf(who);
+    const p = q.participant(w.db, `${t.id}.${who}`);
+    const actor = t.actorOf(who);
     if (!p) continue;
     if (!essentialOnly && actor?.alive && !actor.dialog) {
-      if (w.typedCount < TYPED_LIMIT && cfg.type > 0 && !actor.input) out.push({ w: cfg.type, x: { act: 'type', who } });
+      if (t.typedCount < TYPED_LIMIT && cfg.type > 0 && !actor.input) out.push({ w: cfg.type, x: { act: 'type', who } });
       if (cfg.draft > 0 && !actor.input) out.push({ w: cfg.draft, x: { act: 'draft', who } });
     }
     // A draft of the developer's own: cleared again sooner or later.
-    const leftover = !!w.closing && !!actor?.input && (!!task.closed_at || actor.input.trim() === '/exit');
+    const leftover = !!t.closing && !!actor?.input && (!!task.closed_at || actor.input.trim() === '/exit');
     if (actor?.alive && actor.input && !actor.submitting && leftover && !w.drafts.has(actor.ref)) out.push({ w: 1, x: { act: 'clear', who } });
     if (actor?.alive && actor.input && w.drafts.has(actor.ref)) out.push({ w: essentialOnly ? 5 : 1, x: { act: 'clear', who } });
     // A hold is released once the session has finished what the developer asked of it.
     if (typedHold(w.db, p) && actor && !actor.busy && !actor.input) out.push({ w: 2, x: { act: 'release', who } });
     if (!task.closed_at && ['failed', 'offline'].includes(p.status) && !actor?.alive) out.push({ w: 2, x: { act: 'retry', who } });
   }
-  if (w.closing) out.push(...closingChoices(w, !!task.closed_at, essentialOnly));
+  if (t.closing) out.push(...closingChoices(t, !!task.closed_at, essentialOnly));
   if (task.closed_at) return out;
   // A task whose sessions ended unexpectedly, as attention shows it: resumed, or a role retried as before.
   if (!resumeRefusal(w.db, task)) out.push({ w: 2, x: { act: 'resume' } });
-  for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", w.taskId)) {
+  for (const qn of all<{ id: number }>(w.db, "SELECT id FROM questions WHERE task_id = ? AND status = 'open' ORDER BY id", t.id)) {
     out.push({ w: 2, x: { act: 'answer', q: qn.id } });
   }
   // What attention lists: an uncertain handoff, or one typed with no sign of arrival past the receipt timeout.
-  for (const h of all<HandoffRow>(w.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'sent') ORDER BY id", w.taskId)) {
+  for (const h of all<HandoffRow>(w.db, "SELECT * FROM handoffs WHERE task_id = ? AND status IN ('uncertain', 'sent') ORDER BY id", t.id)) {
     if (h.status === 'uncertain' || receiptOverdue(w.db, h)) out.push({ w: 2, x: { act: 'resolve', h: h.id } });
   }
   // What status shows: the prediction Callboard recorded last.
-  const shown = one<{ next: string; key: string }>(w.db, 'SELECT next, key FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', w.taskId);
+  const shown = one<{ next: string; key: string }>(w.db, 'SELECT next, key FROM predictions WHERE task_id = ? ORDER BY id DESC LIMIT 1', t.id);
   const noVerdict = /^yao\|no-verdict\|(\d+)$/.exec(shown?.key ?? '');
   if (noVerdict) out.push({ w: 2, x: { act: 'verdict', n: Number(noVerdict[1]) } });
   // Once the advisor is set up (it briefed), the developer may ask it about an idea.
   if (!essentialOnly && one(w.db, "SELECT 1 FROM briefings WHERE status = 'written'")
     && (one<{ n: number }>(w.db, 'SELECT COUNT(*) AS n FROM advisor_consults')?.n ?? 0) < CONSULT_LIMIT) out.push({ w: 0.5, x: { act: 'consult' } });
-  const author = w.actorOf('author');
+  const author = t.actorOf('author');
   if (!essentialOnly && cfg.revise && author?.alive && !author.dialog && !author.input && !author.busy) {
     out.push({ w: cfg.revise, x: { act: 'revise' } }, { w: cfg.revise, x: { act: 'author-asks' } });
   }
   // A question that waits for the author's answers, as the task's item says: sooner or later the developer takes it as it is.
-  if ((essentialOnly || w.advice) && one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author'", w.taskId) && !author?.busy) {
+  if ((essentialOnly || t.cfg.advice) && one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author'", t.id) && !author?.busy) {
     out.push({ w: essentialOnly ? 1 : 0.1, x: { act: 'skip-advice' } });
   }
-  const pr = w.gh.open();
-  if (pr && !w.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', w.taskId) && journalClosed(w)) out.push({ w: 1, x: { act: 'merge' } });
+  const pr = t.gh.open();
+  if (pr && !t.gh.draft() && one(w.db, 'SELECT 1 FROM prs WHERE task_id = ?', t.id) && journalClosed(t)) out.push({ w: 1, x: { act: 'merge' } });
   // Closed once its PR merged, or, without the PR flow, once the review converged.
-  const merged = one<{ state: string }>(w.db, 'SELECT state FROM prs WHERE task_id = ?', w.taskId)?.state === 'MERGED';
-  if (merged || (!w.cfg.prFlow && shown?.next === 'converged')) out.push({ w: 1, x: { act: 'close' } });
+  const merged = one<{ state: string }>(w.db, 'SELECT state FROM prs WHERE task_id = ?', t.id)?.state === 'MERGED';
+  if (merged || (!t.cfg.prFlow && shown?.next === 'converged')) out.push({ w: 1, x: { act: 'close' } });
   // With closing: once it converged, whether or not its PR has merged; the watcher closes it after an acknowledgment and the merge.
-  if (w.closing && shown?.next === 'converged') {
-    if (w.cfg.prFlow && !merged && !essentialOnly) out.push({ w: 0.2, x: { act: 'close' } });
-    if (!essentialOnly && !w.closing.isAcked) out.push({ w: w.closing.cfg.dev.ack, x: { act: 'ack' } });
+  if (t.closing && shown?.next === 'converged') {
+    if (t.cfg.prFlow && !merged && !essentialOnly) out.push({ w: 0.2, x: { act: 'close' } });
+    if (!essentialOnly && !t.closing.isAcked) out.push({ w: t.closing.cfg.dev.ack, x: { act: 'ack' } });
   }
   return out;
 }
 
 /** What closing and reopening adds, for a task open or closed. */
-function closingChoices(w: World, closed: boolean, essentialOnly: boolean): { w: number; x: DevAct }[] {
-  const c = w.closing!;
+function closingChoices(t: SimTask, closed: boolean, essentialOnly: boolean): { w: number; x: DevAct }[] {
+  const { w } = t;
+  const c = t.closing!;
   const out: { w: number; x: DevAct }[] = [];
   if (closed) {
     // A session that took its /exit and stayed, as attention lists it.
@@ -176,17 +179,17 @@ function closingChoices(w: World, closed: boolean, essentialOnly: boolean): { w:
     if (c.sessions().length) out.push({ w: 0.2, x: { act: 'close' } });
     return out;
   }
-  if (toStart(w)) out.push({ w: 3, x: { act: 'start' } });
+  if (toStart(t)) out.push({ w: 3, x: { act: 'start' } });
   if (essentialOnly) return out;
   out.push({ w: c.cfg.dev.abandon, x: { act: 'abandon' } });
-  if (!parkRefusal(w.db, q.task(w.db, w.taskId)!)) for (const now of [false, true]) out.push({ w: c.cfg.dev.park * (now ? 0.2 : 1), x: { act: 'park', now } });
-  if (c.cfg.dev.byHand && !c.byHand && !w.gh.open() && !c.isMerged && hasWork(w)) out.push({ w: c.cfg.dev.byHand, x: { act: 'by-hand' } });
+  if (!parkRefusal(w.db, q.task(w.db, t.id)!)) for (const now of [false, true]) out.push({ w: c.cfg.dev.park * (now ? 0.2 : 1), x: { act: 'park', now } });
+  if (c.cfg.dev.byHand && !c.byHand && !t.gh.open() && !c.isMerged && hasWork(t)) out.push({ w: c.cfg.dev.byHand, x: { act: 'by-hand' } });
   return out;
 }
 
 /** Whether the action can still be taken now: a replayed log may name one that no longer applies. */
-export function devEnabled(w: World, a: DevAct): boolean {
-  return devChoices(w, false).some((c) => sameDev(c.x, a)) || devChoices(w, true).some((c) => sameDev(c.x, a));
+export function devEnabled(t: SimTask, a: DevAct): boolean {
+  return devChoices(t, false).some((c) => sameDev(c.x, a)) || devChoices(t, true).some((c) => sameDev(c.x, a));
 }
 
 export function sameDev(a: DevAct, b: DevAct): boolean {
@@ -194,35 +197,36 @@ export function sameDev(a: DevAct, b: DevAct): boolean {
 }
 
 /** Takes the action, as the developer would. */
-export function devAct(w: World, a: DevAct): void {
+export function devAct(t: SimTask, a: DevAct): void {
+  const { w } = t;
   switch (a.act) {
     case 'type': {
-      const actor = w.actorOf(a.who)!;
+      const actor = t.actorOf(a.who)!;
       actor.key('How is it going? Summarize where you are.');
-      w.typedCount++;
+      t.typedCount++;
       actor.key('Enter');
       // An Enter the TUI took as a newline leaves the text there, for the developer to clear.
       if (actor.input) w.drafts.add(actor.ref);
       return;
     }
     case 'draft': {
-      const actor = w.actorOf(a.who)!;
+      const actor = t.actorOf(a.who)!;
       actor.key('note to self: ask about the retry budget');
       w.drafts.add(actor.ref);
       return;
     }
     case 'clear': {
-      const actor = w.actorOf(a.who)!;
+      const actor = t.actorOf(a.who)!;
       actor.clearInput();
       w.drafts.delete(actor.ref);
       return;
     }
     case 'release':
-      w.release(`${w.taskId}.${a.who}`);
+      w.release(`${t.id}.${a.who}`);
       return;
     case 'answer': {
       const kind = one<{ kind: string | null }>(w.db, 'SELECT kind FROM questions WHERE id = ?', a.q)?.kind;
-      w.dev(kind === 'pr-body' ? ['answer', `Q${a.q}`, '--approve'] : kind === 'no-pr' ? ['answer', `Q${a.q}`, 'close it'] : ['answer', `Q${a.q}`, 'Per operation.']);
+      t.dev(kind === 'pr-body' ? ['answer', `Q${a.q}`, '--approve'] : kind === 'no-pr' ? ['answer', `Q${a.q}`, 'close it'] : ['answer', `Q${a.q}`, 'Per operation.']);
       return;
     }
     case 'resolve': {
@@ -238,91 +242,91 @@ export function devAct(w: World, a: DevAct): void {
         actor.clearInput();
         w.resend(a.h);
       } else if (w.received(a.h) || actor?.submitting) {
-        w.dev(['handoff', 'resolve', `H${a.h}`, '--delivered']);
+        t.dev(['handoff', 'resolve', `H${a.h}`, '--delivered']);
       } else {
         w.resend(a.h);
       }
       return;
     }
     case 'verdict': {
-      const r = w.thread().find((x) => x.n === a.n);
+      const r = t.thread().find((x) => x.n === a.n);
       // The developer reads the round: findings when it lists any.
-      w.dev(['verdict', w.taskId, String(a.n), r && /Findings/.test(r.body) ? 'findings' : 'converged']);
+      t.dev(['verdict', t.id, String(a.n), r && /Findings/.test(r.body) ? 'findings' : 'converged']);
       return;
     }
     case 'retry':
-      w.dev(['retry', `${w.taskId}.${a.who}`]);
+      t.dev(['retry', `${t.id}.${a.who}`]);
       return;
     case 'resume':
-      w.dev(['resume', w.taskId]);
+      t.dev(['resume', t.id]);
       return;
     case 'merge':
-      w.gh.merge();
-      w.closing?.merge();
+      t.gh.merge();
+      t.closing?.merge();
       return;
     case 'revise':
     case 'author-asks': {
-      const actor = w.actorOf('author')!;
+      const actor = t.actorOf('author')!;
       actor.key(a.act === 'revise' ? REVISE : AUTHOR_ASKS);
       actor.key('Enter');
       if (actor.input) w.drafts.add(actor.ref);
       return;
     }
     case 'skip-advice':
-      w.dev(['briefing', 'skip', w.taskId]);
+      t.dev(['briefing', 'skip', t.id]);
       return;
     case 'consult':
-      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = 'acme'")) w.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', 'acme']);
-      w.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
+      if (!one(w.db, "SELECT 1 FROM ideas WHERE client = ?", t.workspace.name)) t.dev(['idea', 'add', 'Keep a retry budget per operation', '--workspace', t.workspace.name]);
+      t.dev(['advisor', 'consult', 'idea:I1', 'Would this change how retries are counted?']);
       return;
     case 'end-run':
-      w.dev(['close', a.task, '--abandon', '--reason', 'read it']);
+      t.dev(['close', a.task, '--abandon', '--reason', 'read it']);
       return;
     case 'pause-schedule':
     case 'resume-schedule':
-      w.dev(['schedule', a.act === 'pause-schedule' ? 'pause' : 'resume', SIM_SCHEDULE]);
+      t.dev(['schedule', a.act === 'pause-schedule' ? 'pause' : 'resume', SIM_SCHEDULE]);
       return;
     case 'abandon':
-      w.dev(['close', w.taskId, '--abandon', '--reason', 'not now']);
+      t.dev(['close', t.id, '--abandon', '--reason', 'not now']);
       return;
     case 'ack':
     case 'start':
-      w.dev([a.act, w.taskId]);
+      t.dev([a.act, t.id]);
       return;
     case 'park':
-      w.dev(['park', w.taskId, ...(a.now ? ['--now'] : [])]);
+      t.dev(['park', t.id, ...(a.now ? ['--now'] : [])]);
       return;
     case 'reopen':
-      w.closing!.reopens++;
-      w.dev(['reopen', w.taskId]);
+      t.closing!.reopens++;
+      t.dev(['reopen', t.id]);
       return;
     case 'by-hand':
-      w.closing!.byHand = true;
-      gitIn(w.paths.repo, ['merge', '--no-ff', '-q', '-m', 'Merge feat/demo by hand', 'feat/demo'], gitEnvAt(w.clock));
+      t.closing!.byHand = true;
+      gitIn(t.repo.path, ['merge', '--no-ff', '-q', '-m', `Merge ${t.branch} by hand`, t.branch], gitEnvAt(w.clock));
       return;
     case 'exit': {
-      const actor = w.actorOf(a.who)!;
+      const actor = t.actorOf(a.who)!;
       actor.ignoreExit = false;
       if (!actor.dialog) actor.key('/exit');
       actor.key('Enter');
       return;
     }
     case 'close': {
-      const r = w.dev(['close', w.taskId]);
+      const r = t.dev(['close', t.id]);
       if (r.code === 0 || !/is not ready to exit/.test(r.out)) return;
       // Refused because a session is not ready to exit. A session that just finished may not be read
       // as idle until the next pass, so the developer tries again later; only a session still idle at
       // its prompt after refusals with passes between them is closed with --force, as the refusal suggests.
       const idle = (['author', 'reviewer'] as Role[]).every((who) => {
-        const a = w.actorOf(who);
+        const a = t.actorOf(who);
         return !a?.alive || (!a.busy && !a.input && !a.dialog);
       });
       const passes = w.passes;
-      if (!idle) w.closeRefused = [];
-      else if (w.closeRefused.at(-1) !== passes) w.closeRefused.push(passes);
-      if (w.closeRefused.length >= 3) {
+      if (!idle) t.closeRefused = [];
+      else if (t.closeRefused.at(-1) !== passes) t.closeRefused.push(passes);
+      if (t.closeRefused.length >= 3) {
         w.count('close-forced');
-        w.dev(['close', w.taskId, '--force']);
+        t.dev(['close', t.id, '--force']);
       }
       return;
     }

@@ -10,7 +10,8 @@ import type { ClosingConfig } from './closing.ts';
 import type { DevAct } from './developer.ts';
 import { type Role, WELL_BEHAVED } from './harness.ts';
 import { checkInvariants } from './invariants.ts';
-import { describeEv, type Entry, type Ev, finish, type RunConfig, setUp, SimFailure, World } from './scheduler.ts';
+import { describeEv, type Entry, type Ev, finish, type RunConfig, SimFailure, World } from './scheduler.ts';
+import { setUp } from './setup.ts';
 import { enterWorld, makePaths, removePaths, SimClock } from './world.ts';
 
 const QUIET: ClosingConfig = { reopens: 9, dev: { abandon: 1, park: 1, ack: 1, byHand: 1 }, ignoreExit: 0, ownTurn: 1, litter: 0, stray: 0, gap: 0, passes: 9 };

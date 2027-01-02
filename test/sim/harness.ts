@@ -92,6 +92,9 @@ export interface ActorHost {
   journal: { text: number } | null;
   /** How often the author fixes a point of the advisor's, and leaves the points unanswered. Null: it keeps every one. */
   advice: { fix: number; ignore: number } | null;
+  /** The file the author drafts, and the journal entry it keeps. */
+  draft: string;
+  entry: string;
   /** The session changed what its worktree holds. */
   wrote(cwd: string): void;
 }
@@ -475,7 +478,7 @@ export class Actor {
     const how = names.map(() => (rng.chance(this.host.advice?.fix ?? 0) ? rng.pick(['code', 'text', 'both'] as const) : 'kept'));
     const [code, text] = [how.some((h) => h === 'code' || h === 'both'), how.some((h) => h === 'text' || h === 'both')];
     if (code) {
-      writeFileSync(join(this.cwd, 'draft.md'), `draft, with the advisor's points, L${this.launchId}\n`);
+      writeFileSync(join(this.cwd, this.host.draft), `draft, with the advisor's points, L${this.launchId}\n`);
       this.host.git(this.cwd, ['commit', '-qam', "Address the advisor's points"]);
       this.host.wrote(this.cwd);
     }
@@ -668,8 +671,8 @@ export class Actor {
       // A relaunched author finds its draft already committed.
       if (Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) > 0) return [{ a: 'say', text: 'resuming' }];
       return this.maybeAsk([
-        { a: 'commit', file: 'draft.md', text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
-        ...(this.host.journal ? [{ a: 'commit', file: SIM_ENTRY, text: simEntry('open', '[]', 'Done.'), msg: 'Open the journal entry' } as const] : []),
+        { a: 'commit', file: this.host.draft, text: `draft v1${this.host.privateName ? ` for ${this.host.privateName}` : ''}\n`, msg: 'Draft the change' },
+        ...(this.host.journal ? [{ a: 'commit', file: this.host.entry, text: simEntry('open', '[]', 'Done.'), msg: 'Open the journal entry' } as const] : []),
         { a: 'submit' },
       ]);
     }
@@ -691,7 +694,7 @@ export class Actor {
       if (!rev) return [{ a: 'say', text: 'ok' }];
       const findings = this.host.thread().filter((r) => r.role === 'reviewer' && r.verdict === 'findings').length;
       const verdict = findings < this.host.findingsRounds ? 'findings' : 'converged';
-      const body = verdict === 'findings' ? `Findings\n1. draft.md:1 needs work (${findings + 1})` : 'Nothing actionable.';
+      const body = verdict === 'findings' ? `Findings\n1. ${this.host.draft}:1 needs work (${findings + 1})` : 'Nothing actionable.';
       return this.maybeAsk([
         { a: 'checkout', rev },
         { a: 'note', role: 'reviewer', verdict: this.rng.chance(this.mis.noVerdict) ? null : verdict, body },
@@ -702,17 +705,17 @@ export class Actor {
     // The developer's revise act (test/sim/developer.ts): another commit, submitted.
     if (/^Revise the draft and submit it again\./.test(text)) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
-      return [{ a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Revise the draft (v${n})` }, { a: 'submit' }];
+      return [{ a: 'commit', file: this.host.draft, text: `draft v${n}\n`, msg: `Revise the draft (v${n})` }, { a: 'submit' }];
     }
     // Callboard holds the push of a branch holding a private name: the author rewrites it out of every commit and submits again.
     if (/Do not push it, and do not open a PR: the branch holds a name the developer marked private/.test(text)) {
-      return [{ a: 'rewrite', from: /git reset --soft ([0-9a-f]{40})/.exec(text)![1]!, file: 'draft.md', text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
+      return [{ a: 'rewrite', from: /git reset --soft ([0-9a-f]{40})/.exec(text)![1]!, file: this.host.draft, text: 'draft, without the private name\n', msg: 'Draft the change' }, { a: 'submit' }];
     }
     const findings = /signed review round (\d+) on \S+ \(commit [0-9a-f]+\) with verdict findings/.exec(text);
     if (findings) {
       const n = Number(this.host.git(this.cwd, ['rev-list', '--count', `${this.base}..HEAD`])) + 1;
       return [
-        { a: 'commit', file: 'draft.md', text: `draft v${n}\n`, msg: `Address round ${findings[1]}` },
+        { a: 'commit', file: this.host.draft, text: `draft v${n}\n`, msg: `Address round ${findings[1]}` },
         { a: 'note', role: 'author', verdict: null, body: '1. fixed', repliesTo: Number(findings[1]) },
         ...(this.rng.chance(0.3) ? [{ a: 'submit' } as const] : []),
       ];

@@ -17,6 +17,7 @@ import type { Actor, Role } from './harness.ts';
 import type { Delivery, Violation } from './invariants.ts';
 import { Rng } from './rng.ts';
 import { configFor, type RunConfig, type World } from './scheduler.ts';
+import type { SimTask } from './tasks.ts';
 
 export interface ClosingConfig {
   /** How many times the developer reopens the task in one run, at most. */
@@ -66,6 +67,7 @@ interface Tree {
 export class Closing {
   readonly cfg: ClosingConfig;
   private readonly w: World;
+  private readonly t: SimTask;
   /** Who runs Callboard's code now: the watcher's pass, or a command of the developer's. */
   by: 'watcher' | 'developer' = 'developer';
   /** The developer's close that is running, and whether the task was closed when it began. */
@@ -85,8 +87,9 @@ export class Closing {
   /** The task's sessions whose harness had exited when the pass began, if it was closed by then and none still ran. */
   private exitedAtStart: Actor[] = [];
 
-  constructor(w: World, cfg: ClosingConfig) {
-    this.w = w;
+  constructor(t: SimTask, cfg: ClosingConfig) {
+    this.w = t.w;
+    this.t = t;
     this.cfg = cfg;
   }
 
@@ -123,7 +126,7 @@ export class Closing {
 
   /** The latest review round, whose convergence an acknowledgment is of. */
   latestRound(): number {
-    return this.w.thread().filter((r) => r.role === 'reviewer').at(-1)?.n ?? 0;
+    return this.t.thread().filter((r) => r.role === 'reviewer').at(-1)?.n ?? 0;
   }
 
   /** Whether the developer acknowledged the latest convergence. */
@@ -147,7 +150,7 @@ export class Closing {
   /** The task's sessions, by role: the one its latest launch started, while the simulated tmux holds it. */
   sessions(): { who: Role; actor: Actor }[] {
     return ROLES.flatMap((who) => {
-      const actor = this.w.actorOf(who);
+      const actor = this.t.actorOf(who);
       return actor && this.w.runtime.actor(actor.ref) === actor ? [{ who, actor }] : [];
     });
   }
@@ -179,18 +182,18 @@ export class Closing {
 
   /** Notes when the task closes, wherever in a pass or a command that happens, and judges a close the watcher made. */
   look(): void {
-    const at = q.task(this.w.db, this.w.taskId)?.closed_at ?? null;
+    const at = q.task(this.w.db, this.t.id)?.closed_at ?? null;
     if (at && this.closedMs === null) {
       this.closedBy = this.by;
       if (this.by === 'watcher') {
         const cause = this.cause();
-        if (!cause.ok) this.fail('A close has a cause', `the watcher closed ${this.w.taskId}, but ${cause.why}`);
+        if (!cause.ok) this.fail('A close has a cause', `the watcher closed ${this.t.id}, but ${cause.why}`);
         for (const { who, actor } of this.sessions()) {
           if (actor.alive && !this.exited(actor)) {
-            this.fail('The watcher closes last', `the watcher closed ${this.w.taskId} while its ${who}'s session ${actor.ref} runs${actor.busy ? ', in a turn,' : ''} and was never sent /exit`);
+            this.fail('The watcher closes last', `the watcher closed ${this.t.id} while its ${who}'s session ${actor.ref} runs${actor.busy ? ', in a turn,' : ''} and was never sent /exit`);
           }
         }
-      } else if (!this.under) this.fail('A close has a cause', `${this.w.taskId} closed on a command of the developer's that closes nothing`);
+      } else if (!this.under) this.fail('A close has a cause', `${this.t.id} closed on a command of the developer's that closes nothing`);
     }
     this.closedMs = at ? Date.parse(at) : null;
   }
@@ -198,7 +201,7 @@ export class Closing {
   /** Before Callboard types into a session. */
   delivering(d: Delivery): void {
     this.look();
-    if (d.participant !== `${this.w.taskId}.author` && d.participant !== `${this.w.taskId}.reviewer`) return;
+    if (d.participant !== `${this.t.id}.author` && d.participant !== `${this.t.id}.reviewer`) return;
     if (d.handoff !== null) {
       if (/The developer is parking task /.test(d.text) && this.parked < this.reopened) this.fail('A reopen starts clean', `${d.ref} was asked for a park's note, but nobody parked the task since its last reopen`);
       if (/^Their words: close it[.!]?$/im.test(d.text)) this.fail('A reopen starts clean', `"close it" went to ${d.ref} as work`);
@@ -248,13 +251,13 @@ export class Closing {
     }
     const timeout = parkTimeout(this.w.db) * 1000;
     for (const { who, actor } of this.sessions()) {
-      if (!actor.alive || listed.has(`${this.w.taskId}.${who}`)) continue;
+      if (!actor.alive || listed.has(`${this.t.id}.${who}`)) continue;
       const since = this.w.clock.t - this.closedMs;
       const why = this.exited(actor) ? 'took its /exit and still runs' : this.held(actor) ? 'the developer typed into it' : since > timeout + 1000 ? `the task closed ${Math.round(since / 1000)}s ago` : null;
-      if (why) this.fail('No silent leftover', `${this.w.taskId} is closed and ${actor.ref} still runs, but attention does not list it (${why})`);
+      if (why) this.fail('No silent leftover', `${this.t.id} is closed and ${actor.ref} still runs, but attention does not list it (${why})`);
     }
     for (const a of this.exitedAtStart) {
-      if (this.w.runtime.actor(a.ref) === a) this.fail('An exited leftover is cleaned up', `every session of ${this.w.taskId} had exited before the pass, which left ${a.ref}'s dead pane`);
+      if (this.w.runtime.actor(a.ref) === a) this.fail('An exited leftover is cleaned up', `every session of ${this.t.id} had exited before the pass, which left ${a.ref}'s dead pane`);
     }
     this.kept();
   }
@@ -262,7 +265,7 @@ export class Closing {
   /** Each launch's session is recorded as ended once, whatever reopens follow. */
   private endedOnce(): void {
     const ended = new Set<string>();
-    for (const e of all<{ detail: string }>(this.w.db, "SELECT detail FROM events WHERE task_id = ? AND kind = 'session-ended' ORDER BY id", this.w.taskId)) {
+    for (const e of all<{ detail: string }>(this.w.db, "SELECT detail FROM events WHERE task_id = ? AND kind = 'session-ended' ORDER BY id", this.t.id)) {
       const launch = e.detail.slice(0, e.detail.indexOf(' '));
       if (ended.has(launch)) return this.fail('An exited leftover is cleaned up', `${launch}'s session is recorded as ended more than once`);
       ended.add(launch);
@@ -277,12 +280,12 @@ export class Closing {
   /** No worktree of a closed task stays once its session is over, if removing it loses nothing. */
   private kept(): void {
     for (const who of ROLES) {
-      const a = this.w.actorOf(who);
+      const a = this.t.actorOf(who);
       const tree = a && this.trees.get(a.cwd);
       if (!a || !tree || !existsSync(a.cwd) || this.w.runtime.actor(a.ref) || this.judgedKept.has(a.launchId)) continue;
       // Judged once, when its session is over: what is published later is not looked at again.
       this.judgedKept.add(a.launchId);
-      if (tree.clean && this.published(tree.head)) this.fail('An exited leftover is cleaned up', `${a.ref} ended and ${this.w.taskId} is closed, but its worktree ${a.cwd} is still there, clean and with ${tree.head.slice(0, 10)} published`);
+      if (tree.clean && this.published(tree.head)) this.fail('An exited leftover is cleaned up', `${a.ref} ended and ${this.t.id} is closed, but its worktree ${a.cwd} is still there, clean and with ${tree.head.slice(0, 10)} published`);
     }
   }
   private readonly judgedKept = new Set<number>();
@@ -290,8 +293,8 @@ export class Closing {
   private afterReopen(): void {
     // A close may judge the worktrees again: they are the reopened task's now.
     this.judgedKept.clear();
-    const s = parkState(q.task(this.w.db, this.w.taskId)!);
-    if (s && !(s.kind === 'parked' && s.how === 'lost')) this.fail('A reopen starts clean', `${this.w.taskId} is ${s.kind} right after the reopen`);
+    const s = parkState(q.task(this.w.db, this.t.id)!);
+    if (s && !(s.kind === 'parked' && s.how === 'lost')) this.fail('A reopen starts clean', `${this.t.id} is ${s.kind} right after the reopen`);
   }
 
   /** At the end of a run, once every session has gone quiet and passes have run since park-timeout. */
@@ -300,7 +303,7 @@ export class Closing {
     const listed = this.listed();
     const s = this.sessions();
     for (const { who, actor } of s) {
-      if (actor.alive && !listed.has(`${this.w.taskId}.${who}`)) this.fail('A close finishes', `the run ended with ${actor.ref} running, and attention does not list it`);
+      if (actor.alive && !listed.has(`${this.t.id}.${who}`)) this.fail('A close finishes', `the run ended with ${actor.ref} running, and attention does not list it`);
       if (actor.alive && !existsSync(actor.cwd)) this.fail('A close finishes', `the run ended with ${actor.ref} running, and its worktree gone`);
     }
     if (!s.some((x) => x.actor.alive)) for (const { actor } of s) this.fail('A close finishes', `the run ended with ${actor.ref}'s dead pane still there`);
@@ -308,7 +311,7 @@ export class Closing {
 
   /** The participants attention lists a left session of. */
   listed(): Set<string> {
-    return this.w.still(() => new Set(attention(this.w.ctx, 'acme').filter((i) => i.kind === 'close-left' && i.task === this.w.taskId).map((i) => i.participant!)));
+    return this.w.still(() => new Set(attention(this.w.ctx, this.t.workspace.name).filter((i) => i.kind === 'close-left' && i.task === this.t.id).map((i) => i.participant!)));
   }
 
   /** Whether the developer typed into the session, Callboard has read that, and nothing released it since. */
@@ -319,8 +322,8 @@ export class Closing {
 
   /** Whether origin's branch or the base holds the commit. */
   private published(head: string): boolean {
-    const { dir, repo } = this.w.paths;
-    return holds(join(dir, 'origin.git'), head, 'refs/heads/feat/demo') || holds(repo, head, 'refs/heads/main');
+    const { path, origin } = this.t.repo;
+    return holds(origin, head, `refs/heads/${this.t.branch}`) || holds(path, head, `refs/heads/${this.t.base}`);
   }
 }
 
@@ -338,11 +341,11 @@ function holds(repo: string, commit: string, ref: string): boolean {
 }
 
 /** Whether the task has work beyond its base, for the developer's merge by hand. */
-export function hasWork(w: World): boolean {
-  return existsSync(join(w.paths.repo, '.git', 'refs', 'heads', 'feat', 'demo')) && !holds(w.paths.repo, 'refs/heads/feat/demo', 'refs/heads/main');
+export function hasWork(t: SimTask): boolean {
+  return existsSync(join(t.repo.path, '.git', 'refs', 'heads', t.branch)) && !holds(t.repo.path, `refs/heads/${t.branch}`, `refs/heads/${t.base}`);
 }
 
 /** Whether every role that was started has its session planned again and not started, as a reopen leaves it. */
-export function toStart(w: World): boolean {
-  return one(w.db, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'planned'", w.taskId) !== undefined;
+export function toStart(t: SimTask): boolean {
+  return one(t.w.db, "SELECT 1 FROM participants WHERE task_id = ? AND status = 'planned'", t.id) !== undefined;
 }

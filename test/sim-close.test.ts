@@ -243,7 +243,7 @@ test('a close keeps a worktree with uncommitted files, and one whose commit is n
   // The author leaves a file; the reviewer's checkout moves to a commit of its own.
   writeFileSync(join(author, 'scratch.txt'), 'not committed\n');
   d.w.git(reviewer, ['commit', '-q', '--allow-empty', '-m', 'Nowhere else']);
-  for (const x of [author, reviewer]) d.w.wrote(x);
+  for (const x of [author, reviewer]) d.w.closing!.wrote(x);
   d.dev({ act: 'close' });
   assert.deepEqual(d.sessions(), []);
   assert.ok(existsSync(join(author, 'scratch.txt')));
