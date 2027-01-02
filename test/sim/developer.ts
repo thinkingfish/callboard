@@ -168,8 +168,8 @@ function choicesNow(w: World, essentialOnly: boolean): { w: number; x: DevAct }[
   if (!essentialOnly && cfg.revise && author?.alive && !author.dialog && !author.input && !author.busy) {
     out.push({ w: cfg.revise, x: { act: 'revise' } }, { w: cfg.revise, x: { act: 'author-asks' } });
   }
-  // A question that waits for the author's answers, as the task's item says: sooner or later the developer takes it as it is.
-  if ((essentialOnly || w.advice) && one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author'", w.taskId) && !author?.busy) {
+  // A question that waits for the author's answers, as the task's item says: sooner or later the developer takes it as it is. Not with cfg.progress, where that would hide a wait that never ends.
+  if ((essentialOnly || w.advice) && !w.cfg.progress && one(w.db, "SELECT 1 FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author'", w.taskId) && !author?.busy) {
     out.push({ w: essentialOnly ? 1 : 0.1, x: { act: 'skip-advice' } });
   }
   if (!essentialOnly) out.push(...w.progress.choices());

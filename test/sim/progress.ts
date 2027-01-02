@@ -122,9 +122,11 @@ export class Progress {
     if (!c || this.resting) return [];
     const a = this.w.actorOf('author');
     const idle = !!a?.alive && !a.busy && !a.dialog && !a.input;
+    // Most often between the author's answer to a point and the question that counts its fix.
+    const soon = one(this.w.db, 'SELECT 1 FROM advisor_points WHERE task_id = ? AND fix_commit IS NOT NULL AND fixed_at IS NULL', this.w.taskId) ? 8 : 1;
     return [
-      ...(this.moved < MOVES ? [{ w: c.moves, x: { act: 'main-moves' } as const }] : []),
-      ...(idle && this.behind() && !this.published() ? [{ w: c.rebase, x: { act: 'rebase' } as const }] : []),
+      ...(this.moved < MOVES ? [{ w: c.moves * soon, x: { act: 'main-moves' } as const }] : []),
+      ...(idle && this.behind() && !this.published() ? [{ w: c.rebase * soon, x: { act: 'rebase' } as const }] : []),
     ];
   }
 
