@@ -49,10 +49,19 @@ The guide now distinguishes a call result from the writer's account and
 gives a way to continue after repeated denials. A fresh writer picks up
 the workspace harness and model and takes queued work again
 (`callboard@0080f65c:src/writer.ts:142-181`, `src/writer.ts:1434`).
-The guide already lists `pref set` and `writer restart` in `teaches`.
-The demo has no such list.
+Round 1 exposed two gaps in recovery. A long briefing can be in a file
+(`callboard@0080f65c:src/launch.ts:923`), and a configured model carries
+over when switching harnesses. The guide now covers both, including when
+to restart the watcher after an upgrade. I added `workspace list` and
+`pref show` to the writer page’s `teaches`. The demo has no such list.
+
+The same review moved the demo home warning ahead of workspace setup
+and made the watcher’s GitHub login and default ready state explicit
+before approval (`callboard@0080f65c:src/publish.ts:919`). The harness
+reference now gives the same skill read threshold as Usage.
 
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the guide, demo and design corrections.
 - `engineering-journal` for the evidence and omissions.
+- `review-exchange` for the editor’s findings and replies.

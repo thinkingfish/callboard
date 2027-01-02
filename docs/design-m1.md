@@ -4380,8 +4380,8 @@ empty file, and one over 64 KiB.
   again. Before asking, the author runs
   `callboard private-check --task T --file <path>` on the draft and checks
   that the body, diff and commit messages name no workspace the work is for.
-  Callboard checks the branch before it pushes. The
-  check covers every name the developer marked private (`privacy.names`);
+  Callboard checks the branch before it pushes. `private-check`
+  covers every name the developer marked private (`privacy.names`);
   beyond it, the author looks only for names it saw in its brief, task, or
   thread. The prompt says it cannot list workspaces and needs no list:
   `callboard workspace list` is the developer's, and an author that tried it

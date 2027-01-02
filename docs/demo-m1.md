@@ -1,6 +1,6 @@
 # Reproducing the M1 demo
 
-Use [Install](guide/install.md) and [Accounts](guide/accounts.md) for the local tools, review bridge and harness logins.
+Use [Install](guide/install.md) for the local tools and review bridge, and [Accounts, step 1](guide/accounts.md#steps) for the harness logins. Wait to run `callboard workspace set` until you have exported `CALLBOARD_HOME` in [One-time setup](#one-time-setup).
 
 There are two ways to run each demo:
 
@@ -454,7 +454,7 @@ callboard advisor status --workspace orchard
 callboard plan demo-a.2 && callboard start demo-a.2
 ```
 
-If review stops advancing, check **Next** in `callboard status demo-a.2` and resolve any hold in `callboard attention`. If the reviewer has findings, [follow the next round](guide/review.md). The advisor waits for implementation review to converge.
+If review stops advancing, check **Next** in `callboard status demo-a.2` and resolve any hold in `callboard attention`. If the reviewer has findings, [follow the next round](guide/review.md). The advisor waits for implementation review to converge. For other causes, see [Waiting](guide/waiting.md).
 
 After convergence and any CI wait, compare advisor status with `callboard status demo-a.2`. Look for the author’s draft request while the advisor reads. L24 is one possible assignment. Follow the launch that actually takes the case.
 
@@ -501,10 +501,17 @@ Return to the first task from Demo 5, `demo-a.1`. Keep it open.
 In the developer’s shell, run `callboard attention`. If **[converged]**
 still shows a wait, follow its instructions. Find the PR-body question
 for **demo-a.1**. Compare the title and the file named after
-**The body to approve** with the diff. Check the account with `gh auth status`.
-If you want to publish that text, run `callboard answer Q2 --approve`,
-replacing Q2 with that question’s number. Callboard opens the PR or
-updates the existing draft. Check the title and body on GitHub.
+**The body to approve** with the diff. Callboard publishes with the GitHub
+login of the shell running `callboard watch`. Run `gh auth status` in a
+shell with that same environment.
+
+By default, the first approval opens the PR ready for review or replaces
+a draft’s placeholder text and marks it ready for review. To open or keep
+a draft, add `--draft` to the command below. See
+[Publication, step 1](guide/publication.md#steps) for other cases.
+
+To publish the text, run `callboard answer Q2 --approve`, replacing Q2
+with that question’s number. Check the title and body on GitHub.
 Start this exercise once the watcher is polling that PR.
 Keep `callboard watch` running. PR #54, the notes, and the feedback below
 are examples.
