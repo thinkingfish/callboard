@@ -341,7 +341,7 @@ test('a start takes no place an older launch of its workspace waits for, unless 
   for (const id of ['demo.4', 'demo.5', 'hush.2']) planned(id);
 
   // One place is free, and demo.3 has waited for it: demo.4 stands in line behind it.
-  assert.equal(start('demo.4'), 'waiting: session limit: 2nd in line, 1 of 2 sessions (resources.max-sessions), and the free place goes to demo.3.worker, which has waited longer. Callboard starts it by itself once a place is free (the watcher must be running); to start it now: callboard start demo.4 --role worker --force');
+  assert.equal(start('demo.4'), 'waiting: session limit: 2nd in line, 1 of 2 sessions (resources.max-sessions), and a place is kept for demo.3.worker, which has waited longer. Callboard starts it by itself once a place is free (the watcher must be running); to start it now: callboard start demo.4 --role worker --force');
   assert.deepEqual(started(), []);
   // Another workspace's line is its own, and asking again for the one that waited longest starts it.
   assert.match(start('hush.2'), /^started /);
@@ -356,6 +356,43 @@ test('a start takes no place an older launch of its workspace waits for, unless 
   // The watcher then takes the line in its order.
   startWaiting(w.c);
   assert.deepEqual(started(), ['hush.2.worker', 'demo.3.worker', 'demo.5.worker', 'demo.4.worker']);
+});
+
+test("a start leaves each older launch the place it could take under its own initiative's limit, whatever limit the start has (I464)", (t) => {
+  const w = world(t);
+  run(w.db, "INSERT INTO initiatives (id, name, client, delivery, created_at) VALUES ('wide', 'Wide', 'acme', 1, ?)", ago(60));
+  const cap = (ini: string, n: number | null) => (n === null
+    ? run(w.db, "DELETE FROM prefs WHERE layer = 'initiative' AND scope = ?", ini)
+    : run(w.db, "INSERT OR REPLACE INTO prefs (layer, scope, key, value, set_at) VALUES ('initiative', ?, ?, ?, ?)", ini, LIMIT, String(n), ago(60)));
+  const start = (id: string) => {
+    const before = all<{ id: number }>(w.db, 'SELECT id FROM launches').length;
+    const outcome = startTask(w.db, w.c.adapter, id)[0]!.outcome;
+    // Put back as it was: each case asks about the same line.
+    if (all(w.db, 'SELECT id FROM launches').length > before) {
+      run(w.db, 'DELETE FROM launches WHERE participant_id = ?', `${id}.worker`);
+      run(w.db, "UPDATE participants SET status = 'planned', adapter_ref = NULL WHERE id = ?", `${id}.worker`);
+    }
+    run(w.db, 'DELETE FROM launch_waits WHERE participant_id = ?', `${id}.worker`);
+    return outcome;
+  };
+  w.session('demo.1');
+  w.waits('demo.3', { min: 10, roles: ['worker'] });
+  w.waits('wide.1', { roles: ['worker'] });
+  // One session runs. demo.3 may be the second; wide.1, started first, would be that one and leave demo.3 none.
+  cap('demo', 2);
+  const held = /^waiting: session limit: 2nd in line, 1 of 2 sessions \(resources\.max-sessions\), and a place is kept for demo\.3\.worker, which has waited longer\./;
+  cap('wide', 3);
+  assert.match(start('wide.1'), held);
+  cap('wide', null);
+  assert.match(start('wide.1'), held, 'nor with no limit of its own');
+  // demo.3's own limit holds it already, so no start takes a place from it.
+  cap('demo', 1);
+  cap('wide', 3);
+  assert.match(start('wide.1'), /^started /);
+  // demo.3 has room beyond the limit of wide.1, which takes nothing from it.
+  cap('demo', 3);
+  cap('wide', 2);
+  assert.match(start('wide.1'), /^started /);
 });
 
 test('a forced start goes ahead of the line, and a parked launch in it holds no place (I464)', (t) => {

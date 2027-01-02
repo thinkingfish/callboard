@@ -295,25 +295,33 @@ export function heldLaunches(db: DB, mem: Memory = readMemory()): HeldLaunch[] {
   });
 }
 
+/** Which of these waiting launches could start, taken in their order from this many sessions, each under its own session limit. */
+function couldStart(line: readonly HeldLaunch[], sessions: number): HeldLaunch[] {
+  let n = sessions;
+  return line.filter((h) => {
+    const max = h.gate.t.maxSessions;
+    if (isShort(h.gate.reasons) || (max !== null && n >= max)) return false;
+    n++;
+    return true;
+  });
+}
+
 /**
- * Why a launch there is room for stands in line all the same: older launches
- * of its workspace wait to take every place that is free under the session
- * limit. Null when it may start. An older one that its own limits still hold
- * could not take a place now, so it keeps none.
+ * Why a launch there is room for stands in line all the same: started now, it
+ * would leave an older launch of its workspace, which could start now, no
+ * place under that one's own limit. Limits may differ by initiative, so what
+ * counts is what the older ones lose, not the limit of this one. Null when
+ * they lose nothing: it may start.
  */
 export function placesTaken(db: DB, p: ParticipantRow, task: TaskRow, g: Gate): string | null {
-  const max = g.t.maxSessions;
-  if (max === null || isStanding(db, task)) return null;
+  if (isStanding(db, task)) return null;
   const client = workspaceOfTask(db, task);
   const line = heldLaunches(db, g.mem).filter((h) => h.client === client && h.place !== null);
   const mine = line.findIndex((h) => h.p.id === p.id);
   const older = mine < 0 ? line : line.slice(0, mine);
-  const ahead = older.filter((h) => h.gate.ok);
-  const free = max - g.sessions;
-  if (ahead.length < free) return null;
-  const first = ahead.slice(0, free).map((h) => h.p.id);
-  const goes = free === 1 ? `the free place goes to ${first[0]}, which has` : `the ${free} free places go to ${first.slice(0, -1).join(', ')} and ${first.at(-1)}, which have`;
-  return `${limitText(g.sessions, max, [older.length + 1])}, and ${goes} waited longer`;
+  const after = couldStart(older, g.sessions + 1);
+  const loses = couldStart(older, g.sessions).find((h) => !after.includes(h));
+  return loses ? `${limitText(g.sessions, loses.gate.t.maxSessions!, [older.length + 1])}, and a place is kept for ${loses.p.id}, which has waited longer` : null;
 }
 
 /** Whether what holds a launch is only a policy: nothing is short. */

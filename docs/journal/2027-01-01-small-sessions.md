@@ -21,9 +21,9 @@ fix, and all five were there.
   has, in the words `task add` uses (`sharesDirectories` in `src/tasks.ts`). It looks
   again when the developer approves a held handoff, before the scope is widened, and in
   the transaction that adds the task.
-- **I464.** A start without `--force` joins the line when older launches of its
-  workspace would fill every place that is free under the session limit (`placesTaken`
-  in `src/gate.ts`). With room for them and for it, it starts.
+- **I464.** A start without `--force` joins the line when it would leave an older launch
+  of its workspace, which could start now, no place under that one's own session limit
+  (`placesTaken` in `src/gate.ts`). When the older ones lose nothing, it starts.
 - **I385.** A launch keeps where its session was found (`launches.place`, the socket path
   of its tmux server). Before the adapter says a session has gone, it asks the server
   there. If the session runs there, tmux counts as out of reach: the pass ends nothing,
@@ -40,7 +40,9 @@ fix, and all five were there.
 - **I464 counts places, not waits.** An older launch that could not start now keeps no
   place: one of a parked task, one in its pause after a failed start, or one that its own
   initiative's lower limit holds. Holding a start for these would leave a place empty.
-  Another workspace's line is apart, as it was.
+  Another workspace's line is apart, as it was. The first version compared the older
+  launches with the new start's own limit, so a start from an initiative with a higher
+  limit, or none, could still take the last place (round 1 of the review).
 - **I385 refuses rather than reaches over.** The adapter could have gone on with
   `tmux -S <path>` for the sessions it found there. New sessions would then start on a
   second server, and every command shown to the developer would need the path. The watcher
