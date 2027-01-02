@@ -17,6 +17,7 @@ import { isTurn } from './core/predict.ts';
 import { deferring } from './park.ts';
 import { coveringTask, isYours, waitDelegate } from './delegate.ts';
 import { mergedCloseWaits } from './close.ts';
+import { lineReader } from './mergeline.ts';
 import { stoppedAfterMinutes } from './speakers.ts';
 import { ackedAt, idleAfterMinutes, clock, mergeWait, plural, type AttentionItem } from './view.ts';
 
@@ -49,7 +50,7 @@ function holdersOf(c: Ctx, client: string, items: readonly AttentionItem[]): Hol
     const task = q.task(c.db, id)!;
     const sessions = rows.filter((p) => p.task_id === id);
     const quietAt = latest(sessions.map((p) => p.state_at));
-    const s = standing(c, task, sessions, items.filter((i) => i.task === id));
+    const s = standing(c, client, task, sessions, items.filter((i) => i.task === id));
     return { task, sessions, quietAt, waitsForRole: null, ...s, doneAt: latest([quietAt, s.doneAt]) };
   });
 }
@@ -59,7 +60,7 @@ const latest = (times: readonly (string | null | undefined)[]): string => times.
 
 type Standing = Pick<Holder, 'ended' | 'done' | 'waitsOnYou'> & Partial<Pick<Holder, 'waitsForRole' | 'doneAt'>>;
 
-function standing(c: Ctx, task: TaskRow, sessions: readonly ParticipantRow[], items: readonly AttentionItem[]): Standing {
+function standing(c: Ctx, client: string, task: TaskRow, sessions: readonly ParticipantRow[], items: readonly AttentionItem[]): Standing {
   const goesOn = { ended: null, done: false, waitsOnYou: null };
   // One that works, or is still starting or ending, can free its place by itself.
   if (deferring(task) || sessions.some((p) => p.status === 'launching' || !['idle', 'exited', 'permission'].includes(p.state))) return goesOn;
@@ -89,7 +90,9 @@ function standing(c: Ctx, task: TaskRow, sessions: readonly ParticipantRow[], it
   const pr = q.pr(c.db, task.id);
   if (pr?.state === 'OPEN') {
     // Checks, a push, or a conflict still to settle are the author's or a delegate's.
-    const merge = next.next === 'converged' ? mergeWait(c.db, task.id, next.round.commit) : undefined;
+    const line = lineReader(c, client)(task.id);
+    if (line?.kind === 'turn' || line?.kind === 'behind') return { ended, done: false, waitsOnYou: `the merges ahead of its PR (${line.text})` };
+    const merge = next.next === 'converged' && line?.kind !== 'held' ? mergeWait(c.db, task.id, next.round.commit) : undefined;
     return { ended, done: false, waitsOnYou: merge ?? null };
   }
   const delegated = coveringTask(c.db, 'cleanup', task.id).length > 0 || (ended === 'converged' && coveringTask(c.db, 'converged', task.id).length > 0);

@@ -2,7 +2,7 @@
 id: "publication"
 kind: "troubleshooting"
 requires: ["attention"]
-teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "pr ready", "docs helped", "digest helped", "log", "ack", "close", "answer", "release", "status", "probe", "briefing show", "advisor briefings", "advisor restart", "advisor item", "pref show", "submit"]
+teaches: ["pr seen", "pr retry", "pr keep", "pr restore", "pr ready", "docs helped", "digest helped", "log", "ack", "close", "answer", "release", "status", "probe", "briefing show", "advisor briefings", "advisor restart", "advisor item", "pref show", "submit", "merge", "merge first"]
 for: ["operator"]
 ---
 
@@ -227,6 +227,21 @@ flowchart TD
 The console names the briefing its dialog shows beside **Approve**. In a terminal, `callboard answer Q2 --approve --briefing B12` names one, and leaving it out names none. The comment leaves out the points the author fixed, and never carries the author’s reasons or what the advisor found in the PR’s text. Nothing about the rest of a stack goes there either: not its overview, not the task’s place in it, and no point marked `[stack]`. When points are left out, the dialog shows the comment as it will be posted. Callboard refuses a briefing of another task, one not written yet, one with nothing to add or nothing left to post, and one an advisor wrote for you alone under older instructions. The named briefing waits for its commit and a clear privacy check. Callboard looks for an existing comment before posting. After three automatic retries, the developer controls the next attempt.
 
 **Approvals from before you upgraded to this version** named no briefing. Callboard posts the latest round’s briefing at that approval, unless the advisor wrote it under the old instructions or the PR’s first approval came before Callboard posted briefings.
+
+## See which PR merges next
+
+Once you approve a PR’s title and body, it joins the merge line for its target branch. The first one you approved goes first. Callboard doesn’t merge these PRs because of the line, apart from scheduled [auto-merge](schedules.md) runs. It tells you, or whoever merges for you, which to take.
+
+Run `callboard merge` to see the line. **Stage** in `callboard status` and the task in the console’s Workstreams tab say the same.
+
+| What it says | What it means |
+| --- | --- |
+| `merging next · CI on current main` | Merge this one next, once it has what follows the dot. `ready to merge` means it needs nothing more |
+| `behind #260 · stacked on it` | It builds on #260, so #260 merges first |
+| `3rd to merge` | It waits its turn |
+| `1st in line, not ready · conflicts with main` | Somebody has to act on it first. It keeps its place, and the next one that is ready goes ahead |
+
+To change the order, run `callboard merge first harvest.1`, or press **first** on the task in the console. PRs it is stacked on move with it. If a repository’s merges don’t follow Callboard’s order, turn the line off there with `callboard pref set --repo PATH merge.order none`.
 
 ## Is the task still open?
 

@@ -3,8 +3,8 @@
 // last polls said of a repository's PRs, the runs asked for so far, and each
 // base branch's tip, and say what to ask for now and what each PR waits for.
 //
-// For each base branch, with the PRs that are ready to merge in the order the
-// developer approved their texts: the first one on the base; the second one
+// For each base branch, with the PRs that are ready to merge in the order of
+// the merge line (src/core/mergeline.ts): the first one on the base; the second one
 // after the first (a stacked run); then every other on the base, the second
 // included. A run is asked for once for each PR's head, base, and commit
 // merged first, whatever became of it. Two PRs on one head each have their
@@ -24,8 +24,8 @@ export interface RetestPr {
   /** The branch it merges into, and that branch's tip as this PR's own poll saw it. */
   baseRef: string;
   base: string;
-  /** When the developer first approved its title and body. */
-  approvedAt: string;
+  /** Its place in the order the repository's PRs are to merge; Infinity while it has none. */
+  place: number;
   /** What has to happen before it is ready, following "once"; null when it is. */
   wait: string | null;
   /** Null when nothing says how CI stands on that head and base. */
@@ -98,8 +98,8 @@ export interface Retests {
 
 const ENDED_BADLY: Result[] = ['failed', 'cancelled', 'lost', 'unreadable', 'refused'];
 
-/** The PRs in the order they are to merge: by when the developer approved their texts, then by number. */
-const inOrder = (prs: RetestPr[]) => [...prs].sort((a, b) => (a.approvedAt === b.approvedAt ? a.number - b.number : a.approvedAt < b.approvedAt ? -1 : 1));
+/** The PRs in the order they are to merge. */
+const inOrder = (prs: RetestPr[]) => [...prs].sort((a, b) => (a.place === b.place ? a.number - b.number : a.place - b.place));
 
 /**
  * What to ask for in one repository. inProgress: the requests of Callboard's

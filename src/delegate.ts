@@ -6,6 +6,7 @@
 // runs as the same Unix user (see "Delegations" in docs/design-m1.md).
 import { type DB, getSetting, logEvent, now, tx } from './db.ts';
 import { nowMs } from './clock.ts';
+import { planFirst } from './mergeline.ts';
 import { stackHold } from './stackwork.ts';
 import { type LaunchRow, type ParticipantRow, type TaskRow, all, one, q, requesterOf, requesterText, run } from './store.ts';
 import { holdingQuestions, releaseHold, taskSnapshot, typedHold, type Ctx } from './engine.ts';
@@ -27,7 +28,7 @@ export function isDelegationKind(s: string): s is DelegationKind {
 
 /** Each kind: what it lets the delegate do, in the developer's words. */
 export const KIND_HELP: Record<DelegationKind, string> = {
-  converged: "a pair task's follow-up after convergence: reminding the author of the journal entry and the PR's text, the merge under your merge policy, a run of CI asked for on the PR (callboard ci run), and closing the task (callboard ack, callboard close). The author writes the PR's text and you approve it. Callboard pushes the branch and opens the PR: once you approve the text, or, where pr.draft-at-convergence is on, at convergence, before you approve, as a draft with placeholder text. Covers [converged] and [merged]",
+  converged: "a pair task's follow-up after convergence: reminding the author of the journal entry and the PR's text, the merge under your merge policy, a run of CI asked for on the PR (callboard ci run), moving the PR to the front of the merge line, past PRs it covers too and you did not move there (callboard merge first), and closing the task (callboard ack, callboard close). The author writes the PR's text and you approve it. Callboard pushes the branch and opens the PR: once you approve the text, or, where pr.draft-at-convergence is on, at convergence, before you approve, as a draft with placeholder text. Covers [converged] and [merged]",
   ready: 'planning and starting a task once it is [ready] (not held, and nothing left to wait for: no task, or only tasks that have closed or merged), subject to the memory gate (callboard plan, callboard start, never --force), and retrying or abandoning a launch the delegate itself started (callboard retry, callboard launch abandon). Covers [ready], and the launch problems of launches it started',
   'own-holds': 'typing a message into a session with callboard say, which starts it with the delegate\'s tag and holds delivery to the session, and releasing that hold (callboard release). A hold you caused stays yours. Covers those [typed] items, and [stopped]: a session that went quiet with work still owed, whose reply the delegate reads and answers',
   cleanup: "cleaning up what Callboard created: an ended task's idle sessions (callboard close), and the temp files of a Callboard session of the delegation's workspace (callboard cleanup temp). Covers those [cleanup] items",
@@ -700,7 +701,7 @@ export interface Acting {
 const positionals = (tokens: string[]) => tokens.filter((t) => !t.startsWith('-'));
 const hasFlag = (tokens: string[], ...names: string[]) => tokens.some((t) => names.some((n) => t === `--${n}` || t.startsWith(`--${n}=`)));
 
-const COVERED = 'the kinds are converged (ack, close, ci run), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), tests (tests first), and messages (message deliver, message decline); every delegate may post status with note, and name a task it covers with task name';
+const COVERED = 'the kinds are converged (ack, close, ci run, merge first), ready (plan, start, and retry and launch abandon of its own launches), own-holds (say, typing, release), cleanup (close, cleanup temp), park (park, resume), tests (tests first), and messages (message deliver, message decline); every delegate may post status with note, and name a task it covers with task name';
 
 /**
  * Whether a delegation lets agent take the action argv names (without
@@ -791,6 +792,24 @@ export function checkDelegated(c: Ctx, argv: string[], agent: string, client?: s
         if (!mine('converged', id)) return none(`${agent} holds no converged delegation for ${id}`);
       }
       return { agent, kind: 'converged', tasks };
+    }
+    case 'merge': {
+      if (rest[0] !== 'first') return none('of merge, only merge first is a delegate\'s; merge alone is a read: run it without --as');
+      const [id, ...more] = positionals(rest.slice(1));
+      if (!id || more.length) return { refuse: `usage: merge first <task> --as ${agent}` };
+      if (!inLane(id) || !taskScope(db, id)) return { refuse: `merge first: no task ${id}` };
+      if (!mine('converged', id)) return none(`${agent} holds no converged delegation for ${id}`);
+      const plan = planFirst(c, id, client);
+      if ('refuse' in plan) return { refuse: `merge first: ${plan.refuse}` };
+      const named = (ids: string[]) => {
+        const seen = ids.filter(inLane);
+        return [seen.join(', '), ids.length > seen.length && `${seen.length ? 'and ' : ''}${ids.length - seen.length} of another workspace`].filter(Boolean).join(' ');
+      };
+      const others = [...plan.moved, ...plan.passed].filter((t) => !mine('converged', t));
+      if (others.length) return none(`it would move or pass the PR of ${named(others)}, for which ${agent} holds no converged delegation`);
+      const yours = plan.passed.filter((t) => q.task(db, t)!.merge_place_by === 'developer');
+      if (yours.length) return none(`it would pass the PR of ${named(yours)}, which the developer moved to the front`);
+      return { agent, kind: 'converged', tasks: plan.moved };
     }
     case 'plan':
     case 'start': {

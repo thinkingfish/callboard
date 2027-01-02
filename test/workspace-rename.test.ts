@@ -97,7 +97,7 @@ const NO_NAME: Record<string, string> = {
   standing_uses: 'agent note',
   submissions: 'revision commit_sha inputs_json note warning rebase_of carry carry_from carry_note',
   take_backs: 'agent',
-  tasks: 'branch base name origin brief outcome close_reason template parked_how park_reason park_by skills_off plugins_off',
+  tasks: 'branch base name origin brief outcome close_reason template parked_how park_reason park_by merge_place_by skills_off plugins_off',
   tracked: 'repo rev paths pinned',
   tracked_worktrees: 'repo path rev',
   typing_claims: 'agent',

@@ -1148,6 +1148,12 @@ CREATE TABLE tasks (
   -- anything in the queue moves (task move, task later). NULL: added since,
   -- so after those with one, by when it was added (src/core/stacks.ts).
   queue_place   INTEGER,
+  -- Its PR's place in the merge line of its base branch, set when anything in
+  -- that line moves (merge first), and who last moved it: 'developer' or a
+  -- delegate's name. NULL: joined since, so after those with a place, by when
+  -- the developer first approved its text (src/core/mergeline.ts).
+  merge_place   INTEGER,
+  merge_place_by TEXT,
   UNIQUE (repo, branch)
 );
 

@@ -9,8 +9,8 @@ prs: []
 
 Callboard task `callboard.294`, from idea I564; scope agreed with the developer
 on 2027-01-01. Single-PR lifecycle: the branch `merge-line` merges this entry.
-It builds on `small-names` (`callboard.288`). This is the plan, to be reviewed
-before any code.
+It builds on `small-names` (`callboard.288`). The plan was reviewed and converged
+at c437e62b before any code; Outcome says what was built and where it differs.
 
 ## Goal
 
@@ -245,12 +245,11 @@ One PR, in this order of commits, each with its tests first:
   closed, and reopened; a lapsed approval approved again. Moving the upper of two
   stacked PRs that are otherwise ready: the answer shows the lower one merging
   next and the moved one behind it, as `callboard merge` and status then do.
-- The refusal, in `test/cli-ci-retest.test.ts`'s setting: A passed on an old main,
-  and GitHub refused a run for a third task. A is held up, a green scheduled B
-  behind it is merging next and is merged, and once a run on demand starts, A is
-  next again. With a result on the current main, A stays next through a refusal.
-- `test/retest.test.ts`, `test/cli-ci-retest-stacked.test.ts`, and
-  `test/cli-schedule.test.ts`: the line's order decides.
+- The refusal, in `test/cli-merge-line.test.ts`: A passed on an old main, and
+  GitHub refused a run for a third task. A is held up, B, green on the current
+  main, is merging next, and once a run on demand is asked for, A is next again.
+- `test/cli-merge-moves.test.ts` (moving, who may, other workspaces, an
+  auto-merge run) and `test/retest.test.ts`: the line's order decides.
 - Status, attention, and board built from one database agree (criterion 1), and
   the text before approval is unchanged (criterion 3).
 - `test/console-page.test.ts`: the row, the link, the command, its completion.
@@ -259,9 +258,33 @@ The schema changes, so the full check is needed. CI runs it on the draft PR.
 
 ## Outcome
 
-Open: nothing is built yet.
+Built as planned: the order and states (`src/core/mergeline.ts`), the facts and
+moves (`src/mergeline.ts`), `callboard merge` and `merge first`, the delegate's
+gate, `merge.order`, and the texts in status, attention, the delegated list, and
+the console. CI's retests and auto-merge runs take the same order.
+
+| Criterion | Result |
+| --- | --- |
+| 1. One order | Held. Status, the `[converged]` item, the board, and `callboard merge` read one function; a test compares all four from one database. Retests and auto-merge follow a move. |
+| 2. Never ahead of one it is stacked on | Held over all 543 acyclic sets of links among four PRs, in each of 24 stored orders. |
+| 3. Nothing changes before approval, or with the line off | Held for status, by test; the existing tests of those texts pass unchanged. |
+| 4. No other workspace's names | Held for `callboard merge` as `--workspace` and as a launched session. The task's log counts another workspace's PR without its ID. |
+| 5. First approved goes first | Held. `test/cli-ci-retest*.test.ts` pass unchanged. |
+| 6. Agrees with the `Check` line | By construction: both read `mergeLacks`. No test compares the two texts for every case. |
+
+What differs from the plan:
+
+- A delegate's later move does not clear the record that the developer moved a
+  PR. Otherwise a delegate could move it again and then pass it.
+- Asking for a PR that is first already still records that the developer wants
+  it there, so a delegate cannot pass it afterwards.
+- The refusal test shows B merging next, not an actual merge of B. The
+  auto-merge test shows that such a run merges once it is next.
 
 ## Appendix: Skills Invoked
 
 - `superpowers:using-superpowers`: loaded at the session's start.
 - `engineering-journal`: this entry's shape.
+- `review-exchange`: the rounds of the plan's review.
+- `superpowers:receiving-code-review`: the plan's two findings, each checked
+  against the code before it was accepted.

@@ -2354,6 +2354,38 @@ test('the agents view lists the test queue, and a waiting run\'s first button, o
   assert.match(String(p.run('S.msg')), /^E471: :tests first TASK\|PID \[--undo\]/);
 });
 
+test('a PR in the merge line says how it stands in the workstream row and the task pane, and the first button, or :merge first, moves it', () => {
+  const p = loadPage();
+  const merge = (place: number, kind: string, text: string) => ({ state: 'converged', word: 'to merge', next: 'yours: merge', merge: { place, kind, text } });
+  const tasks = [
+    { ...taskView('demo.1'), ...merge(1, 'next', 'merging next · CI on current main') },
+    { ...taskView('demo.2'), ...merge(2, 'behind', 'behind #1 · stacked on it') },
+    { ...taskView('demo.3'), merge: null, state: 'converged', word: 'converged', next: 'yours: read the PR text' },
+  ];
+  p.run(`B = ${JSON.stringify({ ...BOARD, attention: [], streams: [{ ...BOARD.streams[0]!, tasks: ['demo.1', 'demo.2', 'demo.3'] }], tasks })};`);
+  p.run("runCommand(':streams'); render();");
+  const rows = p.panes()[0]!.text;
+  assert.match(rows, /to merge.*merging next · CI on current main.*to merge.*behind #1 · stacked on it.*converged.*yours: read the PR text/);
+  const firstOf = (id: string) => {
+    const pane = p.panes().find((e) => e.dataset['key'] === `task:${id}`)!;
+    return { text: pane.text, buttons: pane.all().filter((e) => e.tagName === 'BUTTON' && e.text === 'first') };
+  };
+  p.run("S.level = 1; S.stream = 'demo'; render();");
+  const top = firstOf('demo.1');
+  assert.match(top.text, /merging next · CI on current main/);
+  assert.equal(top.buttons.length, 0, 'the first one has nowhere to go');
+  const second = firstOf('demo.2');
+  assert.match(second.text, /behind #1 · stacked on it/);
+  assert.equal(second.buttons.length, 1);
+  second.buttons[0]!.fire('click', { stopPropagation: () => {} });
+  assert.deepEqual(p.sent.at(-1), { cmd: 'merge', args: ['first', 'demo.2'] });
+  p.run("runCommand(':merge first demo.1');");
+  assert.deepEqual(p.sent.at(-1), { cmd: 'merge', args: ['first', 'demo.1'] });
+  p.run("runCommand(':merge last demo.1');");
+  assert.match(String(p.run('S.msg')), /^E471: :merge first \[TASK\]/);
+  assert.deepEqual(Array.from(p.run("names('merge', ['merge', 'first', ''])") as string[]), ['demo.1', 'demo.2']);
+});
+
 test('the agents view: a row per running session, the ended left out until :agents all, and a pane per profile', () => {
   const p = withBoard();
   p.run(`B.agents = ${JSON.stringify(AGENTS)};`);

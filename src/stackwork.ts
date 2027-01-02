@@ -148,7 +148,7 @@ export function doneText(db: DB, t: TaskRow): string | null {
 }
 
 /** The tasks a task depends on, and which of them closed or merged. */
-function linksOf(db: DB, taskId: string): { id: string; done: boolean }[] {
+export function linksOf(db: DB, taskId: string): { id: string; done: boolean }[] {
   return all<{ after: string }>(db, 'SELECT after FROM task_after WHERE task_id = ? ORDER BY at, after', taskId).map(({ after }) => {
     const t = q.task(db, after);
     return { id: after, done: !t || doneText(db, t) !== null };
@@ -239,7 +239,10 @@ const hasAuthor = (db: DB, taskId: string): boolean => !!one(db, "SELECT 1 FROM 
  * Why a task's PR is not to be merged yet because of its place in a stack,
  * as "it waits for PR #7 (demo.1), below it"; null when it may be.
  */
-export function stackHold(db: DB, task: TaskRow): string | null {
+export const stackHold = (db: DB, task: TaskRow): string | null => stackState(db, task)?.text ?? null;
+
+/** The same, with its kind. waits: what it builds on has not merged; closed: that closed without a merge; rebase: its author is to rebase it; unseen: GitHub does not show the rebase yet. */
+export function stackState(db: DB, task: TaskRow): { kind: 'waits' | 'closed' | 'rebase' | 'unseen'; text: string } | null {
   const waits = linksOf(db, task.id).filter((l) => !l.done).map(({ id }) => {
     // Shown in views and prompts of the task's own workspace, which name no other's task.
     const t = q.task(db, id);
@@ -247,16 +250,16 @@ export function stackHold(db: DB, task: TaskRow): string | null {
     const pr = q.pr(db, id);
     return pr && pr.state !== 'MERGED' ? `PR #${pr.number} (${id})` : id;
   });
-  if (waits.length) return `it waits for ${waits.join(' and ')}, below it`;
+  if (waits.length) return { kind: 'waits', text: `it waits for ${waits.join(' and ')}, below it` };
   if (atBottom(db, task.id)) return null;
   const m = moveOf(db, task.id)!;
   const { below, task: on } = belowOf(db, m);
   if (below === 'closed') {
     const unread = unreadSinceClose(db, on!.id);
-    return `it builds on the branch of ${on!.id}, which closed${unread ? `, and GitHub has not said yet whether PR #${unread.number} merged` : ' without a merge'}`;
+    return { kind: 'closed', text: `it builds on the branch of ${on!.id}, which closed${unread ? `, and GitHub has not said yet whether PR #${unread.number} merged` : ' without a merge'}` };
   }
   const tip = gitAt(task.repo, `refs/heads/${task.branch}`);
-  return m.on_task || !tip || rebaseOwed(db, task, tip) ? `it is to be rebased onto ${task.base}` : `it was rebased onto ${task.base}, and GitHub does not show that yet`;
+  return m.on_task || !tip || rebaseOwed(db, task, tip) ? { kind: 'rebase', text: `it is to be rebased onto ${task.base}` } : { kind: 'unseen', text: `it was rebased onto ${task.base}, and GitHub does not show that yet` };
 }
 
 /** Where a new branch of the task starts when it builds on another's; null when it starts from its own base. */

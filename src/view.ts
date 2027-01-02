@@ -21,6 +21,8 @@ import { type Round, readPosition } from './core/thread.ts';
 import { MOST_STARTS } from './startagain.ts';
 import { pausing, waitOf, forceCommand, heldLaunch, resourceItems, startsOnce, stuckAction, stuckHolder, stuckLine, tmuxStuckSince, viewOf, waitingStage, waitText, watcherAdvice, watcherHealth, watcherLine } from './gate.ts';
 import { mergeCheck } from './scope.ts';
+import { lineReader } from './mergeline.ts';
+import type { LineStand } from './core/mergeline.ts';
 import { baseOf, belowBranch, goingInto, mergedAway, moveOf, stackHold } from './stackwork.ts';
 import { ownFilesChanged } from './carry.ts';
 import { fileNames } from './core/conflicts.ts';
@@ -98,6 +100,9 @@ export function stage(rounds: Round[], p: Prediction, solo: boolean): string {
   if (rounds.length === 0) return p.next === 'reviewer' ? 'submitted; awaiting first review' : 'implementation';
   return `agent review: ${rounds.length} round(s), ${reviewerRounds} by the reviewer`;
 }
+
+/** The same once the developer approved the PR's text: how it stands in the merge line comes first. */
+export const lineStage = (line: LineStand | null, text: string): string => (line ? `${line.text}; ${text}` : text);
 
 /** What one participant is doing or waiting for, in words. */
 export function waitingFor(c: Ctx, part: ParticipantRow, p: Prediction, pending: HandoffRow[], questions: QuestionRow[]): string {
@@ -211,6 +216,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
   else if (health.stale) out.push(`! ${watcherLine(health, v)}\n  ${watcherAdvice(health)}\n`);
   if (inis.length === 0) out.push('No initiatives tracked.');
   const laned = new Set<string>();
+  const lineOf = lineReader(c, opts.client);
   const initiativeLines = (ini: InitiativeRow) => {
     const lines = ini.goal ? [`  Goal      ${ini.goal}`] : [];
     // One line per workspace, under its first initiative: whether its sessions run in a namespaced lane.
@@ -282,7 +288,7 @@ export function statusText(c: Ctx, opts: { all?: boolean; client?: string; task?
       const off = switchesText(parseSwitches(t));
       if (off) out.push(`    Off     ${off} (this task's sessions only)`);
       const waits = notStartedLines(c.db, t.id, snap.prediction, opts.client);
-      out.push(`    Stage   ${waits?.stage ?? waitingStage(c.db, t) ?? stage(snap.rounds, snap.prediction, snap.solo)}`);
+      out.push(`    Stage   ${waits?.stage ?? waitingStage(c.db, t) ?? lineStage(lineOf(t.id), stage(snap.rounds, snap.prediction, snap.solo))}`);
       out.push(`    Next    ${describePrediction(snap.prediction)}`);
       if (snap.cap) out.push(`    Cap     ${unconvergedReviewerRounds(snap.rounds, snap.submissions)} of ${snap.cap.cap} reviewer rounds without convergence; the cap is ${roundCapSource(snap.cap)}`);
       if (waits) out.push(`    Start   ${waits.start}`);
@@ -622,7 +628,7 @@ export function endedTasks(c: Ctx, f: TaskFilter): { task: TaskRow; end: Ending 
  * Converged is not done: the developer still reads it, opens a PR, merges,
  * and closes the task.
  */
-function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, on: Convergence, rounds: Round[], submissions: SubmissionRef[]): AttentionItem | null {
+function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number }, on: Convergence, rounds: Round[], submissions: SubmissionRef[], line: LineStand | null): AttentionItem | null {
   const { round } = on;
   if (ackedAt(c.db, t.id, round.n)) return null;
   const exchange = exchangeRounds(rounds, submissions, round);
@@ -654,8 +660,8 @@ function convergedItem(c: Ctx, t: TaskRow & { ini_name: string; delivery: number
   const pr = q.pr(c.db, t.id);
   const waits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED' ? stackHold(c.db, t) : null;
   return {
-    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen),
-    text: `Task ${t.id} "${t.title || t.branch}" converged: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}${asks}`,
+    key: `converged:${t.id}:${round.n}`, kind: 'converged', initiative: t.ini_name, task: t.id, at: seen, ...developerWait(c.db, t.id, on.commit, seen, line),
+    text: `Task ${t.id} "${t.title || t.branch}" converged${line ? ` (PR #${pr!.number}: ${line.text})` : ''}: ${round.agent} converged at round ${round.n} (commit ${round.commit.slice(0, 10)}) after ${plural(reviewerRounds, 'reviewer round')}${carriedWords(on)}; ${yours}.${waits ? ` PR #${pr!.number} ${waits.replace(/^it /, '')}.` : ''}${textStands(c.db, t, on.commit)}${against}${ask}${briefed}${asks}`,
     action: `callboard ack ${t.id}`,
   };
 }
@@ -687,12 +693,14 @@ function textStands(db: DB, t: TaskRow, commit: string): string {
  * delegate's, the latest answer since the convergence, if any, is when its
  * wait ended.
  */
-function developerWait(db: DB, taskId: string, commit: string, seen: string): { waitsOn?: string; waitEnded?: string } {
+function developerWait(db: DB, taskId: string, commit: string, seen: string, line: LineStand | null): { waitsOn?: string; waitEnded?: string } {
   const open = q.openQuestions(db, taskId);
   if (open.length) {
     return { waitsOn: open.map((x) => (x.kind === 'pr-body' ? `your approval of the PR body (Q${x.id})` : `your answer to Q${x.id}`)).join(' and ') };
   }
-  const merge = mergeWait(db, taskId, commit);
+  // Nobody merges one that is not next: it waits for those ahead, and one held up is the delegate's to follow up.
+  if (line?.kind === 'turn' || line?.kind === 'behind') return { waitsOn: `its turn to merge: ${line.text}` };
+  const merge = line?.kind === 'held' ? undefined : mergeWait(db, taskId, commit);
   if (merge) return { waitsOn: merge };
   return answeredSince(db, taskId, seen);
 }
@@ -1131,6 +1139,7 @@ function closeWaitsItem(c: Ctx, t: TaskRow & { ini_name: string }, a: NonNullabl
 export function attention(c: Ctx, client?: string): AttentionItem[] {
   const items: AttentionItem[] = [];
   const procs = lazyProcs(c);
+  const lineOf = lineReader(c, client);
   const tasks = all<TaskRow & { lifecycle: string; ini_name: string; client: string; delivery: number }>(c.db,
     "SELECT t.*, i.lifecycle, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
@@ -1281,7 +1290,7 @@ export function attention(c: Ctx, client?: string): AttentionItem[] {
       const waiting = answered ? closeWaitsItem(c, t, answered) : null;
       if (waiting) items.push(waiting);
       if (p.next === 'converged' && !answered) {
-        const item = convergedItem(c, t, p, snap.rounds, snap.submissions);
+        const item = convergedItem(c, t, p, snap.rounds, snap.submissions, lineOf(t.id));
         if (item) items.push(item);
       }
       if (p.next === 'finished') {

@@ -33,6 +33,7 @@ import { remoteOf } from './derive.ts';
 import { previousReportFile } from './paths.ts';
 import { GithubPending, githubStep, letPending, settleWrites, startWrite, writeError, writeOf } from './github.ts';
 import { mergeLacks } from './cigate.ts';
+import { lineReader } from './mergeline.ts';
 import { ciDecides } from './prefs.ts';
 import { githubHead, githubSlug } from './privacy.ts';
 import { pollAgain, prHold, readyWanted, unapproved, unsettledChecks } from './prwatch.ts';
@@ -452,8 +453,13 @@ export function mergeStand(c: Ctx, s: ScheduleRow, r: RunRow, t: TaskRow): Merge
   }
   if (pr.mergeable !== 'MERGEABLE') return { act: 'wait', why: `GitHub has not said whether PR #${pr.number} can merge` };
   if (r.merge_error && r.merge_head === pr.head_oid) return { act: 'hold', why: `merging PR #${pr.number} failed: ${r.merge_error}`, pr };
+  // Its text approved, it has a place in the merge line, and Callboard's own merges keep to that order too.
+  const line = lineReader(c, clientOfTask(db, t))(t.id);
+  if (line && line.kind !== 'next') return { act: 'wait', why: `PR #${pr.number} is not the one that merges next: ${line.text} (the order: callboard merge; to move it: callboard merge first ${t.id})` };
   return { act: 'merge', pr };
 }
+
+const clientOfTask = (db: DB, t: TaskRow) => q.initiative(db, t.initiative_id)!.client;
 
 /** When the wait for a check on a head no check reported on ends. */
 const bareDeadline = (r: RunRow) => Date.parse(r.bare_since ?? '') + BARE_HEAD_WAIT_MS;

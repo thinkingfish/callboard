@@ -131,6 +131,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- anything in the queue moves (task move, task later). NULL: added since,
   -- so after those with one, by when it was added (src/core/stacks.ts).
   queue_place   INTEGER,
+  -- Its PR's place in the merge line of its base branch, set when anything in
+  -- that line moves (merge first), and who last moved it: 'developer' or a
+  -- delegate's name. NULL: joined since, so after those with a place, by when
+  -- the developer first approved its text (src/core/mergeline.ts).
+  merge_place   INTEGER,
+  merge_place_by TEXT,
   UNIQUE (repo, branch)
 );
 
@@ -1660,6 +1666,8 @@ export function setUp(db: DB): void {
   addColumn(db, 'tasks', 'name', "TEXT NOT NULL DEFAULT ''");
   for (const col of ['skills_off', 'plugins_off']) addColumn(db, 'tasks', col, "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'tasks', 'queue_place', 'INTEGER');
+  addColumn(db, 'tasks', 'merge_place', 'INTEGER');
+  addColumn(db, 'tasks', 'merge_place_by', 'TEXT');
   addColumn(db, 'participants', 'worktree_created', 'INTEGER');
   for (const col of ['typed_at', 'typed_hook', 'released_at', 'dev_released_at', 'hold_since', 'background_live_at']) addColumn(db, 'participants', col, 'TEXT');
   addColumn(db, 'typing_claims', 'released_at', 'TEXT');

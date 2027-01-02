@@ -50,6 +50,9 @@ export interface TaskRow {
   held_at: string | null;
   /** Its place in its initiative's queue; null when nothing there has moved since it was added. */
   queue_place: number | null;
+  /** Its PR's place in the merge line, null when nothing there has moved since it joined; and who last moved it: 'developer' or a delegate. */
+  merge_place: number | null;
+  merge_place_by: string | null;
   /** callboard park: notes asked for at; the sessions ended at (parked_at), by park or because they were lost; resumed at. */
   park_requested_at: string | null;
   parked_at: string | null;

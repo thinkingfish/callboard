@@ -547,6 +547,12 @@ const ACTIONS: Record<string, (a: string[]) => Planned> = {
     if (!task || !ID.test(task) || a.length !== 1) throw new HttpError(400, 'usage: :resume <task>');
     return { argv: ['resume', task], target: { kind: 'task', id: task } };
   },
+  // Moving a task's PR, with those it is stacked on, to the front of the merge line of its base branch.
+  merge: (a) => {
+    const [sub, task] = a;
+    if (sub !== 'first' || !task || !ID.test(task) || a.length !== 2) throw new HttpError(400, 'usage: :merge first <task>');
+    return { argv: ['merge', 'first', task], target: { kind: 'task', id: task } };
+  },
   // Moving a waiting test run, by pid, or a task's next run, to the head of its lane of the test queue; --undo puts it back.
   tests: (a) => {
     const [sub, ref, undo] = a;
