@@ -20,7 +20,12 @@ and the rules a change there keeps. There is no need to read it whole.
   `src/launch.ts` holds plans, Start, and retry. `src/view.ts` holds status
   and attention; `src/core/attention.ts` the sections attention lists its
   items under, an action read as its steps, and a question set apart from its
-  context, in the console and the CLI. `src/cli.ts` holds the commands.
+  context, in the console and the CLI.
+- `src/cli.ts` is where a command starts: `dispatch` names each one's function
+  in a line. `src/cli/` holds them, a file for each subject, over
+  `src/cli/common.ts` (what they share) and `src/cli/access.ts` (who may run
+  which: a new command needs a lane in `LANES` there). Its text for
+  `callboard help` is in `src/cli/help.ts`.
 - `src/db.ts` holds the schema. A change to it that is more than comments adds
   a fixture: run `node test/fixtures/schemas/generate.ts` and commit the file
   it writes. `test/migration.test.ts` fails while the current schema has none,

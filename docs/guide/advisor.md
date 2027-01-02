@@ -102,9 +102,9 @@ This measures recorded responses to sampled briefing objections. It can’t tell
 ### What the question waits for
 
 1. **The advisor’s read:** its briefing and its check of the PR’s text, for at most 15 minutes. The briefing can start as soon as review and CI allow it, before there is text to check.
-2. **The author’s answers.** Whatever the advisor held against the change by then goes to the author once, in one prompt. B points come from the briefing and K points from the check of the PR’s text.
+2. **The author’s answers.** Only the initial batch of points can hold the question for answers. B points come from the briefing and K points from the check of the PR’s text.
 
-   **As author**, answer every point in one file, one line per point. Use the IDs from the prompt and one of these forms for each.
+   **As author**, answer every point in that batch in one file, one line per point. Use the IDs from the prompt and one of these forms for each.
 
    ```text
    B12.1 fixed in COMMIT: how
@@ -113,14 +113,18 @@ This measures recorded responses to sampled briefing objections. It can’t tell
    K7.2 kept: why
    ```
 
-   Replace `how` or `why` with your explanation and `COMMIT` with the actual fix’s SHA, already on the task branch. Run `callboard advisor settle --task harvest.1 --file PATH` with the answers file. Then submit code fixes for review. When review converges, supply the updated PR text when asked. For text alone, ask again with the corrected text.
+   Replace `how` or `why` with your explanation and `COMMIT` with the actual fix’s SHA, already on the task branch. The commit the advisor read must not already contain that fix. Run `callboard advisor settle --task harvest.1 --file PATH` with the answers file. Then submit code fixes for review. When review converges, supply the updated PR text when asked. For text alone, ask again with the corrected text.
 
-   The question waits for every answer, and for the commit or the new text that an answer names. A commit goes through review again. With every point kept, the question opens at once.
+   For that initial batch the question waits for every answer, and for the commit or the new text that an answer names. A commit goes through review again. With every point kept, the question opens at once.
 3. **A check of the fixes**, when there are any, for at most 15 minutes more. What it finds comes to you, and holds nothing. So does a finding that came too late for the author.
 
-**A finding stays open until the author answers it.** They can, with the same command, until you approve the text. If you send the text back, or its change moves on, Callboard gives the author the open findings with the request for the new text. If another text replaces the one a finding was about, the finding says so first, with the commit it was made on and how many commits came after it. It goes on saying so while a fix the author named has not come. A fix the author names at this stage gets no second check from the advisor, and the approval says so.
+**A finding can stay open even after the author answers it.** The author can answer with the same command until you approve the text. If you send the text back, or its change moves on, Callboard gives the author the open findings with the request for the new text. If another text replaces the one a finding was about, the finding says so first, with the commit it was made on and how many commits came after it. It goes on saying so while a fix the author named has not come. A fix the author names at this stage gets no second check from the advisor, and the approval says so.
 
 The task’s **[converged]** item says what the question waits for. It opens without the answers if the author’s session ends, the task is parked or delivery is off. A point then shows as open, even one the author said they fixed, until the question carries the fix. What the advisor says after its 15 minutes comes to you beside the question.
+
+**As author, when asked to renew or revise the text**, check each later finding in the request against the code and answer them all before asking again. They start no new wait or check of fixes. Suppose K7 has two findings the advisor hadn’t sent you before. If you answer K7.1 alone, `settle` reports that K7.2 has no answer and records neither. Put both in the same file. For a code fix write `K7.1 fixed in COMMIT: how`, or `K7.1 fixed in COMMIT and text: how` if you also change the PR text. If the commit the advisor read already had the fix, write `K7.1 kept: why` and name that commit in the reason.
+
+After settling the findings, submit any new code fix for review before you ask again. Before approval you can revise a kept explanation. You can also correct a named fix for a later finding until it counts as fixed. An answer counts as fixed once a question carries the commit, changed text or both, as named in the answer. From then on it stands, so check the SHA before you run `settle`.
 
 ### Read a stack’s overview
 
@@ -216,3 +220,5 @@ Operator decisions · [callboard@fe26427:src/route.ts:44](https://github.com/thi
 [callboard@fe26427:src/advisor.ts:2016](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L2016) · [callboard@fe26427:src/advisor.ts:2990](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/advisor.ts#L2990) · [callboard@fe26427:src/cli.ts:414](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/cli.ts#L414) · [callboard@fe26427:src/core/advisor.ts:182](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/advisor.ts#L182) · [callboard@fe26427:src/core/points.ts:38](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/core/points.ts#L38) · [callboard@fe26427:src/points.ts:305](https://github.com/thinkingfish/callboard/blob/fe2642744dfe5af7e82d33653b407b00b1eeb4c6/src/points.ts#L305)
 
 Startup retries · [callboard@7abde91:src/advisordown.ts:50](https://github.com/thinkingfish/callboard/blob/7abde91a8c9bcf18e95edcadc56e17ea3906724c/src/advisordown.ts#L50)
+
+Answers on replacement text · [callboard@eda5656:src/points.ts:104](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/points.ts#L104) · [callboard@eda5656:src/points.ts:324](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/points.ts#L324) · [callboard@eda5656:src/points.ts:421](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/src/points.ts#L421) · [callboard@eda5656:test/cli-advice.test.ts:623](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/test/cli-advice.test.ts#L623) · [callboard@eda5656:test/cli-advice.test.ts:637](https://github.com/thinkingfish/callboard/blob/eda5656444b728d3f3c609608ffea4efb236c7eb/test/cli-advice.test.ts#L637)

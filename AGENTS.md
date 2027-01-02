@@ -71,6 +71,8 @@ than your harness lets a command run.
 - A new source or test file goes in an area of `test/areas.json`, and a test
   that reads a new path is declared in `check-scope.json`. The test that
   fails says what to add.
+- Split a file by subject before it passes its line limit
+  (`test/size-limits.json`), or raise the limit there, with why.
 
 ## Rules for tests
 

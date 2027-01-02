@@ -784,7 +784,7 @@ a lane is still the namespace a workspace's sessions run in.
   `--workspace`, and `callboard client set|list` as `callboard workspace
   set|list`; the command prints the new form once, on standard error.
   The flag is read where a command parses its flags (`readingClient` in
-  `src/cli.ts`), so `--client` in the words of an answer or a note, or
+  `src/cli/common.ts`), so `--client` in the words of an answer or a note, or
   after `--`, is text. The console's `initiative add` takes
   `--client=`, its memory API takes `client=`, and `usage` takes `client`
   as a dimension, each as the new name. These aliases go in a later change,
@@ -842,12 +842,10 @@ a lane is still the namespace a workspace's sessions run in.
   mapping cannot write a local branch. `callboard plan` says where the branch would start,
   as origin was last fetched, and the start line where it started. Scope
   and the docs behavior-change check measure a change from the newer of
-  its merge bases with the base and with origin's base, as the privacy
-  scan does, so what origin merged since is not the branch's change. The
+  its merge bases with the base and with origin's base, so what origin merged since is not the branch's change. The
   review request, the bridge's rounds (`--base`), and submit's base-commit
   refusal use the ref the revision forked from latest, of the base and
-  origin's base (`baseRefFor`), and the private-name prompt's rewrite
-  resets to the fork commit itself.
+  origin's base (`baseRefFor`). For what a push publishes, see **Private names** below.
 - **Reviewer worktree.** The reviewer gets a detached worktree at
   `<repo>/.callboard-worktrees/<branch>-reviewer`. Prompts tell it to
   check out the revision under review and to pass `--branch`.
@@ -1087,10 +1085,11 @@ tried; this is what holds.
 - **The cut** is where the task's own commits start: of the commits known of the
   tasks it ever stood on, and the fork from the base, the last one the commit
   holds. It is read from git each time, for an older commit too, as the one an
-  approved text was for. Every measure of a task's change goes from it
-  (`measuredFrom`): diffs, the scope of a check, the private-name scan. After
-  a merge of the base into an upper branch, two such commits may hold neither
-  the other. Then the cut is unknown and a check is a full one.
+  approved text was for. Diffs and check scope start there
+  (`measuredFrom`). The private-name scan uses origin’s base independently
+  of the cut. It includes every commit that base lacks, even those of
+  tasks below (see **Private names**). After a merge of the base into an
+  upper branch, two candidates for the cut may hold neither the other. Then the cut is unknown and a check is a full one.
 - **A rebase is owed** when the branch does not stand on the move's commit, or
   still holds a commit known from below that is not on the branch it stands on
   now, nor on the base. The
@@ -1112,8 +1111,9 @@ tried; this is what holds.
   path on this machine, since only GitHub's branch was checked.
 - **Nothing is pushed before what it builds on**: the cut must be on GitHub, in
   the branch below or the base, both read from the repository the push goes to.
-  So no push publishes another task's work. A task that stands on its base
-  again is asked the same. If GitHub cannot be read, the push or open
+  The upper push therefore won’t put the lower commits on GitHub for
+  the first time. The private-name scan doesn’t rely on this.
+  A task that stands on its base again is asked the same. If GitHub cannot be read, the push or open
   counts as a failed one that sent nothing (`recordUnread`): tried again by
   itself in an outage, and the developer's in a refusal. Whether GitHub shows
   a move is not asked meanwhile, and with nothing to publish it is asked with
@@ -1127,11 +1127,13 @@ tried; this is what holds.
   the branch below does not count as merged.
 - **Trouble below** stops nothing above. The author above gets one note, and
   `[stack]` tells the developer and delegates.
-- **A lower task closed around its merge.** `close` reads its PR first, within
-  the time a pass waits for GitHub, and neither waits longer nor fails without
-  an answer. The watcher reads it once more after the close, and for as long
-  as an open task's latest move stands on it (`closedRead` in
-  `src/prwatch.ts`). Until a read since the close is answered, or GitHub
+- **A lower task closed around its merge.** For an open PR or one of
+  unknown state, `close` tries a read within the pass’s GitHub budget.
+  Close can succeed without an answer. Beyond the ordinary follow-up read
+  described under **The PR watcher**, polling continues while an active
+  initiative’s open, unmerged upper task still builds on that branch
+  (`closedRead` in `src/prwatch.ts`). A known merge ends polling.
+  Until a read since the close is answered, or GitHub
   refuses it, there is no `[stack]` (`unreadSinceClose`); `[github]` names it
   in an outage.
 
@@ -1499,7 +1501,9 @@ briefing carries the values in effect for its task.
   because nothing marks one.
 - **Workspace isolation.** A task's briefings and handoffs get only its own
   workspace's and initiative's layers. `pref show --workspace W` shows global and
-  C's values; `pref show` with no flag shows global values only. Each
+  W's values. `pref show` with no flag shows global values only.
+  `privacy.names` is the exception. A view with a scope shows only how
+  many names there are, so no view prints a workspace's own list. Each
   change is logged as a `pref-set` or `pref-unset` event with no task, so no
   task's `log` shows it.
 - **Console.** The web console (`callboard.12`) is not merged yet. Its
@@ -1511,7 +1515,7 @@ briefing carries the values in effect for its task.
 Decided on 2026-11-29: the developer's views may show every workspace, and
 the agents doing the work stay in their lanes. A session Callboard
 launched carries `CALLBOARD_PARTICIPANT`, `CALLBOARD_TASK`, and
-`CALLBOARD_LAUNCH`. Before any command runs, `laneGate` in `src/cli.ts`
+`CALLBOARD_LAUNCH`. Before any command runs, `laneGate` in `src/cli/access.ts`
 checks them:
 
 - **Who runs the command.** `resolveCaller` returns the developer when
@@ -1520,7 +1524,7 @@ checks them:
   participant Callboard does not know, or one whose task is closed, may
   still send signals, which ingest judges as before. It may do nothing
   else.
-- **Every command has a lane.** `LANES` in `src/cli.ts` puts each command
+- **Every command has a lane.** `LANES` in `src/cli/access.ts` puts each command
   in one of three lanes: a read, a signal, or the developer's action. A
   subcommand gets its own entry when its lane differs from the command's.
   A command without an entry never runs from a session, and
@@ -2007,11 +2011,15 @@ carries what they would read instead:
   | `gone` | the author could not be reached |
   | `skipped` | the developer ran `briefing skip` |
 
-  The points are sent once for a task. A point counts as fixed only beside a
-  question that carries what the author named: the commit, a text that
-  differs, or both. Until then the question goes on waiting. A text the
-  change moved past goes back to its author first (`textToRenew`), and the
-  advisor reads the one that replaces it.
+  Only the first batch holds the question for answers and a check of
+  fixes. A fix counts beside a question carrying the named commit, changed
+  text or both. Later findings can accompany a request to renew or revise
+  the text without starting another wait or check of fixes. For example,
+  answering either of two previously unsent findings from K7 requires
+  both K7.1 and K7.2 in the same file (`settleRead`). A commit must be on
+  the task branch and absent from the history of the commit the advisor
+  read. Before approval the author can revise a kept explanation. An
+  answer that counts as fixed stands.
 - **One briefing for a PR.** After it, or after an approval, a convergence
   starts none; the developer asks for one (`briefing ask`, `asked_by`).
 - **Which one goes on the PR.** Only the briefing the approval named
@@ -2572,7 +2580,7 @@ pass rejects a task-less ask found in a lane's spool directory.
 
 **Who runs what.** The commands of a delegate's record are in the
 developer lane, lists included, but no delegation kind covers them:
-`delegateSelf` in `src/cli.ts` lets an agent run them for itself, with
+`delegateSelf` in `src/cli/access.ts` lets an agent run them for itself, with
 `--as` from the developer's shell, or under its agent name from a session
 Callboard launched, in a workspace where it holds a delegation. A session
 whose agent holds none gets the developer lane's refusal. The developer
@@ -2972,11 +2980,11 @@ conflict still reaches the author.
 What the prompt asks for depends on where the task stands, checked in
 this order:
 
-1. **A private name in the converged commit** (`private`). Do not push.
-   The prompt lists where the name is, without the name, and asks the
-   author to rewrite those commits, from where the branch left origin's
-   base, and submit again. On a stack, it starts from the task's own
-   commits, and a name below them is a question for the developer.
+1. **A private name in what the push would publish** (`private`). Hold
+   the push. The prompt gives locations without names. The author rewrites
+   affected commits of their own and submits again. For a match below
+   their work or a base they cannot fetch, they ask the developer and
+   wait (see **Private names**).
 2. **A PR is open.** Callboard pushes the converged commit itself (below).
    If the branch changes a journal entry that is not closed with the PR's
    number in its `prs:` (`journal`, trigger `converged:<round>:journal:<pr>`),
@@ -3187,9 +3195,11 @@ case:
 - **Push.** With the latest submission's review converged, Callboard runs
   `git push origin <commit>:refs/heads/<branch>` in the task's repository,
   with the developer's own git credentials, no terminal (a credential
-  prompt fails at once), and a two-minute limit. Never `--force`: a commit
-  that does not descend from `origin/<branch>` (a rebase, or someone else's
-  push) is refused before trying, and the item gives the
+  prompt fails at once), and a two-minute limit. Except for a pending
+  stack move (see **The forced push**), Callboard never forces a push.
+  Outside that exception, if a commit does not descend from
+  `origin/<branch>` (a rebase, or someone else's push), Callboard refuses
+  before trying, and the item gives the
   `--force-with-lease` command for the developer to run. A push that git
   rejects is the same. The commit is pushed once `origin/<branch>` is it,
   by Callboard or by hand.
@@ -3217,8 +3227,10 @@ case:
   before, and a hit holds the push.
 - **No commits.** A converged commit with no commits beyond the base is
   never pushed and gets no PR, whatever was approved.
-- **Connectivity.** Recognized network errors and timeouts (an HTTP 502
-  alone doesn’t qualify) group tasks in one `[github]` item, showing a
+- **Connectivity.** Git’s `The requested URL returned error: 502` qualifies
+  for automatic retry. Plain `HTTP 502: Bad Gateway` alone doesn’t.
+  Follow the item in [Publication step 5](guide/publication.md#steps).
+  Recognized network errors and timeouts group tasks in one `[github]` item, showing a
   publication ahead of a read for the same task. Approval stands. Guarded
   publication attempts resume after 1, 2, 4, 8, 16 then 30 minutes, capped
   there. An answered call can advance reads. A previously unreachable poll
@@ -3312,7 +3324,13 @@ push: a move of the local `origin/<branch>`, or a push Callboard made. A poll th
 returns the same thing as the last only reschedules. A `gh` that fails is
 logged once (`pr-watch-failed`), listed as `[pr-watch]` or grouped under `[github]` for connectivity, and retried at
 twice the interval each time, up to 30 minutes. A merged PR is no longer
-polled; a closed one is polled every 10 minutes.
+polled. GitHub’s `CLOSED` state sets a ten-minute interval while the PR
+remains eligible. Closing the Callboard task changes eligibility. Even
+without a dependent task, a PR last seen open or of unknown state remains
+eligible until Callboard records a poll begun since close or seven days
+elapse, whichever comes first. A later merge can go unnoticed. Check
+GitHub directly. The independent stack rule under **A lower task closed
+around its merge** can keep polling going beyond either limit.
 
 A pass gives GitHub 3 seconds in all (`src/github.ts`). Each call it makes
 is a child of its own; one that has not answered by then goes on by itself,
@@ -3358,9 +3376,13 @@ recorded for the task (`callboard pr`) while Callboard's own open was under
 way, the recorded one stays, and `[publish]` names the one opened.
 
 - **Merged.** The author is told "PR #N merged as <sha>; your work is
-  done: stop here" (`pr-merged:<n>`), and `[merged]` asks the developer
-  to `callboard close <task>`. Callboard does not close by itself. Every
-  other open task PR in the repository is polled at once.
+  done: stop here" (`pr-merged:<n>`). For an ordinary merge in an active
+  initiative with delivery on, the watcher closes the task once nothing
+  waits on close (`mergedCloseWaits` and `closeMerged` in `src/close.ts`).
+  Until then `[merged]` says what still waits. With delivery off or after
+  reopening a merged task, the developer handles close. Scheduled runs
+  follow their own close policy. Every other open task PR in the repository
+  is polled at once.
 - **Conflicts.** When the PR reports `CONFLICTING` and its head is the
   converged commit, the author is told to merge `origin/<base>` (the PR's
   base as polled, which a retarget may have changed) into the
@@ -3396,8 +3418,9 @@ way, the recorded one stays, and `[publish]` names the one opened.
   a note on the `Check` line of `callboard status`, with the files, and
   prompts nobody. It says that the second to merge may conflict, since two
   heads that conflict can still merge one after the other when they left the
-  base at different points. Only tasks still watched are compared, since a
-  closed one's PR is read only while its merge may matter to a stack. It is left out while either PR conflicts with the base
+  base at different points. Only tasks still watched are compared. A closed task's PR
+  can still get a follow-up read or be polled for a stack (see **The PR
+  watcher**). Callboard omits the comparison while either PR conflicts with the base
   itself, or when a head is not in the repository.
 - **Failing checks.** When a check on the head (the converged commit)
   concludes `FAILURE`, `ERROR`, `TIMED_OUT`, or `STARTUP_FAILURE`, the
@@ -3422,8 +3445,10 @@ Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the branch left `origin/<base>` (a push
 publishes every commit, so a name a later commit removed still counts), the
 commit messages, and the branch name. The local base decides nothing here:
-it may hold commits origin lacks, which a push publishes too. So do the
-commits of a task below in a stack. Where this repository has no
+it may hold commits origin lacks, which a push publishes too. The scan also
+reads commits of lower tasks that origin’s base lacks, even when GitHub
+already holds them on their own branches. In `src/privacy.ts`,
+`publishedTo` gives the start and `scanBranch` reads the range. Where this repository has no
 `origin/<base>`, every commit is read. A merge of two parents counts for what its
 resolution added (`git show --remerge-diff`), not for what its parents
 already had. git skips that for an octopus merge, and still exits 0, so
@@ -3435,7 +3460,8 @@ was checked for: it is checked again when origin names another, or when
 a repository that was private is public now. It also records the commit it
 read from (`read_from`), and counts only while it read every commit the
 range now holds. One from before that was recorded is made again. A new
-check with nothing more in it keeps the developer's dismissal.
+check of the same commit with nothing more in it keeps the developer's
+dismissal. Another commit starts without one.
 Origin's refs may be out of date. A copy that is behind makes the check
 read too much. One that holds commits GitHub has no longer, as after a
 rewrite of the base, would make it read too little. So before each push, a
@@ -3452,14 +3478,17 @@ the check read every commit. Commits that only
 another branch of origin holds are read again: too much, never too little.
 `callboard ci run` pushes nothing. A hit raises `[private-name]` and turns the
 convergence prompt into `private`. `callboard private-name dismiss <task>`
-says the name is fine to publish there. Callboard's own text reports
+clears all recorded branch matches for that task together. Attention
+shows locations from the latest blocking check. Leave a real match held.
+Dismiss only if every recorded match is safe to publish. Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
 views, and agents' views. A name inside a path, a remote, or a branch in
 that text is replaced by `<private>` (`the path docs/<private>-notes.md`).
 The names appear only in the developer's unscoped `attention` and
 `pref show`. The author checks with
-`callboard private-check --task T [--file <path>]`, which prints places
-and exits 1 on a hit; briefings mention it when a list is set. It opens
+`callboard private-check --task T [--file <path>]`, which checks the checkout’s HEAD
+against the last known base and cannot clear a hold. It prints places
+and exits 1 on a hit. Briefings mention it when a list is set. It opens
 the database read-only and changes nothing, so it runs where the
 session may not write to Callboard's home, as in a Codex sandbox: through
 the WAL while a writer has the database open, and immutable when no
@@ -3581,8 +3610,12 @@ Read the reason in `[close-left]` to decide what to do.
   A qualifying prompt report can still put that launch on hold. When
   done, use the release command the item gives.
 - **Sent and still running after shutdown grace.** Attach and exit when
-  safe. The watcher never resends or kills the session. Later prompt
-  reports cannot create a typed-prompt hold on that closed launch.
+  safe. The watcher never resends or kills the session. Later reports
+  cannot create a typing hold while the task stays closed. Reopening
+  rechecks saved reports for running or offline participants under the
+  usual rules (`holdReopened`). Even `/exit` can hold a surviving session
+  if reported as a prompt. Its origin alone cannot distinguish it from
+  someone continuing the conversation.
 - **Exited pane.** Wait for cleanup. The watcher removes panes and
   eligible worktrees once no remaining session of the task is live or
   unreadable. A name now used by another launch does not delay the others.
@@ -6098,14 +6131,14 @@ callboard schedule list|show|pause|resume|rm
   change back repeats is due at its first instant; a time a change
   forward skips is read with the offset before the change (02:30 on the
   day clocks go from 02:00 to 03:00 is due at 03:30).
-- **No pile-ups.** While the last run's task is open, a due time queues
-  nothing: it is recorded as skipped, the open task's `Schedule` line in
+- **No pile-ups.** While the last run's task is open, `all` waits.
+  Under `latest` the watcher records a skip, the open task's `Schedule` line in
   status says so, and two or more in a row are a `[schedule-skipped]`
   item until that task closes. Due times that all came between two passes
   are one skip record that counts them, and count as that many skips. A run's task that reported done still
   holds the next run until it closes: the developer closes it under
   review, and Callboard closes it after an auto-merge.
-- **Missed due times.** Due times that passed while nothing ran (the
+- **Missed due times.** Under `latest` with no open task, times missed (the
   watcher stopped, the machine off) queue one run on the next pass, which
   counts them (`covering N missed due times too`). With `--catch-up all`,
   each runs, oldest first, the next once the last one's task closes;
@@ -6140,16 +6173,17 @@ callboard schedule list|show|pause|resume|rm
   makes another schedule (where the work goes, `--from`). It is the
   developer's, as adding is. `schedule show` says when the brief last
   changed (`brief_changed_at`).
-- **The next due time after a change.** The first due time more than half a
-  period after the last run's (12 hours, or 3.5 days) is the next
-  (`nextDueOf` and `dueBy` in `src/core/schedule.ts`). For a cadence that did
-  not change, those are its due times. After a change of time, two runs are
-  never closer than that, and no run is left out: a new time that has passed
-  before the day's run is due at once. Due times that had come under the old
-  cadence, and that no pass had acted on, are kept (`owed_json`) and run
-  first, so edits in a row lose none. A weekly schedule made daily counts
-  from the edit, since the days before were never due. Resuming drops what
-  was owed. Each run keeps the zone it came due in (`schedule_runs.tz`), so
+- **The next due time after a change.** `changeCadence` keeps outstanding
+  times from the schedule's earlier cadences in `owed_json`. `pending`, also in
+  `src/core/schedule.ts`, puts them before new times. A new time must be more than half
+  the new period (12 hours daily, 3.5 days weekly) after the last retained
+  time or, with none, the last handled due time. Weekly to daily also
+  excludes daily times up to the edit. Under `all`, retained times run
+  first, one task at a time (`nextDueOf`). Under `latest`, the watcher
+  takes the last time due (`dueBy`), so one run can cover old and new
+  times together. `nextDue` predicts the same choice as `dueStep` in
+  `src/schedule.ts`. Resume clears outstanding times and preserves the
+  last successful cutoff. Each run keeps the zone it came due in (`schedule_runs.tz`), so
   its date stays the one in its task's title and branch.
 - **The briefing.** A run's sessions (worker, author, and reviewer) get a `Scheduled run` section: the
   schedule, the due date, the window, the last successful run, how its PR

@@ -124,9 +124,9 @@ it did.
 
 ## Deferred or Reopen Items
 
-- callboard.274 (#253) adds to the old Layout and Commands sections. It had not
-  merged when this was submitted. Whichever merges second moves those lines to
-  `code-map.md` and `tests.md`.
+- None. callboard.274 (#253) merged first. The merge of main put its two
+  additions in `tests.md` and `code-map.md`, and a line on the file size limit in
+  `AGENTS.md`. The sizes above are from before that merge.
 
 ## Appendix: Skills Invoked
 

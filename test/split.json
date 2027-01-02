@@ -1,0 +1,379 @@
+{
+  "cli": {
+    "from": "src/cli.ts",
+    "to": {
+      "src/cli/help.ts": {
+        "about": "The text of callboard help.",
+        "holds": [
+          "USAGE"
+        ]
+      },
+      "src/cli/common.ts": {
+        "about": "What the commands share: their arguments, standard input and output, the database and context they run against, the tick lock, who is calling, and who acts for the developer.",
+        "holds": [
+          "page",
+          "die",
+          "args",
+          "nameNow",
+          "unusedArg",
+          "viewArgs",
+          "knownWorkspace",
+          "roleOpt",
+          "idNum",
+          "CliIo",
+          "io",
+          "openOwn",
+          "stdinText",
+          "stdinIsTerminal",
+          "ctx",
+          "LOCK_WAIT_S",
+          "tickLock",
+          "underTickLock",
+          "notTaken",
+          "freshenSessions",
+          "freshen",
+          "namedTasks",
+          "filterOf",
+          "failLine",
+          "calledNow",
+          "formerSaid",
+          "resolveCaller",
+          "Agent",
+          "Caller",
+          "Named",
+          "named",
+          "attempt",
+          "readBrief",
+          "noInitiative",
+          "visibleInitiatives",
+          "acting",
+          "requester",
+          "flagValues",
+          "withoutFlag",
+          "TERMINAL_PLACEHOLDER",
+          "reportRef",
+          "say",
+          "begin",
+          "actFor",
+          "clientNow",
+          "readingClient",
+          "OLD_FORM",
+          "clientSaid"
+        ]
+      },
+      "src/cli/access.ts": {
+        "about": "Who may run which command: the lane table, what each lane may name and see, and the gates for an agent and for a delegate. Every command goes through laneGate before dispatch (src/cli.ts) runs it.",
+        "holds": [
+          "Lane",
+          "Scope",
+          "LaneSpec",
+          "LaneEntry",
+          "READ",
+          "SIGNAL",
+          "DEV",
+          "DEV_READ",
+          "LANES",
+          "NO_DATABASE",
+          "TASK_SIGNALS",
+          "PR_SUBS",
+          "laneCommand",
+          "laneOf",
+          "ACTS_ALONE",
+          "onlyReads",
+          "NAMING_FLAGS",
+          "namesIn",
+          "commandWords",
+          "workspacesNamed",
+          "GC_OPTIONS",
+          "STATUS_OPTIONS",
+          "workspaceScope",
+          "statusScope",
+          "gcScope",
+          "prefShowScope",
+          "ownTaskScope",
+          "parkShowScope",
+          "ownIdeaScope",
+          "itemScope",
+          "ownViewScope",
+          "refuseAgent",
+          "laneGate",
+          "withoutAs",
+          "DELEGATE_ONLY",
+          "delegateOnly",
+          "isSelfCommand",
+          "self",
+          "delegateSelf",
+          "delegateGate",
+          "insteadHint",
+          "agentDelegateGate",
+          "renamedCommand",
+          "sameCommand",
+          "noDelegate"
+        ]
+      },
+      "src/cli/launching.ts": {
+        "about": "The commands that plan and start sessions: plan, start, retry, launch, assign, probe, template, and lanes.",
+        "holds": [
+          "case plan",
+          "case start",
+          "case retry",
+          "case template",
+          "case lanes",
+          "case launch",
+          "case assign",
+          "case probe"
+        ]
+      },
+      "src/cli/talking.ts": {
+        "about": "The commands that type into sessions and hear from them: hook, message, say, typing, release, and signal.",
+        "holds": [
+          "hookCommand",
+          "planDraft",
+          "if message",
+          "case signal",
+          "case release",
+          "case say",
+          "case message",
+          "case typing"
+        ]
+      },
+      "src/cli/questions.ts": {
+        "about": "Questions to the developer and their answers: ask, answer, answered, and ack.",
+        "holds": [
+          "if ask",
+          "withdrawAsked",
+          "askAsDelegateCli",
+          "readAsked",
+          "askedWith",
+          "docReply",
+          "case answered",
+          "case ack"
+        ]
+      },
+      "src/cli/closing.ts": {
+        "about": "The commands that end a task or set it aside: close, reopen, park, and resume.",
+        "holds": [
+          "runClose",
+          "case close",
+          "case park",
+          "case resume",
+          "case reopen"
+        ]
+      },
+      "src/cli/using.ts": {
+        "about": "What sessions use: usage, agents, price, gc, and the status line.",
+        "holds": [
+          "USAGE_INSTEAD",
+          "if statusline",
+          "case usage",
+          "case agents",
+          "case price",
+          "case gc"
+        ]
+      },
+      "src/cli/reviews.ts": {
+        "about": "The review exchange: submit, done, handoff-note, derive, verdict, cap, handoff, relay, shadow, and report.",
+        "holds": [
+          "resolveRevision",
+          "if submit",
+          "if done",
+          "if handoff-note",
+          "if derive",
+          "case derive",
+          "case verdict",
+          "case cap",
+          "case handoff",
+          "case shadow",
+          "case report"
+        ]
+      },
+      "src/cli/checks.ts": {
+        "about": "Checks of a commit: check, and ci.",
+        "holds": [
+          "if check",
+          "checkPlan",
+          "ciTask",
+          "case ci"
+        ]
+      },
+      "src/cli/publishing.ts": {
+        "about": "What goes on GitHub: pr, private-check, and private-name.",
+        "holds": [
+          "if pr",
+          "if private-check",
+          "case pr",
+          "case private-name"
+        ]
+      },
+      "src/cli/preferences.ts": {
+        "about": "Workspaces and their settings: workspace, pref, and config.",
+        "holds": [
+          "prefNote",
+          "repoWorkspace",
+          "case workspace",
+          "case pref",
+          "case config",
+          "renameCommand",
+          "finishRenameFirst"
+        ]
+      },
+      "src/cli/tasks.ts": {
+        "about": "Initiatives, their tasks, and the journal: initiative, delivery, task, and journal.",
+        "holds": [
+          "taskAdd",
+          "ideaForTask",
+          "ideaBrief",
+          "recordedPrs",
+          "if journal",
+          "case initiative",
+          "case delivery",
+          "case task"
+        ]
+      },
+      "src/cli/ideas.ts": {
+        "about": "callboard idea.",
+        "holds": [
+          "IDEA_FIELDS",
+          "IDEA_USAGE",
+          "ideaFields",
+          "ideaWorkspace",
+          "ideaCommand",
+          "queueFromIdea",
+          "if idea"
+        ]
+      },
+      "src/cli/standing.ts": {
+        "about": "What the developer hands to a delegate, and its own record: delegate, instruction, worknote, and note.",
+        "holds": [
+          "BECAUSE",
+          "today",
+          "endOf",
+          "ownStanding",
+          "instructionCmd",
+          "worknoteCmd",
+          "delegateHandoff",
+          "kindsOf",
+          "case delegate",
+          "case note"
+        ]
+      },
+      "src/cli/advisor.ts": {
+        "about": "The advisor: advisor, briefing, and stack, with the signals its sessions send.",
+        "holds": [
+          "unlessUnread",
+          "stackSignal",
+          "advisorSignal",
+          "case advisor",
+          "case stack",
+          "case briefing"
+        ]
+      },
+      "src/cli/writer.ts": {
+        "about": "The docs writer: writer, and docs, with the signals its session sends.",
+        "holds": [
+          "writerSignal",
+          "case writer",
+          "case docs"
+        ]
+      },
+      "src/cli/schedules.ts": {
+        "about": "What comes at a set time: schedule, and digest.",
+        "holds": [
+          "SCHEDULE_USAGE",
+          "OPEN_RUN_READS",
+          "OTHER_SCHEDULE",
+          "NOT_EDITED",
+          "scheduleCommand",
+          "case digest"
+        ]
+      },
+      "src/cli/views.ts": {
+        "about": "What the developer looks at: status, attention, delegated, log, and the console.",
+        "holds": [
+          "consoleOpts",
+          "case status",
+          "case attention",
+          "case delegated",
+          "case log",
+          "case console"
+        ]
+      },
+      "src/cli/machine.ts": {
+        "about": "What runs on this machine: tick, watch, resources, cleanup, and tests.",
+        "holds": [
+          "TEST_DIR_IDLE_MS",
+          "cleanupCommand",
+          "safeDirs",
+          "mtimeMs",
+          "case resources",
+          "case cleanup",
+          "case tests",
+          "case tick",
+          "case watch"
+        ]
+      }
+    },
+    "stays": [
+      "main",
+      "dispatch",
+      "dropUnreadOutput"
+    ],
+    "edits": [
+      {
+        "file": "src/cli.ts",
+        "old": "let io: CliIo = {};\n",
+        "new": "let io: CliIo = {};\n\n/** Starts a command: what it runs against, with nobody acting for the developer yet and no former name said. */\nfunction begin(given: CliIo): void {\n  io = given;\n  acting = null;\n  formerSaid = new Set();\n  clientSaid = false;\n}\n\n/** What a command prints: a line on standard output. */\nconst say = (s: string) => process.stdout.write(`${s}\\n`);\n"
+      },
+      {
+        "file": "src/cli.ts",
+        "old": "  io = given;\n  acting = null;\n  self = null;\n  formerSaid = new Set();\n  clientSaid = false;\n",
+        "new": "  begin(given);\n  noDelegate();\n"
+      },
+      {
+        "file": "src/cli.ts",
+        "old": "  const say = (s: string) => process.stdout.write(`${s}\\n`);\n  finishRenameFirst",
+        "new": "  finishRenameFirst"
+      },
+      {
+        "file": "src/cli.ts",
+        "old": "  if ('refuse' in r) die(r.refuse);\n  acting = r;\n",
+        "new": "  if ('refuse' in r) die(r.refuse);\n  actFor(r);\n"
+      },
+      {
+        "file": "src/cli.ts",
+        "old": "${insteadHint(argv, caller.task)}`);\n  acting = r;\n",
+        "new": "${insteadHint(argv, caller.task)}`);\n  actFor(r);\n"
+      },
+      {
+        "file": "src/cli.ts",
+        "old": "let acting: Acting | null = null;\n",
+        "new": "let acting: Acting | null = null;\n\n/** Names the delegate this command acts for the developer as. */\nfunction actFor(a: Acting): void {\n  acting = a;\n}\n"
+      },
+      {
+        "file": "src/cli.ts",
+        "old": "let self: Self | null = null;\n",
+        "new": "let self: Self | null = null;\n\n/** Forgets the delegate that a command before this one, in the same process, was run by. */\nfunction noDelegate(): void {\n  self = null;\n}\n"
+      },
+      {
+        "file": "test/cli-lanes.test.ts",
+        "old": "has no lane in LANES (src/cli.ts)",
+        "new": "has no lane in LANES (src/cli/access.ts)"
+      },
+      {
+        "file": "src/engine.ts",
+        "old": "(namesIn in src/cli.ts)",
+        "new": "(namesIn in src/cli/access.ts)"
+      },
+      {
+        "file": "src/speakers.ts",
+        "old": "(planDraft in src/cli.ts)",
+        "new": "(planDraft in src/cli/talking.ts)"
+      },
+      {
+        "file": "test/e2e-resources.test.ts",
+        "old": "the lane gate (src/cli.ts)",
+        "new": "the lane gate (src/cli/access.ts)"
+      }
+    ]
+  }
+}

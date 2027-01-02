@@ -226,6 +226,14 @@ scripted sleep.
   subject. If it needs the time, give it a limit of its own there, with why,
   for the reviewer to weigh.
 
+- `test/size-limits.json` sets the most lines a file of `src/` or `test/` may
+  have (1,000), and a limit of its own for each that is longer. A longer file
+  fails `test/sizes.test.ts`. Split it by subject, or set or raise its own
+  limit there, with why, for the reviewer to weigh. To split one of the files
+  the stack of `docs/journal/2027-01-01-split-files.md` names, use
+  `node test/split.ts` with the map in `test/split.json`; `--check <commit>`
+  lists what a split changed.
+
 ## The files of `test/`
 
 `test/fake-agent.ts` is a scripted TUI stand-in that the end-to-end tests run
