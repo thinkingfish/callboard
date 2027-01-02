@@ -370,6 +370,15 @@ author must have something left to bring. Seeds 1, 7, and 8 fail on I574 again.
 The scenario of the lost hook goes through both new items and fails without
 either, so it took the place of the one for the second item alone.
 
+Round 6 found one more, in the fix for I574. A branch can make a change, take it
+back, and make it again as the fix. Its history then has the change before the fix
+is submitted, and still has it when a rebase drops the fix alone, and either way
+the point counted as fixed. The change must now be made by more of the branch's
+commits than made it before: on the commit the point was made on, and under the
+fix. A rebase that folds such commits together leaves the point open for the
+developer, which costs them a look. The model never takes a change back, so no
+seed finds this. Three tests in `test/cli-advice-rebase.test.ts` do.
+
 ## Outcome
 
 Done, on branch `sim-progress`, which merges as this task's one PR.
@@ -378,7 +387,9 @@ Done, on branch `sim-progress`, which merges as this task's one PR.
 2. Met: seeds 1, 7, and 8 fail without the fix for I574, and close with it.
 3. Met: 500 seeds on the code and the rule as they stand after round 4, with 5
    workers in each of two lanes at a load of 10 to 28. None fails, and none hits
-   a known issue. The same seeds passed before that round too.
+   a known issue. The same seeds passed before that round too. After the fix of
+   round 6, which only changes when an advisor's point counts, the 200 seeds of
+   `--progress` and the 35 of `--advice` ran once more: none failed.
 
    | Seeds | Runs | Time | Failed | Closed | PR ready, left open | Told |
    | --- | --- | --- | --- | --- | --- | --- |
