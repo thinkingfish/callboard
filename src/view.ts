@@ -31,8 +31,8 @@ import { short } from './core/docs.ts';
 import { localTime } from './ideas.ts';
 import { goesOnAt, type TurnError } from './turnerrors.ts';
 import { type Background, type Procs, backgroundText, idleAfterMinutes, idleBackground, lazyProcs, waitingAfterMinutes } from './background.ts';
-import { blockingCheck, hitsOf, unscanned } from './privacy.ts';
-import { placesSummary, redact } from './core/privacy.ts';
+import { blockingCheck, hitsOf, privateNamesFor, shownNames, unscanned } from './privacy.ts';
+import { inIdentity, placesOf, placesSummary, redact } from './core/privacy.ts';
 import { unsureWrite } from './github.ts';
 import { ciPassFor, ciTrouble, unreadCi } from './cigate.ts';
 import { inRefusedItem, refusedItem, retestLine } from './retest.ts';
@@ -891,9 +891,12 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
     const where = check.visibility === 'public' ? `${check.remote} is public` : `Callboard cannot tell whether ${check.remote ?? 'its origin'} is public (${check.why})`;
     items.push({
       ...base, key: `private-name:${t.id}:${check.commit_sha}`, kind: 'private-name', at: check.checked_at,
-      // The places are redacted already; the branch and remote may hold the name too.
-      text: redact(`Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`, names),
-      action: `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
+      // The places are redacted already; the branch and remote may hold that name, or another on the list.
+      text: redact(`Commit ${check.commit_sha.slice(0, 10)} of ${t.branch} holds a name you marked private, in ${placesSummary(hits)}; ${where}. Its author is told not to push it when the review converges.`, privateNamesFor(c.db, t)),
+      action: inIdentity(placesOf(hits))
+        ? `if it is fine to publish, as your own name or address may be: callboard private-name dismiss ${t.id} (a later commit made with it is held again). If not: the author or committer is the git identity the commit was made with ` +
+          `(git config user.name, user.email in the task's repository): set the one to publish with, and tell the author to make those commits again with it. The author removes the name from any other place`
+        : `nothing, if it should be removed: the author removes it. If it is fine to publish: callboard private-name dismiss ${t.id}`,
       ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
     });
   }
@@ -933,6 +936,20 @@ function prItems(c: Ctx, t: TaskRow & { ini_name: string }, unscoped: boolean): 
   }
   const pr = q.pr(c.db, t.id);
   if (!pr) return items;
+  const shown = shownNames(c.db, t, pr.url);
+  if (shown) {
+    const names = [...new Set(shown.hits.map((h) => h.name))];
+    const comment = shown.hits.some((h) => h.place.startsWith('the comment'));
+    const text = shown.hits.some((h) => !h.place.startsWith('the comment'));
+    const edit = [...(text ? [`edit its title or body, from the task's repository: gh pr edit ${pr.number} --title "<title>" --body-file <file>, then callboard pr keep ${t.id} if [pr-body-edited] asks`] : []), ...(comment ? [`edit the comment on PR #${pr.number}`] : [])];
+    items.push({
+      ...base, key: `private-name:${t.id}:shown:${shown.at}`, kind: 'private-name', at: shown.at,
+      text: redact(`PR #${pr.number} (${pr.url}) shows a name you marked private, in ${placesSummary(shown.hits)}; ${shown.public ? `${pr.repo} is public` : `Callboard cannot tell whether ${pr.repo} is public`}. Callboard changes nothing there by itself.`, privateNamesFor(c.db, t)),
+      action: `${edit.join('; ')}. GitHub keeps the earlier text in the edit history, where you can delete it. ` +
+        `${pr.state === 'MERGED' ? 'Callboard no longer reads a merged PR, so once that is done, or if the name may stay' : 'The item goes once Callboard reads the PR again. If the name may stay'}: callboard private-name dismiss ${t.id} --pr`,
+      ...(unscoped ? { secret: `Names found: ${names.join(', ')}` } : {}),
+    });
+  }
   const drift = bodyDrift(c.db, pr);
   if (drift) {
     const body = drift.diff.filter((l) => l.op !== ' ');

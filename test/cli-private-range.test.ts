@@ -187,7 +187,7 @@ function failing(s: Stack): (args: string | null, once?: boolean) => void {
   };
 }
 
-for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log --format=%H'], ['where origin is', 'remote get-url origin']] as const) {
+for (const [what, args] of [['the list of commits', 'rev-list --parents'], ["a commit's changes", 'show --format='], ['the messages', 'log -z --format=%H%x00%B'], ['who made the commits', 'log -z --format=%H%x00%an'], ['where origin is', 'remote get-url origin']] as const) {
   test(`while git cannot read ${what}, no check is recorded as clean, the push waits and says why, and it goes once git can`, (t) => {
     const s = named(t);
     const a = s.start(1);
@@ -316,4 +316,153 @@ test('where neither this repository nor GitHub has the base, the author is told 
     assert.match(text, /git fetch origin main, then git reset --soft/);
     assert.match(text, /If origin\/main cannot be fetched, or a name is in a commit that is not this task's own, do not rewrite it: ask the developer with callboard ask --task demo\.1 /);
   }
+});
+
+test("a name in a commit's author or committer holds the push, which says which of them and how to go on", (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // As with a developer whose own address holds it: one commit made with it, and one only committed with it.
+  const as = (...o: string[]) => s.e.git('-C', a.worktree, ...o, 'commit', '-q', '--allow-empty', '-m', 'A step');
+  const head = () => s.e.git('rev-parse', '--short=7', 'feat/demo');
+  as('-c', 'author.email=dana@umbrella.example');
+  const authored = head();
+  as('-c', 'committer.name=Umbrella Builds');
+  const committed = head();
+  // The newest first, as git lists them.
+  const held = [`the committer of commit ${committed}`, `the author of commit ${authored}`];
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [held]);
+  const item = s.e.cb('attention');
+  for (const place of held) assert.ok(item.includes(place), item);
+  assert.match(item, /git config user\.name, user\.email/);
+  assert.match(item, /callboard private-name dismiss demo\.1/);
+  const [told] = promptsOf(s.e, 'demo.1', 'private');
+  const own = s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.equal(own.status, 1, own.out);
+  for (const text of [told!.prompt, own.out]) {
+    for (const place of held) assert.ok(text.includes(place), text);
+    assert.match(text, /do not choose another identity yourself: ask the developer/);
+  }
+  for (const text of [told!.prompt, own.out, s.e.cb('log', 'demo.1'), s.e.cb('attention', '--workspace', 'acme')]) assert.doesNotMatch(text, /Umbrella/i);
+  // The developer says it may be published, as their own address may.
+  s.e.cb('private-name', 'dismiss', 'demo.1');
+  ticks(s);
+  assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'));
+});
+
+test('a control character in an identity or a message hides no name from the check', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  const head = () => s.e.git('rev-parse', '--short=7', 'feat/demo');
+  s.e.git('-C', a.worktree, '-c', 'author.name=One\x01Two', '-c', 'committer.email=dana@umbrella.example', 'commit', '-q', '--allow-empty', '-m', 'A step');
+  const made = head();
+  s.e.git('-C', a.worktree, 'commit', '-q', '--allow-empty', '-m', 'One\x01for Umbrella');
+  const said = head();
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`the message of commit ${said}`, `the committer of commit ${made}`]]);
+});
+
+test('an accented name is found in an author, a message, and a path, whatever the developer set git to print', (t) => {
+  const s = named(t);
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'privacy.names', 'Renée');
+  const a = s.start(1);
+  for (const [k, v] of [['i18n.logOutputEncoding', 'CP1252'], ['core.quotePath', 'true']] as const) s.e.git('config', k, v);
+  const head = () => s.e.git('rev-parse', '--short=7', 'feat/demo');
+  s.e.git('-C', a.worktree, '-c', 'author.name=Renée Example', 'commit', '-q', '--allow-empty', '-m', 'A step');
+  const made = head();
+  s.e.git('-C', a.worktree, 'commit', '-q', '--allow-empty', '-m', 'For Renée');
+  const said = head();
+  a.converge({ files: [{ file: 'renée.md', text: '1\n', message: 'The change' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`the path <private>.md in commit ${head()}`, `the message of commit ${said}`, `the author of commit ${made}`]]);
+});
+
+test('a name in the path of an empty, a binary, or a renamed file holds the push, and one in a deleted path does not', (t) => {
+  const s = named(t);
+  // A name that main has on GitHub already, which the branch only takes away.
+  onMain(s.e, 'umbrella-old.md', 'old\n');
+  s.e.git('push', '-q', s.gh.remote, 'main');
+  s.e.git('fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+  const a = s.start(1);
+  const git = (...o: string[]) => s.e.git('-C', a.worktree, ...o);
+  const commit = (msg: string) => {
+    git('add', '-A');
+    git('commit', '-q', '-m', msg);
+    return s.e.git('rev-parse', '--short=7', 'feat/demo');
+  };
+  writeFileSync(join(a.worktree, 'umbrella-empty.md'), '');
+  const empty = commit('One');
+  writeFileSync(join(a.worktree, 'umbrella.png'), 'x\0y');
+  const binary = commit('Two');
+  git('mv', 'umbrella-empty.md', 'umbrella notes.md');
+  const renamed = commit('Three');
+  git('rm', '-q', 'umbrella-old.md');
+  commit('Four');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`the path <private>-empty.md in commit ${empty}`, `the path <private>.png in commit ${binary}`, `the path <private> notes.md in commit ${renamed}`]]);
+});
+
+test('an added line that reads as a file header in the diff is read as the text it is', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // In the diff these are +++ /dev/null, +++ Umbrella, and +for Umbrella.
+  a.converge({ files: [{ file: 'notes.md', text: '++ /dev/null\n++ Umbrella\nfor Umbrella\n', message: 'The change' }] });
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const at = s.e.git('rev-parse', '--short=7', 'feat/demo');
+  assert.deepEqual(places(s.e, 'demo.1'), [[`notes.md:2 in commit ${at}`, `notes.md:3 in commit ${at}`]]);
+});
+
+test('a clean signed commit goes out where the developer has git log show signatures', (t) => {
+  const s = named(t);
+  // A stand-in for gpg, which signs and verifies anything.
+  const gpg = join(s.e.dir, 'gpg');
+  writeFileSync(gpg, `#!/bin/sh\ncase "$*" in *--verify*) echo 'gpg: Good signature' >&2; echo '[GNUPG:] GOODSIG 1 T';; *) cat > /dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n';; esac\n`, { mode: 0o755 });
+  for (const [k, v] of [['gpg.program', gpg], ['commit.gpgSign', 'true'], ['log.showSignature', 'true']] as const) s.e.git('config', k, v);
+  s.start(1).converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  assert.match(s.e.git('cat-file', 'commit', 'feat/demo'), /^gpgsig /m);
+  ticks(s);
+  assert.equal(s.there('feat/demo'), s.e.git('rev-parse', 'feat/demo'), s.e.cb('attention'));
+});
+
+test('no scoped view of a held identity shows another listed name that is in the folder', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  // The folder's own name, which no commit holds.
+  const folder = s.e.repo.split('/').at(-1)!;
+  s.e.cb('pref', 'add', '--workspace', 'acme', 'privacy.names', folder);
+  s.e.git('config', 'user.email', 'dana@umbrella.example');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  ticks(s, 1);
+  const item = /\[private-name\][^]*?(?=\n *\d+\. \[|\n\n|$)/.exec(s.e.cb('attention', '--workspace', 'acme'))![0];
+  assert.match(item, /the author of commit/);
+  assert.ok(!item.includes(s.e.repo), item);
+});
+
+test('a commit checked before authors were read is checked again, and a dismissal of it stands unless more is found', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  s.e.git('config', 'user.email', 'dana@umbrella.example');
+  a.converge({ files: [{ file: 'one.md', text: '1\n' }] });
+  s.e.cb('pref', 'set', '--workspace', 'acme', 'pr.draft-at-convergence', 'off');
+  ticks(s, 1);
+  const found = places(s.e, 'demo.1');
+  assert.equal(found[0]?.length, 2);
+  // As an earlier Callboard recorded it: by the list of names alone, and clean.
+  const old = "names_key = substr(names_key, 1, 16)";
+  exec(s.e, `UPDATE private_checks SET ${old}, hits_json = '[]'`);
+  ticks(s, 1);
+  assert.deepEqual(places(s.e, 'demo.1'), found);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+  s.e.cb('private-name', 'dismiss', 'demo.1');
+  exec(s.e, `UPDATE private_checks SET ${old}`);
+  ticks(s, 1);
+  assert.doesNotMatch(s.e.cb('attention'), /\[private-name\]/);
 });

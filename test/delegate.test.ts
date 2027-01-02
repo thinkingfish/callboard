@@ -99,7 +99,7 @@ test('a delegated hold with no status update for delegate-stale minutes is the d
 });
 
 test('the never-delegated commands', () => {
-  for (const argv of [['delivery', 'on', 'x'], ['workspace', 'set', 'x'], ['pref', 'set', 'k', 'v'], ['pref', 'unset', 'k'], ['answer', 'Q1', 'x'], ['answered', 'Q1'], ['verdict', 't', '1', 'converged'], ['delegate', 'add', 'a'], ['delegate', 'rm', 'a']]) {
+  for (const argv of [['delivery', 'on', 'x'], ['workspace', 'set', 'x'], ['pref', 'set', 'k', 'v'], ['pref', 'unset', 'k'], ['pref', 'add', 'privacy.names', 'x'], ['pref', 'remove', 'privacy.names', 'x'], ['answer', 'Q1', 'x'], ['answered', 'Q1'], ['verdict', 't', '1', 'converged'], ['delegate', 'add', 'a'], ['delegate', 'rm', 'a']]) {
     assert.ok(neverDelegated(argv), argv.join(' '));
   }
   for (const argv of [['pref', 'show'], ['delegate', 'list'], ['ack', 't'], ['close', 't'], ['release', 'p']]) assert.equal(neverDelegated(argv), null, argv.join(' '));

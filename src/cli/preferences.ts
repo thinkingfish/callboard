@@ -15,7 +15,7 @@ import { localDay } from '../core/policy.ts';
 import { confirmFolder, placeOf, workspacesOf } from '../repository.ts';
 import { assignColors, workspaceColors } from '../colors.ts';
 import {
-  type Chain as PrefChain, type Scope as PrefScope, chainForTask, heldText, keepPref, prefsFor, rowsFor, setPref, shellWord, storedAt, unsetPref, whereText,
+  type Chain as PrefChain, type Scope as PrefScope, chainForTask, changeNames, heldText, keepPref, namesAt, namesNotIn, prefsFor, rowsFor, setPref, shellWord, storedAt, unsetPref, whereText,
 } from '../prefs.ts';
 import { NOTIFY_TIMEOUT_SETTING, notifyCommand, notifyTimeout, setNotifyCommand } from '../notify.ts';
 import { priceText, prices, pricesText, setPrice, unsetPrice } from '../usage.ts';
@@ -136,7 +136,7 @@ export function workspaceCmd(c: Ctx, rest: string[]): void {
 export function prefCmd(c: Ctx, rest: string[]): void {
   const { db } = c;
   const [sub, ...more] = rest;
-  if (sub !== 'set' && sub !== 'unset' && sub !== 'show' && sub !== 'keep' && sub !== 'confirm') die('usage: pref set|unset|keep|confirm|show (see callboard help)');
+  if (sub !== 'set' && sub !== 'unset' && sub !== 'add' && sub !== 'remove' && sub !== 'show' && sub !== 'keep' && sub !== 'confirm') die('usage: pref set|unset|add|remove|keep|confirm|show (see callboard help)');
   const a = args(more, { workspace: { type: 'string' }, initiative: { type: 'string' }, repo: { type: 'string' }, for: { type: 'string' }, because: { type: 'string' }, revisit: { type: 'string' } });
   const v = a.values;
   // A repository's preferences are a workspace's own, so --workspace goes with --repo and names no layer then.
@@ -176,6 +176,17 @@ export function prefCmd(c: Ctx, rest: string[]): void {
     }
     return;
   }
+  if (sub === 'add' || sub === 'remove') {
+    const [key, ...words] = a.positionals;
+    if (!key || !words.length || v.for !== undefined) die(`usage: pref ${sub} [--workspace W] privacy.names <name>[,<name>...]`);
+    if (key !== 'privacy.names') die(`pref add and pref remove are for privacy.names, the one key that holds a list of names; for ${key}, use callboard pref set`);
+    try {
+      say(`${changeNames(db, scope, sub, words.join(' '))} (shown only in callboard pref show with no scope)`);
+    } catch (e) {
+      die((e as Error).message);
+    }
+    return;
+  }
   if (sub === 'set' || sub === 'unset') {
     if (v.for !== undefined) die('--for goes with pref show');
     const [key, ...words] = a.positionals;
@@ -184,9 +195,13 @@ export function prefCmd(c: Ctx, rest: string[]): void {
     if (sub !== 'set' && words.length) die('pref unset takes a key and no value');
     try {
       if (sub === 'set') {
-        const value = maskedValue(key, setPref(db, scope, key, words.join(' '), reason));
+        const had = key === 'privacy.names' ? namesAt(db, scope) : [];
+        const set = setPref(db, scope, key, words.join(' '), reason);
+        const value = maskedValue(key, set);
         const where = whereText(storedAt(db, scope));
         say(`${key} set on ${where}:${value.includes('\n') ? '\n' : ' '}${value}`);
+        const dropped = key === 'privacy.names' ? namesNotIn(had, set.split('\n')).length : 0;
+        if (dropped) say(`${plural(dropped, 'name')} that ${dropped === 1 ? 'was' : 'were'} on it ${dropped === 1 ? 'is' : 'are'} not any more. To change one name and keep the rest: callboard pref add or pref remove`);
       } else {
         const where = whereText(storedAt(db, scope));
         if (!unsetPref(db, scope, key)) {
@@ -260,6 +275,13 @@ export function prefCmd(c: Ctx, rest: string[]): void {
     const note = prefNote(row, !!process.env['CALLBOARD_PARTICIPANT']);
     if (note) say(`  ${''.padEnd(width)}  ${note}`);
     if (GUIDED[e.key]) say(`  ${''.padEnd(width)}  what to weigh: ${GUIDED[e.key]}`);
+  }
+  // A workspace's own names show in no view of that workspace, so the developer reads them here.
+  if (unscoped) {
+    for (const { name } of all<{ name: string }>(db, 'SELECT name FROM clients ORDER BY name')) {
+      const names = namesAt(db, { layer: 'client', scope: name });
+      if (names.length) say(`  privacy.names of workspace ${name}: ${names.join(', ')}`);
+    }
   }
   if (chain.repo !== undefined && !process.env['CALLBOARD_PARTICIPANT']) {
     say(`What Callboard knows of ${placeOf(db, chain.client!, chain.repo).scope}:`);

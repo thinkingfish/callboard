@@ -430,3 +430,49 @@ test('turning drafts off, or an origin that changed, brings back the local full 
   e.git('remote', 'set-url', 'origin', 'https://github.com/someone/else.git');
   assert.equal(choice(e).decides, false, 'another repository was not asked about');
 });
+
+test('the developer reads, extends, and shortens a list of private names without typing it again, and no session or scoped view shows one', (t) => {
+  const e = setup(t);
+  basicInitiative(e, { profileDir: e.profile('acme') });
+  const names = (where: string) => rows<{ value: string }>(e, "SELECT value FROM prefs WHERE key = 'privacy.names' AND scope = ?", where)[0]?.value.split('\n');
+  const acme = ['--workspace', 'acme', 'privacy.names'];
+  e.cb('pref', 'set', ...acme, 'Zanzibar, Atlantis');
+  const said = [e.cb('pref', 'add', ...acme, 'Lemuria, zanzibar')];
+  assert.match(said[0]!, /privacy\.names on workspace acme: 1 name added; 1 was on it already; it holds 3 names/);
+  assert.deepEqual(names('acme'), ['Zanzibar', 'Atlantis', 'Lemuria']);
+  // Names with a space are one name; the global list begins with its first.
+  e.cb('pref', 'add', 'privacy.names', 'New', 'Thule');
+  assert.deepEqual(names(''), ['New Thule']);
+  // Whatever its case, as the check finds it.
+  said.push(e.cb('pref', 'remove', ...acme, 'ATLANTIS'));
+  assert.match(said[1]!, /privacy\.names on workspace acme: 1 name removed; it holds 2 names/);
+  assert.deepEqual(names('acme'), ['Zanzibar', 'Lemuria']);
+  // One that is not there changes nothing: a slip of the pen would leave the name in force.
+  const slip = e.cbRaw({}, 'pref', 'remove', ...acme, 'Zanzibar, Atlantic');
+  assert.notEqual(slip.status, 0);
+  assert.match(slip.out, /1 of these 2 names is not on the list of workspace acme, so nothing changed/);
+  assert.deepEqual(names('acme'), ['Zanzibar', 'Lemuria']);
+  // A whole new list says what it dropped.
+  said.push(e.cb('pref', 'set', ...acme, 'Zanzibar, Hyperborea'));
+  assert.match(said[2]!, /1 name that was on it is not any more/);
+  assert.doesNotMatch(e.cb('pref', 'set', ...acme, 'Hyperborea, Zanzibar, Mu'), /not any more/);
+
+  // The developer's unscoped view has each list; nothing else has a name.
+  const all = e.cb('pref', 'show');
+  assert.match(all, /privacy\.names +New Thule  \(global\)/);
+  assert.match(all, /privacy\.names of workspace acme: Hyperborea, Zanzibar, Mu\n/);
+  const session = { CALLBOARD_PARTICIPANT: 'demo.1.author', CALLBOARD_TASK: 'demo.1', CALLBOARD_LAUNCH: '1' };
+  for (const sub of ['add', 'remove']) assert.match(e.cbRaw(session, 'pref', sub, ...acme, 'Mu').out, /this is the developer's action/);
+  const events = rows<{ detail: string }>(e, "SELECT detail FROM events WHERE kind LIKE 'pref-%'").map((x) => x.detail);
+  assert.ok(events.length >= 6, 'each change is on record');
+  for (const text of [...said, ...events, e.cb('pref', 'show', '--workspace', 'acme'), e.cb('pref', 'show', '--for', 'demo.1'), e.cbRaw(session, 'pref', 'show').out, e.cbRaw({ CALLBOARD_PARTICIPANT: 'demo.1.author' }, 'pref', 'show').out]) {
+    assert.doesNotMatch(text, /Zanzibar|Atlant|Lemuria|Hyperborea|Thule|\bMu\b/i);
+  }
+
+  // The last one gone, there is no list.
+  e.cb('pref', 'remove', 'privacy.names', 'New Thule');
+  assert.equal(names(''), undefined);
+  assert.match(e.cbRaw({}, 'pref', 'remove', 'privacy.names', 'New Thule').out, /no names are marked private on global/);
+  assert.match(e.cbRaw({}, 'pref', 'add', 'notes', 'x').out, /pref add and pref remove are for privacy\.names/);
+  assert.match(e.cbRaw({}, 'pref', 'add', '--initiative', 'demo', 'privacy.names', 'x y').out, /set only on a global or workspace layer/);
+});

@@ -1494,14 +1494,15 @@ briefing carries the values in effect for its task.
 - **Push policy is advice.** Callboard enforces `push.policy` only through
   the briefing. It does not block `git push` in a session, as for solo
   workers.
-- **Who sets them.** Only the developer. `pref set` and `pref unset` are
+- **Who sets them.** Only the developer. `pref set`, `pref unset`, `pref add`, and `pref remove` are
   developer actions, refused in a session Callboard launched (see Agent
   lanes). From a session, `pref show` shows only its own workspace's
   values. The refusal does not cover a session Callboard did not launch,
   because nothing marks one.
 - **Workspace isolation.** A task's briefings and handoffs get only its own
   workspace's and initiative's layers. `pref show --workspace W` shows global and
-  W's values. `pref show` with no flag shows global values only.
+  W's values. `pref show` with no flag shows global values, and in the
+  developer's own shell the names each workspace marked private.
   `privacy.names` is the exception. A view with a scope shows only how
   many names there are, so no view prints a workspace's own list. Each
   change is logged as a `pref-set` or `pref-unset` event with no task, so no
@@ -2286,7 +2287,7 @@ delegate could not act on it. Tmux sessions and test directories the
 sweep finds belong to no workspace, so they stay the developer's.
 
 **Never delegated**, whatever a delegation names (`NEVER_DELEGATED`):
-`delivery on|off`; `workspace`; `pref set|unset`; `answer` and `answered`
+`delivery on|off`; `workspace`; `pref set|unset|add|remove`; `answer` and `answered`
 (a task's question, `[decision]`); `verdict`, including a docs task's
 `behavior-change accept|reject` and `skills accept|return`; `docs helped` and `docs readers`;
 `private-name dismiss`; `pr seen`; `delegate add|rm`; and another
@@ -3441,10 +3442,17 @@ way, the recorded one stays, and `[publish]` names the one opened.
 **Private names.** `privacy.names` is a list of names that must not
 appear in a public repository, set by the developer on the global or
 workspace layer only. For a task, the global and workspace lists are joined.
+`pref add` and `pref remove` change some names of one list and keep the rest
+(`changeNames` in `src/prefs.ts`), read and written in one transaction. They
+and `pref set` say how many names changed, never which.
 Callboard checks each submission's commit and each converged commit:
 every commit's own diff since the branch left `origin/<base>` (a push
 publishes every commit, so a name a later commit removed still counts), the
-commit messages, and the branch name. The local base decides nothing here:
+commit messages, each commit's author and committer (name and address), and
+the branch name. An author or committer is the developer's git identity, or
+may be, so its author is told to ask, and the item says both ways on: dismiss
+it, or commit with another identity. A check from before these were read is
+made again, and keeps its dismissal as below. The local base decides nothing here:
 it may hold commits origin lacks, which a push publishes too. The scan also
 reads commits of lower tasks that origin’s base lacks, even when GitHub
 already holds them on their own branches. In `src/privacy.ts`,
@@ -3480,7 +3488,22 @@ another branch of origin holds are read again: too much, never too little.
 convergence prompt into `private`. `callboard private-name dismiss <task>`
 clears all recorded branch matches for that task together. Attention
 shows locations from the latest blocking check. Leave a real match held.
-Dismiss only if every recorded match is safe to publish. Callboard's own text reports
+Dismiss only if every recorded match is safe to publish.
+A name may be marked after text went up. So each poll of a PR also checks what
+it shows, its title, its body, and each comment that carries a briefing,
+against the list as it is now (`checkShown`), whether or not the poll brings
+anything new. A hit raises `[private-name]` too, kept as `private_shown:<task>`
+in settings. Callboard changes nothing on GitHub: the developer edits the text,
+and the next poll clears the item, or they dismiss it with `private-name dismiss <task> --pr`. That
+and a dismissal of commits leave each other alone: one name that may stay in
+the text must not let another be pushed. A
+merged PR is polled no more. A closed task's may be for a while (`closedRead` in
+`src/prwatch.ts`), but attention lists no closed task, so a hit there is not
+shown. The scan takes paths from git's
+list of them (`--name-only -z`), since a diff gives an empty or a binary file's in
+no line of its own; the content of a file git calls binary is not read. It has git print UTF-8, unescaped paths, and no signature lines,
+whatever the developer's settings (`PLAIN` in `src/privacy.ts`).
+Callboard's own text reports
 places, never names: prompts, events, `notify-command` pushes, scoped
 views, and agents' views. A name inside a path, a remote, or a branch in
 that text is replaced by `<private>` (`the path docs/<private>-notes.md`).

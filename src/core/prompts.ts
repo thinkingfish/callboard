@@ -4,6 +4,7 @@ import { type Clash, conflictLines, fileNames } from './conflicts.ts';
 import type { OwedRebase } from './stackwork.ts';
 import { draftsAtConvergence, pushPolicy, renderPrefs, valueOf, type Effective } from './prefs.ts';
 import { docsSection, short, type DocsCtx, roleName } from './docs.ts';
+import { inIdentity } from './privacy.ts';
 import { PR_TEXT_RULE } from './prtext.ts';
 import { namedList, SETTLE_FORM } from './points.ts';
 import { CI_RUNS_IT, ciQuickCommand, describeRun, needSentence, type CheckStanding, type NeedView } from './check.ts';
@@ -983,6 +984,11 @@ export const notOwnText = (taskId: string, upTo: string) =>
   `The commits up to ${upTo.slice(0, 12)} are not this task's own, though a push publishes them too: do not rewrite them. ` +
   `If the name is in one of them, ask the developer with callboard ask --task ${taskId} "<which commit>", then stop and wait.`;
 
+/** What an author does about a private name in a commit's author or committer. */
+export const identityText = (taskId: string) =>
+  `An author or committer is the git identity the commit was made with, so rewording the commit does not remove it. It may be the developer's own: ` +
+  `do not choose another identity yourself: ask the developer with callboard ask --task ${taskId} "<which commit, and whether it is the author or the committer>", then stop and wait.`;
+
 function convergedHead(t: TaskCtx, a: ConvergedArgs): string {
   return `${handoffNonce(a.id)}\nYour review converged: ${a.reviewer} signed round ${a.round} on ${t.branch} (commit ${a.commit}) with verdict converged.`;
 }
@@ -1019,7 +1025,7 @@ export function convergedPrompt(t: TaskCtx, a: ConvergedArgs): string {
       `\nNext:\n` +
       `1. Remove it from those commits, not only from the latest files: a push publishes every commit. Rewrite those commits and reword those messages ` +
       `(git commit --amend for the latest commit; for older ones, ${resetText(t.base, a.fork ?? null)} (${a.notOwn ? "where this task's own commits start" : `where the branch left what origin has of ${t.base}`}) and commit again, or a rebase with GIT_SEQUENCE_EDITOR and GIT_EDITOR set to scripts, ` +
-      `since an interactive editor will not work here).${a.notOwn ? ` ${notOwnText(t.taskId, a.notOwn)}` : a.fork ? '' : ` ${noBaseText(t.taskId, t.base)}`}\n` +
+      `since an interactive editor will not work here).${a.notOwn ? ` ${notOwnText(t.taskId, a.notOwn)}` : a.fork ? '' : ` ${noBaseText(t.taskId, t.base)}`}${inIdentity(a.places ?? []) ? ` ${identityText(t.taskId)}` : ''}\n` +
       `2. Run ${PRIVATE_CHECK(t)} until it finds nothing.\n` +
       `3. Submit the result for review: callboard submit --task ${t.taskId} --revision HEAD\n` +
       `Then stop. When that review converges, Callboard tells you the next step.\n` +

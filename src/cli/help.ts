@@ -415,7 +415,8 @@ Decisions
   ci run <task> [--after <task>]        ask GitHub to run the check workflow on the task's PR merged with its base as it
                                         is now, without a push; --after merges that task's PR first, and only reports.
                                         The Check line in callboard status shows how it stands
-  private-name dismiss <task>           the private name Callboard found in the task's branch is fine to publish
+  private-name dismiss <task> [--pr]    the private names Callboard found in the task's commits are fine to publish;
+                                        with --pr, those its PR shows on GitHub may stay there, and no commit's
   derive list [--workspace W] | derive accept D<id> [--add-scope owner|repo] | derive reject D<id> [--reason TEXT]
 
 Delegation (the developer's; delegates act with --as <agent>)
@@ -434,7 +435,7 @@ Delegation (the developer's; delegates act with --as <agent>)
                                                    queue, and put it back (callboard tests first)
                                         messages   deliver a message between two tasks it covers, edited or
                                                    not, or decline it; never one the delegate sent
-                                        Never delegated: delivery, workspace, pref set|unset, answer,
+                                        Never delegated: delivery, workspace, pref set|unset|add|remove, answer,
                                         answered, verdict, delegate add|rm, and another workspace's work
   delegate rm <agent> [--what <kind>[,...]] [--workspace W | --initiative I | --repo PATH]
   delegate list [--workspace W]
@@ -494,6 +495,9 @@ Preferences (the developer's settings; agents never set them)
                                         where several use it) and follow its origin's address, so a moved
                                         folder and a second clone have them. --because keeps why, for you alone
   pref unset [--workspace W | --initiative I | --repo PATH] <key>
+  pref add|remove [--workspace W] privacy.names <name>[,<name>...]
+                                        add names to the private ones of one layer, or take some off, and
+                                        keep the rest. pref show with no scope shows each layer's
   pref keep [--workspace W | --initiative I | --repo PATH] <key> [--because "<why>"] [--revisit WHEN]
                                         you looked at a [policy] item and keep the value: it comes back in
                                         three months, or WHEN: a date, 30d, 2w, 6m, or none for never
