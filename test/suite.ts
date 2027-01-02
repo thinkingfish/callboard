@@ -7,7 +7,7 @@
 // the same in globs, and test/scope.test.ts holds the two together.
 // Its name does not end in .test.ts, so the suite does not run it.
 import { readdirSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 
 /** Whether a path of the project, from its top, is in a fixture directory of the tests. */
 export const isFixture = (path: string): boolean => /^test\/(?:.*\/)?fixtures\//.test(path);
@@ -17,7 +17,10 @@ export const isTestFile = (path: string): boolean => path.startsWith('test/') &&
 
 /** The project's test files, by their paths from its top, in order. */
 export function testFiles(project: string): string[] {
-  // One call lists every directory, which test/reads-preload.ts records as a listing of test/, whatever is in it.
-  return readdirSync(join(project, 'test'), { recursive: true, withFileTypes: true })
-    .filter((d) => !d.isDirectory()).map((d) => relative(project, join(d.parentPath, d.name))).filter(isTestFile).sort();
+  // By hand, as a recursive readdir would open the fixtures too. A link to a directory is not followed.
+  const under = (dir: string): string[] => readdirSync(join(project, dir), { withFileTypes: true }).flatMap((d) => {
+    const path = `${dir}/${d.name}`;
+    return !d.isDirectory() ? [path] : isFixture(`${path}/`) ? [] : under(path);
+  });
+  return under('test').filter(isTestFile).sort();
 }

@@ -130,7 +130,7 @@ import { errorAnnotations, type FileTime } from './tier-times.ts';
 import { makeRoot, memoryLimit, placeEnv, placeFiles, watchMemory } from './place.ts';
 import { asTimes, fileTimeLine } from './parts.ts';
 import { NO_SOCKETS_VAR, socketProblem } from './sockets.ts';
-import { testFiles } from './suite.ts';
+import { isFixture, testFiles } from './suite.ts';
 import { sweepRun } from './tmux-server.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -598,7 +598,8 @@ function passThrough(list: string[]): Arg[] {
     // Each file by its path in the project, however it was spelled (./test/x, an absolute path), so a file named twice runs
     // once, and its recorded time is found (review round 1).
     const inProject = (f: string) => relative(PROJECT, resolve(PROJECT, f));
-    if (/[*?[\]{}]/.test(text)) return { text, files: [...new Set(globSync(text, { cwd: PROJECT }).map(inProject))].sort() };
+    // A glob takes in no fixture, which may be a test that fails on purpose; a path may still name one.
+    if (/[*?[\]{}]/.test(text)) return { text, files: [...new Set(globSync(text, { cwd: PROJECT }).map(inProject))].filter((f) => !isFixture(f)).sort() };
     return { text, files: existsSync(resolve(PROJECT, text)) ? [inProject(text)] : [] };
   });
 }

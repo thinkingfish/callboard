@@ -257,6 +257,17 @@ test('a test in a subdirectory runs in the tier its name gives, in a full run an
   }
 });
 
+test('a glob over every directory takes in no test of a fixture directory, and one that takes in nothing else matches no file', async (t) => {
+  const { proj, run } = world(t);
+  commit(proj, NESTED, 'nested');
+  const all = await run(['test/**/*mix.test.ts', 'test/**/no.test.ts'], 'full');
+  assert.equal(all.code, 2, all.out);
+  assert.match(all.out, /^no test file matches: test\/\*\*\/no\.test\.ts \(/m);
+  const some = await run(['test/**/*.test.ts'], 'full');
+  assert.equal(some.code, 0, some.out);
+  assert.deepEqual(some.ran, ['cli', 'core', 'paint', 'paint-cli', 'paint-mix', 'unit', 'wood-mix']);
+});
+
 test('two tests by the same name in different directories keep their own times and records', async (t) => {
   const { dir, proj, run, common } = world(t);
   commit(proj, NESTED, 'nested');

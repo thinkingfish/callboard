@@ -18,7 +18,8 @@ needs no session goes in a CLI or unit file.
 
 A test file may be in `test/` or in any directory under it: the runner, CI, and
 what picks tests find it there and treat it the same, by its path and its name.
-A directory named `fixtures`, at any depth, is not searched for tests. The rule
+A directory named `fixtures`, at any depth, is not searched for tests, and a glob
+given to `npm test` takes in none of its files; a path may still name one. The rule
 is in `test/suite.ts`. `check-scope.json` says the same in globs, and
 `test/scope.test.ts` fails when the two differ. A test that reads the sources or
 the tests reads every directory: list tests with `testFiles`, and `src/` with

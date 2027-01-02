@@ -51,7 +51,7 @@ export interface PathClass {
 export interface TestSet {
   name: string;
   tests: string[];
-  /** Globs of every file the tests read or load, themselves aside. A directory with a slash after it says only that they list it, whatever is in it. */
+  /** Globs of every file the tests read or load, themselves aside. A directory with a slash after it, or a glob of some, says only that they list it, whatever is in it. */
   covers: string[];
 }
 

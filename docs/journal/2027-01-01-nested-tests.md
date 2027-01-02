@@ -73,8 +73,12 @@ Times were kept by path already. The other tests that search `src/` or `test/`
   lists keep `test/*.ts`. They name what those tests read, and no tool's test
   reads a helper in a subdirectory: `test/sim/` is left out today for the same reason.
   With `test/**/*.ts`, every change to the simulator would run them. If a tool's test
-  comes to read such a helper, the run fails and names it (`test/reads.ts`). Their
-  listing of `test/` stays declared, as one call lists every directory.
+  comes to read such a helper, the run fails and names it (`test/reads.ts`). The
+  search lists each directory, so the lists name every listing under `test/`, as
+  `test/**/`. That covers a directory's listing, and no file in it.
+- **Fixtures are never opened.** The search skips a directory named `fixtures` without
+  reading it, so one that cannot be read stops no run. A glob given to `npm test`
+  takes in no fixture either, as some fail on purpose. A path may still name one.
 - **`test/parts.ts` reads `CALLBOARD_TEST_PROJECT`**, as the runner does, so its
   test can use a project of its own.
 
@@ -100,6 +104,9 @@ Compared at `e978dff0`, by running the old and the new code on the same tree.
 | `runner-changed`: two tests by one name keep their own records | `[false, false]` for `[true, false]`: the second record had replaced the first |
 | `runner-changed`: a changed nested test is picked | `picks 1 of the 4 test files`, and `changed blocks no test of theirs is known to run: 1 (test/wood/mix.test.ts:after 9)` |
 | `parts`: a nested test is in one part | `part 3 holds no test file`, once the script could be given a project |
+| `runner-changed`: a glob over every directory takes in no fixture (review round 1) | The glob took in the fixture's test |
+| `parts`: the search opens no fixture directory (review round 1) | `EACCES: permission denied, scandir` on a closed one |
+| `scope`: a set may cover every listing (review round 1) | `test/sim/` was not covered |
 | `scope`, `areas`, `sizes`: nested tests and fixtures | The class was "code"; `add "test/wood/saw.test.ts" to "source"`; the nested fixture had a limit |
 
 The three tests that read the sources have no test of their own. I put a file with

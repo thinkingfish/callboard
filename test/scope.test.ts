@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './helpers.ts';
 import {
-  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, isUnit, type MapState, needWords, parseHunks, parseScopeDecl,
+  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, isUnit, matches, type MapState, needWords, parseHunks, parseScopeDecl,
   reasonLines, type ScopeDecl, scopeOf,
 } from '../src/core/scope.ts';
 import { type CheckRecord, mergeCheckLine, needCommand, type NeedView, scopeRan, standingFor, submitCheckLine } from '../src/core/check.ts';
@@ -321,6 +321,14 @@ test('what a test reads is held against the declaration: a set\'s test may read 
     'test/runs.test.ts reads any file (git show), src/, src/a.ts, which "covers" of tests of the runner in check-scope.json does not take in',
   ]);
   assert.deepEqual(said({ 'test/x.test.ts': ['./', 'docs/b.md'] }), ['test/x.test.ts reads ./, docs/b.md, of the class docs in check-scope.json, whose "tests" does not name it']);
+});
+
+test('a set may cover the listing of every directory under one, which covers no file there', () => {
+  const runs = (read: string) => undeclaredReads(new Map([['test/runner.test.ts', new Set([read])]]), decl).length;
+  for (const d of ['test/', 'test/sim/', 'test/publishing/deep/']) assert.equal(runs(d), 0, d);
+  for (const d of ['src/', 'test/sim/world.ts', 'test/publishing/helper.ts']) assert.equal(runs(d), 1, d);
+  const sets = (path: string) => decl.apart!.filter((a) => matches(path, a.covers)).length;
+  assert.deepEqual([sets('test/base.ts'), sets('test/sim/world.ts'), sets('test/publishing/pass.test.ts')], [2, 0, 0], 'a change to a file there runs none of them');
 });
 
 test('an end-to-end test may not read a class\'s files even where the class names it, as the quick check runs none for them; it is told to read a fixture', () => {

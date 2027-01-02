@@ -2,7 +2,7 @@
 // divided by. That the workflow runs each part once is in test/ci.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { ROOT, tempDir } from './base.ts';
@@ -75,6 +75,19 @@ test('a test in a subdirectory is in one part, of its tier; one in a fixture dir
   });
   assert.deepEqual(parts.slice(0, 4).flat().sort(), unit);
   assert.deepEqual(parts.slice(4).flat().sort(), e2e);
+});
+
+test('the search for tests opens no fixture directory', (t) => {
+  const dir = tempDir(t);
+  const closed = ['test/fixtures', 'test/shop/fixtures'].map((d) => join(dir, d));
+  for (const d of closed) mkdirSync(d, { recursive: true });
+  writeFileSync(join(dir, 'test', 'shop', 'a.test.ts'), '');
+  for (const d of closed) chmodSync(d, 0);
+  try {
+    assert.deepEqual(testFiles(dir), ['test/shop/a.test.ts']);
+  } finally {
+    for (const d of closed) chmodSync(d, 0o700);
+  }
 });
 
 test('the times a run prints are read back from a CI log, and each file\'s median taken over the runs', () => {
