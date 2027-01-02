@@ -45,6 +45,13 @@ would say nothing. That a file is too large is kept in memory for the watcher's 
 so no pass reads up to 64 MB again to find it out. Before, such a binary file was
 pushed unread.
 
+**The raw content is read, and its places are bounded (I561).** A diff's text converter
+may say nothing of a name that the push publishes, so none is used (review round 1). A
+name that only a converter shows, as in a PDF, is then not found. A binary file may hold
+a name any number of times, and 150,000 of them ended the check with an error and no
+item (round 1). The check now gives the first 20 lines of a file for each name and
+counts the rest, which also keeps the author's prompt short.
+
 **Checks are made again once (I561).** A commit found clean before may hold a name in
 a binary file. The key a check is kept by now ends in `+text`. Older checks are made
 again, and a dismissal stands unless more is found.
@@ -59,11 +66,13 @@ It is small enough to build: one file, `src/pastprs.ts`.
 in at most 100 questions, where GitHub allows 5,000 points an hour. Older PRs are
 counted in the output. Repositories known to be private are skipped. When a question
 fails for one PR, its batch is asked again in halves. When it fails for any other
-reason, the rest of that repository is listed as not checked, without more questions.
+reason, the rest of that repository is listed as not checked, without more questions. The first version left out the second half of a
+batch when the first half failed that way (round 1).
 
 ## Results
 
-Each test failed before its change:
+Each test failed before its change, run as
+`node --test --test-name-pattern="<name>" test/<file>.test.ts`:
 
 | Test | Failure before |
 | --- | --- |
@@ -71,7 +80,9 @@ Each test failed before its change:
 | `cli-publish-briefing`, "the item for an edited body…" | no `<private>` in the scoped item, which quoted the name |
 | `cli-private-range`, "the added lines of a file git shows no diff of…" | `logo.bin` and `strings.txt` were not found |
 | the same, "a commit too large…" | `private-check` exited 2 for two files of 33 MB, where 1 was wanted |
-| `cli-past-prs`, all three | no line about PRs, and no question to GitHub |
+| the same, "a file is read as it is…" | `No private names found`, and, past that, no check on record |
+| `cli-past-prs`, "when GitHub goes away…" | PRs 29 to 20 of the batch were not named |
+| `cli-past-prs`, the other three | no line about PRs, and no question to GitHub |
 
 - The third test first put `.gitattributes` in the author's worktree, and git reads the
   attributes where the check runs, so the `-diff` file was found before the change too.

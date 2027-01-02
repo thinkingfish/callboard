@@ -162,13 +162,14 @@ export function forkPoint(repo: string, base: string, commit: string): string | 
  * without it, gets the diff against its first parent instead: that also
  * counts what the merge brought in, which over-reports but misses nothing.
  * Throws Unscanned when git gives neither. Every file is read as text, also
- * one git shows no diff of: a binary one, or one its attributes mark -diff.
+ * one git shows no diff of: a binary one, or one its attributes mark -diff. It
+ * is read as the push sends it, not as a converter of the developer's gives it.
  * paths: instead of the diff, the path of each file in it that the commit
  * leaves there, each ended by a NUL. only: the diff of those files alone.
  */
 function commitDiff(repo: string, sha: string, parents: number, o: { paths?: boolean; only?: readonly string[] } = {}): string {
   // A deleted file adds no line, so its old text is left out of the answer.
-  const flags = ['--format=', '--no-color', '--no-ext-diff', '-M', '--diff-filter=d', ...(o.paths ? ['--name-only', '-z'] : ['--unified=0', '--text'])];
+  const flags = ['--format=', '--no-color', '--no-ext-diff', '-M', '--diff-filter=d', ...(o.paths ? ['--name-only', '-z'] : ['--unified=0', '--text', '--no-textconv'])];
   const what = `the changes of commit ${sha.slice(0, 7)}`;
   const files = o.only ? ['--', ...o.only.map((p) => `:(top,literal)${p}`)] : [];
   if (parents < 2) return read(repo, ['show', ...flags, sha, ...files], what);
@@ -280,15 +281,16 @@ export function scanBranch(repo: string, since: string | null, commit: string, b
     const [sha, ...parents] = line.split(' ');
     const paths = commitDiff(repo, sha!, parents.length, { paths: true });
     const found = [...scanPaths(paths, names), ...scanAdded(repo, sha!, parents.length, paths, names)];
-    hits.push(...found.map((h) => ({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` })));
+    for (const h of found) hits.push({ ...h, place: `${h.place} in commit ${sha!.slice(0, 7)}` });
   }
   const logged = (fields: string[], what: string) => {
     const records = logRecords(read(repo, ['log', '-z', `--format=${fields.join('%x00')}`, range], what), fields.length, commits.length);
     if (!records) throw new Unscanned(`git gave an incomplete answer for ${what}`);
     return records;
   };
-  hits.push(...scanMessages(logged(['%H', '%B'], 'the commit messages'), names));
-  hits.push(...scanPeople(logged(['%H', '%an', '%ae', '%cn', '%ce'], 'who made the commits'), names));
+  // One by one: a call takes only so many arguments, and there may be more hits than that.
+  for (const h of scanMessages(logged(['%H', '%B'], 'the commit messages'), names)) hits.push(h);
+  for (const h of scanPeople(logged(['%H', '%an', '%ae', '%cn', '%ce'], 'who made the commits'), names)) hits.push(h);
   if (branch) hits.push(...scanText('the branch name', branch, names).map((h) => ({ ...h, place: 'the branch name' })));
   return hits;
 }
@@ -529,7 +531,7 @@ export function privateCheck(db: DB, t: TaskRow, cwd: string, files: string[]): 
     } catch (e) {
       return { code: 2, text: redact(`cannot read ${f}: ${(e as Error).message}`, names) };
     }
-    hits.push(...scanText(f, text, names));
+    for (const h of scanText(f, text, names)) hits.push(h);
   }
   const checked = redact(`each commit of ${t.branch} that origin/${t.base}, as last known here, does not hold, their messages, authors, and committers, the branch name${files.length ? `, and ${files.join(', ')}` : ''}`, names);
   if (!hits.length) return { code: 0, text: `No private names found in ${checked}.` };

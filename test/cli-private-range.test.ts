@@ -438,6 +438,34 @@ test('the added lines of a file git shows no diff of are read: one marked -diff,
   assert.deepEqual(places(s.e, 'demo.1'), [['deps.lock:2', 'logo.bin:2', 'strings.txt:2'].map((p) => `${p} in commit ${at}`)]);
 });
 
+test('a file is read as it is, whatever converter the developer set for its diff, and however many times it holds a name', (t) => {
+  const s = named(t);
+  const a = s.start(1);
+  writeFileSync(join(s.e.repo, '.git', 'info', 'attributes'), '*.bin diff=hide\n');
+  // A converter that says nothing of the file.
+  s.e.git('config', 'diff.hide.textconv', 'true');
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(a.worktree, file), text);
+    s.e.git('-C', a.worktree, 'add', '-A');
+    s.e.git('-C', a.worktree, 'commit', '-qm', 'A step');
+    return s.e.git('rev-parse', '--short=7', 'feat/demo');
+  };
+  const hidden = commit('data.bin', '\0Umbrella\n');
+  const check = () => s.e.cbAt(a.worktree, 'private-check', '--task', 'demo.1');
+  assert.ok(check().out.includes(`  - data.bin:1 in commit ${hidden}\n`), check().out);
+  const many = commit('many.dat', '\0Umbrella\n'.repeat(150_000));
+  a.submit();
+  a.review('converged');
+  ticks(s);
+  assert.equal(s.there('feat/demo'), null, 'nothing was pushed');
+  const [found] = places(s.e, 'demo.1');
+  // The first lines of each file, and how many more.
+  assert.deepEqual(found, [`data.bin:1 in commit ${hidden}`, ...Array.from({ length: 20 }, (_, i) => `many.dat:${i + 1} in commit ${many}`), `many.dat, 149980 more lines in commit ${many}`]);
+  assert.match(s.e.cb('attention'), /\[private-name\]/);
+  const [told] = promptsOf(s.e, 'demo.1', 'private');
+  assert.ok(told!.prompt.length < 20_000, `the prompt has ${told!.prompt.length} characters`);
+});
+
 test('a commit too large for one answer of git is read in parts, and a file too large by itself holds the push and is named', (t) => {
   const s = named(t);
   const a = s.start(1);

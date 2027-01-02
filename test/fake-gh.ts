@@ -80,6 +80,7 @@
 // --slurp gives the pages as one array. A query that names several PRs
 // (p7: pullRequest(number: 7) {...}) is answered with the title, body, and
 // first comments of each; one with no pr-<n>.json is null, and gh fails.
+// Where all are there, it fails with the text outage of a pr-<n>.json that has one.
 // gh api repos/<o>/<r>/git/ref/heads/<branch> answers the branch's head in the
 // repository standing in for GitHub (a PR's base branch's tip, as the PR poll reads it); as gh
 // does, a # or ? ends the path, and the path is percent-decoded: the path in the file github, when present,
@@ -279,16 +280,22 @@ function answer(args: string[], env: NodeJS.ProcessEnv, alone: boolean, print: (
     const several = [...query.matchAll(/(\w+):\s*pullRequest\(number:\s*(\d+)\)/g)];
     if (several.length) {
       const missing: string[] = [];
+      let down: string | undefined;
       const repository = Object.fromEntries(several.map(([, alias, n]) => {
         const path = join(dir, `pr-${n}.json`);
         if (!existsSync(path)) {
           missing.push(n!);
           return [alias, null];
         }
-        const { title, body, comments = [] } = JSON.parse(readFileSync(path, 'utf8')) as { title?: string; body?: string; comments?: { body?: string }[] };
+        const { title, body, comments = [], outage } = JSON.parse(readFileSync(path, 'utf8')) as { title?: string; body?: string; comments?: { body?: string }[]; outage?: string };
+        down ??= outage;
         const first = Number(/comments\(first:\s*(\d+)/.exec(query)?.[1] ?? 0);
         return [alias, { title: title ?? '', body: body ?? '', comments: { totalCount: comments.length, nodes: comments.slice(0, first).map((c) => ({ body: c.body ?? '' })) } }];
       }));
+      if (!missing.length && down) {
+        complain(down);
+        exit(1);
+      }
       print(`${JSON.stringify({ data: { repository } })}\n`);
       if (!missing.length) return;
       complain(`gh: Could not resolve to a PullRequest with the number of ${missing[0]}.\n`);

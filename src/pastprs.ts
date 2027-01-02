@@ -57,9 +57,10 @@ export function checkPastPrs(db: DB, client: string | null, names: readonly stri
   const label = (r: PrRow) => `PR #${r.number} of ${r.task_id} (${r.url})`;
   const say = (r: PrRow, text: string) => redact(`  ${label(r)}${text}`, privateNamesFor(db, q.task(db, r.task_id)!));
   let questions = 0;
+  /** Reads some PRs of one repository. Returns why nothing more of it is to be asked, with each of these PRs not read noted, or null. */
   const check = (repo: string, some: readonly PrRow[]): string | null => {
-    const failed = (why: string) => {
-      unread.push(...some.map((r) => say(r, `: ${why}`)));
+    const failed = (why: string, which = some) => {
+      for (const r of which) unread.push(say(r, `: ${why}`));
       return why;
     };
     if (questions++ >= QUESTIONS) return failed('too many questions to GitHub failed before it');
@@ -75,7 +76,8 @@ export function checkPastPrs(db: DB, client: string | null, names: readonly stri
         return null;
       }
       const half = some.length >> 1;
-      return check(repo, some.slice(0, half)) ?? check(repo, some.slice(half));
+      const stop = check(repo, some.slice(0, half));
+      return stop ? failed(stop, some.slice(half)) : check(repo, some.slice(half));
     }
     for (const r of some) {
       const { title, body, comments } = texts.get(r.number)!;

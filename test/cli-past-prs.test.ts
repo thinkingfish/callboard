@@ -98,6 +98,20 @@ test('what cannot be read of the old PRs is named, and keeps no other from being
   assert.equal(reads(gh), before + 1);
 });
 
+test('when GitHub goes away while a batch is asked again in halves, every PR of it and of the next is named', (t) => {
+  const { e, gh } = home(t);
+  // The newest first: 39 to 20, and then 19 and 18. One of the first half answers nothing, and one of the second is not on GitHub.
+  for (let n = 18; n < 40; n++) {
+    past(e, n);
+    if (n !== 22) text(gh, n, 'For Umbrella.\n');
+  }
+  gh.set(35, { outage: 'error connecting to api.github.com' });
+  const out = e.cb(...ADD, 'Umbrella');
+  for (let n = 18; n < 40; n++) assert.match(out, new RegExp(`PR #${n} of demo\\.${n} [^\\n]*: error connecting`));
+  assert.equal(reads(gh), 2);
+  assert.match(out, /none of those it could read shows/);
+});
+
 test('a private repository needs no read, and past the limit the oldest PRs are left, and counted', (t) => {
   const { e, gh } = home(t);
   gh.visibility('PRIVATE', 'acme/hidden');

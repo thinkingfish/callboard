@@ -38,11 +38,15 @@ export function scanText(label: string, text: string, names: readonly string[]):
   return hits;
 }
 
+/** The lines of one file that are each given as a place of a name; the rest are counted, since a binary file may hold it any number of times. */
+const LINES_GIVEN = 20;
+
 /**
  * Names in the added lines of a unified diff (git diff --no-color --unified=0
  * --text -M), numbered as in the new file. Removed lines are not published by the
  * branch, so they do not count. Paths are scanPaths's: a diff gives an empty
- * file's in no line of its own.
+ * file's in no line of its own. Past LINES_GIVEN lines of a file for a name,
+ * one more place says how many more there are.
  */
 export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   const hits: Hit[] = [];
@@ -50,8 +54,15 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
   let line = 0;
   // Past a file's first hunk header every line is its text: an added "++ x" reads +++ x there.
   let header = true;
+  /** How many lines of this file hold each name. */
+  const lines = new Map<string, number>();
+  const endFile = () => {
+    for (const [name, n] of lines) if (n > LINES_GIVEN) hits.push({ place: `${redact(file, names)}, ${n - LINES_GIVEN} more line${n === LINES_GIVEN + 1 ? '' : 's'}`, name });
+    lines.clear();
+  };
   for (const l of diff.split('\n')) {
     if (l.startsWith('diff --git ')) {
+      endFile();
       file = '';
       header = true;
       continue;
@@ -69,12 +80,17 @@ export function scanDiff(diff: string, names: readonly string[]): Hit[] {
     if (!file) continue;
     if (l.startsWith('+')) {
       // Text in UTF-16 has a NUL beside each ASCII letter.
-      for (const name of namesIn(l.slice(1).replaceAll('\0', ''), names)) hits.push({ place: `${redact(file, names)}:${line}`, name });
+      for (const name of namesIn(l.slice(1).replaceAll('\0', ''), names)) {
+        const n = (lines.get(name) ?? 0) + 1;
+        lines.set(name, n);
+        if (n <= LINES_GIVEN) hits.push({ place: `${redact(file, names)}:${line}`, name });
+      }
       line++;
     } else if (l.startsWith(' ')) {
       line++;
     }
   }
+  endFile();
   return hits;
 }
 
