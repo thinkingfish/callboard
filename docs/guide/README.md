@@ -17,6 +17,7 @@ Callboard runs local coding agents and keeps track of whose turn it is. Start wi
 | Decide what to do with a session left after close | [Resolve a PR alert or a task left after merge](publication.md#steps), step 12 |
 | Find out why a task you told Callboard to close is still open | [Resolve a PR alert or a task left after merge](publication.md#steps), step 11 |
 | Reopen a closed task | [Find the participant who can act](attention.md#steps), step 8 |
+| Find out why a PR body still waits for approval | [Inspect the current question](publication.md#steps) (steps 1 and 3) |
 | Recover a stalled push or PR update | Find the alert under **Something looks wrong** in [Attention](attention.md). [GitHub is unreachable](publication.md#github-is-unreachable), [a write may still be running](publication.md#a-write-may-still-be-running), [a push would replace history (`does not descend from`)](publication.md#a-push-would-replace-history), [ordinary failure](publication.md#ordinary-failure) |
 | Find out whether GitHub received a request | Lost reply to [PR creation](publication.md#lost-reply-to-pr-creation), [a PR edit](publication.md#lost-reply-to-a-pr-edit) or [marking a PR ready](publication.md#lost-reply-to-marking-a-pr-ready) |
 | Diagnose stalled CI, or read the **Check** line to verify a pass before merging | [Read the CI alert](checks.md#when-ci-holds-up-a-task), [check approval, the live PR and its target](checks.md#steps) (steps 4–7) |
