@@ -12,7 +12,7 @@
 // Its name does not end in .test.ts, so the suite does not run it.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { CHECKS_DIR, inDir, readRegular } from '../src/check.ts';
 
 /** Lines as pairs, first and last, one after another: [1, 3, 6, 9] is 1 to 3 and 6 to 9. */
@@ -206,7 +206,8 @@ function asRecord(j: unknown): TestRecord | null {
   return Object.fromEntries(Object.entries(files as Record<string, Partial<FileRecord>>).filter(([, r]) => /^[0-9a-f]{40,64}$/.test(r?.blob ?? '') && numbers(r.ran) && numbers(r.inner))) as TestRecord;
 }
 
-const nameOf = (test: string) => `${basename(test, '.test.ts')}.json`;
+/** The name of a test's record: its path in test/, in one word, so two tests by the same name in different directories have one each. */
+const nameOf = (test: string) => `${encodeURIComponent(test.replace(/^test\//, '').replace(/\.test\.ts$/, ''))}.json`;
 
 /** The records there are of these tests. */
 export function readRecords(common: string, tests: string[]): Map<string, TestRecord> {

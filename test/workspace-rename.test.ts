@@ -193,7 +193,7 @@ test('every attention key made from a task\'s or a participant\'s ID, or a works
   const key = keyOf(seats);
   const kinds = new Map<string, string>();
   const names = new Set<string>();
-  for (const f of readdirSync(src).filter((n) => n.endsWith('.ts'))) {
+  for (const f of readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((n) => n.endsWith('.ts'))) {
     for (const m of readFileSync(join(src, f), 'utf8').matchAll(/\bkey: `([^`$]*(?:\$\{p\.why\})?):\$\{(?:\w+\.)*?(t|task|part|p)\.id\}/g)) kinds.set(m[1]!.replace('${p.why}', 'round-cap'), m[2]!);
     for (const m of readFileSync(join(src, f), 'utf8').matchAll(/\bkey: `([^`$]*):\$\{(?:\w+\.)*client\}`/g)) names.add(m[1]!);
   }

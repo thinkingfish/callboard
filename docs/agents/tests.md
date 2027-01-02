@@ -16,6 +16,16 @@ belongs in an end-to-end file); unit files are the rest: the pure core, the
 engine against a temp database, the simulator, and the runner. A new test that
 needs no session goes in a CLI or unit file.
 
+A test file may be in `test/` or in any directory under it: the runner, CI, and
+what picks tests find it there and treat it the same, by its path and its name.
+A directory named `fixtures`, at any depth, is not searched for tests, and a glob
+given to `npm test` takes in none of its files; a path may still name one. The rule
+is in `test/suite.ts`. `check-scope.json` says the same in globs, and
+`test/scope.test.ts` fails when the two differ. A test that reads the sources or
+the tests reads every directory: list tests with `testFiles`, and `src/` with
+`readdirSync(dir, { recursive: true })`, or a file that moves is no longer
+checked and no test fails.
+
 ## How a run waits for its turn
 
 Every run, a quick check too, waits in one of two lanes, by its cost: the CPU
@@ -248,6 +258,7 @@ the runner behind `npm test` and `npm run check:quick`, which tells a file's
 tier by its name, and `test/tier-times.ts` its reporter of when each file
 ended; `test/ordered.ts` the process that starts the unit and CLI files in the
 order given, longest first by the times `test/file-times.ts` keeps;
+`test/suite.ts` which files are tests;
 `test/parts.ts` how CI's six jobs divide the test files, by the times in
 `test/ci-times.json`, which `node test/parts.ts --refresh` rewrites from CI's
 last passing runs (do so when one part's tests take over 1.3 times as long as

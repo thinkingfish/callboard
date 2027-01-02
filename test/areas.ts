@@ -4,6 +4,7 @@
 // test/areas.test.ts holds the declaration to the files there are.
 // Its name does not end in .test.ts, so the suite does not run it.
 import { globRe, matches } from '../src/core/scope.ts';
+import { isFixture, isTestFile } from './suite.ts';
 
 export const AREAS_FILE = 'test/areas.json';
 
@@ -53,15 +54,14 @@ export function areaOf(file: string, d: Areas): Area | null {
 }
 
 /** Whether a file has to be in an area: the source, the tests, and what the tests are made of. */
-const claimed = (f: string) => /^src\/.*\.(?:[cm]?[jt]s|html)$/.test(f) || /^test\/(?!fixtures\/).*\.ts$/.test(f);
-const isTest = (f: string) => /^test\/[^/]*\.test\.ts$/.test(f);
+const claimed = (f: string) => /^src\/.*\.(?:[cm]?[jt]s|html)$/.test(f) || (/^test\/.*\.ts$/.test(f) && !isFixture(f));
 
 /** What is wrong between the declaration and the files there are, a line each, with what to do. */
 export function areaProblems(d: Areas, files: string[]): string[] {
   const out: string[] = [];
   const there = new Set(files);
   for (const f of files.filter(claimed)) {
-    const key = isTest(f) ? 'tests' : 'source';
+    const key = isTestFile(f) ? 'tests' : 'source';
     const of = d.areas.filter((a) => (key === 'tests' ? a.tests.includes(f) : matches(f, a.source)));
     const names = [...of.map((a) => a.name), ...(d.shared.includes(f) ? ['the shared files'] : [])];
     if (!names.length) out.push(`${f} is in no area: add "${f}" to "${key}" of the area it belongs to in ${AREAS_FILE} (${d.areas.map((a) => a.name).join(', ')})`);

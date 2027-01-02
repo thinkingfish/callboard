@@ -30,7 +30,7 @@ test('each kind of item goes under the section for what it asks of you', () => {
   const src = join(ROOT, 'src');
   const made = new Set<string>();
   // An attention item names its initiative right after its kind, or takes it from its task's base (a PR's items).
-  for (const f of readdirSync(src).filter((x) => x.endsWith('.ts'))) {
+  for (const f of readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((x) => x.endsWith('.ts'))) {
     const text = readFileSync(join(src, f), 'utf8');
     for (const m of text.matchAll(/key: `[^`]*`, kind: '([^']+)', initiative:|\.\.\.base, key: `[^`]*`, kind: '([^']+)'/g)) made.add((m[1] ?? m[2])!);
     if (/kind: `hold-\$\{/.test(text)) made.add('hold-no-verdict');

@@ -15,10 +15,11 @@
 // reads (partsProblem in src/core/ci.ts): CI stands in only when each part
 // passed once. The workflow writes the total out, and this refuses another.
 // Its name does not end in .test.ts, so the suite does not run it.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { spawnSync } from '../src/spawn.ts';
 import { longestFirst } from './file-times.ts';
+import { testFiles } from './suite.ts';
 
 const E2E = 'end-to-end';
 const UNIT = 'unit and CLI';
@@ -104,8 +105,8 @@ export function refresh(at: string, suite: string[], want: number, ask = gh): st
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  const root = resolve(import.meta.dirname, '..');
-  const suite = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts')).sort().map((f) => `test/${f}`);
+  const root = process.env['CALLBOARD_TEST_PROJECT'] ? resolve(process.env['CALLBOARD_TEST_PROJECT']) : resolve(import.meta.dirname, '..');
+  const suite = testFiles(root);
   const at = join(root, CI_TIMES);
   const [first, second] = process.argv.slice(2);
   try {

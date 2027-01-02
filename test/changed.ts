@@ -19,6 +19,7 @@ import { execFileSync } from '../src/spawn.ts';
 import { type Areas, AREAS_FILE, asAreas } from './areas.ts';
 import { type At, type FileRecord, HUNKS_ONLY, inOther, ranBlock, readFailed, readRecords, type TwoHunk, twoHunks } from './blocks.ts';
 import { type Block, type Pick, pickLines, pickTests } from './pick.ts';
+import { isTestFile } from './suite.ts';
 
 function git(cwd: string, args: string[]): string | null {
   try {
@@ -64,7 +65,7 @@ export interface Changed {
 }
 
 /** Whether V8 records the file, and its lines say something of the tests: not a test file, which only it runs. */
-const recordable = (p: string) => /^(?:src|test)\/.*\.[cm]?[jt]s$/.test(p) && !/^test\/[^/]*\.test\.ts$/.test(p);
+const recordable = (p: string) => /^(?:src|test)\/.*\.[cm]?[jt]s$/.test(p) && !isTestFile(p);
 
 /** What changed in project since its last pass, and what that picks; null when git cannot say. */
 export function pickChanged(o: { project: string; base: string; decl: ScopeDecl; areas: Areas; suite: string[]; named: string[]; cost: ReadonlyMap<string, number>; again: boolean }): Changed | null {

@@ -2,7 +2,7 @@
 status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: [253]
+prs: [253, 260]
 ---
 
 # Split the source files that are too big, as one planned stack
@@ -11,6 +11,11 @@ Callboard task `callboard.274`, branch `split-files`, idea I422. Single-PR
 lifecycle for the plan and the stack's first layer. The developer approved the
 plan and its five recommendations on 2027-01-01. Layer 1 is built: see
 [Outcome](#outcome). The other five layers are tasks of their own.
+
+**The order changed after this shipped.** The developer decided that each
+workflow's code and tests get directories of their own, publishing first. Layers
+2 to 6 below are on hold, and are looked at again once publishing has moved: see
+[the order of the work](2027-01-01-nested-tests.md#the-order-of-the-work).
 
 ## What to decide
 

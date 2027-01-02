@@ -8,13 +8,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './helpers.ts';
 import {
-  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, isUnit, type MapState, needWords, parseHunks, parseScopeDecl,
+  type Change, changedFunctions, classOf, covers, type CoverageMap, globRe, hunkSpans, isUnit, matches, type MapState, needWords, parseHunks, parseScopeDecl,
   reasonLines, type ScopeDecl, scopeOf,
 } from '../src/core/scope.ts';
 import { type CheckRecord, mergeCheckLine, needCommand, type NeedView, scopeRan, standingFor, submitCheckLine } from '../src/core/check.ts';
 import { reviewCheckLine, type TaskCtx } from '../src/core/prompts.ts';
 import { asCpuLimits, CPU_LIMITS_FILE } from './cpu-limit.ts';
 import { undeclaredReads } from './reads.ts';
+import { isTestFile, testFiles } from './suite.ts';
 
 const decl = parseScopeDecl(readFileSync(join(ROOT, 'check-scope.json'), 'utf8')) as ScopeDecl;
 const noMap: MapState = { kind: 'none', why: 'no coverage map is recorded for the code at the merge base' };
@@ -44,6 +45,21 @@ test('globs: * stays in a directory, ** crosses them, and ! leaves paths out of 
   assert.equal(classOf('test/cli-ideas.test.ts', decl)?.check, 'quick');
   assert.equal(classOf('test/run.ts', decl)?.check, 'full', 'the runner comes before the code class');
   assert.equal(classOf('package.json', decl), null);
+});
+
+test('a test in a subdirectory is of the class and the tier it would be at the top; one in a fixture directory is code, as is a helper', () => {
+  const at = (f: string) => [classOf(f, decl)?.name, isUnit(f, decl)];
+  assert.deepEqual(at('test/publishing/pass.test.ts'), ['unit or CLI test', true]);
+  assert.deepEqual(at('test/publishing/deep/cli-pass.test.ts'), ['unit or CLI test', true]);
+  assert.deepEqual(at('test/publishing/e2e-pass.test.ts'), ['end-to-end test', false]);
+  for (const f of ['test/fixtures/quick/test/unit.test.ts', 'test/fixtures/quick/test/e2e-pass.test.ts', 'test/publishing/fixtures/a.test.ts', 'test/publishing/helper.ts']) assert.deepEqual(at(f), ['code', false], f);
+  const e2e = scopeOf(pr('M test/publishing/e2e-pass.test.ts'), decl, noMap);
+  assert.deepEqual(e2e.need.kind === 'quick' && e2e.need.e2e, ['test/publishing/e2e-pass.test.ts']);
+  const docs = scopeOf(pr('M docs/a.md'), decl, noMap, ['test/publishing/pass.test.ts', 'test/journal.test.ts'].filter((f) => isUnit(f, decl)));
+  assert.deepEqual(docs.left.flatMap((l) => l.files), ['test/publishing/pass.test.ts']);
+  // The suite's own rule (test/suite.ts) says the same of each, and of every file there is.
+  const made = ['test/publishing/pass.test.ts', 'test/publishing/e2e-pass.test.ts', 'test/fixtures/quick/test/unit.test.ts', 'test/fixtures/quick/test/e2e-pass.test.ts', 'test/publishing/fixtures/a.test.ts', 'test/publishing/helper.ts', 'src/a.test.ts'];
+  for (const f of [...made, ...testFiles(ROOT)]) assert.equal(isTestFile(f), isUnit(f, decl) || classOf(f, decl)?.check === 'self', f);
 });
 
 test('docs-only PRs (#92, #94) need the quick check with no end-to-end file, and say why for each path', () => {
@@ -305,6 +321,14 @@ test('what a test reads is held against the declaration: a set\'s test may read 
     'test/runs.test.ts reads any file (git show), src/, src/a.ts, which "covers" of tests of the runner in check-scope.json does not take in',
   ]);
   assert.deepEqual(said({ 'test/x.test.ts': ['./', 'docs/b.md'] }), ['test/x.test.ts reads ./, docs/b.md, of the class docs in check-scope.json, whose "tests" does not name it']);
+});
+
+test('a set may cover the listing of every directory under one, which covers no file there', () => {
+  const runs = (read: string) => undeclaredReads(new Map([['test/runner.test.ts', new Set([read])]]), decl).length;
+  for (const d of ['test/', 'test/sim/', 'test/publishing/deep/']) assert.equal(runs(d), 0, d);
+  for (const d of ['src/', 'test/sim/world.ts', 'test/publishing/helper.ts']) assert.equal(runs(d), 1, d);
+  const sets = (path: string) => decl.apart!.filter((a) => matches(path, a.covers)).length;
+  assert.deepEqual([sets('test/base.ts'), sets('test/sim/world.ts'), sets('test/publishing/pass.test.ts')], [2, 0, 0], 'a change to a file there runs none of them');
 });
 
 test('an end-to-end test may not read a class\'s files even where the class names it, as the quick check runs none for them; it is told to read a fixture', () => {

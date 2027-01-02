@@ -74,7 +74,8 @@ test('a change is measured from the nearest commit with a recorded pass that hol
 
 const PAINT = (more = '') => `export function mix(x: number): string {\n  if (x === 1) {\n    return 'one';\n  }\n${more}  return 'none';\n}\n`;
 const SEVEN = (say: string) => `  if (x === 7) {\n    return '${say}';\n  }\n`;
-const testing = (name: string, body: string, extra = '') => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { mix } from '../src/paint.ts';\nimport { ran } from './ran.ts';\n${extra}\ntest('${name}', async () => {\n  await ran('${name}');\n  ${body}\n});\n`;
+/** A test file's text; up is the way from its directory to test/. */
+const testing = (name: string, body: string, extra = '', up = './') => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { mix } from '${up}../src/paint.ts';\nimport { ran } from '${up}ran.ts';\n${extra}\ntest('${name}', async () => {\n  await ran('${name}');\n  ${body}\n});\n`;
 const areas = (paint: string[]) => JSON.stringify({
   areas: [
     { name: 'paint', about: 'mixing paint', source: ['src/paint.ts', 'test/ran.ts'], tests: paint },
@@ -84,7 +85,7 @@ const areas = (paint: string[]) => JSON.stringify({
 });
 const DECL = {
   quick: 'npm run check:quick --',
-  unit: ['test/*.test.ts', '!test/e2e-*.test.ts'],
+  unit: ['test/**/*.test.ts', '!test/**/e2e-*.test.ts', '!test/**/fixtures/**'],
   picks: true,
   classes: [
     { name: 'docs', check: 'quick', paths: ['docs/**'], tests: ['test/unit.test.ts'] },
@@ -109,7 +110,7 @@ function world(t: TestContext) {
     recordCosts(dir, proj, { 'test/core.test.ts': cost(0.001), 'test/paint.test.ts': cost(0.01), 'test/unit.test.ts': cost(0.01), 'test/cli-pass.test.ts': cost(0.5), 'test/cli-seven.test.ts': cost(0.5) });
     return quick(t, dir, args, { CALLBOARD_TEST_PROJECT: proj, CI: '', GITHUB_ACTIONS: '', ...env }, mode);
   };
-  return { proj, run, common: commonGitDir(proj)! };
+  return { dir, proj, run, common: commonGitDir(proj)! };
 }
 
 test('a commit that changes only a block an earlier one added runs the heavy test that came with it; --list runs nothing', async (t) => {
@@ -235,6 +236,64 @@ test('the quick check of a task whose full check CI runs is a pick, and tells ca
   assert.deepEqual(ci.ran, ['core', 'paint', 'unit']);
   assert.match(ci.out, /\n {2}picked for what changed since the merge base with main, .*:\n {4}test\/unit\.test\.ts \(named\)\n/);
   assert.deepEqual([told('pick'), told('left')], [{ from, e2e: [] }, ['test/cli-pass.test.ts']]);
+});
+
+/** Tests in directories of their own, two by the same name, and one in a fixture's directory. */
+const NESTED = {
+  'test/paint/mix.test.ts': testing('paint-mix', "assert.equal(mix(1), 'one');", '', '../'),
+  'test/paint/cli-mix.test.ts': testing('paint-cli', 'assert.ok(true);', '', '../'),
+  'test/wood/mix.test.ts': testing('wood-mix', "assert.equal(mix(2), 'none');", '', '../'),
+  'test/wood/fixtures/shop/test/no.test.ts': testing('fixture', 'assert.ok(true);', '', '../../../../'),
+};
+
+test('a test in a subdirectory runs in the tier its name gives, in a full run and a quick check; one in a fixture directory does not', async (t) => {
+  const { proj, run } = world(t);
+  commit(proj, NESTED, 'nested');
+  for (const mode of ['full', '--quick'] as const) {
+    const r = await run([], mode);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(r.ran, ['cli', 'core', 'paint', 'paint-cli', 'paint-mix', 'unit', 'wood-mix'], mode);
+    if (mode === 'full') assert.match(r.out, /\n {4}unit files: 5, passed in \d+s\n {4}CLI files: 2, passed in \d+s\n/);
+  }
+});
+
+test('a glob over every directory takes in no test of a fixture directory, and one that takes in nothing else matches no file', async (t) => {
+  const { proj, run } = world(t);
+  commit(proj, NESTED, 'nested');
+  const all = await run(['test/**/*mix.test.ts', 'test/**/no.test.ts'], 'full');
+  assert.equal(all.code, 2, all.out);
+  assert.match(all.out, /^no test file matches: test\/\*\*\/no\.test\.ts \(/m);
+  const some = await run(['test/**/*.test.ts'], 'full');
+  assert.equal(some.code, 0, some.out);
+  assert.deepEqual(some.ran, ['cli', 'core', 'paint', 'paint-cli', 'paint-mix', 'unit', 'wood-mix']);
+});
+
+test('two tests by the same name in different directories keep their own times and records', async (t) => {
+  const { dir, proj, run, common } = world(t);
+  commit(proj, NESTED, 'nested');
+  const files = ['test/paint/mix.test.ts', 'test/wood/mix.test.ts'];
+  const r = await run(files, 'full');
+  assert.equal(r.code, 0, r.out);
+  const [times] = Object.values(JSON.parse(readFileSync(join(dir, 'callboard-test-times.json'), 'utf8')) as Record<string, Record<string, number>>);
+  assert.ok(files.every((f) => times![f]! > 0), JSON.stringify(times));
+  // Line 3 returns 'one', which only the first asks for.
+  const ranLine3 = files.map((f) => {
+    const lines = readRecords(common, [f]).get(f)!['src/paint.ts']!.ran;
+    return lines.some((n, i) => i % 2 === 0 && n <= 3 && lines[i + 1]! >= 3);
+  });
+  assert.deepEqual(ranLine3, [true, false]);
+});
+
+test('a changed test in a subdirectory is picked, by itself and with its area, and is no changed block', async (t) => {
+  const { proj, run } = world(t);
+  const at = commit(proj, { ...NESTED, 'test/areas.json': areas(['test/core.test.ts', 'test/paint.test.ts', 'test/paint/mix.test.ts']) }, 'nested');
+  recorded(proj, at);
+  put(proj, { 'test/wood/mix.test.ts': `${NESTED['test/wood/mix.test.ts']}// more\n` });
+  const list = await run(['--list']);
+  assert.match(list.out, / of the 7 test files:\n/);
+  assert.match(list.out, /\n {2}test\/wood\/mix\.test\.ts \(changed\)\n/);
+  assert.doesNotMatch(list.out, /changed blocks/);
+  assert.deepEqual((await run(['paint'], '--area')).ran, ['core', 'paint', 'paint-mix']);
 });
 
 test('test:area lists the areas, and runs one whole by its name', async (t) => {
