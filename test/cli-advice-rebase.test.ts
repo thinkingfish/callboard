@@ -80,3 +80,49 @@ test("the advisor's points and a rebase", async (t) => {
     });
   }
 });
+
+// The branch made the same change before the point, and took it back: the point is made on a commit whose history has the fix's change, and whose files do not.
+const AGAIN: { name: string; fn: (w: AdviceWorld) => void }[] = [
+  {
+    name: 'a fix that makes again a change the branch had taken back is waited for until it is submitted',
+    fn(w) {
+      const b = w.brief(ONE);
+      w.look(null);
+      const fix = w.s.commit('tries.md', 'five tries\n', 'Try five times again');
+      assert.match(w.settle(`B${b}.1 fixed in ${fix}: five tries`), /taken|queued|recorded/i);
+      const { status, advice } = w.question();
+      assert.deepEqual({ status, advice, fixed: w.points()[0]!.fixed_at }, { status: 'waiting', advice: 'author', fixed: null });
+    },
+  },
+  {
+    name: 'the same, dropped by a rebase that keeps the earlier two commits: the point stands open',
+    fn(w) {
+      const { q2 } = rebasedFix(w, (git) => {
+        git('reset', '-q', '--hard', 'HEAD~1');
+        git('rebase', '-q', 'main');
+        w.s.commit('draft.md', 'draft v2\n', 'Something else');
+      });
+      assert.deepEqual({ status: w.question(q2).status, fixed: w.points()[0]!.fixed_at }, { status: 'open', fixed: null });
+      assert.match(w.offer(q2)!, /Three tries is too few/);
+    },
+  },
+  {
+    name: 'the same, rebased with the earlier two: it counts',
+    fn(w) {
+      const { q2 } = rebasedFix(w, (git) => git('rebase', '-q', 'main'));
+      assert.equal(w.question(q2).advice, 'check');
+      assert.ok(w.points()[0]!.fixed_at);
+    },
+  },
+];
+
+test('a fix that makes again what the branch had taken back', async (t) => {
+  const w = await adviceWorld(t, { seed: { 'tries.md': 'three tries\n' }, files: [['tries.md', 'five tries\n'], ['tries.md', 'three tries\n']] });
+  const back = savedHome(t, w.e);
+  for (const x of AGAIN) {
+    await t.test(x.name, () => {
+      back();
+      x.fn(w);
+    });
+  }
+});

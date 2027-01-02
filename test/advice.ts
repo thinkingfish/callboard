@@ -38,8 +38,8 @@ export interface AdviceWorld {
   offer(id: number): string | null;
 }
 
-/** seed: files on main before the task starts, such as check-scope.json; files: the change itself; ask: false stops at the convergence. */
-export async function adviceWorld(t: Parameters<typeof setup>[0], o: { seed?: Record<string, string>; files?: Record<string, string>; review?: string; ask?: boolean } = {}): Promise<AdviceWorld> {
+/** seed: files on main before the task starts, such as check-scope.json; files: the change itself, a commit each, in pairs where one file changes twice; ask: false stops at the convergence. */
+export async function adviceWorld(t: Parameters<typeof setup>[0], o: { seed?: Record<string, string>; files?: Record<string, string> | [string, string][]; review?: string; ask?: boolean } = {}): Promise<AdviceWorld> {
   const e = setup(t);
   const gh = fakeGh(e, { here: true });
   for (const [f, text] of Object.entries(o.seed ?? {})) {
@@ -54,7 +54,7 @@ export async function adviceWorld(t: Parameters<typeof setup>[0], o: { seed?: Re
   e.cb('pref', 'set', '--workspace', 'acme', 'advisor.standby', '0');
   e.cb('pref', 'set', 'resources.min-available', '900000GiB');
   const s = seededPair(e, task);
-  for (const [f, text] of Object.entries(o.files ?? { 'draft.md': 'draft v1\n' })) s.commit(f, text);
+  for (const [f, text] of Array.isArray(o.files) ? o.files : Object.entries(o.files ?? { 'draft.md': 'draft v1\n' })) s.commit(f, text);
   s.submit();
   s.review('converged', o.review);
   const w: AdviceWorld = {

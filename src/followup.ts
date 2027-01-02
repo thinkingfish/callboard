@@ -170,8 +170,18 @@ export function isIn(repo: string, a: string, b: string): boolean | null {
   return gitStatus(repo, ['cat-file', '-e', a]).status === 1 && gitStatus(repo, ['cat-file', '-e', b]).status === 0 ? false : null;
 }
 
-/** Whether one of the commits of `head` that `from` does not have makes the change `commit` made, as a clean rebase leaves it (git patch-id, whitespace included: a string or an indent may be the whole change); null when git does not say. */
-export function makesChange(repo: string, commit: string, from: string, head: string): boolean | null {
+/** Commits of a branch: those `head` has and `from` does not. */
+export interface Series { from: string; head: string }
+
+/**
+ * Whether a branch has the change a commit made, as a clean rebase leaves it
+ * (git patch-id, whitespace included: a string or an indent may be the whole
+ * change), and did not have it before: more of its commits make the change
+ * than did in any series of `before`. A change made once, taken back, and
+ * made again is in the branch's history whether or not the last one is, so
+ * that one commit makes it proves nothing. Null when git does not say.
+ */
+export function makesChange(repo: string, commit: string, now: Series, before: Series[]): boolean | null {
   // A commit git no longer has shows no change to look for.
   if (gitStatus(repo, ['cat-file', '-e', commit]).status === 1) return false;
   const ids = (...log: string[]): string[] | null => {
@@ -180,8 +190,13 @@ export function makesChange(repo: string, commit: string, from: string, head: st
     return r?.status === 0 ? r.out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]!) : null;
   };
   // Of the commit itself: a merge makes no change of its own here, and its parent's is not its.
-  const [want, have] = [ids('--no-walk', commit), ids(head, `^${from}`)];
-  return want && have && (want.length > 0 && have.includes(want[0]!));
+  const want = ids('--no-walk', commit);
+  if (!want?.length) return want && false;
+  const times = (x: Series): number | null => ids(x.head, `^${x.from}`)?.filter((id) => id === want[0]).length ?? null;
+  const has = times(now);
+  if (!has) return has === null ? null : false;
+  const had = before.map(times);
+  return had.includes(null) ? null : had.every((n) => n! < has);
 }
 
 function gitStatus(repo: string, args: string[], input?: string): { status: number | null; out: string } {

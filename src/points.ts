@@ -126,15 +126,20 @@ const inCommit = new Map<string, boolean>();
  * or, where a rebase replaced that, one that makes the same change, or a
  * commit Callboard itself checked to keep an earlier one's changes, which has
  * it (src/carry.ts). Null when git does not say. That the commit went missing
- * is no sign of the fix: a rewrite can drop it.
+ * is no sign of the fix: a rewrite can drop it. Nor is the change alone, when
+ * the branch had made it before, on the commit the point was made on (`made`)
+ * or on those under the fix: it must be there once more.
  */
-function hasFix(db: DB, task: TaskRow, fix: string, commit: string): boolean | null {
-  const key = `${task.repo} ${fix} ${commit}`;
+function hasFix(db: DB, task: TaskRow, fix: string, commit: string, made: string): boolean | null {
+  const key = `${task.repo} ${fix} ${commit} ${made}`;
   let has = inCommit.get(key) ?? isIn(task.repo, fix, commit);
-  if (has === false && !inCommit.has(key)) has = makesChange(task.repo, fix, measuredFrom(db, task, commit), commit);
+  if (has === false && !inCommit.has(key)) {
+    const series = (of: string, head = of) => ({ from: measuredFrom(db, task, of), head });
+    has = makesChange(task.repo, fix, series(commit), [series(made), series(fix, `${fix}^`)]);
+  }
   if (has !== null) inCommit.set(key, has);
   const from = has ? null : one<{ carry_from: string | null }>(db, 'SELECT carry_from FROM submissions WHERE task_id = ? AND commit_sha = ? AND carry IS NOT NULL AND carry_from != commit_sha ORDER BY id DESC LIMIT 1', task.id, commit)?.carry_from;
-  return from ? hasFix(db, task, fix, from) : has;
+  return from ? hasFix(db, task, fix, from, made) : has;
 }
 
 /**
@@ -145,7 +150,7 @@ function hasFix(db: DB, task: TaskRow, fix: string, commit: string): boolean | n
  */
 function fixGone(db: DB, task: TaskRow, p: PointRow, qn: QuestionRow): boolean {
   if (p.kept !== 0 || !p.fix_commit || !qn.commit_sha || (p.fix_text && !carriedBy(db, p, qn).newText)) return false;
-  const [has, there] = [hasFix(db, task, p.fix_commit, qn.commit_sha), isIn(task.repo, p.fix_commit, `refs/heads/${task.branch}`)];
+  const [has, there] = [hasFix(db, task, p.fix_commit, qn.commit_sha, p.commit_sha), isIn(task.repo, p.fix_commit, `refs/heads/${task.branch}`)];
   if (has === null || there === null) return nowMs() - Date.parse(qn.created_at) >= READ_WAIT_MS;
   return !has && !there && !!one(db, 'SELECT 1 FROM submissions WHERE task_id = ? AND commit_sha = ? AND created_at >= ?', task.id, qn.commit_sha, p.answered_at);
 }
@@ -156,7 +161,7 @@ function carriedBy(db: DB, p: PointRow, qn: QuestionRow | undefined): Carried {
   const task = q.task(db, p.task_id)!;
   const [then, asked] = [textOf(db, p.question_id), textOf(db, qn.id)];
   return {
-    hasCommit: !!p.fix_commit && (!!p.fixed_at || !!qn.commit_sha && hasFix(db, task, p.fix_commit, qn.commit_sha) === true),
+    hasCommit: !!p.fix_commit && (!!p.fixed_at || !!qn.commit_sha && hasFix(db, task, p.fix_commit, qn.commit_sha, p.commit_sha) === true),
     newText: qn.id > p.question_id && qn.created_at >= p.sent_at && then !== undefined && asked !== undefined && then !== asked,
   };
 }
