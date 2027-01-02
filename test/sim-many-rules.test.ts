@@ -4,14 +4,14 @@
 // test/sim-many.test.ts show the same rules content with what Callboard does.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { memoryMakerIds } from '../src/advisor.ts';
 import { one, run } from '../src/store.ts';
 import { Drive, type Several } from './sim/drive.ts';
 import type { Role } from './sim/harness.ts';
 import { checkInvariants } from './sim/invariants.ts';
-import { outcomeOf } from './sim/scheduler.ts';
+import { outcomeOf, type RunConfig } from './sim/scheduler.ts';
 
 const AT = '2026-12-01T17:00:00.000Z';
 const TWO: Several = { limits: [null, null], tasks: [{ ws: 0 }, { ws: 1 }] };
@@ -217,4 +217,48 @@ test('a submission made after a reply is asked about by its commit, and the repl
   assert.match(typed(`git checkout --detach ${h.commit_sha}`, `git checkout --detach ${reply.commit}`), new RegExp(`asks for commit ${reply.commit.slice(0, 10)}, and its handoff is for ${h.commit_sha.slice(0, 10)}`));
   run(d.w.db, 'UPDATE handoffs SET round = 1 WHERE trigger_key = ?', h.trigger_key);
   assert.match(typed('', ''), /was made for submission:\d+, which followed round 2 of the author's, and records round 1/);
+});
+
+test('the draft of a task that waits for another may be moved onto that task\'s branch before an approval, and nothing else of it may be', (t) => {
+  const own: Partial<RunConfig> = { drafts: true, prFlow: true };
+  const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0, cfg: own }, { ws: 0, after: 0, cfg: own }] }, prFlow: true });
+  const pr = (id: string) => one<{ url: string; base_ref: string | null }>(d.w.db, 'SELECT url, base_ref FROM prs WHERE task_id = ?', id);
+  const converge = (on: number) => {
+    d.dev({ act: 'start' }, undefined, on);
+    for (const who of ['author', 'reviewer'] as Role[]) d.finishTurn(who, on);
+    d.tick();
+    d.finishTurn('reviewer', on);
+    for (let i = 0; i < 3; i++) d.tick();
+  };
+  converge(1); // Ahead of the one it waits for, so its draft opens into main.
+  assert.ok(pr('quokkawork.2'), d.said().join('\n'));
+  converge(0); // Its draft opens, and the upper one is moved onto its branch.
+  const log = join(d.w.paths.ghDir, 'calls.log');
+  const { url } = pr('quokkawork.2')!;
+  const calls = readFileSync(log, 'utf8');
+  assert.equal(calls.split('\n').filter((c) => c === `pr edit ${url} --base feat/quokka-0`).length, 1, 'GitHub keeps the base it was given');
+  for (const call of [`pr edit ${url} --base feat/else`, `pr edit ${url} --base feat/quokka-0 --title x`, `pr edit ${pr('quokkawork.1')!.url} --base feat/quokka-1`, `pr ready ${url}`]) {
+    appendFileSync(log, `${call}\n`);
+    assert.deepEqual(broken(d), [`publish: gh ${call} ran before the developer approved a PR body`]);
+  }
+});
+
+test('the journal shows another workspace\'s PR where the entry in the shared repository names it, and nowhere else', (t) => {
+  const d = new Drive(t, { many: { ...TWO, shared: true } });
+  d.dev({ act: 'start' });
+  const other = d.w.tasks[1]!;
+  writeFileSync(join(other.repo.ghDir, 'created-feat-narwhal-1'), '4201');
+  assert.equal(other.gh.number, 4201);
+  const dir = join(other.repo.path, 'docs', 'journal');
+  mkdirSync(dir, { recursive: true });
+  const entry = (prs: string) => writeFileSync(join(dir, '2026-12-01-demo.md'), `---\nopened: 2026-12-01\nstatus: shipped\nprs: [${prs}]\n---\n# Demo\n`);
+  const a = d.w.actorOf('author')!;
+  const argv = ['journal', '--repo', other.repo.path];
+  entry('4201');
+  const r = d.w.cli(argv, { cwd: a.cwd, caller: a.caller });
+  assert.match(r.out, /shipped +#4201 +Demo/);
+  assert.deepEqual(broken(d), []);
+  entry('');
+  d.w.many!.lanes.ran(a, argv, r, false); // As if Callboard told of the PR it has on record.
+  assert.match(broken(d).join('\n'), /^lanes: quokkawork\.1\.author, of workspace quokka, was shown #4201, the PR of narwhalwork\.1, in callboard journal/);
 });

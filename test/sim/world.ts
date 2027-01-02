@@ -121,7 +121,7 @@ const ENV_KEYS = ['CALLBOARD_HOME', 'CALLBOARD_TEST_QUEUE', 'TMPDIR', 'CALLBOARD
  *   gh pr create ... --head <b>             opens PR #<next-b> (1 unless told) from pr-template-<b>.json,
  *                                           and says so in created-<b>, which the simulator's GitHub adopts
  *   gh pr list ...                          [], as before Callboard's first PR
- *   gh pr edit ...                          sets its title and body
+ *   gh pr edit ...                          sets its title, body, and base
  *   gh pr ready <url>                       clears isDraft
  *   gh api repos/.../git/ref/heads/<b>      the head of <b> in the bare origin Callboard pushes to
  * Its files are in SIM_GH_DIR for the first repository, and for any other in
@@ -137,6 +137,8 @@ text() {
     if (o("--body") !== undefined) t.body = o("--body");
     if (o("--body-file") !== undefined) t.body = fs.readFileSync(o("--body-file"), "utf8");
     if (cmd === "ready") t.isDraft = false;
+    // What it merges into, once that is not the base every task has.
+    if (o("--base") !== undefined && (cmd === "edit" || o("--base") !== "main")) t.baseRefName = o("--base");
     fs.writeFileSync(f + ".tmp", JSON.stringify(t).slice(1, -1)); fs.renameSync(f + ".tmp", f);' "$@"
 }
 d="$SIM_GH_DIR"

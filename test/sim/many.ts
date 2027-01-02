@@ -18,7 +18,7 @@ import type { Violation } from './invariants.ts';
 import { difference, Lanes, nobodys, readsFor, type Target, TRIES } from './lanes.ts';
 import { Limits } from './limits.ts';
 import { Rng } from './rng.ts';
-import { configFor, type Entry, type Ev, type RunConfig, type RunResult, runSim, SimFailure, type World } from './scheduler.ts';
+import { configFor, type Entry, type Ev, type RunConfig, type RunResult, runSim, SimFailure, withDrafts, type World } from './scheduler.ts';
 import { setUp } from './setup.ts';
 import type { Layout, SimTask, SimWorkspace } from './tasks.ts';
 import { makeRepo, type Paths, repoPaths } from './world.ts';
@@ -54,7 +54,7 @@ export function withMany(cfg: RunConfig): RunConfig {
     const { drafts, journal, advice } = cfg;
     return {
       ws: i < n ? i : r.int(n),
-      cfg: { ...own, privateName: null, ...(drafts || journal || advice ? { prFlow: true } : {}), ...(drafts ? { drafts } : {}), ...(journal ? { journal } : {}), ...(advice ? { advice } : {}) },
+      cfg: { ...(drafts ? withDrafts(own) : own), privateName: null, ...(journal || advice ? { prFlow: true } : {}), ...(journal ? { journal } : {}), ...(advice ? { advice } : {}) },
     };
   });
   // The last waits for the first now and then, which may be another workspace's.

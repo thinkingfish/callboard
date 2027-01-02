@@ -242,8 +242,16 @@ export class Lanes {
   ran(a: Pick<Actor, 'caller'>, argv: string[], r: { code: number; out: string }, changed: boolean): void {
     const what = `callboard ${argv.join(' ').slice(0, 100)}`;
     if (changed) this.fail(`${what}, run by ${a.caller.participant}, changed Callboard's database itself; a session's command only leaves a signal`);
-    if (argv[0] !== 'hook') this.shown(a.caller.participant, what, `exit ${r.code}\n${r.out}`);
+    const out = argv[0] === 'journal' ? withoutEntries(argv[2]!, r.out) : r.out;
+    if (argv[0] !== 'hook') this.shown(a.caller.participant, what, `exit ${r.code}\n${out}`);
   }
+}
+
+/** What callboard journal printed, without the PRs the entries name themselves: whoever has the repository has those. One Callboard has on record alone stays. */
+function withoutEntries(repo: string, out: string): string {
+  const dir = join(repo, 'docs', 'journal');
+  const named = existsSync(dir) ? readdirSync(dir).flatMap((f) => /^prs: \[(.*)\]$/m.exec(readFileSync(join(dir, f), 'utf8'))?.[1]!.match(/\d+/g) ?? []) : [];
+  return named.reduce((text, n) => text.replace(new RegExp(`#${n}\\b`, 'g'), '#<named in the repository>'), out);
 }
 
 /** Where two readings differ, in a few words. */
