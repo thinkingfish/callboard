@@ -185,7 +185,8 @@ export function makesChange(repo: string, commit: string, now: Series, before: S
   // A commit git no longer has shows no change to look for.
   if (gitStatus(repo, ['cat-file', '-e', commit]).status === 1) return false;
   const ids = (...log: string[]): string[] | null => {
-    const patch = git(repo, ['log', '-p', '--no-merges', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...log]);
+    // As bytes: read as UTF-8, two that are not would become the same mark, and two changes one.
+    const patch = gitBytes(repo, ['log', '-p', '--no-merges', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...log]);
     const r = patch === null ? null : gitStatus(repo, ['patch-id', '--verbatim'], patch);
     return r?.status === 0 ? r.out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]!) : null;
   };
@@ -199,7 +200,13 @@ export function makesChange(repo: string, commit: string, now: Series, before: S
   return had.includes(null) ? null : had.every((n) => n! < has);
 }
 
-function gitStatus(repo: string, args: string[], input?: string): { status: number | null; out: string } {
+/** What a git command wrote, as it wrote it, or null when it failed. */
+function gitBytes(repo: string, args: string[]): Buffer | null {
+  const r = spawnSync('git', args, { cwd: repo, env: exactGit(), maxBuffer: PATCH_BYTES, stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 && !r.error ? r.stdout : null;
+}
+
+function gitStatus(repo: string, args: string[], input?: Buffer): { status: number | null; out: string } {
   const r = spawnSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', maxBuffer: PATCH_BYTES, ...(input === undefined ? {} : { input }), stdio: ['pipe', 'pipe', 'ignore'] });
   return { status: r.status, out: r.stdout ?? '' };
 }

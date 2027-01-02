@@ -12,7 +12,7 @@ import { tempDir } from './helpers.ts';
 test('a change is found by what it changes, and a git read that fails says neither yes nor no', (t) => {
   const repo = tempDir(t);
   const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
-  const commit = (file: string, text: string) => {
+  const commit = (file: string, text: string | Buffer) => {
     writeFileSync(join(repo, file), text);
     git('add', file);
     git('commit', '-qm', `Change ${file}`);
@@ -42,7 +42,7 @@ test('a change is found by what it changes, and a git read that fails says neith
 
   // Near matches: the same lines but for whitespace, which is the change where it is in a string or an indent; and other bytes.
   git('checkout', '-q', 'main');
-  const near = (name: string, text: string) => {
+  const near = (name: string, text: string | Buffer) => {
     git('checkout', '-qb', name, 'main');
     return commit('label', text);
   };
@@ -50,6 +50,9 @@ test('a change is found by what it changes, and a git read that fails says neith
   assert.equal(makesChange(repo, spaced, { from: 'main', head: near('joined', 'const label = "ab"\n') }, []), false, 'whitespace in a string');
   assert.equal(makesChange(repo, near('indented', '  go()\n'), { from: 'main', head: near('flat', 'go()\n') }, []), false, 'an indent');
   assert.equal(makesChange(repo, near('bytes', 'a\0b'), { from: 'main', head: near('others', 'a\0c') }, []), false, 'a binary file');
+  const latin = near('latin', Buffer.from('caf\xe9\n', 'latin1'));
+  assert.equal(makesChange(repo, latin, { from: 'main', head: near('grave', Buffer.from('caf\xe8\n', 'latin1')) }, []), false, 'text that is not UTF-8');
+  assert.equal(makesChange(repo, latin, { from: 'main', head: latin }, []), true);
   git('checkout', '-qb', 'moved', 'main');
   commit('a', '0\n1\n');
   git('cherry-pick', spaced);
