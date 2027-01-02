@@ -49,6 +49,21 @@ test('every read a session has is one the simulated sessions run', () => {
   for (const r of reads) assert.ok(READS[r], `READS (test/sim/lanes.ts) has no "${r}": add it with its arguments`);
 });
 
+test('a launch the developer gave up is recorded as ended once, though the task is closed, reopened, and closed again', (t) => {
+  const d = new Drive(t, { many: { limits: [null], tasks: [{ ws: 0 }] } });
+  d.dev({ act: 'start' });
+  d.do({ k: 'no-start', who: 'author' });
+  d.finishTurn('reviewer');
+  d.do({ k: 'jump', ms: 61_000 });
+  d.tick();
+  d.dev({ act: 'give-up', who: 'author' });
+  for (let i = 0; i < 2; i++) {
+    d.dev({ act: 'abandon' });
+    if (i === 0) d.dev({ act: 'reopen' });
+  }
+  assert.equal(ended(d, 'quokkawork.1').filter((x) => x === 'L1').length, 1);
+});
+
 test('the session limit counts no advisor: one starts beside a pair at the limit, and the next launch in line starts once the pair closes, the advisor still there', (t) => {
   const d = new Drive(t, { many: { limits: [2], tasks: [{ ws: 0 }, { ws: 0 }] } });
   start(d, 0);

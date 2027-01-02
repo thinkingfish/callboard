@@ -471,7 +471,9 @@ function endSession(c: Ctx, l: Launched, o: CloseOpts & { exitOver?: boolean }, 
     return ended(how);
   };
 
-  if (state === 'gone' && launch.status === 'ended') {
+  // A launch that failed or was given up keeps its own status, so the log says whether a close before this one recorded its end.
+  const recorded = () => one(c.db, "SELECT 1 FROM events WHERE participant_id = ? AND kind = 'session-ended' AND detail LIKE ?", p.id, `L${launch.id} %`) !== undefined;
+  if (state === 'gone' && (launch.status === 'ended' || recorded())) {
     // A reopen planned the participant again and nothing started it since: how and when its session ended stays as recorded.
     run(c.db, "UPDATE participants SET status = 'ended', state = 'exited', verified = 0, state_at = ? WHERE id = ?", now(), p.id);
     return { participant: p.id, ended: true, line: `${who}: its session had ended before` };
