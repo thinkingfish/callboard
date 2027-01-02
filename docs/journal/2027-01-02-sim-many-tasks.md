@@ -330,7 +330,7 @@ Round 1 had two findings, both right:
 - `test/sim/tasks.ts` and `setup.ts`: the records, and the setup of every task.
   `test/sim/github.ts`: the scripted GitHub, moved out of `scheduler.ts` in a commit that
   only moves it.
-- `test/sim-many.test.ts` (12 scenarios), `test/sim-many-rules.test.ts` (10 tests that
+- `test/sim-many.test.ts` (12 scenarios), `test/sim-many-rules.test.ts` (13 tests that
   give a rule something wrong and expect it to object), and
   `test/sim-many-seeds.test.ts` (seed 52).
 - Each world has its own directory for the test queue. Before, `callboard tests` in a
@@ -415,8 +415,8 @@ workspace's, is caught by its scenario.
 
 **Time.** A seed costs more than the plan expected: 8 to 50 s of CPU, where it said 12 to 20.
 Most of it is Callboard's own git commands, 4,000 to 7,000 in a run. So `npm test` gets one
-seed, and the tests are short: 41 s of CPU for the scenarios, 13 s for the rules, and 9 s for
-the seed, 63 s in all, a little over the 60 planned. Seed 52 replaced seed 4, which takes 13 s.
+seed, and the tests are short: 41 s of CPU for the scenarios, 16 s for the rules, and 9 s for
+the seed, 66 s in all, a little over the 60 planned. Seed 52 replaced seed 4, which takes 13 s.
 
 ## Review of the implementation
 
@@ -446,6 +446,34 @@ it alone: the checkout, `--commit`, the range to read, `--replies-to`, and the e
 rounds listed.
 Seeds 1 to 120 of `--many` ran again with it in 21 minutes with 10 jobs: none failed, and
 the same seeds stalled as before.
+
+Round 8 had one, right: that rule failed a correct prompt. An author who replies and then submits
+another commit has a review made for the submission, and the prompt still names the
+reply. The rule took the submission's number for the round's. It now takes the commit from the
+submission and the round from the thread. No random run had met the case: only
+`--drafts` has the developer ask for a revision, and `--many` did not pass that on to its
+tasks. It does now, each task drawing its own.
+
+Runs of `--many` with `--drafts` and with `--journal`, which had not been made before, then
+failed on two rules written for one task or one repository. Callboard was right both times:
+
+- With drafts on, Callboard moves the draft of a task that waits for another onto that
+  task's branch, before any approval. The command sets the base and no text, as
+  `2026-12-30-stacked-work.md` intends. The rule on publishing now allows that call, and
+  a draft opened into that branch, and no other. The scripted GitHub also forgot the base
+  it was given; it keeps it now.
+- Two workspaces can share a repository. Once one merges its journal entry, `callboard journal`
+  shows the other the PR number written in it. That is a file both have. The rule now allows a
+  number an entry names itself, and still objects to one only Callboard has on record.
+
+Then seeds 1 to 60 ran with each of `--many --drafts`, `--many --journal`, and `--many`, in
+36 minutes with 9 jobs: none of the 180 failed. Seed 18 with `--drafts` has a review made for a
+submission that followed a reply, round 8's case. 40 runs converged with a task left open, 25 of them with
+`--journal`. In 27 of the 40 a task waits for another, and the simulated author does not rebase. The other 13
+were run again. In some a session is never seen to finish, so the close is refused. In the rest
+the developer had merged an early revision into the local main by hand. The branch then no longer changes
+its entry, Callboard does not ask its author to close it, and the simulated developer waits for
+that before merging. That is proposed as an idea.
 
 ## Decisions
 
