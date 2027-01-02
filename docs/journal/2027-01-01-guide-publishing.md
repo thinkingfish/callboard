@@ -43,11 +43,19 @@ behind a CI pass. This single-PR change builds on `guide-waiting` at
 
 ## Verification
 
-Both docs-only readers found their next steps. The README now names
+Both initial docs-only readers found their next steps. The README now names
 the alert group and includes the approval check in the merge route.
 Pandoc rendered all seven recovery headings and the changed local
 links resolved. The guide pages cite the implementation at the audited
 revision.
+
+The editor’s broader trials exposed two unsafe decisions. Readers could
+rebase without knowing why the histories differed or trust a pass during
+a newer read. We added explicit stops, explained stack holds, separated
+a missing draft from a missing workflow run and corrected the read-error
+timer. Fresh readers held both the unexplained push and the rebase,
+found the CI commands and respected both merge holds. One inferred
+which link matched `does not descend from`, so the README quotes it.
 
 ## Skill feedback
 
@@ -58,3 +66,4 @@ push cases. The journal kept the superseded reports out of the guide.
 
 - technical-prose
 - engineering-journal
+- review-exchange

@@ -120,7 +120,7 @@ for: ["operator"]
 
    1. In the task’s repository, run `git fetch origin BRANCH` with the task’s own branch name. Compare `git rev-parse FETCH_HEAD` with the remote commit in the displayed lease. If the fetch fails, stop. If the tip differs, follow **Refresh the lease** below before proceeding.
    2. Run `git log CONVERGED..REMOTE`, substituting the converged commit first and GitHub’s commit second from the item. Review every listed commit. If the range can’t be read or you’re unsure what to keep, leave the push on hold.
-   3. Choose the matching case below. For any manual push, keep the exact lease. If Git refuses the lease, stop and refresh it.
+   3. Find out why the histories differ. If the listed commits and `callboard log harvest.1` don’t tell you, ask the author whether they rebased, removed a private name or know of someone else’s push. Until you know, leave the push on hold and don’t rebase. Then choose the matching case below. For any manual push, keep the exact lease. If Git refuses the lease, stop and refresh it.
 
    **Refresh the lease only if the tip changed or Git refused the lease.** Never edit the displayed command. Run `git fetch origin BRANCH` again. Check that `git rev-parse origin/BRANCH` matches `git rev-parse FETCH_HEAD`. If the fetch fails or they differ, leave the push on hold. Otherwise run `callboard pr retry harvest.1`. This lets Callboard try publication again. After the next pass, check Attention. If replacement is still necessary, use only a fresh command whose lease names the fetched tip. Repeat the inspection from sub-step 1. If no such command appears, don’t use the old one. Follow the current item or check the PR on GitHub.
 
@@ -139,7 +139,7 @@ for: ["operator"]
 
    Just before pushing, compare the commit from `git ls-remote origin refs/heads/BASE` with `git rev-parse origin/BASE`. If the base moved, repeat the checks. If you can’t confirm the tip, stop. Only after all checks pass, use the displayed push command with its exact lease. If any work is missing, leave the push on hold and ask the author to restore that work without the name and submit again.
 
-   **For other ordinary pushes**, decide whether to keep the listed commits. To keep them, ask the author to fetch, verify that `origin/BRANCH` matches the inspected tip, rebase the work onto `origin/BRANCH` (the task’s own branch) and submit again for review. Use the displayed push command only if you’ve verified that nothing listed is needed.
+   **For other ordinary pushes**, once you’ve ruled out the cases above, decide whether to keep the listed commits. To keep them, ask the author to fetch, verify that `origin/BRANCH` matches the inspected tip, rebase the work onto `origin/BRANCH` (the task’s own branch) and submit again for review. Use the displayed push command only if you’ve verified that nothing listed is needed.
 
    ### Ordinary failure
 
@@ -271,3 +271,5 @@ Base for the private-name scan · [callboard@eda5656:src/db.ts:92](https://githu
 Guide sources · [callboard@0080f65:src/advisor.ts:3536](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/advisor.ts#L3536) · [callboard@0080f65:src/core/advisor.ts:90](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/core/advisor.ts#L90)
 
 Guide sources · [callboard@0080f65:src/engine.ts:1243](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/engine.ts#L1243) · [callboard@0080f65:src/cli/access.ts:141](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/cli/access.ts#L141) · [callboard@0080f65:src/engine.ts:2058](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/engine.ts#L2058) · [callboard@0080f65:src/core/prompts.ts:652](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/core/prompts.ts#L652) · [callboard@0080f65:src/publish.ts:1354](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/publish.ts#L1354)
+
+Guide sources · [callboard@0080f65:src/publish.ts:323](https://github.com/thinkingfish/callboard/blob/0080f65c28c480255234ab854f72825b3347ed9e/src/publish.ts#L323)
