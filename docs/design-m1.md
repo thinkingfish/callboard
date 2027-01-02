@@ -2864,6 +2864,11 @@ this back until `waiting-after`. Callboard does not change the state by itself:
 the item asks you to look, type into the session, and release it. The hooks of
 that turn put its state right (callboard.299).
 
+**A question that waits for its author.** Once a review converges nobody has
+the turn, but the question about the PR's text may still wait for the author's
+answers to the advisor's points. An author idle for `idle-after` then is listed
+here as well, with `callboard briefing skip`, which brings the question as it is.
+
 **Waiting, not idle.** A launched session that finished its turn while
 work it started still runs and makes progress (for example `npm run check`
 waiting in the test queue, or a long build) needs nothing from you: it is

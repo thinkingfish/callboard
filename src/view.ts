@@ -1523,6 +1523,28 @@ function heldWorking(c: Ctx, part: ParticipantRow, began: string | null, procs: 
   return { since, action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; if it is idle, type a word into it, and once it has answered: callboard release ${part.id}` };
 }
 
+/**
+ * A question to the developer that waits for its author's answers to the
+ * advisor's points, while the author idles. Nobody has the turn by then, and
+ * [stopped] goes once the developer has typed into the session, so nothing
+ * else would say that the question waits for good.
+ */
+function unansweredPoints(c: Ctx, t: TaskRow & { ini_name: string }, procs: () => Procs): AttentionItem[] {
+  const qn = one<QuestionRow>(c.db, "SELECT * FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author' ORDER BY id DESC LIMIT 1", t.id);
+  const part = qn && one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE task_id = ? AND role = 'author'", t.id);
+  if (!part?.adapter_ref || part.status !== 'running' || part.state !== 'idle' || !part.state_at || unsignalledStop(c, part, procs)) return [];
+  const waitedMs = nowMs() - Date.parse(part.state_at);
+  const bg = idleBackground(procs, part);
+  if (procsUnknown(c, procs) || waitedMs < idleAfterMinutes(c.db) * 60_000 || (bg && !bg.stale && waitedMs <= waitingAfterMinutes(c.db) * 60_000)) return [];
+  // A prompt still to come, such as the points themselves, is what it waits for: its own item says why, if it needs the developer.
+  if (one(c.db, "SELECT 1 FROM handoffs WHERE to_participant = ? AND status = 'pending'", part.id)) return [];
+  return [{
+    key: `idle:${t.id}:${part.id}:Q${qn!.id}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: part.state_at, section: 'wrong',
+    text: `${sessionName(c.db, part)} has been idle since ${part.state_at}, and the question to you about the PR's text, Q${qn!.id}, waits for it: ${adviceWait(c.db, qn!).split(';')[0]}.`,
+    action: `take the question as it is: callboard briefing skip ${t.id}; or ask the session to go on: ${c.adapter.attachCommand(part.adapter_ref)}`,
+  }];
+}
+
 /** The states of a participant with no session. */
 const NOT_THERE = new Set(['planned', 'offline', 'failed']);
 
@@ -1557,6 +1579,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
       const h = part.id !== turnOf && one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
       if (h) held(part, null, `H${h.id} waits for it`);
     }
+    if (!isTurn(p)) items.push(...unansweredPoints(c, t, procs));
     if (!isTurn(p) || !p.target) continue;
     if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
     const relayed = relayedAt(c, t.id, p.trigger);
