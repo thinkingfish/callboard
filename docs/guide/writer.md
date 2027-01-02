@@ -24,7 +24,11 @@ for: ["operator"]
 
    **For Codex**, run `callboard probe writer-orchard.writer`. The ID after **session** is the thread ID. Run `callboard agents --task writer-orchard` and read the profile directory at the end of the writer’s **type** line. That directory is the writer’s `CODEX_HOME`. Under it, find the rollout file `sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl` whose name ends in that thread ID followed by `.jsonl`. Find the attempted command for W7 and check the result of that same call for [Codex’s approval decision](../agent-harnesses.md#9-sandbox-and-protected-paths). A mention of a denial in the writer’s reply alone doesn’t confirm one.
 
-   Prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle. For repeated Codex denials, check the briefing below before restarting. Otherwise, if the live session is stuck, run `callboard writer restart --workspace orchard`. This ends the session, queues the input in progress again, clears delays and retry counts on paused inputs and tries the queue immediately. A fresh session doesn’t inherit the hold. Restart leaves failed inputs failed.
+   For repeated Codex denials, check the briefing as described below before you prompt or restart the writer. Otherwise, prompt the attached writer to decide W7, then [release it](attention.md) with `callboard release writer-orchard.writer` once it is idle.
+
+   **Before any restart**, copy anything you need from the conversation. The fresh session gets its input and the writer’s recorded notes. It inherits neither the conversation nor the typing hold. When the writer requests a docs task, Callboard creates it and any new idea together with the decision on W7. If W7 is still in progress, restarting won’t duplicate either.
+
+   If the live session is stuck, run `callboard writer restart --workspace orchard`. This ends the session, queues the input in progress again, clears delays and retry counts on paused inputs and tries the queue immediately. Failed inputs stay failed.
 
    **If Codex keeps denying the same command**, check the reason before retrying. If it mistakes closing a writer input for closing a task, find out whether the session has the [corrected rule](../agent-harnesses.md#9-sandbox-and-protected-paths). Look in the session’s first prompt in the rollout for `This rule does not cover`. If that prompt only names a briefing file, look in that file instead. Do this before you restart the writer.
 

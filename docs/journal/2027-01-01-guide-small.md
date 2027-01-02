@@ -60,6 +60,13 @@ and made the watcher’s GitHub login and default ready state explicit
 before approval (`callboard@0080f65c:src/publish.ts:919`). The harness
 reference now gives the same skill read threshold as Usage.
 
+In round 3 a reader had to guess what a restart loses. The guide now
+puts repeated denials before prompting and tells readers to copy what
+they need from the conversation. Recorded notes survive. Callboard files
+any new idea and task together with the decision, so retrying an undecided
+input cannot duplicate them (`callboard@0080f65c:src/writer.ts:1041-1067`,
+`src/writer.ts:1434-1454`, `src/core/writer.ts:265-315`).
+
 ## Appendix: Skills Invoked
 
 - `technical-prose` for the guide, demo and design corrections.

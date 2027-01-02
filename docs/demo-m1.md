@@ -488,7 +488,7 @@ If neither section is warranted, use `callboard briefing submit --task demo-a.2 
 | demo-a.2 | 2 | 11 | bigger picture | at close |
 | demo-a.2 | 2 | 0 | nothing | - |
 
-Read `callboard briefing show demo-a.2` for the docs title when supplied and the [author’s responses](guide/advisor.md#what-the-question-waits-for) to any points. Follow **[converged]** through fixes and approval. For the first row, once work is finished, run `callboard close demo-a.2` and repeat the briefings command.
+Read `callboard briefing show demo-a.2` for the docs title when supplied and the [author’s responses](guide/advisor.md#what-the-question-waits-for) to any points. Follow **[converged]** through fixes and approval. Demo 6 explains what approval does to the PR on GitHub. For the first row, once work is finished, run `callboard close demo-a.2` and repeat the briefings command.
 Where it said `at close`, you now see a proposed idea's ID. Use that ID
 in `callboard idea show I9` to see the proposal labeled `docs`.
 Abandoning a task drops its docs note.
