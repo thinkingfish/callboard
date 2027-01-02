@@ -1,7 +1,7 @@
 // What the engine reads from git to decide an author's next step after
 // convergence: whether the branch's journal entry is closed, how a reviewer
 // compares a rebased branch with its old head, and where a PR body goes.
-import { exactGit, execFileSync } from './spawn.ts';
+import { exactGit, execFileSync, spawnSync } from './spawn.ts';
 import { dirname, join } from 'node:path';
 import { JOURNAL } from './core/scope.ts';
 import { forkPoint } from './privacy.ts';
@@ -9,11 +9,14 @@ import { tryMerge } from './conflicts.ts';
 
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', maxBuffer: PATCH_BYTES, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }
 }
+
+/** Past this much of a change, git's answer is taken for none. */
+const PATCH_BYTES = 64 * 1024 * 1024;
 
 export { JOURNAL };
 /** Statuses that close an entry (engineering-journal). */
@@ -158,4 +161,52 @@ export function branchHasCommits(repo: string, base: string, branch: string): bo
 /** Whether `a` is an ancestor of (or equal to) `b`. */
 export function isAncestor(repo: string, a: string, b: string): boolean {
   return git(repo, ['merge-base', '--is-ancestor', a, b]) !== null;
+}
+
+/** The same, where a read that failed is no answer: null. A commit the repository does not have is in no other. */
+export function isIn(repo: string, a: string, b: string): boolean | null {
+  const { status } = gitStatus(repo, ['merge-base', '--is-ancestor', a, b]);
+  if (status === 0 || status === 1) return status === 0;
+  return gitStatus(repo, ['cat-file', '-e', a]).status === 1 && gitStatus(repo, ['cat-file', '-e', b]).status === 0 ? false : null;
+}
+
+/** Commits of a branch: those `head` has and `from` does not. */
+export interface Series { from: string; head: string }
+
+/**
+ * Whether a branch has the change a commit made, as a clean rebase leaves it
+ * (git patch-id, whitespace included: a string or an indent may be the whole
+ * change), and did not have it before: more of its commits make the change
+ * than did in any series of `before`. A change made once, taken back, and
+ * made again is in the branch's history whether or not the last one is, so
+ * that one commit makes it proves nothing. Null when git does not say.
+ */
+export function makesChange(repo: string, commit: string, now: Series, before: Series[]): boolean | null {
+  // A commit git no longer has shows no change to look for.
+  if (gitStatus(repo, ['cat-file', '-e', commit]).status === 1) return false;
+  const ids = (...log: string[]): string[] | null => {
+    // As bytes: read as UTF-8, two that are not would become the same mark, and two changes one.
+    const patch = gitBytes(repo, ['log', '-p', '--no-merges', '--no-color', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--format=commit %H', ...log]);
+    const r = patch === null ? null : gitStatus(repo, ['patch-id', '--verbatim'], patch);
+    return r?.status === 0 ? r.out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]!) : null;
+  };
+  // Of the commit itself: a merge makes no change of its own here, and its parent's is not its.
+  const want = ids('--no-walk', commit);
+  if (!want?.length) return want && false;
+  const times = (x: Series): number | null => ids(x.head, `^${x.from}`)?.filter((id) => id === want[0]).length ?? null;
+  const has = times(now);
+  if (!has) return has === null ? null : false;
+  const had = before.map(times);
+  return had.includes(null) ? null : had.every((n) => n! < has);
+}
+
+/** What a git command wrote, as it wrote it, or null when it failed. */
+function gitBytes(repo: string, args: string[]): Buffer | null {
+  const r = spawnSync('git', args, { cwd: repo, env: exactGit(), maxBuffer: PATCH_BYTES, stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 && !r.error ? r.stdout : null;
+}
+
+function gitStatus(repo: string, args: string[], input?: Buffer): { status: number | null; out: string } {
+  const r = spawnSync('git', args, { cwd: repo, env: exactGit(), encoding: 'utf8', maxBuffer: PATCH_BYTES, ...(input === undefined ? {} : { input }), stdio: ['pipe', 'pipe', 'ignore'] });
+  return { status: r.status, out: r.stdout ?? '' };
 }

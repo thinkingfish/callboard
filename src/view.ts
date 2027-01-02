@@ -44,7 +44,7 @@ import { approvedBody, bodyDrift, checksWord, forCommit, openedBeside, overCommi
 import { diffSummary } from './core/document.ts';
 import { createHash } from 'node:crypto';
 import { deniedIn, deniedText } from './denials.ts';
-import { describePrompt, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
+import { describePrompt, leftUndone, stoppedAfterMinutes, unsignalledStop } from './speakers.ts';
 import { launchWaitItems } from './launchwaits.ts';
 import { type Delegated, delegatedSummary, delegatesOf, holdCausedBy, isHeld, isYours, releaseCommand, lastDelegatedAction, latestNote, markDelegated, staleAfterMinutes, yoursLabel } from './delegate.ts';
 import { advisorStopped, advisorLine, advisorsFull, briefingLine, briefingOf, heldApproval, overdueWork, proposalsHeld, unreadAdvice } from './advisor.ts';
@@ -1502,6 +1502,53 @@ export function waitingTurns(c: Ctx, client?: string, procs: () => Procs = lazyP
   return quietTurns(c, client, procs).waiting;
 }
 
+/**
+ * A session Callboard takes to be working, as no hook said that its turn
+ * ended, though it has shown an idle prompt with no hook for idle-after: its
+ * last hook was lost, or came in the wrong order. The hooks stay the
+ * evidence, so nothing is typed into it, and the developer is asked to look.
+ * Null while it may work: its screen says so, or what it started still moves.
+ */
+function heldWorking(c: Ctx, part: ParticipantRow, began: string | null, procs: () => Procs): { since: string; action: string } | null {
+  if (part.status !== 'running' || part.state !== 'working' || !part.adapter_ref) return null;
+  const last = one<{ at: string | null }>(c.db, 'SELECT MAX(at) AS at FROM hook_events WHERE launch_id = ?', q.latestLaunch(c.db, part.id)?.id ?? 0)?.at;
+  const since = [last, began].filter((x): x is string => !!x).sort().at(-1);
+  const waitedMs = since ? nowMs() - Date.parse(since) : 0;
+  if (!since || waitedMs < idleAfterMinutes(c.db) * 60_000) return null;
+  // Asked last, and only then: the screen of each working session would cost every view a call to tmux.
+  const info = unlessStuck(() => c.adapter.inspect(part.adapter_ref!), null);
+  if (!info || info.tag !== part.adapter_tag || !c.adapter.screenLooksIdle(info).idle) return null;
+  const bg = idleBackground(procs, { ...part, state: 'idle' });
+  if (procsUnknown(c, procs) || (bg && !bg.stale && waitedMs <= waitingAfterMinutes(c.db) * 60_000)) return null;
+  return { since, action: `look: ${c.adapter.attachCommand(part.adapter_ref)}; if it is idle, type a word into it, and once it has answered: callboard release ${part.id}` };
+}
+
+/** The question to the developer that waits for the author's answers to the advisor's points, if one does. */
+const unansweredQuestion = (db: DB, task: string): QuestionRow | undefined =>
+  one<QuestionRow>(db, "SELECT * FROM questions WHERE task_id = ? AND status = 'waiting' AND advice = 'author' ORDER BY id DESC LIMIT 1", task);
+
+/**
+ * A question to the developer that waits for its author's answers to the
+ * advisor's points, while the author idles. Nobody has the turn by then, and
+ * [stopped] goes once the developer has typed into the session, so nothing
+ * else would say that the question waits for good.
+ */
+function unansweredPoints(c: Ctx, t: TaskRow & { ini_name: string }, procs: () => Procs): AttentionItem[] {
+  const qn = unansweredQuestion(c.db, t.id);
+  const part = qn && one<ParticipantRow>(c.db, "SELECT * FROM participants WHERE task_id = ? AND role = 'author'", t.id);
+  if (!part?.adapter_ref || part.status !== 'running' || part.state !== 'idle' || !part.state_at || unsignalledStop(c, part, procs)) return [];
+  const waitedMs = nowMs() - Date.parse(part.state_at);
+  const bg = idleBackground(procs, part);
+  if (procsUnknown(c, procs) || waitedMs < idleAfterMinutes(c.db) * 60_000 || (bg && !bg.stale && waitedMs <= waitingAfterMinutes(c.db) * 60_000)) return [];
+  // A prompt still to come, such as the points themselves, is what it waits for: its own item says why, if it needs the developer.
+  if (one(c.db, "SELECT 1 FROM handoffs WHERE to_participant = ? AND status = 'pending'", part.id)) return [];
+  return [{
+    key: `idle:${t.id}:${part.id}:Q${qn!.id}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: part.state_at, section: 'wrong',
+    text: `${sessionName(c.db, part)} has been idle since ${part.state_at}, and the question to you about the PR's text, Q${qn!.id}, waits for it: ${adviceWait(c.db, qn!).split(';')[0]}.`,
+    action: `take the question as it is: callboard briefing skip ${t.id}; or ask the session to go on: ${c.adapter.attachCommand(part.adapter_ref)}`,
+  }];
+}
+
 /** The states of a participant with no session. */
 const NOT_THERE = new Set(['planned', 'offline', 'failed']);
 
@@ -1515,6 +1562,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     "SELECT t.*, i.name AS ini_name, i.client, i.delivery FROM tasks t JOIN initiatives i ON i.id = t.initiative_id WHERE i.lifecycle = 'active' AND t.closed_at IS NULL")
     .filter((t) => !client || t.client === client);
   for (const t of tasks) {
+    if (parkState(t)) continue; // Its sessions are being ended, or have been: the [parked] line says what it waits on.
     let p: Prediction;
     let rounds: Round[];
     try {
@@ -1522,8 +1570,25 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     } catch {
       continue;
     }
+    const held = (part: ParticipantRow, began: string | null, waits: string) => {
+      const h = heldWorking(c, part, began, procs);
+      if (!h) return;
+      items.push({
+        key: `idle:${t.id}:${part.id}:held:${h.since}`, kind: 'idle', initiative: t.ini_name, task: t.id, participant: part.id, at: h.since, section: 'wrong', action: h.action,
+        text: `${sessionName(c.db, part)} looks idle, but no hook has said since ${h.since} that its turn ended, so Callboard takes it to be working and types nothing into it (${waits}).`,
+      });
+    };
+    const turnOf = isTurn(p) ? p.target?.participantId : undefined;
+    for (const part of t.delivery ? all<ParticipantRow>(c.db, "SELECT * FROM participants WHERE task_id = ? AND state = 'working' ORDER BY id", t.id) : []) {
+      if (part.id === turnOf) continue; // Below.
+      const h = one<HandoffRow>(c.db, "SELECT * FROM handoffs WHERE to_participant = ? AND status = 'pending' ORDER BY id LIMIT 1", part.id);
+      const qn = part.role === 'author' ? unansweredQuestion(c.db, t.id) : undefined;
+      if (h) held(part, null, `H${h.id} waits for it`);
+      else if (qn) held(part, null, `the question to you about the PR's text, Q${qn.id}, waits for its answers to the advisor's points`);
+      else if (leftUndone(c, part)) held(part, null, 'it has sent nothing since the prompt that asked it to');
+    }
+    if (!isTurn(p)) items.push(...unansweredPoints(c, t, procs));
     if (!isTurn(p) || !p.target) continue;
-    if (parkState(t)) continue; // Its sessions are being ended, or have been: the [parked] line says what it waits on.
     if (relayDue(c, t, p, rounds)) continue; // Listed above as a relay for you, not an idle agent.
     const relayed = relayedAt(c, t.id, p.trigger);
     const part = q.participant(c.db, p.target.participantId);
@@ -1533,6 +1598,7 @@ export function quietTurns(c: Ctx, client?: string, procs: () => Procs = lazyPro
     const who = sessionName(c.db, part);
     if (part.adapter_ref && part.status === 'running') {
       // A launched session: idle per hooks and screen, and quiet since its turn began.
+      if (part.state === 'working') held(part, since, p.reason);
       if (part.state !== 'idle' || !part.state_at) continue;
       // Stopped without a signal after Callboard's or a delegate's prompt: listed sooner, as [stopped].
       if (unsignalledStop(c, part, procs)) continue;

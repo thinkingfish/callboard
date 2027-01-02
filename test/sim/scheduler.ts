@@ -26,6 +26,7 @@ import { checkAtDelivery, checkInvariants, type Delivery, INVARIANTS, type Invar
 import { describeDev, devAct, devChoices, devEnabled, type DevAct } from './developer.ts';
 import { Closing, type ClosingConfig } from './closing.ts';
 import { Rng } from './rng.ts';
+import { Progress, type ProgressConfig } from './progress.ts';
 import { describeSilence, Silence, type SilenceConfig, type SilenceEv } from './silence.ts';
 import type { SimGithub } from './github.ts';
 import type { SimTmux } from './tmuxserver.ts';
@@ -84,6 +85,8 @@ export interface RunConfig {
   closing?: ClosingConfig;
   /** tmux and GitHub that stop answering (test/sim/silence.ts). Never drawn by configFor: withSilence(cfg) adds it. */
   silence?: SilenceConfig;
+  /** Main moves on, and the author rebases (test/sim/progress.ts). Never drawn by configFor: withProgress(cfg) adds it. */
+  progress?: ProgressConfig;
 }
 
 /** The sim's schedule: daily, ten minutes after the run starts (17:00 UTC). */
@@ -210,8 +213,8 @@ export interface RunResult {
   cfg: RunConfig;
   log: Entry[];
   failure: SimFailure | null;
-  /** closed: the developer closed the task; converged: it converged and stayed open; stalled: neither, and nothing more happened. */
-  outcome: 'closed' | 'converged' | 'stalled';
+  /** closed: the developer closed the task; converged: it converged, and its PR is ready; told: it stopped, and attention says why; stalled: it failed. */
+  outcome: 'closed' | 'converged' | 'told' | 'stalled';
   why: string;
   ms: number;
   /** What Callboard and the developer's commands printed, by event. */
@@ -265,8 +268,13 @@ class SimGh {
 
   /** Whether the open PR is a draft, which GitHub does not merge. */
   draft(): boolean {
+    return !!this.text()?.isDraft;
+  }
+
+  /** What the commands that wrote the PR left of it on GitHub. */
+  text(): { title: string; body: string; isDraft: boolean } | null {
     const f = join(this.w.paths.ghDir, `text-${this.pr?.n}.json`);
-    return existsSync(f) && readFileSync(f, 'utf8').includes('"isDraft":true');
+    return existsSync(f) ? JSON.parse(`{${readFileSync(f, 'utf8')}}`) : null;
   }
 
   /** Merges the PR's head (origin/feat/demo, as Callboard pushed it) into main, as GitHub's merge button does. */
@@ -322,6 +330,8 @@ export class World implements RuntimeHost, ActorHost {
   readonly silence: Silence | null;
   /** With cfg.closing: the record invariant 5 is judged by. */
   readonly closing: Closing | null;
+  /** How the run comes to rest, and the rule for a task that stops. */
+  readonly progress = new Progress(this);
   /** What happens at each point Callboard waits, when a test drives the run itself (test/sim/drive.ts). */
   script: ((point: string) => Ev[]) | null = null;
   readonly taskId = 'demo.1';
@@ -329,6 +339,7 @@ export class World implements RuntimeHost, ActorHost {
   readonly privateName: string | null;
   readonly journal: { text: number } | null;
   readonly advice: { fix: number; ignore: number } | null;
+  readonly rollout: boolean;
   private readonly root: Rng;
   private readonly sched: Rng;
   readonly actors: Actor[] = [];
@@ -380,6 +391,7 @@ export class World implements RuntimeHost, ActorHost {
     this.privateName = cfg.privateName ?? null;
     this.journal = cfg.journal ?? null;
     this.advice = cfg.advice ?? null;
+    this.rollout = !!cfg.progress;
     this.root = new Rng(cfg.seed);
     this.sched = this.root.fork('scheduler');
     this.db = openWorldDb();
@@ -411,7 +423,7 @@ export class World implements RuntimeHost, ActorHost {
 
   spawn(ref: string, launchId: number, cmd: LaunchCommand): Actor {
     const role = (cmd.env['CALLBOARD_PARTICIPANT'] ?? '').split('.').pop() as Who;
-    const a = new Actor(this, ref, launchId, cmd, role === 'reviewer' ? this.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : this.cfg.author.mis);
+    const a = new Actor(this, ref, launchId, cmd, this.progress.resting ? WELL_BEHAVED : role === 'reviewer' ? this.cfg.reviewer.mis : role === 'advisor' ? WELL_BEHAVED : this.cfg.author.mis);
     if (this.closing && (role === 'author' || role === 'reviewer')) {
       a.closing = { rng: this.rng(`closing-L${launchId}`), litter: this.cfg.closing!.litter, stray: this.cfg.closing!.stray };
       a.ignoreExit = a.closing.rng.chance(this.cfg.closing!.ignoreExit);
@@ -493,6 +505,7 @@ export class World implements RuntimeHost, ActorHost {
       }
     }
     if (f.k === 'submit') this.submits.push({ ...f, seq });
+    if (f.k === 'ask') this.progress.asks.push(f);
     if (f.k === 'hook' && f.thread && !f.lost) this.subagentThreads.add(f.thread);
   }
 
@@ -884,13 +897,21 @@ export function runSim(cfg: RunConfig, opts: { replay?: Entry[]; keep?: boolean;
         // The events may have run out first.
         if (ok && !w.over()) recover();
       }
+      let told = '';
+      if (ok && !closed(w)) {
+        const r = w.progress.rest();
+        told = r.told;
+        ok = !r.found.length;
+        if (!ok) failure = new SimFailure(r.found[0]!, cfg.seed, log, w.notes);
+      }
       if (ok && w.closing) {
         const v = finish(w);
         if (v.length) failure = new SimFailure(v[0]!, cfg.seed, log, w.notes);
       }
       const snap = w.snapshot();
-      outcome = closed(w) ? 'closed' : snap?.prediction.next === 'converged' ? 'converged' : 'stalled';
+      outcome = closed(w) ? 'closed' : failure ? 'stalled' : snap?.prediction.next === 'converged' && told.startsWith('nothing waits') ? 'converged' : 'told';
       why = snap ? `${snap.prediction.next}: ${snap.prediction.reason}` : 'no snapshot';
+      if (told) why += `; ${told}`;
       if (outcome === 'stalled') why += stallWhy(w);
       if (stuck) kinds['sim:stuck-working'] = 1;
       for (const r of all<{ kind: string; n: number }>(w.db, 'SELECT kind, COUNT(*) AS n FROM events GROUP BY kind')) kinds[r.kind] = r.n;

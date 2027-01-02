@@ -6,7 +6,7 @@
 /** One line per run, which the driver reads from a worker. */
 export interface Line {
   seed: number;
-  outcome: 'closed' | 'converged' | 'stalled';
+  outcome: 'closed' | 'converged' | 'told' | 'stalled';
   why: string;
   ms: number;
   events: number;

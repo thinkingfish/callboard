@@ -61,7 +61,7 @@ export interface Typed {
 }
 
 export type InvariantName = 'typed-hold' | 'at-most-once' | 'right-recipient' | 'prediction-history' | 'stopped-item' | 'own-turn' | 'memory' | 'pool' | 'briefing' | 'advice' | 'publish' | 'schedule' | 'close' | 'simulator'
-  | 'silent-session' | 'one-session' | 'one-arrival' | 'perhaps-typed' | 'silent-pass' | 'one-pr' | 'recorded' | 'github-wait' | 'outage';
+  | 'silent-session' | 'one-session' | 'one-arrival' | 'perhaps-typed' | 'silent-pass' | 'one-pr' | 'recorded' | 'github-wait' | 'outage' | 'progress';
 
 export const INVARIANTS: Record<InvariantName, string> = {
   'typed-hold': 'Invariant 1, typed hold: no delivery reaches a session the developer typed into, until a release',
@@ -86,6 +86,7 @@ export const INVARIANTS: Record<InvariantName, string> = {
   recorded: 'Silence 7, what is recorded happened: a publish is recorded as done only if GitHub did it, a PR is in a state GitHub had since the read of it began, and a read that failed changes none of it',
   'github-wait': "Silence 8, GitHub's silence holds up nobody: one pass waits at most 3 seconds for GitHub in all",
   outage: 'Silence 9, an outage ends by itself: once GitHub answers again, it comes to hold what the developer approved, with no help from them, and [github] goes',
+  progress: 'Progress, a task that stops says so: once every fault has cleared and every limit has passed, whatever an open task waits for is before somebody who can act on it (the four parts are in test/sim/progress.ts)',
   simulator: 'The run itself failed: an event threw instead of happening as modeled (a fault in the simulator, or in git or the bridge it drives)',
 };
 
@@ -168,6 +169,7 @@ export function checkInvariants(w: World, checkPrediction: boolean): Violation[]
   w.judged = w.deliveries.length;
   if (checkPrediction) out.push(...predictionHistory(w));
   out.push(...stoppedItem(w));
+  out.push(...w.progress.check());
   out.push(...ownTurn(w));
   out.push(...memoryRules(w));
   out.push(...poolRules(w));
@@ -350,7 +352,7 @@ function adviceRules(w: World): Violation[] {
     const claim = `${p.id} ${p.kept} ${p.fix_commit} ${p.fix_text}`;
     if (w.fixesJudged.has(claim)) continue;
     const carried = all<{ id: number; commit_sha: string | null }>(w.db, "SELECT id, commit_sha FROM questions WHERE task_id = ? AND kind = 'pr-body' ORDER BY id", w.taskId).some((x) =>
-      (!p.fix_commit || (!!x.commit_sha && contains(w, p.fix_commit, x.commit_sha))) && (!p.fix_text || (x.id > p.question_id && text(x.id) !== text(p.question_id))));
+      (!p.fix_commit || (!!x.commit_sha && w.progress.holds(p.fix_commit, x.commit_sha, (a, b) => contains(w, a, b)))) && (!p.fix_text || (x.id > p.question_id && text(x.id) !== text(p.question_id))));
     if (p.kept !== 0 || !carried) out.push({ inv: 'advice', text: `${p.name} counts as fixed (${p.fix_commit?.slice(0, 10) ?? 'no commit'}${p.fix_text ? ', text' : ''}), and no question carried that` });
     else w.fixesJudged.add(claim);
   }
@@ -362,7 +364,7 @@ function adviceRules(w: World): Violation[] {
   return out;
 }
 
-function contains(w: World, commit: string, head: string): boolean {
+export function contains(w: World, commit: string, head: string): boolean {
   try {
     gitIn(w.paths.repo, ['merge-base', '--is-ancestor', commit, head]);
     return true;

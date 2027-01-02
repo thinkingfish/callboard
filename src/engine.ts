@@ -2562,12 +2562,18 @@ export function deliveryEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, 
   return null;
 }
 
+/** Whether the recipient has read the round a handoff is about. A round of its own moved its read position as it signed it, before the handoff was made: that says nothing of a catch-up. */
+function readItsRound(task: TaskRow, h: HandoffRow, target: ParticipantRow, rounds: Round[]): boolean {
+  return h.round !== null && rounds.find((r) => r.n === h.round)?.agent !== target.agent_name && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round;
+}
+
 /** Evidence that a handoff's recipient answered it: a round signed after it, a read position past its round, or a signal since it was typed. */
 function answeredEvidence(c: Ctx, h: HandoffRow, target: ParticipantRow, rounds: Round[]): string | null {
-  const acted = rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
+  // A round is no answer to a park's request for a note: one may be signed before the request is typed, and read after.
+  const acted = h.kind === PARK_NOTE ? undefined : rounds.find((r) => r.agent === target.agent_name && r.n > h.base_round);
   if (acted) return `acted on: ${target.agent_name} signed round ${acted.n}`;
   const task = q.task(c.db, h.task_id)!;
-  if (h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+  if (readItsRound(task, h, target, rounds)) {
     return `read: ${target.agent_name}'s read position passed round ${h.round}`;
   }
   const signal = signalSince(c.db, target, h.sending_at);
@@ -2690,7 +2696,7 @@ function trackProgress(c: Ctx, task: TaskRow, rounds: Round[]): void {
       logEvent(c.db, 'handoff-acted', `H${h.id} acted on: ${target.agent_name} signed round ${acted.n}`, { task: task.id, participant: target.id });
       continue;
     }
-    if (!h.read_at && h.round !== null && readPosition(task.repo, task.branch, target.agent_name, rounds) >= h.round) {
+    if (!h.read_at && readItsRound(task, h, target, rounds)) {
       run(c.db, 'UPDATE handoffs SET read_at = ? WHERE id = ?', now(), h.id);
       logEvent(c.db, 'handoff-read', `H${h.id} read: ${target.agent_name} passed round ${h.round}`, { task: task.id, participant: target.id });
     }

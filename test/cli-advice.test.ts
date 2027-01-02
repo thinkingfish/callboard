@@ -6,7 +6,7 @@
 // all is in test/cli-routing.test.ts.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { adviceWorld, SEAT, type AdviceWorld } from './advice.ts';
+import { adviceWorld, atLimit, SEAT, type AdviceWorld } from './advice.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from '../src/spawn.ts';
@@ -723,15 +723,6 @@ it('the command that sends a waiting approval without its check sends the commen
   assert.equal(row!.briefing_id, b);
   assert.ok(row!.answer.includes(comment), row!.answer);
 });
-
-/** The advisor's account is at a usage limit until 2100: its work goes back to the queue. */
-function atLimit(w: AdviceWorld): void {
-  w.sql("INSERT INTO settings (key, value) VALUES ('advisor_down:acme', ?)", JSON.stringify({ kind: 'limit', why: 'Quota limit reached', n: 1, at: new Date(0).toISOString(), until: '2100-01-01T00:00:00.000Z', harness: 'fake' }));
-  w.sql("UPDATE briefings SET status = 'queued', advisor = NULL, launch_id = NULL WHERE status = 'briefing'");
-  w.sql("UPDATE advisor_checks SET advisor = NULL, launch_id = NULL WHERE status = 'waiting'");
-  w.sql('DELETE FROM launch_waits');
-  w.e.cb('tick');
-}
 
 it('at a usage limit the question opens at once, with no 15 minutes for a briefing that cannot come', (w) => {
   assert.equal(w.question().status, 'waiting');

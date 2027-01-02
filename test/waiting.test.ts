@@ -654,3 +654,69 @@ test('a shell with real work under it is not a poll loop, though it sleeps too',
   const [wt] = waiting(w);
   assert.equal(wt?.text, 'waiting on background work: npm run check; sleep 5, 16m 40s');
 });
+
+/** Callboard typed a prompt into the session, and no hook says the turn on it ended. */
+function unended(w: World, launch = 1, who = 'demo.1.author'): void {
+  const at = new Date(nowMs()).toISOString();
+  run(w.db, "INSERT INTO hook_events (spool_name, at, launch_id, participant_id, harness, event, payload) VALUES (?, ?, ?, ?, 'codex', 'delivered', '{}')", `delivered-${launch}-${at}`, at, launch, who);
+  watch(w);
+  assert.equal(q.participant(w.db, who)!.state, 'working');
+}
+const screenSays = (w: World, idle: boolean, why: string) => void ((w.c.adapter as unknown as { screenLooksIdle: () => object }).screenLooksIdle = () => ({ idle, why }));
+
+test('a session held as working on its turn is listed once it has shown an empty prompt, with no hook, for idle-after', (t) => {
+  const w = world(t);
+  minutes(w, 1);
+  unended(w);
+  minutes(w, 29);
+  watch(w);
+  assert.deepEqual(listed(w), []);
+  minutes(w, 2);
+  watch(w);
+  const [item, ...more] = idleTurns(w.c, undefined, procs(w));
+  assert.equal(more.length, 0);
+  assert.match(item!.text, /^codex-author looks idle, but no hook has said since .* that its turn ended, so Callboard takes it to be working and types nothing into it \(/);
+  assert.match(item!.action, /^look: tmux attach .*; if it is idle, type a word into it, and once it has answered: callboard release demo\.1\.author$/);
+
+  // What its screen shows decides: work, and a draft, are no idle prompt.
+  for (const why of ['harness shows it is working', 'input box holds unsent text']) {
+    screenSays(w, false, why);
+    assert.deepEqual(idleTurns(w.c, undefined, procs(w)), [], why);
+  }
+  screenSays(w, true, 'empty input prompt with no dialog');
+  // The setting is the developer's.
+  setSetting(w.db, 'idle_after_min', '60');
+  assert.deepEqual(idleTurns(w.c, undefined, procs(w)), []);
+  setSetting(w.db, 'idle_after_min', '30');
+  // Work it started is no stall, until it has waited past waiting-after.
+  writeProc(w.proc, [harness, check(100)]);
+  assert.deepEqual(idleTurns(w.c, undefined, procs(w)), []);
+  minutes(w, 95);
+  writeProc(w.proc, [harness, check(200)]);
+  assert.equal(idleTurns(w.c, undefined, procs(w)).length, 1);
+});
+
+test('one held as working that has no turn is listed while a prompt waits for it, and then only', (t) => {
+  const w = world(t);
+  run(w.db, "UPDATE participants SET harness = 'codex', status = 'running', adapter_ref = 'ref2', adapter_tag = 'tag', harness_session = 'thread-2' WHERE id = 'demo.1.reviewer'");
+  run(w.db, "INSERT INTO launches (id, participant_id, status, adapter_ref, harness_session, requested_at) VALUES (2, 'demo.1.reviewer', 'confirmed', 'ref2', 'thread-2', '2026-01-01T00:00:00.000Z')");
+  unended(w, 2, 'demo.1.reviewer');
+  minutes(w, 31);
+  const reviewer = () => idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.reviewer');
+  assert.deepEqual(reviewer(), []);
+  run(w.db, "INSERT INTO handoffs (id, task_id, trigger_key, kind, to_participant, branch, base_round, prompt, status, created_at) VALUES (7, 'demo.1', 'k', 'answer', 'demo.1.reviewer', 'feat/demo', 0, 'x', 'pending', ?)", new Date(nowMs()).toISOString());
+  assert.match(reviewer()[0]!.text, /types nothing into it \(H7 waits for it\)\.$/);
+});
+
+test('one held as working that has no turn is listed when it has sent nothing since the prompt that asked it to', (t) => {
+  const w = world(t);
+  // Nobody has the turn: a question of the reviewer's holds the review.
+  run(w.db, "INSERT INTO questions (task_id, raised_by, text, status, created_at) VALUES ('demo.1', 'demo.1.reviewer', 'Which one?', 'open', ?)", new Date(nowMs()).toISOString());
+  unended(w);
+  minutes(w, 31);
+  const author = () => idleTurns(w.c, undefined, procs(w)).filter((i) => i.participant === 'demo.1.author');
+  assert.match(author()[0]?.text ?? '', /types nothing into it \(it has sent nothing since the prompt that asked it to\)\.$/);
+  // What it owed came: nothing waits for it.
+  run(w.db, "INSERT INTO submissions (task_id, by_participant, revision, commit_sha, inputs_json, rounds_before, created_at) VALUES ('demo.1', 'demo.1.author', 'HEAD', 'c1', '[]', 0, ?)", new Date(nowMs()).toISOString());
+  assert.deepEqual(author(), []);
+});

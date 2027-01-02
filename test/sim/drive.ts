@@ -27,11 +27,11 @@ export class Drive {
   private readonly log: Entry[] = [];
   private readonly cfg: RunConfig;
 
-  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; advice?: RunConfig['advice']; closing?: Partial<ClosingConfig>; harness?: HarnessKind; silence?: boolean; drafts?: boolean } = {}) {
+  constructor(t: TestContext, o: { prFlow?: boolean; privateName?: string; findingsRounds?: number; advice?: RunConfig['advice']; closing?: Partial<ClosingConfig>; harness?: HarnessKind; silence?: boolean; drafts?: boolean; progress?: RunConfig['progress'] } = {}) {
     const mis = { ...WELL_BEHAVED };
     this.cfg = {
       seed: 5, author: { harness: o.harness ?? 'claude', mis }, reviewer: { harness: o.harness ?? 'claude', mis }, findingsRounds: o.findingsRounds ?? 0, concurrency: 0,
-      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing }, ...(o.advice ? { advice: o.advice } : {}), ...(o.silence ? { silence: STILL } : {}), ...(o.drafts ? { drafts: true } : {}),
+      prFlow: o.prFlow ?? false, privateName: o.privateName ?? null, dev: { type: 1, draft: 0 }, maxEvents: 0, fairEvents: 0, closing: { ...QUIET, ...o.closing }, ...(o.advice ? { advice: o.advice } : {}), ...(o.silence ? { silence: STILL } : {}), ...(o.drafts ? { drafts: true } : {}), ...(o.progress ? { progress: o.progress } : {}),
     };
     const paths = makePaths();
     const clock = new SimClock();
@@ -101,6 +101,15 @@ export class Drive {
   end(): void {
     this.w.script = () => this.exits();
     this.judge(finish(this.w));
+  }
+
+  /** The run comes to rest with its task open, as runSim ends one, and the rule for a task that stops is judged. Returns what it says of the task, empty once it closed. */
+  rest(): string {
+    this.w.script = () => this.exits();
+    this.w.setFair(true);
+    const r = this.w.progress.rest();
+    this.judge(r.found);
+    return r.told;
   }
 
   said(): string[] {

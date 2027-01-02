@@ -1,4 +1,4 @@
-// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--journal] [--advice] [--closing] [--silence] [--outages]
+// npm run sim -- [--seeds N] [--from S] [--seed S] [--jobs J] [--no-shrink] [--shrink-known] [--log] [--drafts] [--journal] [--advice] [--closing] [--silence] [--outages] [--progress]
 //
 // Explores seeds: runs the simulation for seeds S..S+N-1 (default 1..100),
 // J processes at once (default 4), and prints each failing seed with its
@@ -16,7 +16,10 @@
 // late, and lose their answers (withSilence in test/sim/silence.ts). --outages
 // runs one seed's PR from approval to merge over and over, with GitHub out of
 // reach for 12 minutes from another call on each time: a seed is then the
-// number of that call, and without --seeds every call has its turn.
+// number of that call, and without --seeds every call has its turn. --progress
+// has main move on and the author rebase, loses more hooks and sessions, and
+// has the developer do only what attention asks (withProgress in
+// test/sim/progress.ts).
 // Exits 1 when a seed fails in a way not known. A seed whose worker exits badly or reports no result, or whose
 // actions throw, fails as a simulator failure.
 import { spawn } from 'node:child_process';
@@ -24,6 +27,7 @@ import { parseArgs } from 'node:util';
 import { configFor, formatLog, runSim, type RunConfig, type RunResult, withAdvice, withDrafts, withJournal } from './scheduler.ts';
 import { closingFor } from './closing.ts';
 import { withOutage, withSilence } from './silence.ts';
+import { withProgress } from './progress.ts';
 import { shrink, writeRegression } from './shrink.ts';
 import { knownIssue } from './known.ts';
 import type { InvariantName } from './invariants.ts';
@@ -33,14 +37,14 @@ import { simTempRoot } from './world.ts';
 const a = parseArgs({
   options: {
     seeds: { type: 'string' }, from: { type: 'string' }, seed: { type: 'string' }, jobs: { type: 'string' },
-    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, journal: { type: 'boolean' }, advice: { type: 'boolean' }, closing: { type: 'boolean' }, silence: { type: 'boolean' }, outages: { type: 'boolean' }, worker: { type: 'boolean' },
+    'no-shrink': { type: 'boolean' }, 'shrink-known': { type: 'boolean' }, log: { type: 'boolean' }, drafts: { type: 'boolean' }, journal: { type: 'boolean' }, advice: { type: 'boolean' }, closing: { type: 'boolean' }, silence: { type: 'boolean' }, outages: { type: 'boolean' }, progress: { type: 'boolean' }, worker: { type: 'boolean' },
   },
 });
 
 /** The seed whose run --outages repeats: it goes from a start to a merge. */
 const OUTAGE_SEED = 9;
 /** What a worker runs its seed with, besides. */
-const RUN_OPTIONS = ['drafts', 'journal', 'advice', 'closing', 'silence', 'outages'] as const;
+const RUN_OPTIONS = ['drafts', 'journal', 'advice', 'closing', 'silence', 'outages', 'progress'] as const;
 
 /** A seed's configuration, as this command's options change it. */
 function config(n: number): RunConfig {
@@ -49,7 +53,8 @@ function config(n: number): RunConfig {
   const drafts = a.values.drafts ? withDrafts(cfg) : cfg;
   const journal = a.values.journal ? withJournal(drafts) : drafts;
   const advice = a.values.advice ? withAdvice(journal) : journal;
-  const silence = a.values.silence ? withSilence(advice) : advice;
+  const progress = a.values.progress ? withProgress(advice) : advice;
+  const silence = a.values.silence ? withSilence(progress) : progress;
   return a.values.outages ? withOutage(silence, n) : silence;
 }
 
@@ -120,7 +125,7 @@ function knownOf(l: Line) {
 
 function report(l: Line): void {
   const k = knownOf(l);
-  process.stdout.write(`seed ${l.seed}: ${l.failure ? `${k ? `known issue ${k.id}` : 'FAILED'} ${l.failure.inv}` : l.outcome} (${l.events} events, ${(l.ms / 1000).toFixed(1)}s)${l.outcome === 'stalled' && !l.failure ? ` — ${l.why}` : ''}${l.stuck ? `\n  stuck: ${l.stuck}` : ''}\n`);
+  process.stdout.write(`seed ${l.seed}: ${l.failure ? `${k ? `known issue ${k.id}` : 'FAILED'} ${l.failure.inv}` : l.outcome} (${l.events} events, ${(l.ms / 1000).toFixed(1)}s)${l.outcome === 'told' ? ` — ${l.why}` : ''}${l.stuck ? `\n  stuck: ${l.stuck}` : ''}\n`);
 }
 
 function summary(): void {
@@ -132,7 +137,7 @@ function summary(): void {
   process.stdout.write(`\nRuns in which each happened:\n${[...seen].sort().map(([k, n]) => `  ${k.padEnd(28)} ${n}`).join('\n')}\n`);
   const by = (o: string) => lines.filter((l) => !l.failure && l.outcome === o).length;
   process.stdout.write(`\n${lines.length} seeds in ${((Date.now() - t0) / 1000).toFixed(0)}s: ${unknown.length} failed, ${failed.length - unknown.length} hit a known issue, `
-    + `${by('closed')} closed, ${by('converged')} converged and left open, ${by('stalled')} stalled; ${lines.filter((l) => l.stuck).length} had a session stuck working\n`);
+    + `${by('closed')} closed, ${by('converged')} converged and left open, ${by('told')} stopped and said why; ${lines.filter((l) => l.stuck).length} had a session stuck working\n`);
   for (const f of failed) {
     const k = knownOf(f);
     process.stdout.write(`\n${k ? `[known issue ${k.id}] ` : ''}${f.failure!.message}\n`);

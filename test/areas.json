@@ -99,7 +99,7 @@
       "tests": [
         "test/carry.test.ts", "test/cli-carry.test.ts", "test/cli-followup.test.ts", "test/cli-plan.test.ts", "test/cli-review-context.test.ts",
         "test/cli-submit.test.ts", "test/derive.test.ts", "test/e2e-converged.test.ts", "test/e2e-derive.test.ts", "test/e2e-exchange.test.ts",
-        "test/e2e-followup.test.ts", "test/e2e-solo.test.ts", "test/e2e-submit.test.ts", "test/followup.test.ts", "test/journal-wording.test.ts",
+        "test/e2e-followup.test.ts", "test/e2e-solo.test.ts", "test/e2e-submit.test.ts", "test/followup-fix.test.ts", "test/followup.test.ts", "test/journal-wording.test.ts",
         "test/predict.test.ts", "test/prompt-rules.test.ts", "test/review-stamp.test.ts", "test/solo.test.ts", "test/thread.test.ts"
       ]
     },
@@ -169,7 +169,7 @@
         "test/advice.ts", "test/briefing-fixtures.ts", "test/overviews.ts"
       ],
       "tests": [
-        "test/advisor-depth.test.ts", "test/advisor-down.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts", "test/cli-advice.test.ts",
+        "test/advisor-depth.test.ts", "test/advisor-down.test.ts", "test/advisor-hold.test.ts", "test/advisor-memory.test.ts", "test/advisor.test.ts", "test/cli-advice-rebase.test.ts", "test/cli-advice.test.ts",
         "test/cli-advisor-lock.test.ts", "test/cli-briefing-submit.test.ts", "test/cli-briefing.test.ts", "test/cli-overview-briefing.test.ts", "test/cli-overview-console.test.ts", "test/cli-overview.test.ts",
         "test/cli-pr-text.test.ts", "test/cli-routing.test.ts", "test/e2e-advisor-pool.test.ts", "test/e2e-advisor-standby.test.ts", "test/e2e-advisor.test.ts", "test/e2e-overview.test.ts",
         "test/overview.test.ts", "test/points.test.ts", "test/routing.test.ts"
@@ -257,7 +257,7 @@
       ],
       "tests": [
         "test/sim-close-seeds.test.ts", "test/sim-close.test.ts", "test/sim-advice-seeds.test.ts", "test/sim-draft-seeds.test.ts", "test/sim-driver.test.ts",
-        "test/sim-engine.test.ts", "test/sim-layout.test.ts", "test/sim-merged.test.ts", "test/sim-predict.test.ts", "test/sim-prefs.test.ts",
+        "test/sim-engine.test.ts", "test/sim-layout.test.ts", "test/sim-merged.test.ts", "test/sim-predict.test.ts", "test/sim-prefs.test.ts", "test/sim-progress-seeds.test.ts", "test/sim-progress.test.ts",
         "test/sim-publish.test.ts", "test/sim-scenarios.test.ts", "test/sim-seams.test.ts", "test/sim-seeds-1.test.ts", "test/sim-seeds-2.test.ts", "test/sim-seeds-3.test.ts", "test/sim-silence-rules.test.ts", "test/sim-silence-seeds.test.ts",
         "test/sim-silence.test.ts"
       ]
