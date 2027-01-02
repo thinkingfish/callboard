@@ -1,8 +1,8 @@
 ---
-status: open
+status: shipped
 opened: 2027-01-01
 updated: 2027-01-01
-prs: []
+prs: [258]
 ---
 
 # Keep private names out of every part of a push, and change the list safely
