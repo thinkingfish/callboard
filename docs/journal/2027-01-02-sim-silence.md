@@ -352,6 +352,23 @@ Two are not as planned:
 - **The scenarios do not check the prediction of whose turn it is.** That
   reads git after each event, and every other simulator test checks it.
 
+### Review of the implementation
+
+Round 4 found gaps in the rules themselves. None hid a failure in the seeds
+explored: the same seeds, run again, still fail nothing. Each gap has a test
+in `test/sim-silence-rules.test.ts`, which puts a bug into the run with a
+database trigger and fails on the rules as they were.
+
+| Rule | Gap | Now |
+| --- | --- | --- |
+| 9 | A run that used up its events, or whose poll still waited after the PR was published, ended with no check | Every run drains while GitHub owes something, and what the drain finds counts |
+| 9 | One lost call excused every later `[publish]` | It excuses only the attempt it was part of, and a retry is judged too |
+| 2 | A session that tmux had yet to end did not count | It counts while it runs. The model cannot bring this about today, as tmux does first what it was asked first |
+| 7 | A failed poll could clear the PR's state, or pass for an answered one | Both fail |
+
+The drain also moves the clock on once three events change nothing, which
+saves time.
+
 The first failures were mostly the model's, as the plan feared. One example: a
 launch that tmux dropped halfway leaves a live placeholder, and the check
 for a finished close took it for an exited session.
@@ -361,18 +378,16 @@ for a finished close took it for an exited session.
 Done, on branch `sim-silence`, which merges as this task's one PR.
 
 1. Met: 19 bugs put back, each caught (table above).
-2. Met: 595 runs, each with 7 workers on a machine that was busy with other
-   work. Every failure was traced in the code, and none is left but the known
-   issue. The 300 plain seeds and the outages ran just before the last two
-   corrections to the checks, which each only narrowed a check that was wrong.
+2. Met: 595 runs on the rules as they now stand, each with 7 workers on a
+   machine that was busy with other work. None fails but by the known issue.
 
    | Seeds | Runs | Time | Failed | Known issue | Closed | Converged, left open | Stalled |
    | --- | --- | --- | --- | --- | --- | --- | --- |
-   | `--silence`, 1 to 300 | 300 | 670 s | 0 | 0 | 290 | 7 | 3 |
-   | `--silence --closing`, 1 to 200 | 200 | 624 s | 0 | 2 | 185 | 3 | 10 |
-   | `--silence --drafts`, 301 to 360 | 60 | 335 s | 0 | 0 | 58 | 0 | 2 |
-   | `--outages`, every call | 10 | 30 s | 0 | 0 | 10 | 0 | 0 |
-   | `--outages --drafts`, every call | 25 | 107 s | 0 | 0 | 25 | 0 | 0 |
+   | `--silence`, 1 to 300 | 300 | 769 s | 0 | 0 | 291 | 6 | 3 |
+   | `--silence --closing`, 1 to 200 | 200 | 392 s | 0 | 2 | 185 | 3 | 10 |
+   | `--silence --drafts`, 301 to 360 | 60 | 218 s | 0 | 0 | 58 | 0 | 2 |
+   | `--outages`, every call | 10 | 23 s | 0 | 0 | 10 | 0 | 0 |
+   | `--outages --drafts`, every call | 25 | 95 s | 0 | 0 | 25 | 0 | 0 |
 
    I looked at where each of the 15 stalled runs stood at its end:
 
