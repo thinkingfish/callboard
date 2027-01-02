@@ -1,9 +1,10 @@
 // What the tests of the runs Callboard asks CI for by itself share
-// (test/cli-ci-retest.test.ts, test/cli-ci-retest-stacked.test.ts): a home
+// (the test/cli-ci-retest*.test.ts files): a home
 // with three PRs approved and ready in a repository whose full check CI runs,
 // and what moves main, ends a run, and reads what was asked. No session:
 // tasks converge seeded, with fake gh answering in this process.
 import { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
@@ -73,6 +74,57 @@ export const parked = (e: Env, task: string) => inDb(e, `UPDATE tasks SET parked
 
 /** Keeps PR #n out of what is ready: a draft again. */
 export const draft = (h: Home, ...ns: number[]) => { for (const n of ns) h.gh.set(n, { isDraft: true }); };
+
+/** What a read of a PR that hangs says once GitHub answers it. */
+export const ANSWERS: [string, (h: Home, n: number) => void, boolean][] = [
+  ['a new head', (h, n) => h.gh.set(n, { headRefOid: h.heads[3]! }), false],
+  ['a close', (h, n) => h.gh.set(n, { state: 'CLOSED' }), false],
+  ['nothing new', () => {}, true],
+];
+export const POLL = (n: number) => `pr view https://github.com/acme/demo/pull/${n}`;
+export const dispatches = (h: Home) => h.gh.calls().filter((c) => /\/dispatches /.test(c)).length;
+export const unsent = (h: Home) => rows<{ after: string | null }>(h.e, 'SELECT after_commit AS after FROM ci_runs WHERE sent_at IS NULL AND outcome IS NULL');
+export const answered = (h: Home, n: number) => h.e.tickUntil('the poll', () => rows(h.e, 'SELECT 1 FROM prs WHERE number = ? AND poll_started_at IS NULL AND error IS NULL', n).length === 1);
+
+/**
+ * One request of #2's is under way and the other waits unsent for it, while a
+ * read of PR #n hangs: for n = 2 the ordinary one waits, and for n = 1 the
+ * stacked one, whose first PR that is. change is what GitHub has by then.
+ */
+export async function oneWaits(h: Home, n: 1 | 2, change: () => void): Promise<string> {
+  const { e, gh } = h;
+  draft(h, 2, 3);
+  const moved = mainMoves(h);
+  own(h, 1, { base: moved, run: 11 });
+  own(h, 2);
+  ticks(e);
+  assert.equal(rows(e, 'SELECT 1 FROM ci_runs').length, 0);
+  // #2 is ready with no poll due, so one pass asks for both.
+  gh.set(2, { isDraft: false });
+  inDb(e, `UPDATE prs SET due_at = '${new Date(clockNow(e) + 60 * MIN).toISOString()}'; UPDATE prs SET draft = 0 WHERE number = 2`);
+  // Before a request is sent, GitHub is asked whether its PRs are open, #2 first for both. Held there, neither goes; then the ordinary one is out of the way until the stacked one is sent.
+  gh.hold(POLL(2));
+  e.env['CALLBOARD_GITHUB_WAIT_MS'] = '300';
+  e.cb('tick');
+  assert.equal(rows(e, 'SELECT 1 FROM ci_runs').length, 2);
+  assert.equal(unsent(h).length, 2);
+  inDb(e, "UPDATE ci_runs SET outcome = 'lost' WHERE after_commit IS NULL");
+  gh.hold('api repos/acme/demo/actions/workflows');
+  await e.tickUntil('the stacked one on its way', () => rows(e, 'SELECT 1 FROM ci_runs WHERE after_commit IS NOT NULL AND sent_at IS NOT NULL').length === 1);
+  inDb(e, 'UPDATE ci_runs SET outcome = NULL WHERE after_commit IS NULL');
+  assert.deepEqual(unsent(h).map((r) => r.after), [null]);
+  if (n === 1) {
+    // The other way round: the ordinary one is on its way, and the stacked one waits.
+    inDb(e, `UPDATE ci_runs SET after_task = iif(sent_at IS NULL, 'demo.1', NULL), after_commit = iif(sent_at IS NULL, '${h.heads[1]!}', NULL)`);
+  }
+  change();
+  // The first call goes on, and the poll hangs.
+  gh.hold(POLL(n));
+  inDb(e, 'UPDATE prs SET due_at = asked.at FROM (SELECT MIN(asked_at) AS at FROM ci_runs) AS asked');
+  await e.tickUntil('the first request answered', () => rows(e, 'SELECT 1 FROM ci_runs WHERE run IS NOT NULL').length === 1);
+  assert.equal(rows(e, "SELECT 1 FROM prs WHERE number = ? AND poll_started_at IS NOT NULL AND state = 'OPEN'", n).length, 1);
+  return moved;
+}
 
 export interface Case { name: string; fn: (h: Home) => void | Promise<void> }
 

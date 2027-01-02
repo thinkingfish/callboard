@@ -46,7 +46,8 @@ import { taskName } from './core/names.ts';
 import {
   BOUND_LINES, DEFAULT_E2E_RUNS, ORDER_FORMAT, type FirstRequest, type Lane, type Placed, type RunSession, type Took, type Turn, credits, inOrder, live, older, requestsFor, spanText, taskKey, turnOf, usualTook, waitForNew,
 } from './core/testqueue.ts';
-import { type ProcTable, cmdline, treeOf } from './resources.ts';
+import { type ProcTable, cmdline, procPaths, treeOf } from './resources.ts';
+import { runsApart } from './testrunsapart.ts';
 import { type OpenFile, PLACE_LOCK, TICKET, before, laneOn, laneState, parseTicket, procLocks, queue, read, readCount, requestsIn, runsIn, sessionOf, strOr, waitersIn } from './testqueuefiles.ts';
 export {
   LOCK_READINGS, type OpenFile, RUN, type RunLock, SLOT, TICKET, type Waiter, before, flockHeld, heldInProcLocks, lockKey, parseTicket, procLocks, queue, requestsIn, runsIn, ticketName, waitersIn,
@@ -520,6 +521,20 @@ export interface TestRunView {
   first: Moved | null;
 }
 
+/** A run in another queue directory: whose it is, and where it queues. Whether it waits there or runs is not known. */
+export interface ApartView {
+  pid: number;
+  workspace: string | null;
+  task: string | null;
+  taskName: string | null;
+  role: string | null;
+  /** The directory it tests, with ~ for the home directory. */
+  dir: string;
+  queue: string;
+  /** How long ago it started. */
+  forMs: number | null;
+}
+
 export interface TestQueueView {
   /** Running, then the fast lane and the slow lane, each in the order it goes, then older runners' quick checks. */
   runs: TestRunView[];
@@ -533,6 +548,10 @@ export interface TestQueueView {
   newWaitMs: number | null;
   /** Why newWaitMs is not known: an older runner's run, whose start is not recorded, is in progress; or no finished run of a size in the log. */
   newWaitUnknown: 'older-runner' | 'history' | null;
+  /** The runs in progress or waiting in another queue directory (src/testrunsapart.ts), which this queue neither counts nor holds; none in the console's board. */
+  apart: ApartView[];
+  /** For a workspace's view: how many more of them there are. */
+  apartOthers: number;
   /** Tasks whose next run goes first, with no run of theirs waiting yet. */
   pending: { task: string; taskName: string; by: string; at: number }[];
 }
@@ -584,14 +603,18 @@ function waitingInOrder(files: QueueFiles, now: number): Waiting[] {
  * only runs of that workspace's tasks are listed, and those started by hand
  * in a worktree of its repositories that no task owns; the rest are counted.
  * `coarse` rounds the times to the minute and leaves out the load and the open test files, for the
- * console's board, which is pushed only when it changes.
+ * console's board, which is pushed only when it changes. `proc` is the
+ * process table in which to look for runs of other queue directories: this
+ * machine's for the real queue, and none for one a test names.
  */
-export function testQueueView(db: DB, o: { client?: string | null; dir?: string; coarse?: boolean } = {}): TestQueueView {
+export function testQueueView(db: DB, o: { client?: string | null; dir?: string; coarse?: boolean; proc?: string } = {}): TestQueueView {
   const now = nowMs();
   const home = homeId(db);
-  const files = readQueueFiles(o.dir ?? queueDir(), now);
+  const dir = o.dir ?? queueDir();
+  const proc = o.proc ?? (process.env['CALLBOARD_PROC'] || (o.dir || process.env['CALLBOARD_TEST_QUEUE'] ? null : procPaths().proc));
+  const files = readQueueFiles(dir, now);
   const owners = worktreeTasks(db);
-  const taskOf = (r: QueueRun) => runTask(db, r, owners, home);
+  const taskOf = (r: Pick<QueueRun, 'cwd' | 'session'>) => runTask(db, r, owners, home);
   const fullCost = files.history.filter((h) => h.cost >= 8).at(-1)?.cost ?? 8;
   const usual = (r: QueueRun) => (r.unlisted ? null : (r.coreMin === null ? null : usualTook(files.history, r.cost ?? fullCost, r.coreMin) ?? r.expectMs) ?? usualTook(files.history, r.cost ?? fullCost));
   const limit = e2eLimitFor(files.runs);
@@ -660,6 +683,11 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     .filter(({ t }) => !o.client || t?.client === o.client)
     .map(({ r, t }) => ({ task: r.task!, taskName: t ? taskName({ name: t.name ?? '', title: t.title, branch: t.branch }) : r.task!, by: r.by, at: r.at }));
   const [one] = loadavg();
+  // A run started by hand in no task's worktree is listed where a listed run of this queue would be (byHand).
+  const elsewhere = o.coarse || !proc ? [] : runsApart(dir, proc).map((r) => ({ r, t: taskOf(r) }));
+  const apart: ApartView[] = elsewhere
+    .filter(({ r, t }) => !o.client || (t ? t.client === o.client : !r.session && ours(r.cwd)))
+    .map(({ r, t }) => ({ pid: r.pid, workspace: t?.client ?? null, task: t?.task ?? null, taskName: t?.name ?? null, role: t?.role ?? null, dir: tilde(r.cwd), queue: r.queue, forMs: r.forMs }));
   return {
     runs: o.coarse ? shown.map((v) => ({ ...v, files: [], forMs: min(v.forMs), waitedMs: min(v.waitedMs), leftMs: min(v.leftMs) })) : shown,
     counts: {
@@ -670,6 +698,8 @@ export function testQueueView(db: DB, o: { client?: string | null; dir?: string;
     load: o.coarse ? '' : `load ${(one ?? 0).toFixed(1)} on ${availableParallelism()} cores`,
     newWaitMs: min(newWaitMs),
     newWaitUnknown,
+    apart,
+    apartOthers: elsewhere.length - apart.length,
     pending,
   };
 }
@@ -681,7 +711,7 @@ const agoText = (at: number) => `${spanText(nowMs() - at)} ago`;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 /** "callboard.102 test-queue-view (author)", or the directory. */
-export function runWho(v: TestRunView): string {
+export function runWho(v: Pick<TestRunView, 'unlisted' | 'task' | 'taskName' | 'role' | 'dir'>): string {
   return v.unlisted ? 'a run in a sandbox, not listed' : v.task ? `${v.task} ${v.taskName} (${v.role})` : v.dir ?? 'an older runner (directory not recorded)';
 }
 
@@ -792,7 +822,12 @@ export function testsText(q: TestQueueView): string {
     for (const p of q.pending) out.push(`  ${p.task} ${p.taskName}: by ${byText(p.by)} ${agoText(p.at)}`);
   }
   const others = q.others && q.others.running + q.others.waiting + q.others.quick;
-  if (!q.runs.length) out.push('', `No test run${others ? ' of this workspace' : ''} is in progress or waiting.`);
+  if (!q.runs.length) out.push('', `No test run${others ? ' of this workspace' : ''} is in progress or waiting${q.apart.length + q.apartOthers ? ' in this queue' : ''}.`);
+  if (q.apart.length + q.apartOthers) {
+    out.push('', 'Not in this queue (a queue directory of their own, so neither waits for the other, but they use the same machine):');
+    for (const v of q.apart) out.push(`  pid ${v.pid}  ${runWho({ ...v, unlisted: false })}: ${v.forMs === null ? '' : `started ${spanText(v.forMs)} ago, `}queue directory ${v.queue}`);
+    if (q.apartOthers) out.push(`  ${q.apart.length ? 'and ' : ''}${plural(q.apartOthers, 'run')} not of this workspace`);
+  }
   out.push('', 'To move a waiting run, or a task\'s next run, to the head of its lane: callboard tests first <task>|<pid>. It still waits for room on the machine.');
   return out.join('\n');
 }

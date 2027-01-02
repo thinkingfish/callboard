@@ -23,7 +23,7 @@ import {
 } from '../src/usage.ts';
 import { attention, type AttentionItem } from '../src/view.ts';
 import { recordObservedSkill } from '../src/docs.ts';
-import { tempDir } from './helpers.ts';
+import { ownHome, tempDir } from './helpers.ts';
 
 const T = (iso: string) => Date.parse(iso);
 const tok = (t: Partial<Tokens>): Tokens => ({ ...noTokens(), ...t });
@@ -288,6 +288,7 @@ interface World {
  */
 function world(t: Parameters<typeof tempDir>[0]): World {
   const dir = tempDir(t);
+  ownHome(t, join(dir, 'home'));
   let now = T('2026-11-30T12:00:00Z');
   useClockSource({ nowMs: () => now, sleep: () => {} });
   t.after(() => useClockSource(null));

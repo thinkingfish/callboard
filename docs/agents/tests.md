@@ -57,7 +57,8 @@ sandbox, waits its turn too, but later runs may go before it; a slow one fails
 at once and says to run it outside.
 
 `callboard tests` lists the runs in progress and each lane's waiting runs,
-with each one's task, cost, and why it waits, and
+with each one's task, cost, and why it waits, names the runs that queue in
+another directory (an `XDG_RUNTIME_DIR` of their own), and
 `callboard tests first <task>|<pid>` moves one to the head of its lane.
 
 ## Stopping a run
@@ -133,7 +134,12 @@ the runner adds “Running then”.
 ## Homes, temp directories, and tmux
 
 A test that makes a temp directory or a Callboard home uses `tempDir(t)` or
-`setup(t)` from `test/helpers.ts`, which remove it when the test ends.
+`setup(t)` from `test/helpers.ts`, which remove it when the test ends. A test
+that calls Callboard's code directly, with a database of its own, also calls
+`ownHome(t, dir)`, or makes the one call in `inHome(dir, fn)`: a view looks at the locks of the home the environment names,
+whatever database it was given. A test file that opens the watcher or tick lock
+of your real home is refused and fails, and its output names the lock
+(`test/real-home.ts`).
 
 A file whose tests all start from one long preparation makes it once and puts
 it back before each (`savedHome`, as in
@@ -237,10 +243,13 @@ scripted sleep.
   subject. If it needs the time, give it a limit of its own there, with why,
   for the reviewer to weigh.
 
-- `test/size-limits.json` sets the most lines a file of `src/` or `test/` may
-  have (1,000), and a limit of its own for each that is longer. A longer file
-  fails `test/sizes.test.ts`. Split it by subject, or set or raise its own
-  limit there, with why, for the reviewer to weigh. To split one of the files
+- `test/size-limits.json` sets a default of 1,000 lines for JavaScript and
+  TypeScript (including `.cjs`, `.mjs`, `.cts` and `.mts`), HTML and CSS under
+  `src/` and `test/`. Under `test/`, any directory named `fixtures` and everything
+  beneath it are exempt, including `test/sim/fixtures/`. If a file exceeds its
+  limit, `test/sizes.test.ts` fails. Split the file by subject or justify a
+  higher limit for it in the JSON file. Remove its override when the file
+  disappears or shrinks to 1,000 lines or fewer. To split one of the files
   the stack of `docs/journal/2027-01-01-split-files.md` names, use
   `node test/split.ts` with the map in `test/split.json`; `--check <commit>`
   lists what a split changed.
@@ -282,6 +291,7 @@ nothing of Callboard's own; `test/place.ts` where the tests' files go, and the
 limit on what a run keeps in memory; `test/offline.ts` the environment that
 limits Git to file and sets a refusing proxy at 127.0.0.1:9 with localhost
 exempt. Programs that ignore proxy variables can still connect;
+`test/real-home.ts` the guard on the real home's locks;
 `test/sockets.ts` the probe for whether sockets are refused, and the mark of a
 test that needs one; `test/tmux-server.ts` names, kills, and checks each test
 environment's tmux server, and says which tags a test home may take and which

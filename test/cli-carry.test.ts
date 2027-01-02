@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { openDb } from '../src/db.ts';
 import { buildBoard } from '../src/board.ts';
 import type { TmuxAdapter } from '../src/adapters/tmux.ts';
-import { basicInitiative, fakeGh, rows, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
+import { basicInitiative, fakeGh, inHome, rows, seededPair, setup, type Env, type FakeGh, type Seeded } from './helpers.ts';
 
 const ENTRY = 'docs/journal/2026-12-06-x.md';
 const entry = (status: string, prs: string, text = 'Results: 3 of 3.\n') => `---\nstatus: ${status}\nupdated: 2026-12-06\nprs: ${prs}\n---\n# X\n\n${text}`;
@@ -42,7 +42,7 @@ function threadTexts(e: Env): string[] {
   const db = openDb(join(e.home, 'callboard.db'));
   try {
     const adapter = { name: 'tmux', inspect: () => null, status: () => null, attachCommand: (r: string) => r, sessions: () => new Map() } as unknown as TmuxAdapter;
-    return buildBoard({ db, adapter, out: () => {} }).tasks[0]!.thread.map((r) => `${r.label} ${r.text}`);
+    return inHome(e.home, () => buildBoard({ db, adapter, out: () => {} })).tasks[0]!.thread.map((r) => `${r.label} ${r.text}`);
   } finally {
     db.close();
   }
